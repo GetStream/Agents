@@ -5,15 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_input.dart';
+import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `Modal`: its `trigger` in place, which opens its `content` in a
 /// sheet from the bottom of the screen.
 ///
 /// A `Button` in the trigger opens the sheet when tapped and still runs its own
 /// action; a disabled one opens nothing. A trigger that isn't a button opens
-/// the sheet when the person taps it. The sheet is the Stream design system's
+/// the sheet when the person taps it. The sheet is a Material
 /// sheet; it scrolls when its content is taller than it, and closes with the
 /// close button at its top, a swipe down or a tap outside it; it also closes
 /// when the modal leaves the surface. A modal with its sheet open stays while a
@@ -73,7 +73,7 @@ class _A2UIModalState extends State<_A2UIModal> with AutomaticKeepAliveClientMix
     widget.scope,
     widget.content,
   ));
-  StreamSheetRoute<void>? _sheet;
+  ModalBottomSheetRoute<void>? _sheet;
 
   @override
   void didUpdateWidget(_A2UIModal oldWidget) {
@@ -109,24 +109,15 @@ class _A2UIModalState extends State<_A2UIModal> with AutomaticKeepAliveClientMix
       a2uiReportOnce(widget.scope, 'navigator', "Its sheet can't open: the surface has no Navigator above it.");
       return;
     }
-    final localizations = MaterialLocalizations.of(context);
-    // The app's component builders aren't a theme, so they are given to the
-    // sheet apart from the themes.
-    final factory = context.getInheritedWidgetOfExactType<StreamComponentFactory>();
-    final sheet = _sheet = StreamSheetRoute<void>(
-      isDismissible: true,
-      barrierColor: StreamSheetTheme.of(context).barrierColor ?? context.streamColorScheme.backgroundScrim,
-      barrierLabel: localizations.scrimLabel,
-      barrierOnTapHint: localizations.scrimOnTapHint(localizations.bottomSheetLabel),
+    final sheet = _sheet = a2uiSheetRoute<void>(
+      context,
+      theme: A2UISurfaceScope.of(context).theme,
       // The sheet is built apart from the surface, so it is given what the
       // surface's components are drawn with, the surface's scope among it,
       // again.
       capturedThemes: InheritedTheme.capture(from: context, to: navigator.context),
-      builder: (sheetContext, scrollController) {
-        final sheet = _A2UIModalSheet(content: _content, scrollController: scrollController);
-        if (factory == null) return sheet;
-        return StreamComponentFactory(builders: factory.builders, child: sheet);
-      },
+      builder: (sheetContext, scrollController) =>
+          _A2UIModalSheet(content: _content, scrollController: scrollController),
     );
     navigator.push(sheet);
     updateKeepAlive();
@@ -195,8 +186,8 @@ class _A2UIModalSheet extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // The design system's header, with no title: its close button.
-            StreamSheetHeader(),
+            // The header, with no title: its close button.
+            A2UISheetHeader(theme: theme),
             Flexible(
               child: SingleChildScrollView(
                 controller: scrollController,

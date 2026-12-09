@@ -38,6 +38,11 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
   `StreamTheme`. `a2ui_instructions_test.dart` gives the real `AIUIHost` an `AgentTool` with `readOnlyTools`.
 - `test/src/surface/a2ui_entrance_test.dart`: no `StreamTheme`. `test/src/a2ui_renderer_test.dart`,
   `test/src/engine/a2ui_app_components_test.dart`, `test/src/examples/a2ui_examples_test.dart`: imports sorted.
+- `lib/src/catalog/basic/a2ui_image.dart`, `a2ui_video.dart`: `AINetworkImage` in place of `StreamNetworkImage`; it has
+  no decode width, so `cacheWidth` is no longer passed (`a2uiDecodeWidth` stays, unused by the views).
+- `lib/src/catalog/basic/a2ui_modal.dart`: sheet is `a2uiSheetRoute` and `A2UISheetHeader`; no `StreamComponentFactory`.
+- `test/src/catalog/basic/a2ui_{image,video,modal}_test.dart`: on `AINetworkImage`, `BottomSheet`, `A2UISheetHeader`;
+  the decode-width tests call `a2uiDecodeWidth`; the app-builder tests are gone.
 
 New:
 

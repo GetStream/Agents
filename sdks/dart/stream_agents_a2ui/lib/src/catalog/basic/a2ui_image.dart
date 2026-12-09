@@ -5,19 +5,15 @@ import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_debug_log.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_fill.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_media.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/internal.dart';
 
 /// Builds an `Image`: the image at its `url`, in a box whose size its
 /// `variant` sets and that the image never changes, scaled into it as its
 /// `fit` says.
 ///
-/// The image is drawn with the Stream design system's [StreamNetworkImage], so
-/// the builder an app registers for network images through
-/// [StreamComponentFactory] loads and draws it instead; a builder that
-/// ignores the props' `errorBuilder` draws its own failure, and the failure
-/// isn't logged. It is decoded at a width its box needs rather than at its
-/// own size, and never wider than [a2uiMaxDecodeWidth] (see
-/// [a2uiDecodeWidth]).
+/// The image is drawn with [AINetworkImage]. [a2uiDecodeWidth] says the
+/// width its box needs to be decoded at, never wider than
+/// [a2uiMaxDecodeWidth].
 ///
 /// The box shows the subtle surface color, with a spinner while the image
 /// loads. An image that can't load, whose URL has no scheme, or whose URL the
@@ -155,18 +151,18 @@ class A2UIImageView extends StatelessWidget {
   }
 
   Widget _image(BuildContext context, Uri source) {
-    return StreamNetworkImage(
-      source.toString(),
-      width: footprint.width,
-      height: footprint.height,
-      cacheWidth: a2uiDecodeWidth(context, width: footprint.width, height: footprint.height, fit: fit),
-      fit: fit,
-      excludeFromSemantics: true,
-      placeholderBuilder: (context) => const A2UISpinner(),
-      errorBuilder: (context, error, retry) {
-        a2uiDebugLogOnce("The Image '$source' failed to load: $error");
-        return const SizedBox.shrink();
-      },
+    return ExcludeSemantics(
+      child: AINetworkImage(
+        source.toString(),
+        width: footprint.width,
+        height: footprint.height,
+        fit: fit,
+        loadingBuilder: (context) => const A2UISpinner(),
+        errorBuilder: (context) {
+          a2uiDebugLogOnce("The Image '$source' failed to load.");
+          return const SizedBox.shrink();
+        },
+      ),
     );
   }
 }

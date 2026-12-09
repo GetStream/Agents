@@ -5,11 +5,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_debug_log.dart';
-import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_image.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_media.dart';
 import 'package:stream_agents_a2ui/src/localization/a2ui_translations.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/internal.dart';
 import 'package:video_player/video_player.dart';
 
 /// Builds a `Video`: its poster with a play button until the person plays it,
@@ -175,16 +174,15 @@ class _A2UIVideoState extends State<_A2UIVideo> {
       color: poster == null ? theme.subtleSurface : _videoBackground,
       children: [
         if (poster != null)
-          StreamNetworkImage(
-            poster.toString(),
-            cacheWidth: a2uiDecodeWidth(context, width: null, height: _height, fit: BoxFit.contain),
-            fit: BoxFit.contain,
-            excludeFromSemantics: true,
-            placeholderBuilder: (context) => const SizedBox.shrink(),
-            errorBuilder: (context, error, retry) {
-              a2uiDebugLogOnce("The Video's poster '$poster' failed to load: $error");
-              return const SizedBox.shrink();
-            },
+          ExcludeSemantics(
+            child: AINetworkImage(
+              poster.toString(),
+              fit: BoxFit.contain,
+              errorBuilder: (context) {
+                a2uiDebugLogOnce("The Video's poster '$poster' failed to load.");
+                return const SizedBox.shrink();
+              },
+            ),
           ),
         if (widget.source == null)
           const A2UIMediaUnavailable(icon: Icons.smart_display_outlined)

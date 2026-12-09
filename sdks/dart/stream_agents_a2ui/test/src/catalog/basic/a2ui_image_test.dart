@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_image.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_media.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/internal.dart';
 
 import '../../a2ui_test_app.dart';
 
@@ -70,14 +70,14 @@ void main() {
     testWidgets('an image that fits by $fit is scaled by $boxFit', (tester) async {
       await _pumpImage(tester, fit: fit);
 
-      expect(_props(tester).fit, boxFit);
+      expect(_widget(tester).fit, boxFit);
     });
   }
 
   testWidgets('an image without a fit is stretched to its box', (tester) async {
     await _pumpImage(tester);
 
-    expect(_props(tester).fit, BoxFit.fill);
+    expect(_widget(tester).fit, BoxFit.fill);
   });
 
   testWidgets('an image loads from the URL the media function gives', (tester) async {
@@ -97,19 +97,19 @@ void main() {
   testWidgets('an image whose URL the media function refuses is not loaded', (tester) async {
     await _pumpImage(tester, mediaUrl: (url) => null);
 
-    expect(find.byType(StreamNetworkImage), findsNothing);
+    expect(find.byType(AINetworkImage), findsNothing);
   });
 
   testWidgets('a file URL is not loaded by default', (tester) async {
     await _pumpImage(tester, url: 'file:///etc/hosts');
 
-    expect(find.byType(StreamNetworkImage), findsNothing);
+    expect(find.byType(AINetworkImage), findsNothing);
   });
 
   testWidgets('a name without a scheme is not loaded', (tester) async {
     await _pumpImage(tester, url: 'lake.png');
 
-    expect(find.byType(StreamNetworkImage), findsNothing);
+    expect(find.byType(AINetworkImage), findsNothing);
   });
 
   testWidgets('the media function is not asked for a name without a scheme', (tester) async {
@@ -123,69 +123,48 @@ void main() {
   testWidgets('an image shows a spinner while it loads', (tester) async {
     await _pumpImage(tester);
 
-    expect(_props(tester).placeholderBuilder!(tester.element(_image)), isA<A2UISpinner>());
+    expect(_widget(tester).loadingBuilder!(tester.element(_image)), isA<A2UISpinner>());
   });
 
   testWidgets('an image that cannot load leaves its box empty', (tester) async {
     await _pumpImage(tester);
 
-    final empty = _props(tester).errorBuilder!(tester.element(_image), StateError('No image.'), () {});
+    final empty = _widget(tester).errorBuilder!(tester.element(_image));
 
     expect(empty, isA<SizedBox>().having((box) => box.child, 'child', isNull));
   });
 
-  testWidgets("the app's network image builder loads the image", (tester) async {
-    String? loaded;
-    await pumpSurface(
-      tester,
-      components: [
-        {'id': 'root', 'component': 'Image', 'url': 'https://example.com/lake.png'},
-      ],
-      builders: StreamComponentBuilders(
-        networkImage: (context, props) {
-          loaded = props.url;
-          return const SizedBox();
-        },
-      ),
-    );
+  int decodeWidth(WidgetTester tester, {double? width = 72, double height = 72, required BoxFit fit}) =>
+      a2uiDecodeWidth(tester.element(_image), width: width, height: height, fit: fit);
 
-    expect(loaded, 'https://example.com/lake.png');
-  });
-
-  for (final fit in ['contain', 'scaleDown']) {
+  for (final fit in [BoxFit.contain, BoxFit.scaleDown]) {
     testWidgets('an image that fits by $fit is decoded as wide as its box', (tester) async {
-      await _pumpImage(tester, variant: 'smallFeature', fit: fit);
+      await _pumpImage(tester, variant: 'smallFeature');
 
-      expect(_props(tester).cacheWidth, (72 * tester.view.devicePixelRatio).ceil());
+      expect(decodeWidth(tester, fit: fit), (72 * tester.view.devicePixelRatio).ceil());
     });
   }
 
-  for (final fit in ['cover', 'fill']) {
+  for (final fit in [BoxFit.cover, BoxFit.fill]) {
     testWidgets('an image that fits by $fit is decoded twice as wide as its box', (tester) async {
-      await _pumpImage(tester, variant: 'smallFeature', fit: fit);
+      await _pumpImage(tester, variant: 'smallFeature');
 
-      expect(_props(tester).cacheWidth, (2 * 72 * tester.view.devicePixelRatio).ceil());
+      expect(decodeWidth(tester, fit: fit), (2 * 72 * tester.view.devicePixelRatio).ceil());
     });
   }
-
-  testWidgets('an image without a fit is decoded twice as wide as its box', (tester) async {
-    await _pumpImage(tester, variant: 'smallFeature');
-
-    expect(_props(tester).cacheWidth, (2 * 72 * tester.view.devicePixelRatio).ceil());
-  });
 
   testWidgets('an image that fits by none is decoded no wider than the ceiling', (tester) async {
-    await _pumpImage(tester, fit: 'none');
+    await _pumpImage(tester);
 
-    expect(_props(tester).cacheWidth, a2uiMaxDecodeWidth);
+    expect(decodeWidth(tester, fit: BoxFit.none), a2uiMaxDecodeWidth);
   });
 
-  testWidgets('a header image is decoded as wide as the screen', (tester) async {
+  testWidgets('a box with no width is decoded as wide as the screen', (tester) async {
     tester.view.physicalSize = const Size(1200, 1800);
     addTearDown(tester.view.resetPhysicalSize);
     await _pumpImage(tester, variant: 'header', fit: 'contain');
 
-    expect(_props(tester).cacheWidth, 1200);
+    expect(decodeWidth(tester, width: null, height: 200, fit: BoxFit.contain), 1200);
   });
 
   testWidgets('an image is decoded no wider than the ceiling, however wide its box', (tester) async {
@@ -193,13 +172,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     await _pumpImage(tester, variant: 'header', fit: 'cover');
 
-    expect(_props(tester).cacheWidth, a2uiMaxDecodeWidth);
-  });
-
-  testWidgets('an image is decoded with its aspect ratio kept', (tester) async {
-    await _pumpImage(tester);
-
-    expect(_props(tester).cacheHeight, isNull);
+    expect(decodeWidth(tester, width: null, height: 200, fit: BoxFit.cover), a2uiMaxDecodeWidth);
   });
 
   testWidgets("an image's description is its label", (tester) async {
@@ -286,10 +259,10 @@ Future<void> _pumpImage(
 }
 
 // The image in its box.
-final _image = find.byType(StreamNetworkImage);
+final _image = find.byType(AINetworkImage);
 
 // What the image is loaded and drawn with.
-StreamNetworkImageProps _props(WidgetTester tester) => tester.widget<StreamNetworkImage>(_image).props;
+AINetworkImage _widget(WidgetTester tester) => tester.widget<AINetworkImage>(_image);
 
 // The URL the image is loaded from.
-String _loadedUrl(WidgetTester tester) => _props(tester).url;
+String _loadedUrl(WidgetTester tester) => _widget(tester).url;

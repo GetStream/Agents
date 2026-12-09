@@ -8,7 +8,7 @@ import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_media.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/localization/a2ui_translations.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/internal.dart';
 
 import '../../a2ui_test_app.dart';
 import 'a2ui_media_fakes.dart';
@@ -105,7 +105,7 @@ void main() {
     await _playAndLoad(tester, platform);
 
     expect(
-      (players: find.byType(Chewie).evaluate().length, posters: find.byType(StreamNetworkImage).evaluate().length),
+      (players: find.byType(Chewie).evaluate().length, posters: find.byType(AINetworkImage).evaluate().length),
       (
         players: 1,
         posters: 0,
@@ -189,7 +189,7 @@ void main() {
 
     await _pumpVideo(tester, video: {'url': _clip, 'posterUrl': 'file:///poster.jpg'});
 
-    expect(find.byType(StreamNetworkImage), findsNothing);
+    expect(find.byType(AINetworkImage), findsNothing);
   });
 
   testWidgets('a Video lets its player go when it leaves the widget tree', (tester) async {
@@ -489,7 +489,7 @@ void main() {
 
     await _pumpVideo(tester, video: {'url': _clip, 'posterUrl': _poster});
 
-    expect(tester.widget<StreamNetworkImage>(find.byType(StreamNetworkImage)).props.excludeFromSemantics, isTrue);
+    expect(find.ancestor(of: find.byType(AINetworkImage), matching: find.byType(ExcludeSemantics)), findsWidgets);
   });
 
   testWidgets('a Video draws its play button in white over its poster', (tester) async {
@@ -847,7 +847,7 @@ Uri _throughProxy(Uri url) => url.replace(host: 'proxy.example.com');
 
 // The URL the poster loads from.
 String _posterUrl(WidgetTester tester) {
-  return tester.widget<StreamNetworkImage>(find.byType(StreamNetworkImage)).props.url;
+  return tester.widget<AINetworkImage>(find.byType(AINetworkImage)).url;
 }
 
 class _DutchTranslations implements A2UITranslations {
