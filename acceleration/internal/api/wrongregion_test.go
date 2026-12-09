@@ -188,6 +188,24 @@ func (s *WrongRegionSuite) TestAPolicyThatCannotBeReadIsLoggedOnceAMinute() {
 	s.Len(s.policyUnreadLines(), 1)
 }
 
+// The line is throttled per app: one app's outage must not hide another app's.
+func (s *WrongRegionSuite) TestTwoAppsWhosePoliciesCannotBeReadAreEachLogged() {
+	var unread [][]string
+	for range 2 {
+		s.useApp(s.data.createApp())
+		s.appPolicy(shardmap.PolicyUSOnly)
+		s.failFirstQueries(`"settings"`, 1)
+
+		answer := s.through(s.serverClient, euShard)
+		s.Require().NoError(answer.Body.Close())
+		s.Require().Equal(http.StatusServiceUnavailable, answer.StatusCode)
+		unread = append(unread, s.policyUnreadLines())
+	}
+
+	s.Len(unread[0], 1)
+	s.Len(unread[1], 1, "the second app's outage was hidden by the first's")
+}
+
 // A caller that hung up while its policy was read is no failure of the router's.
 func (s *WrongRegionSuite) TestACallerThatHangsUpWhileItsPolicyIsReadIsNotLogged() {
 	s.appPolicy(shardmap.PolicyUSOnly)
