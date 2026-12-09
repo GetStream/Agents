@@ -420,6 +420,23 @@ describe("a reply written in A2UI", () => {
     await waitFor(() => expect(opened).toEqual(["https://en.wikipedia.org/wiki/Ohrid"]));
   });
 
+  it("refuses a link whose scheme the specification doesn’t list, before the app’s own open", async () => {
+    const { errors, opened, ui } = setup();
+    await renderReply(
+      ui,
+      surfaceOf(
+        button("root", "Open the order", {
+          functionCall: { "@call": "openUrl", args: { url: "myapp://orders/23" } },
+        }),
+      ),
+    );
+    fireEvent.press(await screen.findByRole("button", { name: "Open the order" }));
+    await waitFor(() =>
+      expect(errors).toEqual([expect.objectContaining({ message: expect.stringContaining("myapp") })]),
+    );
+    expect(opened).toEqual([]);
+  });
+
   it("shows nothing for a finished reply whose A2UI made no surface, so its text shows", async () => {
     const { ui } = setup();
     await renderReply(ui, ['{"version":"1.0","deleteSurface":{"surfaceId":"none"}}']);

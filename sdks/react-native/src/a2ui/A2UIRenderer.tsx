@@ -11,6 +11,7 @@ import {
   type AIUIRenderer,
 } from "@stream-io/stream-agents/react";
 import {
+  A2UI_OPEN_URL_SCHEMES,
   A2UIEngine,
   A2UIEngineContext,
   a2uiEngineKit,
@@ -117,6 +118,8 @@ export class NativeA2UIEngine extends A2UIEngine {
       catalogId: options.catalogId,
       locale: options.locale,
       onError: options.onError,
+      // Native links open only as the specification lists them, the app's `open` included.
+      openUrlSchemes: A2UI_OPEN_URL_SCHEMES,
       remove: options.removing,
     });
     // The basic catalog's views, the app's own over them.
