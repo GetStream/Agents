@@ -69,6 +69,36 @@ enum L10n {
         }
     }
 
+    enum ChatHistory {
+        static var show: String {
+            localized("chat_history.button.show", comment: "Accessibility label of the button that opens the list of past conversations.")
+        }
+
+        static var newChat: String {
+            localized("chat_history.button.new_chat", comment: "Starts a new conversation with the AI agent, at the top of the list of past ones.")
+        }
+
+        static var untitled: String {
+            localized("chat_history.untitled", comment: "Name of a past conversation in the list when it has no title and nothing was asked in it.")
+        }
+
+        static var emptyTitle: String {
+            localized("chat_history.empty.title", comment: "Title of the list of past conversations when there are none.")
+        }
+
+        static var emptyMessage: String {
+            localized("chat_history.empty.message", comment: "Shown under the title of the list of past conversations when there are none.")
+        }
+
+        static var failed: String {
+            localized("chat_history.error.failed", comment: "Shown in the list of past conversations when they couldn't be loaded.")
+        }
+
+        static var retry: String {
+            localized("chat_history.button.retry", comment: "Loads the list of past conversations again after it couldn't be loaded.")
+        }
+    }
+
     enum Attachment {
         static var image: String {
             localized("attachment.image", comment: "The name of an image attachment without one of its own.")

@@ -11,6 +11,13 @@
 "streaming.image_link" = "Image: %@";
 "conversation.button.scroll_to_latest" = "Scroll to latest";
 "sidebar.button.close" = "Close menu";
+"chat_history.button.show" = "Chat history";
+"chat_history.button.new_chat" = "New chat";
+"chat_history.untitled" = "New conversation";
+"chat_history.empty.title" = "No chats yet";
+"chat_history.empty.message" = "Your conversations show up here once you ask something.";
+"chat_history.error.failed" = "Couldn't load your chats.";
+"chat_history.button.retry" = "Try again";
 "attachment.image" = "Image";
 "attachment.file" = "File";
 "attachment.details" = "%1$@ · %2$@";

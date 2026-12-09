@@ -95,6 +95,36 @@ public struct Session: Sendable, Hashable, Identifiable {
         closedAt = schema.closedAt
         pinnedAt = schema.pinnedAt
     }
+
+    /// A conversation kept in writing with no router behind it, for previews.
+    package init(
+        id: String, title: String = "", conversationID: String, createdAt: Date, lastResponseAt: Date? = nil
+    ) {
+        self.id = id
+        callID = ""
+        callType = ""
+        agentID = ""
+        agent = ""
+        configID = ""
+        forkedFrom = ""
+        isIncognito = false
+        isText = true
+        state = .ended
+        modality = .text
+        self.conversationID = conversationID
+        userID = ""
+        projectID = ""
+        team = ""
+        self.title = title
+        description = ""
+        custom = [:]
+        instructions = ""
+        llm = ""
+        self.createdAt = createdAt
+        self.lastResponseAt = lastResponseAt
+        closedAt = nil
+        pinnedAt = nil
+    }
 }
 
 /// Somebody talking to an agent before they have signed up.

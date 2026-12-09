@@ -30,7 +30,7 @@ Add only the products your app needs. An app that only chats never compiles or l
 | Module | What it provides | Depends on |
 | --- | --- | --- |
 | `StreamAgentsCore` | The client (`StreamAgents`), sessions (`AgentSession`), the conversation state (`AgentSessionState`), tools (`AgentTool`) and theming (`AIAppearance`). No UI. | `StreamCore`, `StreamChat` |
-| `StreamAgentsUI` | Drop-in SwiftUI chat: `AgentSessionView`, `MessageList`, `MessageComposer`, reasoning, tool call and approval cards, connector sign-in. Re-exports `StreamAgentsCore`. | `StreamAgentsCore` |
+| `StreamAgentsUI` | Drop-in SwiftUI chat: `AgentSessionView`, `MessageList`, `MessageComposer`, `ChatHistoryDrawer`, reasoning, tool call and approval cards, connector sign-in. Re-exports `StreamAgentsCore`. | `StreamAgentsCore` |
 | `StreamAgentsVoice` | Real-time voice and camera over Stream Video: `VoiceSession`, `VoiceState`, `VoiceView`, `VoiceControls`, `VoiceGlow`, `VoiceWave`. | `StreamAgentsCore`, `StreamVideo` |
 | `StreamAgentsOpenUI` | Renders the interactive UI an agent writes in OpenUI (`OpenUIRenderer`). | `StreamAgentsUI` |
 | `StreamAgentsA2UI` | Renders the interactive UI an agent writes in A2UI (`A2UIRenderer`). | `StreamAgentsUI` |
@@ -115,6 +115,19 @@ struct AgentScreen: View {
 }
 ```
 
+To let the person go back to earlier chats, hold a `ChatHistory` in place of the state and show it in a `ChatHistoryDrawer`. The button at the top, or a drag from the leading edge, slides in the list: New chat, then the past conversations, newest first, each by its title or first question. A new chat opens its session with its first question; one picked from the list shows what was said and carries on. Give `ChatHistory` the `options:` and `signIn:` your sessions open with. `history.conversation` is the state the rest of this guide calls `state`.
+
+```swift
+// In AgentScreen, in place of `state`
+@StateObject private var history = ChatHistory(sessions: agents.agent("my-agent").sessions)
+
+var body: some View {
+    ChatHistoryDrawer(history: history, suggestions: ["What can you help with?", "Summarize today's notes"])
+}
+```
+
+With a navigation bar or a component factory of your own, give the drawer the screen and put `ChatHistoryButton(history: history)` in its toolbar or `makeTopBar`: `ChatHistoryDrawer(history: history) { state in AgentSessionView(state: state, componentFactory: ...) }`.
+
 ### 3. Add real-time voice
 
 With `StreamAgentsVoice`, `state.voice` is a call on the same session, so chat and voice share one transcript. This adds a microphone button to the chat's top bar that opens the call in a sheet:
@@ -173,7 +186,7 @@ Pass `approval:` to have the person allow each call before it runs. See [Client-
 ## What else is in the box
 
 - **Custom UI at any depth.** Theme the views with `AIAppearance`, replace single slots with `AgentSessionComponentFactory`, `MessageComposerFactory` and `VoiceViewFactory`, or build your own views on `AgentSessionState` and `VoiceState`.
-- **Conversation history.** Query, search, pin, rename and fork sessions, keep a guest's history before they sign up, and list the reminders an agent scheduled.
+- **Conversation history.** `ChatHistoryDrawer` lists past chats and opens them again. Query, search, pin, rename and fork sessions, keep a guest's history before they sign up, and list the reminders an agent scheduled.
 - **Connections that recover.** A dropped session socket reconnects by itself and picks up after the last event it read, including after the app comes back from the background.
 
 The app only does what a device may: the agent's config, minting user tokens and moving a guest's history onto an account are your backend's, through a server SDK or the Stream CLI. [`swift_demo`](../../examples/voice_agents/swift_demo) shows both halves.

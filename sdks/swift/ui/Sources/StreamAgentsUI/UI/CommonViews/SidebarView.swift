@@ -76,8 +76,13 @@ public struct SidebarView<Menu: View, Content: View>: View {
                 HStack(spacing: 0) {
                     menu()
                         .frame(width: splitWidth, height: geometry.size.height)
-                        .background(Color(colors.sidebarBackground))
-                        .elevation(light: layout.lightElevation3, dark: layout.darkElevation3, axis: .horizontal)
+                        // The shadow falls from the menu's edge only: on the menu itself, each
+                        // of its words would cast one.
+                        .background(
+                            Color(colors.sidebarBackground)
+                                .ignoresSafeArea()
+                                .elevation(light: layout.lightElevation3, dark: layout.darkElevation3, axis: .horizontal)
+                        )
                         .simultaneousGesture(contentGesture, including: .gesture)
                         // VoiceOver reads only the side that shows.
                         .accessibilityHidden(!isOpen)
