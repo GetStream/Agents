@@ -1727,6 +1727,7 @@ func (s *StoreSuite) TestACustomConnectorThatNeverOptedInHasNoGrantToRevoke() {
 	connector := s.crm("acme-app")
 	s.granted(s.crmConnection("acme-app"))
 	s.granted(s.crmConnection("acme-app"))
+	// Another connector of the customer opts in at the same revision number, so only the connector id in the select keeps custom_crm's grant out.
 	_, err := s.store.ConnectorDefinitions.Revise(s.ctx, "acme-app",
 		parsed(s.T(), strings.Replace(customCRM, "id: custom_crm", "id: custom_ticketing", 1)+"revoke_on_delete: true\n"))
 	s.Require().NoError(err)
