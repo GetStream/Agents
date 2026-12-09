@@ -119,11 +119,13 @@ Rules:
 
   /// The [tool] as the instructions list it: its name, whether it only reads,
   /// what it does, and the JSON Schema of its arguments when it takes any.
-  static String toolLine(AIToolDefinition tool) {
+  static String toolLine(AIUIToolDefinition tool) {
     final line = StringBuffer('- `${tool.name}`');
     if (tool.isReadOnly) line.write(' (read-only)');
     if (tool.description.isNotEmpty) line.write(': ${tool.description}');
-    if (_takesArguments(tool.parameters)) line.write(' Arguments: `${sortedJson(tool.parameters)}`');
+    if (tool.inputSchema case final schema? when _takesArguments(schema)) {
+      line.write(' Arguments: `${sortedJson(schema)}`');
+    }
     return line.toString();
   }
 

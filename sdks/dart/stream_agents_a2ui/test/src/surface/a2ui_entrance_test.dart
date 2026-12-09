@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import '../a2ui_test_app.dart';
 
@@ -95,7 +95,7 @@ void main() {
   });
 }
 
-// A moment while a component is still coming in. `stream_chat_flutter_ai`
+// A moment while a component is still coming in. `stream_agents_ui`
 // keeps the entrance's length private (a 300 ms fade, or 900 ms with motion),
 // so this is a time well inside both.
 const _partWayIn = Duration(milliseconds: 50);
@@ -134,7 +134,6 @@ Future<A2UIProcessor> _pumpReply(
   final document = AIUIDocument(format: AIUIFormat.a2ui, isStreaming: isStreaming, content: 'reply');
   await tester.pumpWidget(
     MaterialApp(
-      theme: ThemeData(extensions: [StreamTheme.light()]),
       home: MediaQuery(
         data: MediaQueryData(disableAnimations: disableAnimations),
         child: Material(

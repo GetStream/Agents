@@ -3,11 +3,9 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/engine/a2ui_instructions.dart';
 import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
-
-import 'a2ui_reply_test_support.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 void main() {
   group('A2UIRenderer.capabilities', () {
@@ -131,7 +129,12 @@ void main() {
     });
 
     test("the host's capabilities hold the instructions, with the host's tools", () {
-      final host = AIUIHost(renderers: [const A2UIRenderer()], send: (_) async {}, tools: [TestTool('add_reminder')]);
+      final host = AIUIHost(
+        renderers: [const A2UIRenderer()],
+        send: (_) async {},
+        tools: [AgentTool(name: 'add_reminder', description: 'A test tool', run: (_) async => '')],
+        readOnlyTools: const {'add_reminder'},
+      );
       addTearDown(host.dispose);
 
       final renderers = host.capabilities['renderers']! as List<Object?>;
@@ -222,12 +225,12 @@ void main() {
 
     test('a tool that takes no arguments is listed without them', () {
       expect(
-        A2UIInstructions.toolLine(const AIToolDefinition(name: 'ping', description: '')),
+        A2UIInstructions.toolLine(const AIUIToolDefinition(name: 'ping', description: '')),
         '- `ping`',
       );
       expect(
         A2UIInstructions.toolLine(
-          const AIToolDefinition(name: 'ping', description: 'Pings.', parameters: {'type': 'object'}),
+          const AIUIToolDefinition(name: 'ping', description: 'Pings.', inputSchema: {'type': 'object'}),
         ),
         '- `ping`: Pings.',
       );
@@ -238,7 +241,7 @@ void main() {
 String _instructions(
   A2UIRenderer renderer, {
   List<AIUIComponent<Object?>> components = const [],
-  List<AIToolDefinition> tools = const [],
+  List<AIUIToolDefinition> tools = const [],
 }) {
   return renderer.capabilities(components, tools)['instructions']! as String;
 }
@@ -277,10 +280,10 @@ void _expectSameButCatalog(String flutter, String ios, String catalogId) {
 }
 
 const _toolList = [
-  AIToolDefinition(
+  AIUIToolDefinition(
     name: 'list_events',
     description: "Lists the person's events.",
-    parameters: {
+    inputSchema: {
       'type': 'object',
       'properties': {
         'day': {'type': 'string'},
@@ -288,7 +291,7 @@ const _toolList = [
     },
     isReadOnly: true,
   ),
-  AIToolDefinition(name: 'add_reminder', description: 'Adds a reminder.'),
+  AIUIToolDefinition(name: 'add_reminder', description: 'Adds a reminder.'),
 ];
 
 const _placeCard = _TestComponent(

@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/a2ui_error.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
@@ -9,6 +8,7 @@ import 'package:stream_agents_a2ui/src/engine/a2ui_app_components.dart';
 import 'package:stream_agents_a2ui/src/engine/a2ui_engine.dart';
 import 'package:stream_agents_a2ui/src/engine/a2ui_instructions.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 /// Signature for the function that gets a problem with a reply's A2UI, with
 /// the id of the reply it is in.
@@ -23,10 +23,9 @@ typedef A2UIErrorHandler = void Function(A2UIError error, String messageId);
 /// ```dart
 /// final ui = AIUIHost(
 ///   renderers: [A2UIRenderer()],
-///   send: (action) => channel.sendMessage(
-///     Message(text: action.label, extraData: action.toCustomData()),
-///   ),
+///   send: controller.sendUIAction,
 /// );
+/// AgentSessionView(controller: controller, ui: ui);
 /// ```
 ///
 /// A reply keeps its surfaces, and what the person entered in them, for as
@@ -100,7 +99,7 @@ final class A2UIRenderer extends AIUIRenderer {
   /// Overrides for the look of every reply's surfaces, layered over the
   /// nearest [A2UITheme], or `null` for none.
   ///
-  /// What neither sets comes from the app's Stream theme when the reply is
+  /// What neither sets comes from the app's `AITheme` when the reply is
   /// built.
   final A2UIThemeData? theme;
 
@@ -143,7 +142,7 @@ final class A2UIRenderer extends AIUIRenderer {
   /// [A2UICatalog.removing] isn't in it. The same arguments always give the
   /// same instructions.
   @override
-  Map<String, Object?> capabilities(List<AIUIComponent<Object?>> components, List<AIToolDefinition> tools) {
+  Map<String, Object?> capabilities(List<AIUIComponent<Object?>> components, List<AIUIToolDefinition> tools) {
     final placeable = a2uiPlaceableComponents(components, onLeftOut: (_) {});
     final document = A2UICatalogs.describe(
       catalogId: catalogId,

@@ -2,8 +2,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import 'a2ui_reply_test_support.dart';
 
@@ -120,16 +120,14 @@ void main() {
   testWidgets('an onError that removes its reply gets no more of its problems', (tester) async {
     final seen = <A2UIError>[];
     final document = a2uiDocument([_versioned('0.8'), _versioned('0.7')]);
-    late final AIUIHost host;
-    host = AIUIHost(
-      renderers: [
-        A2UIRenderer(
-          onError: (error, _) {
-            seen.add(error);
-            host.receive(const []);
-          },
-        ),
-      ],
+    late final TestHost host;
+    host = TestHost(
+      renderer: A2UIRenderer(
+        onError: (error, _) {
+          seen.add(error);
+          host.receive(const []);
+        },
+      ),
       send: (_) async {},
     );
     addTearDown(host.dispose);
@@ -139,7 +137,7 @@ void main() {
       Directionality(
         textDirection: TextDirection.ltr,
         child: Builder(
-          builder: (context) => AIUIView(host: host, document: document, messageId: 'm1'),
+          builder: (context) => TestReplyView(host: host, document: document, messageId: 'm1'),
         ),
       ),
     );
@@ -157,9 +155,9 @@ void main() {
       },
     ], surfaceId: 'city');
     final document = a2uiDocument([_versioned('0.8'), cityText]);
-    late final AIUIHost host;
-    host = AIUIHost(
-      renderers: [A2UIRenderer(onError: (_, _) => host.receive(const []))],
+    late final TestHost host;
+    host = TestHost(
+      renderer: A2UIRenderer(onError: (_, _) => host.receive(const [])),
       tools: [city],
       send: (_) async {},
     );
@@ -170,7 +168,7 @@ void main() {
       Directionality(
         textDirection: TextDirection.ltr,
         child: Builder(
-          builder: (context) => AIUIView(host: host, document: document, messageId: 'm1'),
+          builder: (context) => TestReplyView(host: host, document: document, messageId: 'm1'),
         ),
       ),
     );

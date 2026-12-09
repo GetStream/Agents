@@ -359,17 +359,11 @@ final class A2UICatalogs {
 
   // Opens [link] with what the running action was given to open links with
   // (see `A2UINode.act`), which decides which links open: the host's `open`
-  // opens only web and email links unless the app opens links itself. A link
-  // an agent writes is untrusted, so only one [AIUILinkSchemes] allows reaches it,
-  // whatever the core lets through. What this throws is
-  // reported as a problem of the action's surface.
+  // opens only a link its `canOpen` lets through, web and email links unless
+  // the app names other link schemes. The core has already refused a link
+  // that is not a web, email or phone link. What this throws is reported as a
+  // problem of the action's surface.
   static void _openUrl(Uri link) {
-    if (!AIUILinkSchemes.allows(link)) {
-      throw core.A2uiExpressionError(
-        "Function 'openUrl' may not open a '${link.scheme.toLowerCase()}' link.",
-        expression: 'openUrl',
-      );
-    }
     final openLink = Zone.current[_openLinkKey];
     if (openLink is! A2UIOpenLink) {
       throw core.A2uiExpressionError(

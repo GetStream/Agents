@@ -48,11 +48,10 @@ void main() {
     // this frame, which throws.
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(extensions: [StreamTheme.light()]),
         home: Material(
           child: Column(
             children: [
-              AIUIView(host: harness.host, document: shown.uiDocument!, messageId: 'm1'),
+              TestReplyView(host: harness.host, document: shown.uiDocument!, messageId: 'm1'),
               Builder(
                 builder: (context) {
                   harness.host.receive([grown]);
@@ -80,7 +79,6 @@ void main() {
     // view then asks for the reply's latest document.
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(extensions: [StreamTheme.light()]),
         home: Material(
           child: Column(
             children: [
@@ -91,7 +89,7 @@ void main() {
                 },
               ),
               Builder(
-                builder: (context) => AIUIView(host: harness.host, document: grown.uiDocument!, messageId: 'm1'),
+                builder: (context) => TestReplyView(host: harness.host, document: grown.uiDocument!, messageId: 'm1'),
               ),
             ],
           ),
@@ -189,7 +187,7 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     harness.host.dispose();
-    city.pending!.complete(AIClientToolCompleted('Ohrid'));
+    city.pending!.complete(const TestToolCompleted('Ohrid'));
     await tester.pump();
 
     expect(tester.takeException(), isNull);
@@ -206,7 +204,7 @@ void main() {
     );
 
     await showReplies(tester, harness, const []);
-    city.pending!.complete(AIClientToolCompleted('Ohrid'));
+    city.pending!.complete(const TestToolCompleted('Ohrid'));
     await tester.pump();
 
     expect(tester.takeException(), isNull);

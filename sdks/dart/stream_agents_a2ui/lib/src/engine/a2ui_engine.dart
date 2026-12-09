@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/a2ui_error.dart';
 import 'package:stream_agents_a2ui/src/a2ui_renderer.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
@@ -14,6 +13,7 @@ import 'package:stream_agents_a2ui/src/core/a2ui_stream.dart';
 import 'package:stream_agents_a2ui/src/engine/a2ui_action_label.dart';
 import 'package:stream_agents_a2ui/src/engine/a2ui_app_components.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_reply_view.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 /// The A2UI replies of one conversation, each with surfaces of its own, which
 /// follow the reply's messages as the agent writes them.

@@ -5,12 +5,12 @@ import 'dart:ui' show FlutterView;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_debug_log.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_modal.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 part 'a2ui_node_view.dart';
 

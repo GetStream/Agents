@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import 'a2ui_reply_test_support.dart';
 
@@ -109,11 +109,11 @@ void main() {
       surfaceMessage(_column([_textCalling('send_email', const {})]), surfaceId: 'mail'),
     ];
     final errors = <A2UIError>[];
-    late final AIUIHost host;
+    late final TestHost host;
     // The app's send goes on after the tap, and a new part of the reply
     // arrives from there, outside any build.
-    host = AIUIHost(
-      renderers: [A2UIRenderer(onError: (error, _) => errors.add(error))],
+    host = TestHost(
+      renderer: A2UIRenderer(onError: (error, _) => errors.add(error)),
       tools: [email],
       send: (_) async {
         await Future<void>.value();
@@ -153,7 +153,7 @@ void main() {
 
     harness.host.receive([TestReply('m1', a2uiDocument(grown, isStreaming: true))]);
     await _answer(tester);
-    book.pending!.complete(AIClientToolCompleted(null));
+    book.pending!.complete(const TestToolCompleted(null));
     await _answer(tester);
 
     expect(email.runs, isEmpty);
@@ -191,7 +191,7 @@ void main() {
 
     await tester.enterText(find.byType(EditableText), 'Ana');
     await _answer(tester);
-    book.pending!.complete(AIClientToolCompleted(null));
+    book.pending!.complete(const TestToolCompleted(null));
     await _answer(tester);
 
     expect(email.runs, isEmpty);
@@ -208,9 +208,9 @@ void main() {
       surfaceMessage(_column([_textCalling('send_email', const {})]), surfaceId: 'mail'),
     ];
     final errors = <A2UIError>[];
-    late final AIUIHost host;
-    host = AIUIHost(
-      renderers: [A2UIRenderer(onError: (error, _) => errors.add(error))],
+    late final TestHost host;
+    host = TestHost(
+      renderer: A2UIRenderer(onError: (error, _) => errors.add(error)),
       tools: [
         _ReceivingTool('book', () => host.receive([TestReply('m1', a2uiDocument(grown, isStreaming: true))])),
         email,
@@ -258,7 +258,7 @@ void main() {
     await tester.pump(const Duration(seconds: 30));
     await _answer(tester);
 
-    city.pending!.complete(AIClientToolCompleted('Ohrid'));
+    city.pending!.complete(const TestToolCompleted('Ohrid'));
     await _answer(tester);
 
     expect(tester.takeException(), contains("The tool 'city' answered after it timed out at 30 s"));
@@ -272,7 +272,7 @@ void main() {
     await _answer(tester);
     await tester.pump(const Duration(seconds: 29));
 
-    city.pending!.complete(AIClientToolCompleted('Ohrid'));
+    city.pending!.complete(const TestToolCompleted('Ohrid'));
     await _answer(tester);
     await tester.pump(const Duration(seconds: 5));
 
@@ -285,7 +285,7 @@ void main() {
     final harness = await _pumpSurface(
       tester,
       [_textCalling('locate', const {})],
-      tools: [_FailingTool('locate', () async => const AIClientToolFailed('Location not shared'))],
+      tools: [_FailingTool('locate', () async => const TestToolFailed('Location not shared'))],
     );
     await _answer(tester);
 
@@ -350,7 +350,7 @@ void main() {
         _textCalling('weather', {'city': 'Paris'}, id: 'paris'),
         _textCalling('weather', {'city': 'London'}, id: 'london'),
       ],
-      tools: [_FailingTool('weather', () async => const AIClientToolFailed('Service down'))],
+      tools: [_FailingTool('weather', () async => const TestToolFailed('Service down'))],
     );
     await _answer(tester);
 
@@ -374,7 +374,7 @@ void main() {
       TestReply('m1', a2uiDocument([shown, deleteMessage()], isStreaming: true)),
     ]);
     await _answer(tester);
-    city.pending!.complete(AIClientToolCompleted('Ohrid'));
+    city.pending!.complete(const TestToolCompleted('Ohrid'));
     await _answer(tester);
 
     expect(tester.takeException(), isNull);
@@ -430,7 +430,7 @@ List<Map<String, Object?>> _column(List<Map<String, Object?>> children) => [
 Future<ReplyHarness> _pumpSurface(
   WidgetTester tester,
   List<Map<String, Object?>> components, {
-  List<AIResultClientTool> tools = const [],
+  List<TestHostTool> tools = const [],
 }) {
   final hasRoot = components.any((component) => component['id'] == 'root');
   final document = a2uiDocument([surfaceMessage(hasRoot ? components : _column(components))]);
@@ -446,58 +446,58 @@ Future<void> _answer(WidgetTester tester) async {
 }
 
 // A read-only tool that records the phase of the frame it ran in.
-final class _PhaseTool extends AIResultClientTool {
+final class _PhaseTool implements TestHostTool {
   _PhaseTool(this.phases);
 
   final List<SchedulerPhase> phases;
 
   @override
-  AIToolDefinition get definition => const AIToolDefinition(name: 'city', description: 'A city', isReadOnly: true);
+  AIUIToolDefinition get definition => const AIUIToolDefinition(name: 'city', description: 'A city', isReadOnly: true);
 
   @override
-  Future<AIClientToolResult> run(AIToolCallPart call) async {
+  Future<TestToolResult> run(Map<String, Object?> arguments) async {
     phases.add(SchedulerBinding.instance.schedulerPhase);
-    return AIClientToolCompleted('Ohrid');
+    return const TestToolCompleted('Ohrid');
   }
 }
 
 // An app that shows the reply `m1` of [document] through [host].
-Widget _hostApp(AIUIHost host, AIUIDocument document) {
+Widget _hostApp(TestHost host, AIUIDocument document) {
   return MaterialApp(
-    theme: ThemeData(extensions: [StreamTheme.light()]),
     home: Material(
-      child: AIUIView(host: host, document: document, messageId: 'm1'),
+      child: TestReplyView(host: host, document: document, messageId: 'm1'),
     ),
   );
 }
 
 // A tool that isn't read-only and, as soon as it runs, calls [onRun].
-final class _ReceivingTool extends AIResultClientTool {
+final class _ReceivingTool implements TestHostTool {
   _ReceivingTool(this.name, this.onRun);
 
   final String name;
   final VoidCallback onRun;
 
   @override
-  AIToolDefinition get definition => AIToolDefinition(name: name, description: 'A tool that books');
+  AIUIToolDefinition get definition => AIUIToolDefinition(name: name, description: 'A tool that books');
 
   @override
-  Future<AIClientToolResult> run(AIToolCallPart call) {
+  Future<TestToolResult> run(Map<String, Object?> arguments) {
     onRun();
-    return Future.value(AIClientToolCompleted(null));
+    return Future.value(const TestToolCompleted(null));
   }
 }
 
 // A read-only tool whose run is [onRun].
-final class _FailingTool extends AIResultClientTool {
+final class _FailingTool implements TestHostTool {
   _FailingTool(this.name, this.onRun);
 
   final String name;
-  final Future<AIClientToolResult> Function() onRun;
+  final Future<TestToolResult> Function() onRun;
 
   @override
-  AIToolDefinition get definition => AIToolDefinition(name: name, description: 'A tool that fails', isReadOnly: true);
+  AIUIToolDefinition get definition =>
+      AIUIToolDefinition(name: name, description: 'A tool that fails', isReadOnly: true);
 
   @override
-  Future<AIClientToolResult> run(AIToolCallPart call) => onRun();
+  Future<TestToolResult> run(Map<String, Object?> arguments) => onRun();
 }

@@ -1,7 +1,13 @@
 # A2UI conformance suites
 
-The [A2UI conformance suites](test/upstream/README.md), vendored unchanged, run against `stream_agents_a2ui`.
-This package holds only those tests, so they stay out of the published package. It isn't published.
+The [A2UI conformance suites](test/upstream/README.md), run against `stream_agents_a2ui`. The suites and their
+fixtures are the upstream [a2ui-project/a2ui](https://github.com/a2ui-project/a2ui) ones at commit
+`b3ac4298344c6131bc8a64157357f7609fd826e7`, used unchanged. This package holds only those tests, so they stay out of
+the published package. It isn't published.
+
+The harness was copied from Stream Chat's Flutter A2UI conformance package (`stream-chat-flutter-ai` at
+`01fa8b1f0ad96bc10153a563fc20bdde27df7119`) by `sdks/dart/tool/copy_genui_sources.sh`, with only the package renamed.
+Every case the suites hold either runs or is skipped with its reason in `test/a2ui_conformance_skips.dart`.
 
 ```bash
 flutter test                      # every suite, from this directory
@@ -17,8 +23,8 @@ never reaches on its own, through its test interface in `lib/src/core/a2ui_test_
 upstream suites are the cheapest way to prove that, and they've already caught breakage nothing else did.
 
 ### What they check here
-iOS (`StreamChatA2UI`) and Android (`stream-chat-android-ai-a2ui`) implement A2UI by hand, so their conformance tests
-check their own engine: Android runs the vendored upstream suites data-driven, iOS hand-ports selected cases.
+The Swift (`StreamAgentsA2UI`) and Kotlin (`:a2ui`) renderers implement A2UI by hand, so their conformance tests check
+their own engine.
 
 Flutter builds on `a2ui_core`, the A2UI project's own Dart core. So our run checks **our adapter plus the pinned core**
 against the spec, through the adapter in `lib/src/core/`, never the core directly. Much of each pass re-tests the core,

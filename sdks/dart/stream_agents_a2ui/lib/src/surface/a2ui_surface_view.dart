@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
@@ -8,6 +7,7 @@ import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_stream_theme.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 /// Shows one surface of a reply's A2UI: its components from the root down,
 /// each built by its type's builder in [catalog] and drawn with [theme].
@@ -23,7 +23,7 @@ class A2UISurfaceView extends StatelessWidget {
   /// Creates the view of [surface].
   ///
   /// The surface is drawn with [theme] layered over the nearest [A2UITheme],
-  /// and takes each value neither sets from the [StreamTheme] around it, so
+  /// and takes each value neither sets from the `AITheme` around it, so
   /// it follows light and dark mode.
   ///
   /// Media whose URL has a scheme loads from the URL [mediaUrl] gives for it:

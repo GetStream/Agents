@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/engine/a2ui_app_components.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 void main() {
   test("an app component's name becomes its A2UI type in PascalCase", () {

@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_flex.dart';
 import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import 'a2ui_reply_test_support.dart';
 
@@ -222,7 +222,7 @@ void main() {
         builder: (context) {
           final finished = TestReply('m1', a2uiDocument([message]));
           harness.host.receive([finished]);
-          AIUIView(host: harness.host, document: finished.uiDocument!, messageId: 'm1');
+          TestReplyView(host: harness.host, document: finished.uiDocument!, messageId: 'm1');
           harness.host.receive(const []);
           return const SizedBox();
         },
@@ -498,7 +498,7 @@ void main() {
     ]);
 
     // Each child starts its slot; [a2uiSpacing] lies between the two.
-    final row = tester.getRect(find.byType(AIUIView));
+    final row = tester.getRect(find.byType(TestReplyView));
     final otherStart = tester.getTopLeft(find.text('x')).dx;
     final cardSlot = otherStart - a2uiSpacing - row.left;
     final otherSlot = row.right - otherStart;

@@ -1,0 +1,66 @@
+# Developing stream_agents_a2ui
+
+## Source
+
+The package is a copy of Stream Chat's `stream_chat_flutter_ai_a2ui` 0.3.0, from
+[`GetStream/stream-chat-flutter-ai`](https://github.com/GetStream/stream-chat-flutter-ai) at commit
+`01fa8b1f0ad96bc10153a563fc20bdde27df7119` (`packages/stream_chat_flutter_ai_a2ui`). Its conformance suites are in
+`../stream_agents_a2ui_conformance`, copied from `stream_chat_flutter_ai_a2ui_conformance` at the same commit.
+
+The copy was made by a script, not by hand, and committed on its own:
+
+```bash
+cd sdks/dart
+tool/copy_genui_sources.sh /path/to/stream-chat-flutter-ai
+```
+
+It copies `lib`, `test`, `doc`, `dart_test.yaml` and `README.md`, renames the barrel to `stream_agents_a2ui.dart`, and
+replaces the package names (`stream_chat_flutter_ai_a2ui` → `stream_agents_a2ui`, the Chat AI barrel →
+`package:stream_agents_ui/stream_agents_ui.dart`). Every later change is a commit of its own, and every file it
+touches is listed below, so the diff against the source reads as this list.
+
+## Files that differ from the source
+
+Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `AIUIToolDefinition`, the link rule):
+
+- `lib/stream_agents_a2ui.dart`: library docs name this SDK and `AITheme`.
+- `lib/src/a2ui_renderer.dart`: `capabilities` takes `AIUIToolDefinition`; docs.
+- `lib/src/engine/a2ui_instructions.dart`: `toolLine` reads `AIUIToolDefinition.inputSchema` (nullable).
+- `lib/src/core/a2ui_adapter.dart`, `lib/src/core/a2ui_catalogs.dart`: `openUrl` no longer checks
+  `AIUILinkSchemes`; the core's own scheme check stays, and the host's `open` opens only what `canOpen` allows.
+- `lib/src/catalog/a2ui_catalog.dart`, `lib/src/catalog/a2ui_node_view.dart`, `lib/src/surface/a2ui_surface_view.dart`:
+  docs no longer name the Stream design system or `StreamComponentFactory`.
+- `lib/src/catalog/a2ui_component_scope.dart`, `lib/src/engine/a2ui_engine.dart`,
+  `lib/src/engine/a2ui_app_components.dart`: imports sorted after the rename.
+- `test/src/engine/a2ui_reply_test_support.dart`: replies are shown through `TestHost`, a small host implementing
+  `AIUIHosting` as the SDK's `AIUIHost` behaves, and `TestReplyView`; tools are `TestHostTool`s.
+- `test/src/engine/*_test.dart`: on `TestHost`, `TestReplyView` and `TestToolCompleted` / `TestToolFailed`; no
+  `StreamTheme`. `a2ui_instructions_test.dart` gives the real `AIUIHost` an `AgentTool` with `readOnlyTools`.
+- `test/src/surface/a2ui_entrance_test.dart`: no `StreamTheme`. `test/src/a2ui_renderer_test.dart`,
+  `test/src/engine/a2ui_app_components_test.dart`, `test/src/examples/a2ui_examples_test.dart`: imports sorted.
+
+New:
+
+- `lib/src/catalog/controls/`: the control kit, below.
+- `DEVELOPMENT.md`: this file.
+
+## Control kit
+
+`lib/src/catalog/controls/a2ui_controls.dart` (import it; not exported from the barrel). Material 3 controls styled
+from an `A2UIResolvedTheme`; every symbol is `@internal`.
+
+- `enum A2UIButtonKind { filled, tonal, outlined, text }`; `enum A2UIButtonSize { small, medium, large }` (32/40/48).
+- `ButtonStyle a2uiButtonStyle(A2UIResolvedTheme theme, {A2UIButtonKind kind = filled, A2UIButtonSize size = medium, EdgeInsetsGeometry? padding})`
+- `Widget a2uiButton({required A2UIButtonKind kind, required ButtonStyle style, required VoidCallback? onPressed, required Widget child})`:
+  `FilledButton` (filled, tonal), `OutlinedButton` or `TextButton`.
+- `Widget a2uiIconButton(A2UIResolvedTheme theme, {A2UIButtonKind kind = tonal, A2UIButtonSize size = medium, required VoidCallback? onPressed, String? tooltip, required Widget icon})`
+- `InputDecoration a2uiInputDecoration(A2UIResolvedTheme theme, {String? hintText, bool readsHint = true, String? labelText, String? helperText, String? errorText, bool hasError = false, Widget? suffixIcon})`
+- `a2uiFieldPadding`; `A2UIFieldFrame({required A2UIResolvedTheme theme, bool hasError = false, required Widget child})`: a field's outline.
+- `CheckboxThemeData a2uiCheckboxTheme(theme)`, `SwitchThemeData a2uiSwitchTheme(theme)`,
+  `ListTileThemeData a2uiListTileTheme(theme)`: give them through `CheckboxTheme` / `SwitchTheme` / `ListTileTheme`.
+- `ModalBottomSheetRoute<T> a2uiSheetRoute<T>(BuildContext context, {required A2UIResolvedTheme theme, required A2UISheetBuilder builder, CapturedThemes? capturedThemes})`,
+  `typedef A2UISheetBuilder = Widget Function(BuildContext, ScrollController)`; push it, close it with `removeRoute`.
+- `A2UISheetHeader({required A2UIResolvedTheme theme, String? title})`: title and a close button that pops.
+- `Route<void> a2uiMediaViewerRoute({required Widget child, String? semanticLabel})`: full-screen `InteractiveViewer`.
+- `A2UIProgress({required Color color, A2UIProgressSize size = medium})`; `enum A2UIProgressSize { small, medium, large }` (16/20/32).
+- Network images: `AINetworkImage` from `package:stream_agents_ui/internal.dart`.

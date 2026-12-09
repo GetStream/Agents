@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 /// The A2UI type an agent places the app's component [name] by: its words,
 /// split at `_`, `-` and spaces, each starting with a capital letter and
