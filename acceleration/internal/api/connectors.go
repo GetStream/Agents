@@ -442,8 +442,8 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 		Description: "Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an " +
 			"id the app already has stores its next revision; sending the same definition again " +
 			"changes nothing. New sessions read sensitive, read_only and read_only_tools from the " +
-			"new revision at once, and a connection reads the other fields when it reconnects. A " +
-			"built-in cannot be changed this way.\n\n" +
+			"new revision at once, and so does the catalog for category and description. A connection " +
+			"reads the other fields when it reconnects. A built-in cannot be changed this way.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connector as stored"}},
@@ -461,8 +461,10 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"bindings are left in place. With revoke_on_delete, a forced delete first revokes " +
 			"each connection's grant at the provider. If it cannot read every grant in time, it " +
 			"changes nothing and answers 503: try again. A connection whose tokens cannot be read " +
-			"blocks it with a 500: delete that connection first, then the connector. The same id " +
-			"may be created again, from revision 1.\n\n" +
+			"blocks it with a 500: delete that connection first, then the connector. That delete " +
+			"revokes nothing, so the provider keeps the grant. If an agent config binds the " +
+			"connection, delete it with force=true. The same id may be created again, from " +
+			"revision 1.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The connector is deleted"}},

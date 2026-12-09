@@ -14728,7 +14728,7 @@ type ClientInterface interface {
 
 	// CreateConnectorWithBody Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14739,7 +14739,7 @@ type ClientInterface interface {
 
 	// CreateConnector Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14778,7 +14778,7 @@ type ClientInterface interface {
 
 	// DeleteConnector Delete a custom connector
 	//
-	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. The same id may be created again, from revision 1.
+	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -18989,7 +18989,7 @@ func (c *Client) ListConnectors(ctx context.Context, params *ListConnectorsParam
 
 // CreateConnectorWithBody Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -19010,7 +19010,7 @@ func (c *Client) CreateConnectorWithBody(ctx context.Context, contentType string
 
 // CreateConnector Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -19099,7 +19099,7 @@ func (c *Client) HandOffConnectorLaunch(ctx context.Context, id string, reqEdito
 
 // DeleteConnector Delete a custom connector
 //
-// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. The same id may be created again, from revision 1.
+// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -38514,7 +38514,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectorWithBodyWithResponse Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -38525,7 +38525,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectorWithResponse Add a custom connector
 	//
-	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+	// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -38572,7 +38572,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteConnectorWithResponse Delete a custom connector
 	//
-	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. The same id may be created again, from revision 1.
+	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -70762,7 +70762,7 @@ func (c *ClientWithResponses) ListConnectorsWithResponse(ctx context.Context, pa
 
 // CreateConnectorWithBodyWithResponse Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -70779,7 +70779,7 @@ func (c *ClientWithResponses) CreateConnectorWithBodyWithResponse(ctx context.Co
 
 // CreateConnectorWithResponse Add a custom connector
 //
-// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+// Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -70856,7 +70856,7 @@ func (c *ClientWithResponses) HandOffConnectorLaunchWithResponse(ctx context.Con
 
 // DeleteConnectorWithResponse Delete a custom connector
 //
-// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. The same id may be created again, from revision 1.
+// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //

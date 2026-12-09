@@ -94,8 +94,9 @@ def sync_detailed(
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
     id the app already has stores its next revision; sending the same definition again changes nothing.
-    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
-    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so
+    does the catalog for category and description. A connection reads the other fields when it
+    reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -131,8 +132,9 @@ def sync(
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
     id the app already has stores its next revision; sending the same definition again changes nothing.
-    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
-    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so
+    does the catalog for category and description. A connection reads the other fields when it
+    reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -163,8 +165,9 @@ async def asyncio_detailed(
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
     id the app already has stores its next revision; sending the same definition again changes nothing.
-    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
-    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so
+    does the catalog for category and description. A connection reads the other fields when it
+    reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -198,8 +201,9 @@ async def asyncio(
 
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
     id the app already has stores its next revision; sending the same definition again changes nothing.
-    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and a
-    connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+    New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so
+    does the catalog for category and description. A connection reads the other fields when it
+    reconnects. A built-in cannot be changed this way.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
