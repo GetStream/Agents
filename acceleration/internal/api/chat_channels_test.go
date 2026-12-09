@@ -525,6 +525,25 @@ func (s *ChatGuestSuite) TestAChatWriterWhoseGuestRecordCannotBeReadIsAnsweredAs
 	s.Equal(1, strings.Count(s.logged.String(), "could not read whether the router minted a Chat user"), "logged once a minute")
 }
 
+// The two warnings are throttled apart, and per app: one read's failures, or one app's, silence no other line.
+func (s *ChatGuestSuite) TestAChatWriterWarningIsThrottledPerAppAndRead() {
+	const minted, role = "could not read whether the router minted a Chat user", "could not read the role of a Chat user"
+	s.failQueries("minted OR minted_elsewhere")
+	channelType := s.rota()
+	// The first answer of an app also reads the agent's own user from Chat, with the call that fails below.
+	s.answered(channelType, map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
+	s.chat.Fail(http.MethodGet, "/users")
+	s.answered(channelType, map[string]any{"id": "ben-" + s.utils.uuid(), "role": "user"}, "")
+	s.chat.Heal(http.MethodGet, "/users")
+	s.Equal(1, strings.Count(s.logged.String(), minted), "the first app's minted read")
+	s.Equal(1, strings.Count(s.logged.String(), role), "the first app's role read")
+
+	s.SetupTest()
+	s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
+
+	s.Equal(2, strings.Count(s.logged.String(), minted), "the second app's minted read")
+}
+
 // A guest the router minted is a user in Chat. Its role says nothing, so the router's own record decides.
 func (s *ChatGuestSuite) TestAGuestTheRouterMintedIsAGuestWhateverItsChatRole() {
 	id := guestPrefix + s.utils.uuid()
