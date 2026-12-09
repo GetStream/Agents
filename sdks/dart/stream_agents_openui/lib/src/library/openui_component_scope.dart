@@ -1,6 +1,5 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/core/openui_runtime.dart' show StateField;
 import 'package:stream_agents_openui/src/library/openui_library.dart';
@@ -10,6 +9,7 @@ import 'package:stream_agents_openui/src/library/support/openui_actions.dart'
 import 'package:stream_agents_openui/src/library/support/openui_form_fields.dart' show openUIIsPasswordInput;
 import 'package:stream_agents_openui/src/library/support/openui_json.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 part 'openui_node_view.dart';
 
@@ -35,12 +35,12 @@ part 'openui_node_view.dart';
 ///
 /// ```dart
 /// Widget buildBadge(BuildContext context, OpenUIComponentScope scope) {
-///   // `of` gives the values the app set; the rest come from the Stream theme.
+///   // `of` gives the values the app set; the rest come from the AITheme.
 ///   final theme = OpenUITheme.of(context);
 ///   return Text(
 ///     scope.text('label') ?? '',
-///     style: context.streamTextTheme.metadataDefault.copyWith(
-///       color: theme.accent ?? context.streamColorScheme.accentPrimary,
+///     style: Theme.of(context).textTheme.labelSmall?.copyWith(
+///       color: theme.accent ?? AITheme.of(context).primaryColor,
 ///     ),
 ///   );
 /// }

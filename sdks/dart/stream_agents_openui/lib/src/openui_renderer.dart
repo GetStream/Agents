@@ -84,8 +84,9 @@ final class OpenUIRenderer extends AIUIRenderer {
   /// Overrides for the look of every reply's components, layered over the
   /// nearest [OpenUITheme], or `null` for none.
   ///
-  /// What neither sets comes from the app's `AITheme` when the reply is
-  /// built.
+  /// What neither sets comes from [OpenUIThemeData.fromAITheme] of the app's
+  /// `AITheme` and Material theme when the reply is built, so it follows the
+  /// app's brand and its dark mode.
   final OpenUIThemeData? theme;
 
   /// The function that gives the URL each image loads from, or `null` to not

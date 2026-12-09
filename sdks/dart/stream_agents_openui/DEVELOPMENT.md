@@ -48,6 +48,14 @@ Beyond the renames the copy script makes:
   button, sheet route and header, media viewer and spinner; `AINetworkImage` (no decode width any
   more) and `AIMarkdownBody` drawn under an `AITheme` made from the OpenUI's tokens; no
   `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`.
+- `lib/src/library/openui_theme.dart`, `openui_theme_ai_theme.dart` (new, a part of it),
+  `openui_resolved_theme.dart`, `openui_component_scope.dart`, `lib/src/openui_renderer.dart`:
+  `OpenUIThemeData.fromAITheme(AITheme, ThemeData)` (the sunken surface is the `AITheme`'s
+  `backgroundColor`, so it stays apart from the subtle fill), the counterpart of Swift's
+  `OpenUITheme(appearance:)`, replaces `OpenUIThemeData.defaults(StreamTheme)`: colors from the
+  `AITheme`, the body from its `assistantTextStyle`, the other styles from the Material
+  `TextTheme`, spacing and radii of the SDK's own cards. `OpenUIResolvedTheme.fromData` takes a
+  `ThemeData` (and an optional `AITheme`). `lib/src/view/openui_stream_theme.dart` is deleted.
 - `lib/src/chart/` (Chat AI's `lib/src/chart` and `theme/components/chart_theme.dart`): its own
   area, reached only through the new barrel `chart/chart.dart`, importing nothing else from the
   package. `ChartView` and `HeatmapChartView` take `defaults` (a `ChartThemeData` layered under

@@ -277,6 +277,36 @@ void main() {
       expect(await _pump(tester, engine, _doc(program)), isTrue);
       expect(find.text('After'), findsOneWidget);
     });
+
+    group('theme', () {
+      const brand = Color(0xFF8E24AA);
+      const program = 'root = Card([Buttons([Button("Send", @ToAssistant("Send"))])])';
+      Color? buttonColor(WidgetTester tester) =>
+          tester.widget<FilledButton>(find.byType(FilledButton)).style!.backgroundColor!.resolve({});
+
+      Future<void> pumpUnder(WidgetTester tester, OpenUIRenderer renderer, ThemeData appTheme) async {
+        final engine = renderer.createEngine(_Host());
+        addTearDown(engine.dispose);
+        await tester.pumpWidget(testApp(engine.view(_doc(program), 'r1')!, appTheme: appTheme));
+      }
+
+      testWidgets("draws with the app's AITheme without a theme of its own", (tester) async {
+        await pumpUnder(tester, OpenUIRenderer(), AITheme.brand(primary: brand).toThemeData());
+
+        expect(buttonColor(tester), brand);
+      });
+
+      testWidgets('draws with its own theme over the AITheme', (tester) async {
+        const red = Color(0xFFFF0000);
+        await pumpUnder(
+          tester,
+          OpenUIRenderer(theme: OpenUIThemeData(accent: red)),
+          AITheme.brand(primary: brand).toThemeData(),
+        );
+
+        expect(buttonColor(tester), red);
+      });
+    });
   });
 
   group('actions', () {

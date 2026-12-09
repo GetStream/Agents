@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
-import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
 import 'package:stream_agents_openui/src/view/openui_view.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import '../core/runtime/fake_tools.dart';
 import '../openui_test_app.dart';
@@ -99,7 +98,7 @@ void main() {
     );
 
     expect(inside.size, 40);
-    expect(inside.color, OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light()).text);
+    expect(inside.color, resolvedTheme().text);
   });
 
   group('a component type without a builder', () {
@@ -146,11 +145,11 @@ void main() {
 
       expect(runtime.isQueryLoading.value, isTrue);
       expect(tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity, 0.7);
-      final spinner = find.byType(StreamLoadingSpinner);
+      final spinner = find.byType(OpenUISpinner);
       expect(spinner, findsOneWidget);
       expect(tester.getSize(spinner), const Size(16, 16));
       final view = tester.getRect(find.byType(OpenUIView));
-      final spacing = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light()).sSpacing;
+      final spacing = resolvedTheme().sSpacing;
       expect(tester.getTopRight(spinner), view.topRight + Offset(-spacing, spacing));
 
       tools.calls.single.answer.complete(const OpenUINumber(1));
@@ -158,7 +157,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(runtime.isQueryLoading.value, isFalse);
       expect(tester.widget<AnimatedOpacity>(find.byType(AnimatedOpacity)).opacity, 1);
-      expect(find.byType(StreamLoadingSpinner), findsNothing);
+      expect(find.byType(OpenUISpinner), findsNothing);
     });
 
     testWidgets('puts the spinner at the top left in a right-to-left layout', (tester) async {
@@ -174,104 +173,38 @@ void main() {
         ),
       );
 
-      final spacing = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light()).sSpacing;
+      final spacing = resolvedTheme().sSpacing;
       expect(
-        tester.getTopLeft(find.byType(StreamLoadingSpinner)),
+        tester.getTopLeft(find.byType(OpenUISpinner)),
         tester.getTopLeft(find.byType(OpenUIView)) + Offset(spacing, spacing),
       );
     });
   });
 
-  testWidgets('a change of the Stream theme reaches the design system components inside', (tester) async {
+  testWidgets('a change of the app theme reaches the components inside', (tester) async {
     final runtime = testRuntime();
     addTearDown(runtime.dispose);
     await pumpOpenUI(tester, runtime, program: '$_card\nq = Query("list", {}, null)');
-    final light = StreamTheme.light().colorScheme.accentPrimary;
-    expect(_spinnerTheme(tester).colorScheme.accentPrimary, light);
+    expect(_spinnerColor(tester), AITheme.light().primaryColor);
 
-    await pumpOpenUI(tester, runtime, stream: StreamTheme.dark());
+    await pumpOpenUI(tester, runtime, appTheme: darkAppTheme);
     // The app animates to its new theme.
     await tester.pump(const Duration(seconds: 1));
-    expect(_spinnerTheme(tester).colorScheme.accentPrimary, StreamTheme.dark().colorScheme.accentPrimary);
+    expect(_spinnerColor(tester), AITheme.dark().primaryColor);
   });
 
-  testWidgets('the view theme restyles the design system components inside', (tester) async {
+  testWidgets('the view theme restyles the components inside', (tester) async {
     final runtime = testRuntime();
     addTearDown(runtime.dispose);
     const teal = Color(0xFF008080);
-    final theme = OpenUIThemeData(
-      accent: teal,
-      border: teal,
-      mSpacing: 99,
-      pillCornerRadius: 7,
-      body: const TextStyle(fontSize: 31),
-    );
-    await pumpOpenUI(tester, runtime, theme: theme, program: '$_card\nq = Query("list", {}, null)');
-
-    final stream = _spinnerTheme(tester);
-    expect(stream.colorScheme.accentPrimary, teal);
-    expect(stream.colorScheme.borderDefault, teal);
-    expect(stream.spacing.sm, 99);
-    expect(stream.radius.max, const Radius.circular(7));
-    expect(stream.textTheme.bodyDefault.fontSize, 31);
-  });
-
-  testWidgets('a partial text style replaces the design system style as a whole, as it does in OpenUI components', (
-    tester,
-  ) async {
-    final runtime = testRuntime();
-    addTearDown(runtime.dispose);
-    const style = TextStyle(fontSize: 31);
-    final theme = OpenUIThemeData(
-      title: style,
-      heading: style,
-      body: style,
-      bodySmall: style,
-      caption: style,
-    );
-    await pumpOpenUI(tester, runtime, theme: theme, program: '$_card\nq = Query("list", {}, null)');
-
-    final text = _spinnerTheme(tester).textTheme;
-    final light = StreamTheme.light().textTheme;
-    // The design system's own text colors stay.
-    expect(text.headingMd, style.copyWith(color: light.headingMd.color));
-    expect(text.headingSm, style.copyWith(color: light.headingSm.color));
-    expect(text.bodyDefault, style.copyWith(color: light.bodyDefault.color));
-    expect(text.captionDefault, style.copyWith(color: light.captionDefault.color));
-    expect(text.metadataDefault, style.copyWith(color: light.metadataDefault.color));
-    expect(
-      text.bodyEmphasis,
-      style.copyWith(fontWeight: light.bodyEmphasis.fontWeight, color: light.bodyEmphasis.color),
-    );
-  });
-
-  testWidgets('without a theme, the design system components inside are unchanged', (tester) async {
-    final runtime = testRuntime();
-    addTearDown(runtime.dispose);
-    await pumpOpenUI(tester, runtime, program: '$_card\nq = Query("list", {}, null)');
-
-    final inside = _spinnerTheme(tester);
-    final outside = StreamTheme.of(tester.element(find.byType(OpenUIView)));
-    expect(inside, isNot(same(outside)));
-    expect(inside.colorScheme, outside.colorScheme);
-    expect(inside.spacing, outside.spacing);
-    expect(inside.radius, outside.radius);
-    expect(inside.textTheme.bodyDefault, outside.textTheme.bodyDefault);
-    expect(inside.textTheme.headingMd, outside.textTheme.headingMd);
-    expect(inside.textTheme.captionDefault, outside.textTheme.captionDefault);
-  });
-
-  testWidgets("the app's design system component builders apply inside", (tester) async {
-    final runtime = testRuntime();
-    addTearDown(runtime.dispose);
     await pumpOpenUI(
       tester,
       runtime,
+      theme: OpenUIThemeData(accent: teal),
       program: '$_card\nq = Query("list", {}, null)',
-      builders: StreamComponentBuilders(loadingSpinner: (context, props) => const Text('app spinner')),
     );
 
-    expect(find.text('app spinner'), findsOneWidget);
+    expect(_spinnerColor(tester), teal);
   });
 
   testWidgets('stops listening to the runtime once it is gone', (tester) async {
@@ -304,5 +237,6 @@ void main() {
   });
 }
 
-// The design system's theme the loading spinner is drawn with.
-StreamTheme _spinnerTheme(WidgetTester tester) => StreamTheme.of(tester.element(find.byType(StreamLoadingSpinner)));
+// The color the loading spinner is drawn in.
+Color? _spinnerColor(WidgetTester tester) =>
+    tester.widget<CircularProgressIndicator>(find.byType(CircularProgressIndicator)).color;
