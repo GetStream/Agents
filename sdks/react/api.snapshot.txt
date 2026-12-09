@@ -1323,17 +1323,17 @@ type OpenUIRendererOptions = {…}
     toolProvider?: Record<string, (args: Record<string, unknown>) => Promise<unknown>> | undefined
 
 ## @stream-io/stream-agents-react/a2ui
-const A2UI_DEFAULT_CATALOG_ID: 'stream-app-catalog'
-const A2UI_LEGACY_CATALOG_ID: 'getstream.io:app-catalog'
-const A2UI_PROTOCOL_OVERVIEW: '# Generating user interfaces with A2UI v1.0\n\nYou render user interfaces by emitting A2UI messages. Every message is a JSON object with a `"version": "1.0"` field plus exactly one of these keys:\n\n- `createSurface`: creates a surface. Requires `surfaceId`, and accepts `catalogId`, `sendDataModel`, `components` and `dataModel` so a complete UI can be sent in one message.\n- `updateComponents`: adds or replaces components of an existing surface. Requires `surfaceId` and `components`.\n- `updateDataModel`: writes to the surface data model. Requires `surfaceId` and `value`, and accepts a JSON Pointer `path`. Setting `value` to `null` deletes the entry at `path`.\n- `deleteSurface`: removes a surface. Requires `surfaceId`.\n- `callRendererFunction`: asks the renderer to run one of its functions.\n- `agentFunctionResponse`: answers a `callAgentFunction` request from the renderer.\n\nRules:\n\n1. Components are a flat adjacency list. Each component has a unique `id`, a `component` type, and its properties inline. Exactly one component must have the id `root`. An id is an identifier: letters, digits and underscores, not starting with a digit, such as `saturday_plan` (never `saturday-plan`).\n2. Children are referenced by id, never nested inline. Use an array of ids, or `{"componentId": "...", "path": "/items"}` to repeat a template for every item of a data model list.\n3. Any property may be a literal, a data binding `{"@path": "/a/b"}` or a function call `{"@call": "name", "args": {...}}`. Inside a list template, paths without a leading slash resolve relative to the current item, and `{"@call": "@index"}` returns the item\'s position. A literal object key that starts with `@` is written with `@@`, so `"@@type"` means `"@type"`.\n4. Put content that changes in the data model and bind to it, so you can update values with `updateDataModel` instead of resending components.\n5. Interactive components declare an `action`, which either dispatches an event to you (`{"event": {"name": "...", "context": {...}}}`) or runs a renderer function (`{"functionCall": {"@call": "openUrl", "args": {"url": "..."}}}`).\n6. Surface ids must be unique for the lifetime of the renderer. Creating a surface that already exists is an error: delete it first, or send `updateComponents` and `updateDataModel` to change it.'
+const A2UI_DEFAULT_CATALOG_ID: 'getstream.io:app-catalog'
+const A2UI_LEGACY_CATALOG_ID: 'stream-app-catalog'
+const A2UI_PROTOCOL_OVERVIEW: string
 const A2UI_VERSION: '1.0'
 type A2UIBasicComponent = ComponentClass<ReactA2uiComponentProps<Record<string, unknown>>, any> | FunctionComponent<ReactA2uiComponentProps<Record<string, unknown>>>
 type A2UIBasicComponentName = 'AudioPlayer' | 'Button' | 'Card' | 'CheckBox' | 'ChoicePicker' | 'Column' | 'DateTimeInput' | 'Divider' | 'Icon' | 'Image' | 'List' | 'Modal' | 'Row' | 'Slider' | 'Tabs' | 'Text' | 'TextField' | 'Video'
 type A2UIError = {…}
     code: string
     message: string
-    path?: string | undefined
-    surfaceId?: string | undefined
+    path?: string
+    surfaceId?: string
 const a2uiInstructions: (config?: A2UIInstructionsConfig) => Promise<string>
 type A2UIInstructionsConfig = {…}
     catalogId?: string | undefined
@@ -1344,6 +1344,7 @@ type A2UIInstructionsConfig = {…}
     notes?: Array<string> | undefined
     preamble?: string | undefined
     remove?: Array<string> | undefined
+    removing?: Array<string> | undefined
     rules?: Array<string> | undefined
     tools?: Array<AIUIClientToolDefinition> | undefined
 class A2UIInstructionsError: typeof A2UIInstructionsError
@@ -1352,7 +1353,7 @@ class A2UIInstructionsError: typeof A2UIInstructionsError
     name: string
     problems: Array<string>
     stack?: string
-const a2uiProblems: (text: string, config?: Pick<A2UIInstructionsConfig, 'catalogId' | 'components' | 'keep' | 'remove'>) => Promise<string[]>
+const a2uiProblems: (text: string, config?: Pick<A2UIInstructionsConfig, 'catalogId' | 'components' | 'keep' | 'remove' | 'removing' | 'tools'>) => Promise<string[]>
 type A2UIRendererOptions = {…}
     basicComponents?: Partial<Record<A2UIBasicComponentName, A2UIBasicComponent | null>> | undefined
     catalogId?: string | undefined

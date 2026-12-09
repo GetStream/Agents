@@ -1,29 +1,6 @@
 // What the generated UI layer and its renderers share. Free of React and of any renderer's
 // packages, so what writes an agent's instructions on a server reads it too.
-import { isRecord } from "@stream-io/stream-agents/react";
 import type { AIUIHost } from "./AIUIHost.js";
-
-/**
- * `value` without the person's secrets, such as a password they typed: each string that holds
- * one has it taken out, wherever it is, so none reaches the agent or what is kept.
- */
-export const withoutSecretValues = <T>(value: T, secrets: readonly string[]): T => {
-  const shown = secrets.filter((secret) => secret !== "");
-  if (!shown.length) return value;
-  const clean = (item: unknown): unknown => {
-    if (typeof item === "string") {
-      return shown.reduce((text, secret) => text.split(secret).join(""), item);
-    }
-    if (Array.isArray(item)) return item.map(clean);
-    if (isRecord(item)) {
-      return Object.fromEntries(
-        Object.entries(item).map(([key, entry]) => [key, clean(entry)]),
-      );
-    }
-    return item;
-  };
-  return clean(value) as T;
-};
 
 type ClickEvent = {
   /** Which button was pressed: 0 the main one, 1 the middle one, 2 the one for a menu. */

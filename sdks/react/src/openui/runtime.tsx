@@ -38,9 +38,10 @@ import {
   aiUITypeName,
   aiUIWords,
   isRecord,
+  withoutSecretValues,
 } from "@stream-io/stream-agents/react";
 
-import { aiUILinkOpener, withoutSecretValues } from "../generative-ui/AIUIHelpers.js";
+import { aiUILinkOpener } from "../generative-ui/AIUIHelpers.js";
 import {
   aiUIMediaSource,
   type AIUIMediaURL,
