@@ -765,9 +765,14 @@ func (s *ShadowPermissionsSuite) TestAFrameThatNeedsOnlyTheSocketIsNotCountedAga
 // enforcingTheApp makes the router enforce for the suite's app while the mode stays shadow, as
 // ROUTER_PERMISSIONS_ENFORCE_APPS does. The sessions' own checker stays in shadow.
 func (s *ShadowPermissionsSuite) enforcingTheApp() {
+	s.enforcingApps(s.customerID())
+}
+
+// enforcingApps is enforcingTheApp for the apps named.
+func (s *ShadowPermissionsSuite) enforcingApps(apps ...string) {
 	shadow := s.router.permissions
 	s.router.permissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow,
-		EnforceApps: []string{s.customerID()}}, slog.New(slog.DiscardHandler))
+		EnforceApps: apps}, slog.New(slog.DiscardHandler))
 	s.T().Cleanup(func() { s.router.permissions = shadow })
 }
 
@@ -781,6 +786,58 @@ func (s *ShadowPermissionsSuite) TestAFrameIsRefusedInAnAppListedForEnforce() {
 	s.applyAsAReader(opened.Id, watcherCommand{Type: "respond", Text: "hello"})
 
 	s.Equal(errcode.PermissionDenied, s.await(events, "error")["code"])
+}
+
+// An operation is checked in the mode of the caller's app: a check given another app id would only
+// count the guest in an app that is listed for enforce.
+func (s *ShadowPermissionsSuite) TestAGuestIsRefusedAnOperationInAnAppListedForEnforce() {
+	s.enforcingTheApp()
+
+	status, code, message := s.refusedWith(s.guestClient, http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"search.run"`)
+}
+
+// The control: an app that is not on the list stays in shadow, so its guest is counted and let through.
+func (s *ShadowPermissionsSuite) TestAGuestIsOnlyCountedInAnAppNotListedForEnforce() {
+	s.enforcingApps(s.utils.uuid())
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), "search")
+	before := testutil.ToFloat64(counted)
+
+	s.NotEqual(http.StatusForbidden, s.guestClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
+
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
+
+// The voice socket is served by hand, so Permitted makes its check and needs the app too.
+func (s *ShadowPermissionsSuite) TestAGuestIsRefusedTheVoiceSocketInAnAppListedForEnforce() {
+	s.enforcingTheApp()
+
+	connection, response, err := s.guestClient.dial("/v1/agents/socket")
+	if err == nil {
+		_ = connection.Close()
+	}
+	s.Require().Error(err, "the handshake was accepted")
+	s.Require().NotNil(response)
+	payload, err := readAll(response)
+	s.Require().NoError(err)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+
+	s.Equal(http.StatusForbidden, response.StatusCode)
+	s.Equal(errcode.PermissionDenied, answered.Error.Code)
+}
+
+// The control: the voice socket of an app that is not on the list opens in shadow.
+func (s *ShadowPermissionsSuite) TestAGuestsVoiceSocketOpensInAnAppNotListedForEnforce() {
+	s.enforcingApps(s.utils.uuid())
+
+	connection := s.guestClient.opens("/v1/agents/socket")
+
+	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "session": map[string]any{}}))
+	s.NotEmpty(s.await(connection, "session"))
 }
 
 // A close frame that is refused does not end the socket as the caller's own close. Marked before the
