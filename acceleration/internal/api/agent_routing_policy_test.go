@@ -253,8 +253,9 @@ func (s *ConfigsSuite) TestASyncOfAnEmptyRoutingPolicyClearsTheStoredOne() {
 	s.storedPolicy(synced.Config.Id, "")
 }
 
-// Catches the sync answering a policy that no shard of the deployment can serve as invalid_request
-// with no field: a sync names routing_policy, as every other refusal of it does.
+// Catches a sync of a policy that no shard of the deployment can serve answering invalid_request
+// with no field. The sync must name routing_policy and the policy it was sent, as its other
+// refusals do.
 func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnAShardedDeployment() {
 	for _, policy := range []string{"us_only", "canada_only"} {
 		status, body := s.onShardedNode().call(http.MethodPost, "/v1/agents/sync",
@@ -262,12 +263,13 @@ func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefus
 
 		message := s.refusedAt("routing_policy", writeAnswer{write: "sync " + policy, status: status, body: body})
 		s.Contains(message, "choose another routing_policy", policy)
+		s.Contains(message, "(body.routing_policy: "+policy+")", policy)
 		s.NotContains(message, "shard_routing", policy)
 	}
 }
 
-// Catches the sync of canada_only losing its field once the deployment does have a Canada shard:
-// the app's us_only policy then refuses it, and still at routing_policy.
+// Catches a sync of canada_only that loses its field once the deployment has a Canada shard. The
+// app's us_only policy then refuses the sync, and the refusal must still name routing_policy.
 func (s *ConfigsSuite) TestASyncOfCanadaOnlyInAUSOnlyAppIsRefusedAtTheFieldOnADeploymentWithACanadaShard() {
 	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
 		o.ShardRouting = shardmap.Map{Home: "there", Residency: map[string][]string{shardmap.GeographyCanada: {"there"}}}
