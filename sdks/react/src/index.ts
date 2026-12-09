@@ -2,28 +2,14 @@
 // `@stream-io/stream-agents/chat`: the counterpart of iOS's StreamAgentsUI.
 
 export { AgentSessionView, type AgentSessionViewProps } from "./session/AgentSessionView.js";
-export { useAgentSessionState } from "./session/useAgentSessionState.js";
 export {
   type AgentSessionComponentFactory,
-  type AIReplyActions,
-  type AssistantMessageParams,
-  type AttachmentParams,
-  type BranchSwitch,
   ComponentFactoryProvider,
   type ConnectionFailedParams,
   DefaultAgentSessionComponentFactory,
-  type OtherPartParams,
-  type ReplyActionsParams,
-  type ToolAuthorizationParams,
   useComponentFactory,
-  type UserMessageParams,
 } from "./session/AgentSessionComponentFactory.js";
-export {
-  MessageList,
-  type MessageListAction,
-  type MessageListActions,
-  type MessageListProps,
-} from "./session/MessageList.js";
+export { MessageList, type MessageListProps } from "./session/MessageList.js";
 export {
   DefaultSessionConnectingState,
   DefaultSessionEmptyState,
@@ -33,7 +19,6 @@ export {
   type OfflineBannerProps,
   SessionErrorState,
   type SessionErrorStateProps,
-  type SessionFailure,
 } from "./session/SessionStates.js";
 
 export { UserMessageItem, type UserMessageItemProps } from "./message/UserMessageItem.js";
@@ -58,12 +43,8 @@ export {
   completeConnectorSignIn,
   type CompleteConnectorSignInOptions,
   CONNECTOR_SIGN_IN_CHANNEL,
-  ConnectorSignInError,
-  type ConnectorSignInResult,
-  type ConnectorSignInStatus,
   popupSignIn,
   type PopupSignInOptions,
-  readConnectorSignInResult,
 } from "./tools/popupSignIn.js";
 
 export {
@@ -95,16 +76,9 @@ export {
   type MessageComposerProps,
   type TrailingComposerParams,
 } from "./composer/MessageComposer.js";
-export {
-  type ChatOption,
-  type ComposerAttachment,
-  MessageComposerState,
-  type MessageComposerStateValue,
-  useMessageComposerState,
-} from "./composer/MessageComposerState.js";
+export { type ComposerAttachment, MessageComposerState, type MessageComposerStateValue } from "./composer/MessageComposerState.js";
 export {
   ChatOptionsList,
-  type ChatOptionsListProps,
   type ComposerPickerParams,
   MessageComposerPickerView,
   SelectedChatOptionChip,
@@ -113,7 +87,7 @@ export {
 } from "./composer/ChatOptions.js";
 export { SelectedAttachmentsRow, type SelectedAttachmentsRowProps } from "./composer/SelectedAttachmentsRow.js";
 export { SpeechToTextButton, type SpeechToTextButtonProps } from "./composer/SpeechToTextButton.js";
-export { type SpeechToTextError, useSpeechToText, type UseSpeechToTextOptions } from "./composer/useSpeechToText.js";
+export { useSpeechToText, type UseSpeechToTextOptions } from "./composer/useSpeechToText.js";
 export { SuggestionsView, type SuggestionsViewProps } from "./composer/SuggestionsView.js";
 
 export * from "./generative-ui/index.js";

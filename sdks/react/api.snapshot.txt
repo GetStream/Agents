@@ -143,10 +143,11 @@ type AIMessageAttachmentViewProps = {…}
     attachment: MessageAttachment
     className?: string | undefined
     role?: MessageRole | undefined
-const AIMessagePartView: ({ actions, message, part, showToolCalls }: AIMessagePartViewProps) => JSX.Element | null
+const AIMessagePartView: ({ actions, message, onWritingChange, part, showToolCalls }: AIMessagePartViewProps) => JSX.Element | null
 type AIMessagePartViewProps = {…}
     actions: ToolCallActions
     message: AIMessage
+    onWritingChange?: ((isWriting: boolean) => void) | undefined
     part: MessagePart
     showToolCalls?: boolean | undefined
 type AIReplyActions = {…}
@@ -154,7 +155,7 @@ type AIReplyActions = {…}
     onRate: ((rating: MessageRating | null) => void) | undefined
     onRegenerate: (() => void) | undefined
     rating: MessageRating | undefined
-const AIReplyActionsView: ({ actions, className, text }: AIReplyActionsViewProps) => JSX.Element
+const AIReplyActionsView: ({ actions, className, text }: AIReplyActionsViewProps) => JSX.Element | null
 type AIReplyActionsViewProps = ReplyActionsParams & { readonly className?: string | undefined; }
 const AIThinkingView: ({ className, since }: AIThinkingViewProps) => JSX.Element
 type AIThinkingViewProps = {…}
@@ -319,7 +320,7 @@ type AIUIViewProps = {…}
     document: AIUIDocument
     host: AIUIHost
     messageId: string
-const AssistantMessageItem: ({ attachments, className, generatedUI, isGenerating, message, onConnectTool, onDecideTool, onDeclineAuthorization, onRetryAuthorization, parts, showToolCalls, state, text, }: AssistantMessageItemProps) => JSX.Element
+const AssistantMessageItem: ({ attachments, className, generatedUI, isGenerating, message, onConnectTool, onDecideTool, onDeclineAuthorization, onRetryAuthorization, onWritingChange, parts, showToolCalls, state, text, }: AssistantMessageItemProps) => JSX.Element
 type AssistantMessageItemProps = AssistantMessageParams & { readonly className?: string | undefined; }
 type AssistantMessageParams = {…}
     attachments: ReadonlyArray<MessageAttachment>
@@ -330,6 +331,7 @@ type AssistantMessageParams = {…}
     onDecideTool?: ((toolCallId: string, allowed: boolean) => void) | undefined
     onDeclineAuthorization?: ((toolCallId: string) => void) | undefined
     onRetryAuthorization?: ((call: AIToolCall) => void) | undefined
+    onWritingChange?: ((isWriting: boolean) => void) | undefined
     parts: ReadonlyArray<MessagePart>
     showToolCalls?: boolean | undefined
     state: AgentSessionState | undefined
@@ -363,6 +365,8 @@ const ComponentFactoryProvider: ({ children, componentFactory, }: { children?: R
 type ComposerAttachment = {…}
     file: File
     id: string
+type ComposerEditing = {…}
+    onSave: (text: string) => void
 type ComposerInputParams = {…}
     composer: MessageComposerState
     disabled: boolean
@@ -386,7 +390,7 @@ class ConnectorSignInError: typeof ConnectorSignInError
     cause?: unknown
     message: string
     name: string
-    reason: 'blocked' | 'unavailable' | 'unreachable'
+    reason: 'failed' | 'blocked' | 'unreachable' | 'unavailable'
     stack?: string
 type ConnectorSignInResult = {…}
     connectionId: string
@@ -1062,22 +1066,26 @@ type MessageComposerProps = {…}
     placeholder?: string | undefined
     state: AgentSessionState
 class MessageComposerState: typeof MessageComposerState
+    addAttachments: (attachments: Iterable<Omit<ComposerAttachment, 'id'>>) => void
     addFiles: (files: Iterable<File>) => void
+    cancelEditing: () => void
     clearAfterSending: () => void
-    clearSent: (sent: Pick<MessageComposerStateValue, 'text' | 'attachments'>) => void
-    getSnapshot: () => MessageComposerStateValue
+    clearSent: (sent: Pick<MessageComposerStateValue<ComposerAttachment>, 'text' | 'attachments'>) => void
+    getSnapshot: () => MessageComposerStateValue<ComposerAttachment>
     listeners: any
     removeAttachment: (id: string) => void
     selectChatOption: (option: ChatOption | undefined) => void
     setChatOptions: (chatOptions: readonly ChatOption[]) => void
     setPickerShown: (pickerShown: boolean) => void
     setText: (text: string) => void
+    startEditing: (text: string, onSave: (text: string) => void) => void
     subscribe: (listener: () => void) => (() => void)
     update: any
     value: any
 type MessageComposerStateValue = {…}
     attachments: ReadonlyArray<ComposerAttachment>
     chatOptions: ReadonlyArray<ChatOption>
+    editing: ComposerEditing | undefined
     pickerShown: boolean
     selectedChatOption: ChatOption | undefined
     text: string
@@ -1108,7 +1116,7 @@ type PopupSignInOptions = {…}
     popupName?: string | undefined
     readyTimeoutMs?: number | undefined
     timeoutMs?: number | undefined
-const readConnectorSignInResult: (search: string) => ConnectorSignInResult | null
+const readConnectorSignInResult: (returned: string) => ConnectorSignInResult | null
 type ReplyActionsParams = {…}
     actions: AIReplyActions | undefined
     isLatestReply: boolean
@@ -1148,13 +1156,14 @@ type SpeechToTextButtonProps = {…}
     onStart?: (() => void) | undefined
     onTranscript: (text: string) => void
 type SpeechToTextError = string
-const StreamingMessageView: ({ className, codeBlocks, imageUrl, text }: StreamingMessageViewProps) => JSX.Element
+const StreamingMessageView: ({ className, codeBlocks, imageUrl, onWritingChange, text }: StreamingMessageViewProps) => JSX.Element
 type StreamingMessageViewProps = {…}
     className?: string | undefined
     codeBlocks?: Readonly<Record<string, ComponentType<AIMarkdownCodeBlockProps>>> | undefined
     imageUrl?: AIUIMediaURL | undefined
+    onWritingChange?: ((isWriting: boolean) => void) | undefined
     text: string
-const StreamingReasoningView: ({ className, duration: durationProp, footnote, initiallyExpanded, isThinking: isThinkingProp, maxExpandedHeight, part, showsLiveReasoning, since, summary: summaryProp, text: textProp, }: StreamingReasoningViewProps) => JSX.Element
+const StreamingReasoningView: ({ className, footnote, maxExpandedHeight, ...props }: StreamingReasoningViewProps) => JSX.Element
 type StreamingReasoningViewProps = {…}
     className?: string | undefined
     duration?: number | undefined
@@ -1168,10 +1177,7 @@ type StreamingReasoningViewProps = {…}
     summary?: string | undefined
     text?: string | undefined
 const SuggestionsView: ({ className, onSuggestionTap, suggestions }: SuggestionsViewProps) => JSX.Element | null
-type SuggestionsViewProps = {…}
-    className?: string | undefined
-    onSuggestionTap: (suggestion: string) => void
-    suggestions: ReadonlyArray<string>
+type SuggestionsViewProps = SuggestionsViewProps & { readonly className?: string | undefined; }
 const thinkHarderChatOption: (strings: AgentStrings, reasoningEffort?: string) => ChatOption
 const ToolApprovalCard: ({ approval, className, onDecide }: ToolApprovalCardProps) => JSX.Element
 type ToolApprovalCardProps = {…}
@@ -1202,7 +1208,7 @@ const useAgentStrings: () => AgentStrings
 const useAIUIEntrance: () => { props: { className: string; 'data-entrance': string; style: { transitionDelay: string; } | undefined; }; scope: (children: ReactNode) => JSX.Element; }
 const useAIUIHostRefresh: (host: AIUIHost | undefined) => number
 const useComponentFactory: () => AgentSessionComponentFactory
-const useMessageComposerState: (composer: MessageComposerState) => MessageComposerStateValue
+const useMessageComposerState: <A extends { id: string; }>(composer: MessageComposerState<A>) => MessageComposerStateValue<A>
 const UserMessageItem: ({ attachments, branch, className, message, onEdit, text }: UserMessageItemProps) => JSX.Element
 type UserMessageItemProps = UserMessageParams & { readonly className?: string | undefined; }
 type UserMessageParams = {…}
@@ -1227,8 +1233,8 @@ const DefaultVoiceViewFactory: {…}
     ToolApproval: ComponentType<VoiceToolApprovalCardProps>
     ToolCalls: ComponentType<ToolCallsPanelProps>
     TopBar: ComponentType
-function phaseLabel: (phase: VoicePhase, strings: AgentStrings) => string
-function troubleText: (context: string, strings: AgentStrings) => string
+function phaseLabel: (phase: VoicePhase, strings: { readonly voiceConnecting: string; readonly voiceReady: string; readonly voiceListening: string; readonly voiceThinking: string; readonly voiceSpeaking: string; readonly voiceWorkingOn: (skills: readonly string[]) => string; }) => string
+function troubleText: (context: string, strings: { readonly agentCantHear: string; readonly agentCantAnswer: string; readonly agentCantSpeak: string; readonly agentFailed: string; }) => string
 const useAudioLevel: (stream: MediaStream | null | undefined) => () => number | null
 function visualizationState: (phase: VoicePhase) => VoiceAgentState
 type VoiceAgentState = 'connecting' | 'thinking' | 'idle' | 'listening' | 'speaking'

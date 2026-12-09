@@ -1,10 +1,12 @@
 // What an agent is told to write A2UI with, and what checks it, without the A2UI packages: they
 // load when the instructions are asked for.
-import { isRecord } from "@stream-io/stream-agents/react";
+import {
+  type AIUIClientToolDefinition,
+  type AIUIComponent,
+  type AIUIComponentDefinition,
+  isRecord,
+} from "@stream-io/stream-agents/react";
 
-import type { AIUIComponent } from "../generative-ui/AIUIComponent.js";
-import type { AIUIComponentDefinition } from "../generative-ui/AIUIComponentDefinition.js";
-import type { AIUIClientToolDefinition } from "../generative-ui/AIUITools.js";
 import { A2UI_VERSION } from "./A2UIStream.js";
 
 /**

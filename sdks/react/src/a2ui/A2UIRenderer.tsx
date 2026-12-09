@@ -1,12 +1,11 @@
 import { type ComponentPropsWithoutRef, type ComponentType } from "react";
+import type { AIUIDocument, AIUIEngine, AIUIRenderer } from "@stream-io/stream-agents/react";
 
-import type { AIUIDocument } from "../generative-ui/AIUIDocument.js";
 import type { AIUIHost } from "../generative-ui/AIUIHost.js";
 import {
   type AIUIMediaURL,
   aiUIPublicMediaURL,
 } from "../generative-ui/AIUIMedia.js";
-import type { AIUIEngine, AIUIRenderer } from "../generative-ui/AIUIRenderer.js";
 import {
   AIUIRuntimeLoader,
   AIUIRuntimeView,

@@ -1,29 +1,17 @@
 import type { ReasoningPart } from "@stream-io/stream-agents/chat";
 import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
-import { formatMinutesAndSeconds, useNow } from "@stream-io/stream-agents/react";
+import {
+  headingsAsBold,
+  splitReasoningParagraphs,
+  useAIThinkingTurn,
+  useReasoningState,
+  useTextReveal,
+} from "@stream-io/stream-agents/react";
 
 import { IconAIReasoning, IconChevronRight } from "../icons.js";
 import { cx } from "../internal/utils.js";
 import { AIMarkdown } from "../markdown/AIMarkdown.js";
 import { useAgentStrings } from "../strings.js";
-import { FINISHED_REASONING_SHOWN_MS, useAIThinkingTurn } from "./thinkingClock.js";
-
-/** Splits reasoning at blank lines. It only grows at its end, so a paragraph's position is a stable identity. */
-export const splitReasoningParagraphs = (text: string): string[] =>
-  text
-    .split("\n\n")
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
-
-// A heading reads as a bold line, since a paragraph of thinking has no document to structure.
-const headingsAsBold = (paragraph: string) =>
-  paragraph
-    .split("\n")
-    .map((line) => {
-      const heading = /^ *#+\s*(.*)$/.exec(line)?.[1]?.trim();
-      return heading ? `**${heading}**` : line;
-    })
-    .join("\n");
 
 const ReasoningParagraph = memo(({ text }: { text: string }) => (
   <div className="str-agents__reasoning__paragraph">
@@ -31,41 +19,6 @@ const ReasoningParagraph = memo(({ text }: { text: string }) => (
   </div>
 ));
 ReasoningParagraph.displayName = "ReasoningParagraph";
-
-// Reveals text that grows a little at a time, a sixth of the backlog every frame at 30 fps, as new
-// thoughts arrive about that often. Text that is replaced, or not animated, shows at once.
-const useTextReveal = (text: string, animated: boolean) => {
-  const [shown, setShown] = useState(text);
-  const shownRef = useRef(text);
-  const targetRef = useRef(text);
-  useEffect(() => {
-    const grows = animated && text.startsWith(shownRef.current);
-    targetRef.current = text;
-    if (!grows) {
-      shownRef.current = text;
-      setShown(text);
-      return;
-    }
-    const timer = setInterval(() => {
-      const target = targetRef.current;
-      const current = shownRef.current;
-      if (current.length >= target.length) {
-        clearInterval(timer);
-        return;
-      }
-      let end = current.length + Math.max(1, Math.floor((target.length - current.length) / 6));
-      // Never split a surrogate pair.
-      const code = target.charCodeAt(end - 1);
-      if (code >= 0xd800 && code <= 0xdbff) {
-        end += 1;
-      }
-      shownRef.current = target.slice(0, end);
-      setShown(shownRef.current);
-    }, 1000 / 30);
-    return () => clearInterval(timer);
-  }, [animated, text]);
-  return shown;
-};
 
 const ReasoningPanel = ({ id, isLive, maxHeight, text }: { id: string; isLive: boolean; maxHeight: number; text: string }) => {
   const shown = useTextReveal(text, isLive);
@@ -126,9 +79,6 @@ export type StreamingReasoningViewProps = {
   readonly className?: string | undefined;
 };
 
-const opensByDefault = (isThinking: boolean, showsLiveReasoning: boolean, initiallyExpanded: boolean) =>
-  isThinking ? showsLiveReasoning : initiallyExpanded;
-
 /**
  * A round of the model's thinking: a header that counts the seconds while it thinks ("Thinking…
  * 7s") and says how long it thought once done ("Thought for 12s"), over the thinking itself,
@@ -138,88 +88,13 @@ const opensByDefault = (isThinking: boolean, showsLiveReasoning: boolean, initia
  */
 export const StreamingReasoningView = ({
   className,
-  duration: durationProp,
   footnote,
-  initiallyExpanded = false,
-  isThinking: isThinkingProp,
   maxExpandedHeight = 260,
-  part,
-  showsLiveReasoning = true,
-  since,
-  summary: summaryProp,
-  text: textProp,
+  ...props
 }: StreamingReasoningViewProps) => {
   const strings = useAgentStrings();
   const panelId = `str-agents__reasoning-${useId()}`;
-  const turn = useAIThinkingTurn();
-  const text = textProp ?? part?.text ?? part?.summary ?? "";
-  const isThinking = isThinkingProp ?? part?.isStreaming ?? false;
-  const ownDuration = durationProp ?? (part?.durationMs !== undefined ? part.durationMs / 1000 : undefined);
-  const summary = summaryProp ?? part?.summary;
-  // The turn whose thinking this round takes over, when it is the first round of a turn that was
-  // seen thinking.
-  const thinkingTurn =
-    part && turn && turn.firstStepId === part.id && turn.clock.start(turn.key) !== undefined ? turn : undefined;
-  const clock = thinkingTurn?.clock;
-  const turnKey = thinkingTurn?.key;
-
-  useEffect(() => {
-    if (isThinking && clock && turnKey !== undefined) {
-      clock.firstStepStreams(turnKey);
-    }
-  }, [clock, isThinking, turnKey]);
-
-  // What the reader chose by clicking the header. Until they do, the reasoning is open while the
-  // model thinks and folded once it is done.
-  const [choice, setChoice] = useState<boolean | null>(null);
-  const [open, setOpen] = useState(() => opensByDefault(isThinking, showsLiveReasoning, initiallyExpanded));
-  const [thinkingSince, setThinkingSince] = useState(() => since ?? Date.now());
-  const [thoughtFor, setThoughtFor] = useState<number>();
-  // A first round that arrived done, with the answer, shows its thinking before it folds: the
-  // model sent none of it while it thought.
-  const [showsFinished] = useState(
-    () => !isThinking && text !== "" && !!thinkingTurn && thinkingTurn.clock.showsFirstStep(thinkingTurn.key),
-  );
-  useEffect(() => {
-    if (!showsFinished) {
-      return;
-    }
-    setOpen(true);
-    const timer = setTimeout(() => setOpen(false), FINISHED_REASONING_SHOWN_MS);
-    return () => clearTimeout(timer);
-  }, [showsFinished]);
-
-  const wasThinking = useRef(isThinking);
-  useEffect(() => {
-    if (wasThinking.current === isThinking) {
-      return;
-    }
-    wasThinking.current = isThinking;
-    if (isThinking) {
-      setThinkingSince(Date.now());
-    } else {
-      if (clock && turnKey !== undefined) {
-        clock.firstStepDone(turnKey, ownDuration);
-      }
-      setThoughtFor(Math.max(ownDuration ?? 0, (Date.now() - thinkingSince) / 1000));
-    }
-    setOpen(choice ?? opensByDefault(isThinking, showsLiveReasoning, initiallyExpanded));
-  }, [choice, clock, initiallyExpanded, isThinking, ownDuration, showsLiveReasoning, thinkingSince, turnKey]);
-
-  const start = since ?? (thinkingTurn ? thinkingTurn.clock.start(thinkingTurn.key) : undefined);
-  const now = useNow(isThinking);
-  const elapsed = Math.max(ownDuration ?? 0, (now - (start ?? thinkingSince)) / 1000);
-  const measured = !isThinking && thinkingTurn ? thinkingTurn.clock.durationOfFirstStep(thinkingTurn.key, ownDuration) : undefined;
-  const thought = measured ?? ownDuration ?? thoughtFor;
-  const title = isThinking
-    ? elapsed >= 1
-      ? strings.thinkingFor(formatMinutesAndSeconds(elapsed))
-      : strings.thinking
-    : thought !== undefined
-      ? strings.thoughtFor(formatMinutesAndSeconds(Math.max(1, thought)))
-      : strings.thoughtProcess;
-  // Live reasoning is open before any of it arrives, but there is nothing to show until then.
-  const expanded = open && text !== "";
+  const { expanded, isThinking, showsFootnote, summary, text, title, toggle } = useReasoningState(props, strings);
 
   return (
     <div
@@ -234,10 +109,7 @@ export const StreamingReasoningView = ({
         aria-controls={text ? panelId : undefined}
         aria-expanded={expanded}
         className="str-agents__reasoning__header"
-        onClick={() => {
-          setChoice(!expanded);
-          setOpen(!expanded);
-        }}
+        onClick={toggle}
         type="button"
       >
         <span className="str-agents__reasoning__icon">
@@ -254,9 +126,7 @@ export const StreamingReasoningView = ({
         <div aria-hidden={!expanded} className="str-agents__reasoning__fold" data-open={expanded}>
           <div className="str-agents__reasoning__fold-inner">
             <ReasoningPanel id={panelId} isLive={isThinking} maxHeight={maxExpandedHeight} text={text} />
-            {footnote && !isThinking && (choice === true || initiallyExpanded) && (
-              <div className="str-agents__reasoning__footnote">{footnote}</div>
-            )}
+            {footnote && showsFootnote && <div className="str-agents__reasoning__footnote">{footnote}</div>}
           </div>
         </div>
       )}

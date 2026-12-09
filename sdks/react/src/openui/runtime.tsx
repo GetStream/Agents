@@ -27,29 +27,24 @@ import {
   openuiChatPromptOptions,
 } from "@openuidev/react-ui/genui-lib";
 import { z } from "zod/v4";
-import { isRecord } from "@stream-io/stream-agents/react";
-
 import {
+  type AIUIClientToolDefinition,
   type AIUIComponent,
+  type AIUIComponentDefinition,
   AIUIComponentView,
-} from "../generative-ui/AIUIComponent.js";
-import type { AIUIComponentDefinition } from "../generative-ui/AIUIComponentDefinition.js";
-import {
   type AIUIDocument,
   aiUIDocumentText,
-} from "../generative-ui/AIUIDocument.js";
-import {
-  aiUILinkOpener,
   aiUISentence,
   aiUITypeName,
   aiUIWords,
-  withoutSecretValues,
-} from "../generative-ui/AIUIHelpers.js";
+  isRecord,
+} from "@stream-io/stream-agents/react";
+
+import { aiUILinkOpener, withoutSecretValues } from "../generative-ui/AIUIHelpers.js";
 import {
   aiUIMediaSource,
   type AIUIMediaURL,
 } from "../generative-ui/AIUIMedia.js";
-import type { AIUIClientToolDefinition } from "../generative-ui/AIUITools.js";
 import type { OpenUIEngine, OpenUIError } from "./OpenUIRenderer.js";
 
 /** A library of OpenUI components, as `createLibrary` of `@openuidev/react-lang` makes one. */

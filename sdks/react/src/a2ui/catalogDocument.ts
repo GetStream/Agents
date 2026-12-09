@@ -1,11 +1,13 @@
 // The app's components as A2UI knows them. Free of the A2UI packages, so the renderer and what
 // writes an agent's instructions, which may run on a server, both read them.
-import type { AIUIComponent } from "../generative-ui/AIUIComponent.js";
-import type {
-  AIUIComponentDefinition,
-  AIUIJSONSchema,
-} from "../generative-ui/AIUIComponentDefinition.js";
-import { aiUISentence, aiUITypeName } from "../generative-ui/AIUIHelpers.js";
+import {
+  type AIUIComponent,
+  type AIUIComponentDefinition,
+  type AIUIJSONSchema,
+  aiUISentence,
+  aiUITypeName,
+} from "@stream-io/stream-agents/react";
+
 import { A2UI_VERSION } from "./A2UIStream.js";
 
 /**
