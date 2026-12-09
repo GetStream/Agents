@@ -688,15 +688,7 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 			}
 		}
 		otherKind = spec.CallerKind != KindFrom(ctx)
-		// A backend is not checked, so it gets the config's features whether this process holds the
-		// session or reads it from its row.
-		if !session.DeviceKind(KindFrom(ctx)) && spec.HasDroppedFeatures() {
-			config, failure := s.configSpec(ctx, spec.CustomerID, spec.ConfigID)
-			if failure != nil {
-				return nil, nil, failure
-			}
-			spec.RestoreDropped(config)
-		}
+		s.restoreDropped(ctx, &spec)
 	case errors.Is(failure, errUnknownSession):
 		if failure = s.refuseHomedElsewhere(ctx, id); failure != nil {
 			return nil, nil, failure
@@ -906,6 +898,25 @@ func (s *Server) reopenedFromRow(ctx context.Context, id string) (session.Spec, 
 		return session.Spec{}, err
 	}
 	return spec.Holding(session.Call{Type: call.CallType, ID: call.CallID}), nil
+}
+
+// restoreDropped gives a backend the features that the check took out of a device's session, as
+// the session's config has them now. A backend is not checked, so it gets the same features when
+// the session is read from its row. When the config cannot be read, for example because it was
+// deleted, the session keeps the features it had.
+func (s *Server) restoreDropped(ctx context.Context, spec *session.Spec) {
+	if session.DeviceKind(KindFrom(ctx)) || !spec.HasDroppedFeatures() {
+		return
+	}
+	config, err := s.configSpec(ctx, spec.CustomerID, spec.ConfigID)
+	if err != nil {
+		if s.restoreLogs.Due(spec.CustomerID, time.Minute) {
+			s.logger.WarnContext(ctx, "could not read a session's config, so its backend gets the features a device had",
+				"session", spec.ID, "error", err)
+		}
+		return
+	}
+	spec.RestoreDropped(config)
 }
 
 // configSpec is the spec that the agent config configID makes. A session of no config has an empty id and an empty spec.

@@ -33,6 +33,7 @@ import (
 // ROUTER_PERMISSIONS_MODE=enforce.
 type PermissionsSuite struct {
 	RouterSuite
+	logged *lockedLog
 }
 
 func TestPermissionsSuite(t *testing.T) {
@@ -41,6 +42,8 @@ func TestPermissionsSuite(t *testing.T) {
 
 func (s *PermissionsSuite) SetupSuite() {
 	s.sessionSearch = true
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 }
 
@@ -1292,22 +1295,31 @@ func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfNoConfigGetsThe
 	}
 }
 
-// A backend that cannot read the config of a guest's session gets the answer on both paths: the
-// features it would get are the config's, so it does not get the guest's instead.
-func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfADeletedConfigIsAnsweredAsOnBothPaths() {
+// When the config of a guest's session was deleted, a backend can still continue the session that
+// ended here. There is no config to give back the features from, so it keeps the guest's features
+// and the router logs why, once a minute.
+func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigKeepsTheGuestsFeatures() {
 	configID := s.schedulingConfig()
 	backend := s.serverClient.actingFor(s.guestClient)
-	fromRow := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
-	s.guestClient.stopSession(fromRow.Id)
-	fromMemory := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
-	s.endHere(fromMemory.Id)
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
 
-	rowStatus, rowPayload := backend.call(http.MethodPost, "/v1/agents/sessions/"+fromRow.Id+"/resume", ResumeSessionRequest{})
-	memoryStatus, memoryPayload := backend.call(http.MethodPost, "/v1/agents/sessions/"+fromMemory.Id+"/resume", ResumeSessionRequest{})
+	for range 2 {
+		s.endHere(opened.Id)
+		status, payload := backend.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
 
-	s.Equal(http.StatusNotFound, rowStatus, string(rowPayload))
-	s.Equal(rowStatus, memoryStatus, string(memoryPayload))
+		s.Require().Equal(http.StatusOK, status, string(payload))
+		s.NotContains(s.heldSession(opened.Id).Tools(), "search")
+		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	}
+	var logged []string
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, "could not read a session's config, so its backend gets the features a device had") {
+			logged = append(logged, line)
+		}
+	}
+	s.Require().Len(logged, 1)
+	s.Contains(logged[0], "session="+opened.Id)
 }
 
 // The control: a device's carry-on is checked again in full, so it needs no config to give anything

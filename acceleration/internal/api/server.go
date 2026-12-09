@@ -436,6 +436,9 @@ type Server struct {
 	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
+	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
+	// give back what a device's check took out, to once a minute per app.
+	restoreLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
