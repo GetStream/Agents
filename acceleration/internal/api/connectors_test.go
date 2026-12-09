@@ -1576,6 +1576,63 @@ func (s *ConnectorsSuite) TestAProtectionTheSchemaRefusesIsAValidationFailure() 
 	}
 }
 
+// TestEachProtectionAtItsLimitAndEachRateLimitScopeIsStored: the request's schema takes every
+// rate_limit_per value and each value at its limit, so the schema is no tighter than core.
+func (s *ConnectorsSuite) TestEachProtectionAtItsLimitAndEachRateLimitScopeIsStored() {
+	tools := make([]string, core.CustomReadOnlyToolsMaxItems)
+	for i := range tools {
+		tools[i] = fmt.Sprintf("tool_%d", i)
+	}
+	claims := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	longClaim, longTool := "a"+strings.Repeat("b", 63), strings.Repeat("t", core.CustomToolNameMaxLength)
+	for name, test := range map[string]struct {
+		change func(sent map[string]any)
+		stored func(created Connector, manifest core.Manifest)
+	}{
+		"rate_limit_per app": {func(sent map[string]any) { sent["rate_limit_per"] = "app" },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(ConnectorRateLimitScope("app"), created.RateLimitPer)
+				s.Equal(core.RateLimitPerApp, manifest.RateLimit.Per)
+			}},
+		"rate_limit_per tenant": {func(sent map[string]any) { sent["rate_limit_per"] = "tenant" },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(ConnectorRateLimitScope("tenant"), created.RateLimitPer)
+				s.Equal(core.RateLimitPerTenant, manifest.RateLimit.Per)
+			}},
+		"a refresh_ttl of ten years": {func(sent map[string]any) { sent["refresh_ttl_seconds"] = 315360000 },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(315360000, created.RefreshTTLSeconds)
+				s.Equal(core.CustomRefreshTTLMax, manifest.Refresh.RefreshTTL)
+			}},
+		"8 claims": {func(sent map[string]any) { sent["identity"] = claims },
+			func(created Connector, _ core.Manifest) { s.Equal(claims, created.Identity) }},
+		"a claim of 64 characters": {func(sent map[string]any) { sent["identity"] = []string{longClaim} },
+			func(created Connector, _ core.Manifest) { s.Equal([]string{longClaim}, created.Identity) }},
+		"128 tools": {func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = tools },
+			func(created Connector, _ core.Manifest) {
+				s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: tools}}, created.ToolSources)
+			}},
+		"a tool name of 128": {func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{longTool} },
+			func(created Connector, _ core.Manifest) {
+				s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: []string{longTool}}}, created.ToolSources)
+			}},
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		test.change(sent)
+
+		var created Connector
+		status := s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &created)
+
+		if !s.Equal(http.StatusOK, status, name) {
+			continue
+		}
+		stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
+		s.Require().NoError(err, name)
+		test.stored(created, stored.Manifest)
+	}
+}
+
 // customConnector is a custom MCP connector the router accepts. Its endpoint is a public IP
 // literal, so checking it resolves nothing.
 func (s *ConnectorsSuite) customConnector(id string) map[string]any {
