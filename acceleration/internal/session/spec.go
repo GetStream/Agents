@@ -1029,8 +1029,9 @@ type guardedFeature struct {
 	// forkCopies is true for a feature a fork copies from its parent. In a fork of a backend's
 	// session, the backend chose it, so it counts as configured.
 	forkCopies bool
-	// callerActs is true for a feature that needs the caller to act, such as answering approvals.
-	// A carry-on does not inherit it from the backend, since the new caller must be able to act too.
+	// callerActs is true for a feature that only works if the caller can answer something, such as
+	// approvals. A carry-on does not copy it from the backend, because the new caller must pass that
+	// check itself.
 	callerActs bool
 	// runCopies is true for a feature that only a scheduled run for a device's task counts as
 	// configured: the run carries it on from the session it continues, and it needs a drop.
@@ -1164,10 +1165,9 @@ func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
 }
 
-// CarriedOn prepares an ended session's spec to continue under a new caller. A session a device
-// opened is checked in full. A session the backend opened is checked only for what the carry-on
-// adds and for a feature that needs the caller to act. A scheduled run uses the permissions of
-// its task's device.
+// CarriedOn sets the new caller of an ended session. A session a device opened is checked in full.
+// When the backend opened it, the permissions it already used are not checked again, except those
+// that need the caller to answer. A scheduled run uses the permissions of its task's device.
 func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	// Delete this if to check every carry-on in full.
 	if s.BackendOpened {
@@ -1180,7 +1180,7 @@ func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	s.Caller, s.CallerKind = caller, kind
 }
 
-// callerActs reports whether the guarded feature of name needs the caller to act.
+// callerActs reports whether the feature called name is marked callerActs.
 func callerActs(name permission.Name) bool {
 	return slices.ContainsFunc(guardedFeatures, func(feature guardedFeature) bool {
 		return feature.name == name && feature.callerActs
