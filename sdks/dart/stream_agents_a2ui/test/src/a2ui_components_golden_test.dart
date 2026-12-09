@@ -4,9 +4,9 @@ import 'dart:io';
 import 'package:alchemist/alchemist.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 // The look of the components, in light and dark.
 void main() {
@@ -175,11 +175,11 @@ Widget _example(String name, Brightness brightness) {
 }
 
 Widget _themed(A2UISurface surface, Brightness brightness) {
-  final stream = StreamTheme(brightness: brightness);
+  final ai = AITheme.brand(primary: const Color(0xFF005FFF), brightness: brightness);
   return Theme(
-    data: ThemeData(brightness: brightness, extensions: [stream]),
+    data: ThemeData(brightness: brightness, extensions: [ai]),
     child: ColoredBox(
-      color: stream.colorScheme.backgroundApp,
+      color: ai.backgroundColor!,
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: SizedBox(

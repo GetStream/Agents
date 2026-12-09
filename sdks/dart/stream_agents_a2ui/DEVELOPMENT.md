@@ -49,9 +49,22 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
 - `lib/src/catalog/basic/a2ui_input.dart`: `a2uiStreamFieldDecoration` and `A2UIStreamFieldFrame` are gone (the kit has them).
 - `test/src/catalog/basic/a2ui_{button,check_box,choice_picker,text_field,date_time_input,flex_fills}_test.dart`: on
   `FilledButton`, `IconButton`, `Checkbox`, `TextField`, `A2UIFieldFrame`; the app-builder and text-input-theme tests are gone.
+- `lib/src/catalog/a2ui_theme.dart`: `A2UIThemeData.fromAITheme(AITheme, ThemeData)`; docs name `AITheme` defaults.
+- `lib/src/catalog/a2ui_resolved_theme.dart`: `resolve` fills unset fields from `fromAITheme(AITheme.of, Theme.of)`, so
+  dark mode follows; `fromData(data, defaults)` takes a complete `A2UIThemeData` in place of a `StreamTheme`.
+- `lib/src/surface/a2ui_surface_view.dart`: a private Material 3 `Theme` with the resolved colors replaces `A2UIStreamTheme`.
+- `lib/src/surface/a2ui_stream_theme.dart` and its test: deleted.
+- `test/src/a2ui_test_app.dart`: apps carry an `AITheme` (`aiTheme:`) in place of a `StreamTheme` and component
+  builders; `lightTheme()` is `fromAITheme(AITheme.light())`. The three golden tests draw under `AITheme.brand`.
+- `test/src/catalog/a2ui_resolved_theme_test.dart`, `test/src/surface/a2ui_surface_view_test.dart`: on `AITheme`.
+- `test/src/a2ui_docs_test.dart`: the example app was not copied, so links into `../example` are not followed (a test
+  checks they are only the gallery and its assets); the per-component gallery file, `example/pubspec.yaml` and
+  `docs/a2ui` checks are gone.
 
 New:
 
+- `lib/src/catalog/a2ui_theme_ai_theme.dart`: the counterpart of Swift's `A2UITheme+AIAppearance.swift`.
+- `test/src/catalog/a2ui_theme_ai_theme_test.dart`: a card under `AITheme.brand`, overrides, dark mode, no null field.
 - `lib/src/catalog/controls/`: the control kit, below.
 - `DEVELOPMENT.md`: this file.
 

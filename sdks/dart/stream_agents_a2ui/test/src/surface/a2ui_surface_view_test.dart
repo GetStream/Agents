@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
+import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
 import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import '../a2ui_test_app.dart';
 
 void main() {
-  testWidgets('a surface shows in an app with no Stream theme of its own', (tester) async {
+  testWidgets('a surface shows in an app with no AITheme of its own', (tester) async {
     final processor = A2UIProcessor(catalogs: A2UICatalogs());
     addTearDown(processor.dispose);
     processor.apply([
@@ -39,8 +40,19 @@ void main() {
     await tester.pumpWidget(app(Brightness.dark));
     await tester.pumpAndSettle();
 
-    expect(light, StreamTheme.light().colorScheme.textPrimary);
-    expect(color(), StreamTheme.dark().colorScheme.textPrimary);
+    expect(light, AITheme.light().textPrimaryColor);
+    expect(color(), AITheme.dark().textPrimaryColor);
+  });
+
+  testWidgets("the test app's light theme is the one a surface under the light AITheme is drawn with", (tester) async {
+    await pumpSurface(
+      tester,
+      components: [
+        {'id': 'root', 'component': 'Text', 'text': 'Ohrid'},
+      ],
+    );
+
+    expect(A2UISurfaceScope.of(tester.element(find.text('Ohrid'))).theme, lightTheme());
   });
 
   testWidgets('a surface shows nothing before its root arrives', (tester) async {
@@ -121,7 +133,7 @@ void main() {
     expect(find.ancestor(of: find.text('replaced'), matching: find.byType(AIUIEntrance)), findsOneWidget);
   });
 
-  testWidgets('without a theme, text takes the primary text color of the Stream theme', (tester) async {
+  testWidgets('without a theme, text takes the primary text color of the AITheme', (tester) async {
     await pumpSurface(
       tester,
       components: [
@@ -129,10 +141,10 @@ void main() {
       ],
     );
 
-    expect(_colorOf(tester, 'Ohrid'), StreamTheme.light().colorScheme.textPrimary);
+    expect(_colorOf(tester, 'Ohrid'), AITheme.light().textPrimaryColor);
   });
 
-  testWidgets('without a theme, a dark Stream theme gives dark colors', (tester) async {
+  testWidgets('without a theme, a dark AITheme gives dark colors', (tester) async {
     await pumpSurface(
       tester,
       components: [
@@ -141,10 +153,10 @@ void main() {
       brightness: Brightness.dark,
     );
 
-    expect(_colorOf(tester, 'Ohrid'), StreamTheme.dark().colorScheme.textPrimary);
+    expect(_colorOf(tester, 'Ohrid'), AITheme.dark().textPrimaryColor);
   });
 
-  testWidgets("a given theme's values are used instead of the Stream theme's", (tester) async {
+  testWidgets("a given theme's values are used instead of the AITheme's", (tester) async {
     await pumpSurface(
       tester,
       components: [
@@ -156,7 +168,7 @@ void main() {
     expect(_colorOf(tester, 'Ohrid'), const Color(0xFF123456));
   });
 
-  testWidgets("a given theme's unset values follow a dark Stream theme", (tester) async {
+  testWidgets("a given theme's unset values follow a dark AITheme", (tester) async {
     await pumpSurface(
       tester,
       components: [
@@ -166,7 +178,7 @@ void main() {
       brightness: Brightness.dark,
     );
 
-    expect(_colorOf(tester, 'Ohrid'), StreamTheme.dark().colorScheme.textPrimary);
+    expect(_colorOf(tester, 'Ohrid'), AITheme.dark().textPrimaryColor);
   });
 
   testWidgets('an A2UITheme above the surface is used', (tester) async {
