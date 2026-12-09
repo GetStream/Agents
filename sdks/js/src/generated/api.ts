@@ -6686,7 +6686,7 @@ export type components = {
             readonly owner_email?: boolean;
             /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
-            /** @description Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector. */
+            /** @description Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. Shown only on a custom connector. */
             readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
             /**
              * Format: uri
@@ -7403,7 +7403,7 @@ export type components = {
             readonly name: string;
             /** @description If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes. */
             readonly owner_email?: boolean;
-            /** @description Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call. */
+            /** @description Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call. */
             readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
             /** @description If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write. */
             readonly read_only?: boolean;

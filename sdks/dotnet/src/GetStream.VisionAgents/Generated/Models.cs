@@ -5436,7 +5436,7 @@ namespace GetStream.VisionAgents.Models
         public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
 
         /// <summary>
-        /// Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector.
+        /// Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. Shown only on a custom connector.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("rate_limit_per")]
         public string? RateLimitPer { get; set; } = default!;
@@ -7364,7 +7364,7 @@ namespace GetStream.VisionAgents.Models
         public bool? OwnerEmail { get; set; } = default!;
 
         /// <summary>
-        /// Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
+        /// Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("rate_limit_per")]
         public string? RateLimitPer { get; set; } = default!;

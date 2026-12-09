@@ -3614,7 +3614,7 @@ components:
           readOnly: true
         rate_limit_per:
           $ref: '#/components/schemas/ConnectorRateLimitScope'
-          description: 'Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector.'
+          description: 'Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. Shown only on a custom connector.'
         redirect_uri:
           description: 'The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.'
           format: uri
@@ -4888,7 +4888,7 @@ components:
           type: boolean
         rate_limit_per:
           $ref: '#/components/schemas/ConnectorRateLimitScope'
-          description: 'Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.'
+          description: 'Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.'
         read_only:
           description: If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
           type: boolean

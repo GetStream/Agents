@@ -65,7 +65,7 @@ type Connector struct {
 	Identity          []string                `json:"identity,omitempty" nullable:"false" doc:"The claims of the id_token that make the account id, in order. Shown only on a custom connector."`
 	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector."`
 	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" doc:"How long a refresh token lives, in seconds. Shown only on a custom connector."`
-	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. Shown only on a custom connector."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. Shown only on a custom connector."`
 }
 
 // ConnectorSource is one source of a connector's tools, as the catalog shows it.
@@ -264,7 +264,7 @@ type CustomConnectorRequest struct {
 	ReadOnlyTools     []string                `json:"read_only_tools,omitempty" uniqueItems:"true" doc:"The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only."`
 	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes."`
 	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" minimum:"1" doc:"How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires."`
-	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim, user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call."`
 }
 
 func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
