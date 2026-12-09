@@ -1066,8 +1066,13 @@ func (s *AuthorizationsSuite) TestAGoogleConsentOnAnAppWithoutItsOwnClientIsNoOA
 // builtinGoogleAtFake seeds a revision of BigQuery's manifest, raw, as the built-in connector:
 // its client block as written, and its endpoints at the fake, whose issuer is no discovery
 // document, so the authorize and token endpoints are named. The refresh margin is longer than
-// the fake's access token, so every resolve refreshes.
+// the fake's access token, so every resolve refreshes. The sandbox block, the file's last, is
+// cut: the built-ins this seeds stay in the suites' shared database, and
+// TestNoOtherConnectorShowsASandbox allows a sandbox only on the connectors that ship one.
 func (s *AuthorizationsSuite) builtinGoogleAtFake(connector, raw string) {
+	raw, _, found := strings.Cut(raw, "\nsandbox:\n")
+	s.Require().True(found)
+	raw += "\n"
 	for from, to := range map[string]string{
 		"\nid: bigquery\n": "\nid: " + connector + "\n",
 		"  mcp: https://bigquery.googleapis.com/mcp\n": "  authorize: " + s.provider.URL + fakeprovider.PathAuthorize + "\n" +
