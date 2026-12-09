@@ -710,6 +710,54 @@ describe("loadFolder", () => {
     });
   });
 
+  it("reads each number form the schema allows, and keeps a malformed exponent as text", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - {name: get_location, description: Where., parameters: {type: number, maximum: 2.5, minimum: 1e-3, multipleOf: 1., exclusiveMinimum: 1e, default: -3}}",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions?.[0]?.parameters, {
+      type: "number",
+      maximum: 2.5,
+      minimum: 0.001,
+      multipleOf: 1,
+      exclusiveMinimum: "1e",
+      default: -3,
+    });
+  });
+
+  it("keeps a bare dot or a word ending in a digit as text, and reads a two-digit exponent", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - {name: get_location, description: Where., parameters: {type: number, maximum: 1e10, minimum: 2.5E+12, multipleOf: ., exclusiveMaximum: v2, default: -.}}",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions?.[0]?.parameters, {
+      type: "number",
+      maximum: 10000000000,
+      minimum: 2500000000000,
+      multipleOf: ".",
+      exclusiveMaximum: "v2",
+      default: "-.",
+    });
+  });
+
   it("refuses a definition written to the left of the one before it instead of dropping it", async () => {
     await assert.rejects(
       loadFolder(
