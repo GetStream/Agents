@@ -537,9 +537,8 @@ func echoStepIn(frame map[string]any) map[string]any {
 	return nil
 }
 
-// Beside a sensitive connector (the internal connector), a write tool whose every call waits for a person is no
-// path out with nobody asked, so the config check takes require_approval as it takes
-// read_only_tools.
+// Beside a sensitive connector, a write tool whose every call waits for a person is no path out
+// with nobody asked, so the config check takes require_approval as it takes read_only_tools.
 
 // approving is binding with require_approval set to entries.
 func approving(binding map[string]any, entries ...string) map[string]any {
