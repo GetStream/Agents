@@ -109,6 +109,9 @@ class VoiceView extends StatefulWidget {
   /// Optional host that draws the generated UI of [VoiceSnapshot.liveUITurn] with its renderers
   /// when [uiBuilder] builds nothing, as `AgentSessionView(ui:)` does in the chat. What the person
   /// does in it reaches the agent through the host's `send`.
+  ///
+  /// Each turn's UI is kept in the host, by the turn's id, until the host is disposed: give the
+  /// call a host of its own, disposed with the call's screen, to free it with the call.
   final AIUIHost? ui;
 
   /// Optional replacement for the default [VoiceControls].

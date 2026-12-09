@@ -32,9 +32,9 @@ class OpenUIView extends StatelessWidget {
   /// what neither sets comes from the `AITheme` around.
   ///
   /// Media loads from the URL [mediaUrl] gives for it; only web links load
-  /// unless it is given another function. A web or email link a person
-  /// taps goes to [onOpenLink], which decides whether it opens;
-  /// without it, no link opens. What a component's builder throws goes to
+  /// unless it is given another function. A link a person taps opens with
+  /// [onOpenLink] when [canOpenLink] lets it, or, without [canOpenLink],
+  /// when it is a web or email link; without [onOpenLink], no link opens. What a component's builder throws goes to
   /// [FlutterError.reportError], then to [onBuildError] when it is given.
   const OpenUIView({
     super.key,
@@ -43,6 +43,7 @@ class OpenUIView extends StatelessWidget {
     this.theme,
     this.mediaUrl = openUIWebMediaUrl,
     this.onOpenLink,
+    this.canOpenLink,
     this.onBuildError,
     this.onUntitledLabel,
   });
@@ -61,6 +62,10 @@ class OpenUIView extends StatelessWidget {
 
   /// The function that opens the links a person taps, or `null`.
   final OpenUIOpenLink? onOpenLink;
+
+  /// The function that says whether a link opens, or `null` for web and
+  /// email links only.
+  final OpenUICanOpenLink? canOpenLink;
 
   /// The function that gets what a component's builder threw, or `null`.
   final OpenUIBuildErrorHandler? onBuildError;
@@ -110,6 +115,7 @@ class OpenUIView extends StatelessWidget {
                       theme: resolved,
                       mediaUrl: mediaUrl,
                       openLink: onOpenLink,
+                      canOpenLink: canOpenLink,
                       isStreaming: runtime.isStreaming,
                       unknownTypes: _unknownTypes[runtime] ??= {},
                       onBuildError: onBuildError,

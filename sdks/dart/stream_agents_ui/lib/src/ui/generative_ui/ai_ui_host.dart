@@ -279,6 +279,8 @@ final class AIUIHost implements AIUIHosting {
     }
     _engines.clear();
     _built.clear();
+    _states.clear();
+    _received.clear();
   }
 
   // The app's tools, each once, sorted by name.

@@ -1,10 +1,10 @@
 import 'dart:convert';
 
 import 'package:collection/collection.dart';
-import 'package:stream_agents_openui/src/chart/chart_theme.dart';
 // Here for the [ChartView] and [ChartThemeData] doc links only — this library
 // is otherwise pure Dart with no Flutter dependency, and nothing below uses
 // either.
+import 'package:stream_agents_openui/src/chart/chart_theme.dart';
 import 'package:stream_agents_openui/src/chart/chart_view.dart';
 
 /// Supported chart types.

@@ -5,8 +5,7 @@ import '../a2ui_test_app.dart';
 
 // A component a person interacts with that the package draws itself is one
 // node for assistive technologies, labelled with the agent's accessibility
-// attributes. One drawn with the Stream design system is read as the design
-// system reads it.
+// attributes.
 void main() {
   testWidgets("an interactive component's label is on one node only", (tester) async {
     await pumpSurface(tester, components: _slider({'label': 'Party size'}), data: {'size': 2});

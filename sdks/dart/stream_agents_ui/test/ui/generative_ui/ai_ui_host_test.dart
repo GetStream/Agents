@@ -444,26 +444,55 @@ void main() {
       expect(host.component('map'), isNull);
     });
 
-    test('a disposed host frees its engines and draws, sends and runs nothing', () async {
-      final renderer = _Renderer(AIUIFormat.openUI);
-      final sent = <AIUIAction>[];
-      final host = AIUIHost(
-        renderers: [renderer],
-        tools: [_tool('calendar')],
-        readOnlyTools: {'calendar'},
-        send: (action) async => sent.add(action),
-      );
-      host.receive([_reply('m1', _document('a'))]);
+    test(
+      'a disposed host frees its engines and saved state, and draws, sends and runs nothing',
+      () async {
+        final renderer = _Renderer(AIUIFormat.openUI);
+        final sent = <AIUIAction>[];
+        final host = AIUIHost(
+          renderers: [renderer],
+          tools: [_tool('calendar')],
+          readOnlyTools: {'calendar'},
+          send: (action) async => sent.add(action),
+        );
+        host.receive([_reply('m1', _document('a'))]);
+        host.setState('m1', {'name': 'Ana'});
 
-      host.dispose();
+        host.dispose();
 
-      expect(renderer.engines.single.disposed, isTrue);
-      expect(_shows(host, _document('a'), 'm1'), isFalse);
-      await host.send(
-        const AIUIAction(messageId: 'm1', format: AIUIFormat.openUI, name: 'x', label: 'x'),
+        expect(host.state('m1'), isNull);
+        expect(renderer.engines.single.disposed, isTrue);
+        expect(_shows(host, _document('a'), 'm1'), isFalse);
+        await host.send(
+          const AIUIAction(messageId: 'm1', format: AIUIFormat.openUI, name: 'x', label: 'x'),
+        );
+        expect(sent, isEmpty);
+        await expectLater(host.runTool('calendar'), throwsA(isA<AIUIToolException>()));
+      },
+    );
+  });
+
+  group('AIUIComponentDefinition', () {
+    test('of two parameters of one name keeps the first, as Kotlin does', () {
+      const definition = AIUIComponentDefinition(
+        name: 'place_card',
+        description: 'A place.',
+        parameters: [
+          AIUIParameter.required('title', AIUIParameterType.string, description: 'First'),
+          AIUIParameter.optional('rating', AIUIParameterType.number),
+          AIUIParameter.optional('title', AIUIParameterType.integer, description: 'Second'),
+        ],
       );
-      expect(sent, isEmpty);
-      await expectLater(host.runTool('calendar'), throwsA(isA<AIUIToolException>()));
+
+      expect(definition.parametersSchema, {
+        'type': 'object',
+        'properties': {
+          'title': {'type': 'string', 'description': 'First'},
+          'rating': {'type': 'number'},
+        },
+        'required': ['title'],
+        'x-order': ['title', 'rating'],
+      });
     });
   });
 }

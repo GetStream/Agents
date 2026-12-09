@@ -8,7 +8,7 @@ import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
 /// Builds an `Icon`: the icon its `name` (a Lucide icon name) and `category`
 /// find, in the secondary text color.
 ///
-/// It draws a generic circle when the design system has no icon for them. It
+/// It draws a generic circle when the icon table has no icon for them. It
 /// reads as its name, without numbers: `trash-2` as `trash`.
 ///
 /// Internal to the package.

@@ -36,4 +36,37 @@ void main() {
       });
     }
   }
+
+  testWidgets("with a controller's sendUIAction, a tap on a card shows as the person's message", (
+    tester,
+  ) async {
+    final controller = AgentSessionController.preview(
+      messages: [
+        AIMessage(id: 'q1', role: MessageRole.user, text: 'Where is my order?'),
+        previewA2UIMessage,
+      ],
+    );
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AITheme.light().toThemeData(),
+        home: Scaffold(
+          body: PreviewUIHost(
+            send: controller.sendUIAction,
+            builder: (context, ui) => AgentSessionView(controller: controller, ui: ui),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Track the courier'));
+    await tester.pumpAndSettle();
+
+    expect(
+      controller.messages.value.where((message) => message.role == MessageRole.user).last.text,
+      'Track the courier',
+    );
+    expect(find.text('Card action: Track the courier'), findsNothing);
+  });
 }

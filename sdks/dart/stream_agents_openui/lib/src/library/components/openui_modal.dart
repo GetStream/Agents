@@ -24,7 +24,7 @@ import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
 /// A `size` of `sm` opens the sheet at no more than half the room above the
 /// keyboard, its content scrolling within, and it can't be expanded; any other
 /// size lets it grow to fit its content. That stands in for sheet heights the
-/// person can drag between until the design system's sheet supports them.
+/// person can drag between until the sheet supports them.
 /// The sheet's content stays above the keyboard.
 ///
 /// Internal to the package.

@@ -617,6 +617,7 @@ class _CellEditorState extends State<_CellEditor> {
     return TextField(
       controller: _controller,
       enabled: widget.enabled,
+      cursorColor: theme.accent,
       style: openUIFieldTextStyle(theme, small: true),
       decoration: openUIInputDecoration(theme, hintText: column.header, small: true),
       keyboardType: switch (column.type) {

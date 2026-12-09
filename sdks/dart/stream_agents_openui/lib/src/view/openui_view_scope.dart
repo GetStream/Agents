@@ -17,6 +17,13 @@ typedef OpenUIMediaUrl = Uri? Function(Uri url);
 @internal
 typedef OpenUIOpenLink = void Function(Uri url);
 
+/// Signature for the function that says whether a link a person taps in a
+/// reply's OpenUI can open.
+///
+/// Internal to the package.
+@internal
+typedef OpenUICanOpenLink = bool Function(Uri url);
+
 /// Signature for the function that gets what the builder of [node] threw.
 ///
 /// Internal to the package.
@@ -35,35 +42,36 @@ Uri? openUIWebMediaUrl(Uri url) => _isWeb(url) ? url : null;
 ///
 /// A link is well formed when it starts with a scheme of letters, digits,
 /// `+`, `-` and `.` that begins with a letter, and has no whitespace or
-/// control characters. The scheme can be any, `tel` or `mailto` as well as
-/// `https`: the function that opens links decides which it opens.
+/// control characters. Which schemes open, `tel` as well as `https`, the
+/// view's [OpenUIViewScope.canOpenLink] decides.
 ///
 /// Nothing opens outside a reply's OpenUI, when its view has no way to open
-/// links, or when [href] is `null` or isn't well formed.
+/// links, or when [href] is `null`, isn't well formed or can't open.
 ///
 /// Internal to the package.
 @internal
 void openOpenUILink(BuildContext context, String? href) {
   // Read on a tap, outside a build, so without depending on the scope.
-  final openLink = context.getInheritedWidgetOfExactType<OpenUIViewScope>()?.openLink;
-  final url = openableOpenUILink(href);
+  final scope = context.getInheritedWidgetOfExactType<OpenUIViewScope>();
+  final openLink = scope?.openLink;
+  final url = openableOpenUILink(href, canOpen: scope?.canOpenLink);
   if (openLink == null || url == null) return;
   openLink(url);
 }
 
 /// The URL of [href] when it is well formed, a scheme then no whitespace or
-/// control characters, and [isOpenableLink] lets it open, and `null`
-/// otherwise.
+/// control characters, and [canOpen] lets it open, and `null` otherwise.
 ///
-/// The agent writes every link, so a link to another app or a file never
-/// reaches the view's link opener, which decides which of the rest it opens.
+/// The host decides which links open, as its `canOpen` does; without
+/// [canOpen], [isOpenableLink] does, so a link to another app or a file
+/// never opens.
 ///
 /// Internal to the package.
 @internal
-Uri? openableOpenUILink(String? href) {
+Uri? openableOpenUILink(String? href, {OpenUICanOpenLink? canOpen}) {
   if (href == null || !_wellFormed.hasMatch(href)) return null;
   final url = Uri.tryParse(href);
-  return url != null && isOpenableLink(url) ? url : null;
+  return url != null && (canOpen ?? isOpenableLink)(url) ? url : null;
 }
 
 // A scheme, then anything but whitespace and control characters.
@@ -86,6 +94,7 @@ class OpenUIViewScope extends InheritedTheme {
     required this.theme,
     required this.mediaUrl,
     required this.openLink,
+    this.canOpenLink,
     required this.isStreaming,
     required this.unknownTypes,
     this.onBuildError,
@@ -107,6 +116,10 @@ class OpenUIViewScope extends InheritedTheme {
 
   /// The function that opens links, or `null` when none open.
   final OpenUIOpenLink? openLink;
+
+  /// The function that says whether a link can open, or `null` to open web
+  /// and email links only ([isOpenableLink]).
+  final OpenUICanOpenLink? canOpenLink;
 
   /// Whether the reply is still streaming.
   final bool isStreaming;
@@ -140,6 +153,7 @@ class OpenUIViewScope extends InheritedTheme {
       library: library,
       mediaUrl: mediaUrl,
       openLink: openLink,
+      canOpenLink: canOpenLink,
       isStreaming: isStreaming,
       unknownTypes: unknownTypes,
       onBuildError: onBuildError,
@@ -154,6 +168,7 @@ class OpenUIViewScope extends InheritedTheme {
         theme != oldWidget.theme ||
         mediaUrl != oldWidget.mediaUrl ||
         openLink != oldWidget.openLink ||
+        canOpenLink != oldWidget.canOpenLink ||
         isStreaming != oldWidget.isStreaming ||
         !identical(unknownTypes, oldWidget.unknownTypes) ||
         onBuildError != oldWidget.onBuildError;

@@ -32,7 +32,7 @@ class _A2UIText extends StatelessWidget {
   static final _markdownMarkers = RegExp(r'[#*_`~>\-+|\[!\n]');
 
   // `monospace` is a font family only on Android, so code names each other
-  // platform's own, as the code blocks of `stream_chat_flutter_ai` do.
+  // platform's own.
   static const _monospaceFallback = ['Menlo', 'Consolas', 'Roboto Mono', 'DejaVu Sans Mono', 'Courier New'];
 
   // The space around the code in a code block.

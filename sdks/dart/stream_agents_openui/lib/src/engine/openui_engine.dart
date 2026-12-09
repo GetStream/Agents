@@ -216,10 +216,10 @@ final class OpenUIEngine extends AIUIEngine {
     if (!_shows(reply)) return;
     if (event.type == OpenUIActionEvent.openUrl) {
       final url = switch (event.params['url']) {
-        OpenUIString(:final value) => openableOpenUILink(value),
+        OpenUIString(:final value) => openableOpenUILink(value, canOpen: _host.canOpen),
         _ => null,
       };
-      if (url != null && _host.canOpen(url)) _host.open(url);
+      if (url != null) _host.open(url);
       return;
     }
     final params = {...event.params}..remove('context');
@@ -376,9 +376,8 @@ final class _OpenUIReply {
       library: _engine.library,
       theme: _engine._renderer.theme,
       mediaUrl: _engine._renderer.mediaUrl,
-      onOpenLink: (url) {
-        if (_engine._host.canOpen(url)) _engine._host.open(url);
-      },
+      onOpenLink: _engine._host.open,
+      canOpenLink: _engine._host.canOpen,
       onBuildError: (node, error, stack) => _engine._reportBuildError(this, node, error),
       // Read in the app's language where the view builds, as Android does.
       onUntitledLabel: (label) => untitledLabel = label,

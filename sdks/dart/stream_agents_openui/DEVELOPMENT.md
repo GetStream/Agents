@@ -89,6 +89,33 @@ Beyond the renames the copy script makes:
 - Golden tests removed: `test/src/chart/chart_view_kinds_golden_test.dart`, the `golden` and
   `golden themed` groups of `chart_view_test.dart`, `test/src/chart/goldens/` and
   `test/flutter_test_config.dart`.
+- `lib/src/view/openui_view_scope.dart`, `openui_view.dart`, `lib/src/engine/openui_engine.dart`,
+  `lib/src/library/components/openui_card.dart`: the host decides which links open. The view
+  takes the host's `canOpen` as `canOpenLink`, and a link is offered when it is well formed and
+  `canOpenLink` lets it; `isOpenableLink` decides only for a view with no `canOpenLink`. So a
+  `tel` link opens when the host's `linkSchemes` has `tel`, as in Kotlin, and not by default.
+- `lib/src/library/components/openui_fields.dart`, `openui_tables.dart`: every text field's
+  cursor is the accent (the error color on a field with an error), as the source's
+  `StreamTextInput` drew it.
+- `lib/src/library/components/openui_data_display.dart`, `openui_modal.dart`,
+  `lib/src/library/support/openui_support.dart`: comments no longer speak of the design system.
+- `lib/src/chart/chart_semantics.dart`, `uspec.dart`: doc references to `AITranslations` are to
+  `ChartStrings`; `uspec.dart`'s `chart_theme.dart` import sits under the comment that explains it.
+- Chart tests, `test/src/chart/{chart_semantics_kinds,chart_semantics,chart_theme,chart_view_curve,
+  chart_view_horizontal_bar,chart_view_intrinsics,chart_view_pie_shape,chart_view_radar,
+  chart_view_radial,chart_view_single_stacked_bar,chart_view_stacked_bar,uspec_equality,uspec}_test.dart`:
+  on `defaults:` and `strings:` in place of `AITheme` and `AITranslations`, the Material
+  fallbacks in place of `StreamTheme`'s, goldens out.
+- Component tests, `test/src/library/components/openui_{card,chart,components,content,form,layout}_components_test.dart`
+  and `openui_choices_test.dart`: the kit's widgets in place of the design system's finders,
+  Material icons; the form test checks the fields' cursor color, the card test names the
+  Material icon.
+- Theme tests, `test/src/library/openui_theme_test.dart` and `openui_theme_ai_theme_test.dart`
+  (new): `fromAITheme`, and an `AITheme` in the test app, `test/src/openui_test_app.dart`.
+- `test/src/view/openui_view_test.dart`: no `StreamComponentFactory`.
+- `test/src/openui_renderer_test.dart`: a `tel` link opens from a button, markdown and a source
+  under an `AIUIHost` whose `linkSchemes` has `tel`.
+- `test/fixtures/README.md`: lists `gallery/`, the source example gallery's programs.
 
 ## Control kit
 

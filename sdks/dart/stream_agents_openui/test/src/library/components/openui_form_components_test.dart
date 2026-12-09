@@ -152,6 +152,24 @@ buttons = Buttons([Button("Send", @ToAssistant("Send"))])
       expect(tester.widget<TextField>(find.byType(TextField).last).obscureText, isTrue);
     });
 
+    testWidgets("a plain field's cursor, as a password's, is the view's accent, not the app's primary", (
+      tester,
+    ) async {
+      const accent = Color(0xFF00A651);
+      final runtime = testRuntime(library: _library);
+      addTearDown(runtime.dispose);
+      await pumpOpenUI(
+        tester,
+        runtime,
+        program: _contact,
+        library: _library,
+        theme: OpenUIThemeData(accent: accent),
+      );
+
+      expect(tester.widget<TextField>(find.byType(TextField).first).cursorColor, accent);
+      expect(tester.widget<TextField>(find.byType(TextField).last).cursorColor, accent);
+    });
+
     testWidgets('a password is as tall as the other fields and ends with the done action', (tester) async {
       await _pump(tester, _contact);
 

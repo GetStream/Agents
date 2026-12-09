@@ -106,7 +106,8 @@ class _Source extends StatelessWidget {
     final theme = OpenUIViewScope.of(context).theme;
     final url = source['url'] is String ? source['url']! as String : '';
     // Only a link the view can open is announced as one.
-    final openable = OpenUIViewScope.of(context).openLink != null && openableOpenUILink(url) != null;
+    final scope = OpenUIViewScope.of(context);
+    final openable = scope.openLink != null && openableOpenUILink(url, canOpen: scope.canOpenLink) != null;
     final title = source['title'] is String
         ? source['title']! as String
         : OpenUITranslations.of(context).untitledSource;

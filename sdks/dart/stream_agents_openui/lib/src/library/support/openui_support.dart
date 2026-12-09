@@ -189,7 +189,7 @@ int _closingRun(String line, int from, int length) {
   return -1;
 }
 
-/// Markdown in [style] and [color], as the design system draws it, with links
+/// Markdown in [style] and [color], as the SDK's markdown draws it, with links
 /// opening through the view. An image in it is drawn as a link of its alt
 /// text, never loaded; see [openUIImagesAsLinks].
 ///

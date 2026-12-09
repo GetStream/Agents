@@ -71,6 +71,7 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
               onSignIn: (_) async => true,
             ),
             builder: (context, controller) => PreviewUIHost(
+              send: controller.sendUIAction,
               builder: (context, ui) => AgentSessionView(
                 controller: controller,
                 suggestions: previewSuggestionChips,
@@ -157,6 +158,7 @@ WidgetbookComponent _buildConversationViewComponent() => WidgetbookComponent(
               onSend: (text) async => 'Regenerated response for "$text".',
             ),
             builder: (context, controller) => PreviewUIHost(
+              send: controller.sendUIAction,
               builder: (context, ui) => MessageList(
                 controller: controller,
                 showToolCalls: showToolCalls,

@@ -68,6 +68,10 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
 - Golden tests removed: `test/src/a2ui_components_golden_test.dart`, `a2ui_inputs_golden_test.dart`,
   `a2ui_media_golden_test.dart`, `test/src/goldens/`, `test/flutter_test_config.dart` and `dart_test.yaml` (its only
   tag was `golden`).
+- `test/src/surface/a2ui_surface_view_test.dart`: the deleted theme test's Material color scheme, theme extension
+  and Material 3 tests, and its field and sheet corner tests, on the kit.
+- `lib/src/catalog/basic/a2ui_text.dart`, `test/src/surface/a2ui_interactive_accessibility_test.dart`: comments no
+  longer name `stream_chat_flutter_ai` or the Stream design system.
 
 New:
 

@@ -5,26 +5,34 @@ import 'json_fields.dart';
 // don't have.
 const _kOrderKey = 'x-order';
 
-/// [parameters] as a JSON Schema object, their order kept under `x-order`.
+/// [parameters] as a JSON Schema object, their order kept under `x-order`. Of two parameters of
+/// one name, the first is kept, as Kotlin does.
 ///
 /// It shares nothing with the parameters' types, so it can be changed freely.
 ///
 /// Not exported.
-Map<String, Object?> objectSchema(List<AIUIParameter> parameters) => <String, Object?>{
-  'type': 'object',
-  'properties': <String, Object?>{
+Map<String, Object?> objectSchema(List<AIUIParameter> parameters) {
+  final names = <String>{};
+  final kept = [
     for (final parameter in parameters)
-      parameter.name: <String, Object?>{
-        ...deepCopy(parameter.type.schema)! as Map<String, Object?>,
-        'description': ?parameter.description,
-      },
-  },
-  'required': [
-    for (final parameter in parameters)
-      if (parameter.isRequired) parameter.name,
-  ],
-  _kOrderKey: [for (final parameter in parameters) parameter.name],
-};
+      if (names.add(parameter.name)) parameter,
+  ];
+  return <String, Object?>{
+    'type': 'object',
+    'properties': <String, Object?>{
+      for (final parameter in kept)
+        parameter.name: <String, Object?>{
+          ...deepCopy(parameter.type.schema)! as Map<String, Object?>,
+          'description': ?parameter.description,
+        },
+    },
+    'required': [
+      for (final parameter in kept)
+        if (parameter.isRequired) parameter.name,
+    ],
+    _kOrderKey: [for (final parameter in kept) parameter.name],
+  };
+}
 
 /// The fields of a JSON Schema object, in the order it keeps under `x-order`,
 /// then by name.

@@ -421,6 +421,35 @@ void main() {
       expect(host.sent, isEmpty);
     });
 
+    testWidgets("a link of a scheme the host's linkSchemes adds opens from a button, markdown and a source", (
+      tester,
+    ) async {
+      final opened = <Uri>[];
+      final host = AIUIHost(
+        renderers: [OpenUIRenderer()],
+        linkSchemes: const {'https', 'tel'},
+        open: opened.add,
+        send: (_) async {},
+      );
+      addTearDown(host.dispose);
+      final engine = OpenUIRenderer().createEngine(host);
+      addTearDown(engine.dispose);
+      await _pump(
+        tester,
+        engine,
+        _doc(
+          'root = Card([TextContent("[ring](tel:+1666)"), Buttons([Button("Call", @OpenUrl("tel:+1555"))])], '
+          '[{url: "tel:+1777", title: "Desk", sourceName: "d"}])',
+        ),
+      );
+
+      await tester.tap(find.text('Call'));
+      await tester.tapOnText(find.textRange.ofSubstring('ring'));
+      await tester.tap(find.text('Desk'));
+
+      expect(opened, [Uri.parse('tel:+1555'), Uri.parse('tel:+1666'), Uri.parse('tel:+1777')]);
+    });
+
     testWidgets("a removed reply's buttons and app components send nothing", (tester) async {
       final host = _Host(components: const [_PlaceCard()]);
       final engine = OpenUIRenderer().createEngine(host);

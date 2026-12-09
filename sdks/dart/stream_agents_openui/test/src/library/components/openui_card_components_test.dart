@@ -366,7 +366,7 @@ void main() {
   });
 
   group('Icon', () {
-    testWidgets('draws the design system icon its name finds, and reads as the name without numbers', (tester) async {
+    testWidgets('draws the Material icon its name finds, and reads as the name without numbers', (tester) async {
       final handle = tester.ensureSemantics();
       final runtime = testRuntime();
       addTearDown(runtime.dispose);

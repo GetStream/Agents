@@ -390,16 +390,13 @@ class _MessageListState extends State<MessageList> {
     final ctrl = widget.controller;
     final key = _turnKeys.putIfAbsent(turn.id, GlobalKey.new);
 
-    if (!isLatest) {
-      final cached = _turnCache[turn.id];
-      if (cached != null && cached.user == turn.user && listEquals(cached.replies, turn.replies)) {
-        return cached.widget;
-      }
-
-      final built = RepaintBoundary(
-        key: key,
+    // The turn keeps one shape whether it is the latest or not, so its element, and the state of
+    // what it shows (a reply's UI, say), moves with its key when a newer turn arrives.
+    Widget turnView({required double bottom, List<Widget> trailing = const []}) => KeyedSubtree(
+      key: key,
+      child: RepaintBoundary(
         child: Padding(
-          padding: const EdgeInsets.only(bottom: 20),
+          padding: EdgeInsets.only(bottom: bottom),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -408,10 +405,20 @@ class _MessageListState extends State<MessageList> {
               if (turn.user case final userMsg?) _cachedUserMessage(context, userMsg),
               for (final reply in turn.replies)
                 if (reply.hasVisibleContent) _cachedAssistantMessage(context, reply, ctrl),
+              ...trailing,
             ],
           ),
         ),
-      );
+      ),
+    );
+
+    if (!isLatest) {
+      final cached = _turnCache[turn.id];
+      if (cached != null && cached.user == turn.user && listEquals(cached.replies, turn.replies)) {
+        return cached.widget;
+      }
+
+      final built = turnView(bottom: 20);
       _turnCache[turn.id] = (
         user: turn.user,
         replies: List<AIMessage>.of(turn.replies),
@@ -420,20 +427,9 @@ class _MessageListState extends State<MessageList> {
       return built;
     }
 
-    Widget column = KeyedSubtree(
-      key: key,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        spacing: 12,
-        children: [
-          if (turn.user case final userMsg?) _cachedUserMessage(context, userMsg),
-          for (final reply in turn.replies)
-            if (reply.hasVisibleContent) _cachedAssistantMessage(context, reply, ctrl),
-          if (showThinkingIndicator) const AITypingIndicatorView(),
-          ?footer,
-        ],
-      ),
+    Widget column = turnView(
+      bottom: 0,
+      trailing: [if (showThinkingIndicator) const AITypingIndicatorView(), ?footer],
     );
 
     if (minLatestHeight > 0) {

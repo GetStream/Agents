@@ -306,6 +306,7 @@ class _OpenUITextFieldState extends State<_OpenUITextField> {
           controller: _controller,
           focusNode: _focus,
           enabled: enabled,
+          cursorColor: hasError ? theme.error : theme.accent,
           style: openUIFieldTextStyle(theme),
           decoration: openUIInputDecoration(theme, hintText: placeholder, hasError: hasError),
           keyboardType: keyboard,
