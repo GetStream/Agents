@@ -1,0 +1,7 @@
+A failure a person sees is told in plain words, picked by the error's kind and HTTP status, never from the router's own text: offline ("You're offline. Check your internet connection and try again."), busy for a 429, 502, 503 or 504 ("The assistant is busy. Try again in a moment."), too large for a 413 ("This message is too large to send. Try fewer or smaller photos."), and otherwise "Something went wrong. Try again." These are the words of a session that could not be opened, of a question that could not be sent, and of a preview's failed reply. What a developer needs (the status, the router's message, the request id) stays one tap away, under a Details button with a copy action, in the connect-failed view and in the send-failure banner. The error's own description is unchanged, for logs.
+
+A session whose socket the router refused is now reported at once: the session is still stopped, but the failure is thrown without waiting for the router to answer the stop. In an outage that stop took as long again as the refusal, so the person waited about a minute to learn the session could not be opened.
+
+Swift does this in `AgentsError.plainMessage` (StreamAgentsCore), which `AgentSessionState` and `SessionChat` show, `FailureDetails` under `SessionErrorState` and `DefaultSessionFooter` (StreamAgentsUI), and `StreamAgents.open` for the stop.
+
+Other SDKs need to update the same way: Kotlin, Dart, React and React Native. Each should also check whether opening a session waits for the stop before it reports a refused socket.

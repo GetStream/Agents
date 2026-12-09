@@ -276,14 +276,19 @@ public struct DefaultSessionFooter: View {
                 )
             }
 
-            if case let .error(message, _, canRetry) = state.status {
-                HStack(spacing: layout.spacingXs) {
+            if case let .error(message, cause, canRetry) = state.status {
+                HStack(alignment: .firstTextBaseline, spacing: layout.spacingXs) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .foregroundStyle(Color(tokenColors.accentError))
-                    Text(message)
-                        .font(tokenFonts.footnote)
-                        .foregroundStyle(Color(tokenColors.textPrimary))
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: layout.spacingXxs) {
+                        Text(message)
+                            .font(tokenFonts.footnote)
+                            .foregroundStyle(Color(tokenColors.textPrimary))
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let cause {
+                            FailureDetails(cause: cause, alignment: .leading)
+                        }
+                    }
                     Spacer(minLength: layout.spacingXs)
                     if canRetry {
                         Button("Retry") { state.retry() }

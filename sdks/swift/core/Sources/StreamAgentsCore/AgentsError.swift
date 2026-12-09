@@ -158,6 +158,22 @@ extension AgentsError {
 }
 
 extension AgentsError {
+    /// What went wrong in a person's words, for a screen to show: that the device is offline,
+    /// the router is busy, or the message is too large to send, read from the case and the
+    /// status alone. The description, with the router's own text and the request id, is for a
+    /// developer.
+    var plainMessage: String {
+        if isOffline { return L10n.Failure.offline }
+        guard case .http(let failure) = self else { return L10n.Failure.generic }
+        switch failure.status {
+        case 413: return L10n.Failure.tooLarge
+        case 429, 502, 503, 504: return L10n.Failure.busy
+        default: return L10n.Failure.generic
+        }
+    }
+}
+
+extension AgentsError {
     /// The router's `server_side_only` refusal: a path, or a field, that only a backend may
     /// send. Not every 403: a suspended account and an app that admits no guests
     /// are 403s with codes of their own.

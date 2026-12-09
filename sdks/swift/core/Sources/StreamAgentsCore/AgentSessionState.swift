@@ -515,8 +515,7 @@ private final class LiveChat: Driver {
             let offline = isNetworkGone || failure.isOffline
             state?.isOffline = offline
             state?.connection = .failed(
-                message: offline ? "You're offline. Check your internet connection and try again." : failure.localizedDescription,
-                cause: failure, isOffline: offline)
+                message: offline ? L10n.Failure.offline : failure.plainMessage, cause: failure, isOffline: offline)
         }
     }
 
@@ -785,9 +784,10 @@ package final class PreviewChat: Driver {
                     try await Task.sleep(nanoseconds: 28_000_000)
                 }
                 state.status = .idle
-            } catch is CancellationError {
             } catch {
-                self?.state?.status = .error(message: error.localizedDescription, cause: AgentsError(reporting: error))
+                // In the words a live session would show.
+                guard let failure = AgentsError(reporting: error) else { return }
+                self?.state?.status = .error(message: failure.plainMessage, cause: failure)
             }
         }
     }

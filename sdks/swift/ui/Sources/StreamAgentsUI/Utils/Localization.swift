@@ -225,6 +225,12 @@ enum L10n {
         }
     }
     
+    enum Failure {
+        static var details: String {
+            localized("failure.details", comment: "Button that shows, under an error, what went wrong for a developer, such as the request id.")
+        }
+    }
+
     enum Transcription {
         static var recognizerUnavailable: String {
             localized("transcription.error.recognizer_unavailable", comment: "Error shown when the speech recognizer cannot be used.")

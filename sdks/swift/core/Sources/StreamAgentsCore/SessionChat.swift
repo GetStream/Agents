@@ -227,7 +227,7 @@ struct SessionChat: Sendable {
             return .thinking(label: skills.isEmpty ? "Checking sources…" : workingLabel(skills))
         }
         if let sendError {
-            return .error(message: sendError.localizedDescription, cause: sendError, canRetry: true)
+            return .error(message: sendError.plainMessage, cause: sendError, canRetry: true)
         }
         if agentFailed {
             return .error(message: "The agent couldn't answer.", canRetry: false)

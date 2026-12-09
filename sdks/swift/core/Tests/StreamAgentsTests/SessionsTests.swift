@@ -614,6 +614,32 @@ import os
         #expect(stopped.path == "/v1/agents/sessions/s1/stop")
     }
 
+    /// The refusal is thrown as soon as it comes, not once the router answered the stop sent
+    /// after it, which in an outage takes as long as the refusal did.
+    @MainActor
+    @Test func aRefusedSocketThrowsWithoutWaitingForTheStop() async throws {
+        let server = try RouterServer(upgrades: [.refuse(503)], stopsAfter: 15)
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let clock = ContinuousClock()
+        let asked = clock.now
+
+        let refusal = await #expect(throws: AgentsError.self) { _ = try await agents.chat(agent: "myagent") }
+
+        #expect(clock.now - asked < .seconds(5), "thrown before the stop was answered")
+        guard case .http(let refused)? = refusal else {
+            Issue.record("\(String(describing: refusal)) is not the refusal")
+            return
+        }
+        #expect(refused.status == 503)
+        var requests = server.requests.makeAsyncIterator()
+        #expect(try await requests.next()?.path == "/v1/agents/sessions")
+        #expect(try await requests.next()?.path == "/v1/agents/sessions/s1/events")
+        let stopped = try #require(try await requests.next())
+        #expect(stopped.method == "POST")
+        #expect(stopped.path == "/v1/agents/sessions/s1/stop", "the session is still stopped")
+    }
+
     /// The session `s1` as the router opened it, held in writing.
     private static let s1 = Session(
         .init(
@@ -2160,8 +2186,11 @@ struct RouterServer {
 
     /// A server answering the socket's upgrades with `upgrades`, in order, and taking every one
     /// after them, and reading the session back in `state`. With `under`, it answers only under
-    /// that path, as a router behind a gateway's path does, and anything else is a 404.
-    init(upgrades: [Upgrade] = [], state: String = "live", under prefix: String = "") throws {
+    /// that path, as a router behind a gateway's path does, and anything else is a 404. A stop is
+    /// answered `stopsAfter` seconds after it arrives, as a router in an outage answers it.
+    init(
+        upgrades: [Upgrade] = [], state: String = "live", under prefix: String = "", stopsAfter: TimeInterval = 0
+    ) throws {
         let queue = DispatchQueue(label: "router-server")
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -2195,7 +2224,7 @@ struct RouterServer {
         }
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
-            Self.read(connection, Data(), state, prefix, nextUpgrade, request, command, close)
+            Self.read(connection, Data(), state, prefix, stopsAfter, nextUpgrade, request, command, close)
         }
         queue.asyncAfter(deadline: .now() + 30) {
             address.finish(
@@ -2213,7 +2242,7 @@ struct RouterServer {
     }
 
     private static func read(
-        _ connection: NWConnection, _ buffer: Data, _ state: String, _ prefix: String,
+        _ connection: NWConnection, _ buffer: Data, _ state: String, _ prefix: String, _ stopsAfter: TimeInterval,
         _ nextUpgrade: @escaping @Sendable () -> Upgrade,
         _ request: AsyncThrowingStream<Request, any Error>.Continuation,
         _ command: AsyncThrowingStream<Data, any Error>.Continuation,
@@ -2223,7 +2252,9 @@ struct RouterServer {
             var buffer = buffer
             if let data { buffer.append(data) }
             guard let end = buffer.range(of: Data("\r\n\r\n".utf8)) else {
-                if error == nil, !done { read(connection, buffer, state, prefix, nextUpgrade, request, command, close) }
+                if error == nil, !done {
+                    read(connection, buffer, state, prefix, stopsAfter, nextUpgrade, request, command, close)
+                }
                 return
             }
             let head = String(decoding: buffer[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
@@ -2236,7 +2267,9 @@ struct RouterServer {
             let length = Int(headers["content-length"] ?? "") ?? 0
             let body = Data(buffer[end.upperBound...])
             guard body.count >= length else {
-                if error == nil, !done { read(connection, buffer, state, prefix, nextUpgrade, request, command, close) }
+                if error == nil, !done {
+                    read(connection, buffer, state, prefix, stopsAfter, nextUpgrade, request, command, close)
+                }
                 return
             }
             let line = head[0].split(separator: " ").map(String.init)
@@ -2254,7 +2287,13 @@ struct RouterServer {
                     content: Data(head.utf8), completion: .contentProcessed { _ in connection.cancel() })
             }
             guard let key = headers["sec-websocket-key"] else {
-                return respond(connection, method: line[0], path: String(path.dropFirst(prefix.count)), state: state)
+                let path = String(path.dropFirst(prefix.count))
+                guard line[0] == "POST", path == "/v1/agents/sessions/s1/stop", stopsAfter > 0 else {
+                    return respond(connection, method: line[0], path: path, state: state)
+                }
+                return DispatchQueue.global().asyncAfter(deadline: .now() + stopsAfter) {
+                    respond(connection, method: line[0], path: path, state: state)
+                }
             }
             switch nextUpgrade() {
             case .accept:

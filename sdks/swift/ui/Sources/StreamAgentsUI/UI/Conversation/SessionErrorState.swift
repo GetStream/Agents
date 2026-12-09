@@ -4,6 +4,7 @@
 
 import StreamCore
 import SwiftUI
+import UIKit
 
 /// Full-screen error state displayed when a session fails to connect.
 ///
@@ -66,9 +67,63 @@ public struct SessionErrorState: View {
                 .padding(.vertical, layout.buttonPaddingYMd)
                 .background(Color(tokenColors.buttonPrimaryBackground), in: Capsule())
                 .padding(.top, layout.spacingXxs)
+            if let cause = failed.cause {
+                FailureDetails(cause: cause)
+            }
         }
         .padding(layout.spacing2xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// What went wrong for a developer, such as the router's status, its own text and the request id
+/// to quote to support, behind a Details button, with a button that copies it.
+@available(iOS 15.0, macOS 12.0, *)
+struct FailureDetails: View {
+    let cause: AgentsError
+    var alignment: HorizontalAlignment = .center
+
+    @State private var isShown = false
+    @State private var isCopied = false
+
+    @Injected(\.aiAppearance.tokens.colors) private var tokenColors
+    @Injected(\.aiAppearance.tokens.fonts) private var tokenFonts
+    @Injected(\.aiAppearance.tokens.layout) private var layout
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: layout.spacingXxs) {
+            Button {
+                isShown.toggle()
+            } label: {
+                HStack(spacing: layout.spacingXxxs) {
+                    Text(L10n.Failure.details)
+                    Image(systemName: "chevron.down")
+                        .rotationEffect(.degrees(isShown ? 180 : 0))
+                        .accessibilityHidden(true)
+                }
+                .font(tokenFonts.caption1.weight(.semibold))
+                .foregroundStyle(Color(tokenColors.textSecondary))
+            }
+            .buttonStyle(.plain)
+            if isShown {
+                Text(cause.localizedDescription)
+                    .font(tokenFonts.caption1)
+                    .foregroundStyle(Color(tokenColors.textTertiary))
+                    .multilineTextAlignment(alignment == .leading ? .leading : .center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Button(isCopied ? L10n.MessageActions.copied : L10n.MessageActions.copy) {
+                    UIPasteboard.general.string = cause.localizedDescription
+                    isCopied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        isCopied = false
+                    }
+                }
+                .font(tokenFonts.caption1.weight(.semibold))
+                .foregroundStyle(Color(tokenColors.accentPrimary))
+            }
+        }
     }
 }
 

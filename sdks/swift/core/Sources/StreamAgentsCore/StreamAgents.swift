@@ -257,7 +257,10 @@ public struct StreamAgents: Sendable {
             throw CancellationError()
         }
         if let failure = await session.failure {
-            await session.close()
+            // Thrown without waiting for the router to answer the stop: in an outage that takes as
+            // long as the refusal did, and the person would wait twice to hear why. The stop ends
+            // with its request.
+            Task { await session.close() }
             throw failure
         }
         return session

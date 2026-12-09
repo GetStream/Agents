@@ -124,7 +124,45 @@ import Testing
                     status: 401, message: HTTPURLResponse.localizedString(forStatusCode: 401),
                     requestID: "req-3"))
     }
+
+    /// What a person is told of a failure: its kind and status decide, never the router's own
+    /// text, and the status and request id are left to the description a developer reads.
+    @Test(arguments: [
+        (AgentsError.http(HTTPFailure(status: 503, message: "service unavailable", requestID: "4858d968")), busy),
+        (
+            .http(
+                HTTPFailure(
+                    status: 503, message: "the node running this session could not be reached", type: "unavailable",
+                    code: "unavailable", requestID: "req-2")), busy
+        ),
+        (.http(HTTPFailure(status: 502, message: "<html>bad gateway</html>")), busy),
+        (.http(HTTPFailure(status: 504, message: "gateway timeout")), busy),
+        (.http(HTTPFailure(status: 429, message: "slow down", type: "rate_limited", code: "rate_limited")), busy),
+        (
+            .http(
+                HTTPFailure(
+                    status: 413, message: "request body is too large limit=1048576 bytes", type: "payload_too_large",
+                    code: "payload_too_large", requestID: "3f79c63d")), tooLarge
+        ),
+        (.transport(URLError(.notConnectedToInternet)), offline),
+        (.transport(URLError(.timedOut)), offline),
+        (.socketClosed(code: 1006, reason: ""), offline),
+        (.http(HTTPFailure(status: 500, message: "something went wrong", requestID: "req-4")), generic),
+        (.http(HTTPFailure(status: 404, message: "no session s1", type: "not_found", code: "not_found")), generic),
+        (.transport(URLError(.badServerResponse)), generic),
+        (.socketClosed(code: 1011, reason: "internal error"), generic),
+        (.unreadable("not JSON"), generic),
+        (.configuration("pass an apiKey, or a customerID for a local router"), generic),
+    ] as [(AgentsError, String)])
+    func aFailureIsToldByItsKindAndStatus(failure: AgentsError, words: String) {
+        #expect(failure.plainMessage == words)
+    }
 }
+
+private let busy = "The assistant is busy. Try again in a moment."
+private let tooLarge = "This message is too large to send. Try fewer or smaller photos."
+private let offline = "You're offline. Check your internet connection and try again."
+private let generic = "Something went wrong. Try again."
 
 /// The HTTP failure `work` was refused with.
 private func refusal(_ work: () async throws -> Void) async throws -> HTTPFailure {

@@ -34,6 +34,15 @@ import StreamAgentsVoice
         AIMessage(message, userID: "jlahey", agentID: "agent-7")
     }
 
+    /// What a person reads of a failure with no words of its own for it.
+    private static let somethingWentWrong = "Something went wrong. Try again."
+
+    /// What a developer reads of the failure `status` shows: its cause's description.
+    private static func cause(of status: ThinkingStatus) -> String? {
+        guard case .error(_, let cause?, _) = status else { return nil }
+        return cause.localizedDescription
+    }
+
     private static func sources(_ entries: [[String: RawJSON]]) -> [String: RawJSON] {
         ["support_message": .dictionary(["sources": .array(entries.map(RawJSON.dictionary))])]
     }
@@ -288,7 +297,8 @@ import StreamAgentsVoice
         #expect(status(inFlight: true, state: .working(["web_search"])) == .thinking(label: "Working on web search"))
         #expect(status(state: .working([])) == .thinking(label: "Checking sources…"))
         #expect(status(inFlight: true).isBusy)
-        #expect(status(sendError: .configuration("Timeout")) == .error(message: "Timeout", canRetry: true))
+        #expect(status(sendError: .configuration("Timeout")) == .error(message: Self.somethingWentWrong, canRetry: true))
+        #expect(Self.cause(of: status(sendError: .configuration("Timeout"))) == "Timeout")
         #expect(status(agentFailed: true) == .error(message: "The agent couldn't answer.", canRetry: false))
         #expect(status() == .idle)
     }
@@ -340,7 +350,8 @@ import StreamAgentsVoice
         chat.failed(attempt, .configuration("the network went away"))
 
         #expect(chat.messages.map(\.text) == ["Hi"])
-        #expect(chat.status == .error(message: "the network went away", canRetry: true))
+        #expect(chat.status == .error(message: Self.somethingWentWrong, canRetry: true))
+        #expect(Self.cause(of: chat.status) == "the network went away")
 
         var asking = chat
         let askedAgain = asking.retry()
@@ -421,9 +432,8 @@ import StreamAgentsVoice
         #expect(state.messages.map(\.text) == ["Where is order A-1042?"])
         #expect(await until { attempts.count == 1 && state.connection != .connecting })
         #expect(await until { state.status != .idle && !state.status.isBusy })
-        #expect(
-            state.status
-                == .error(message: AgentsError.configuration("no agent named support").localizedDescription, canRetry: true))
+        #expect(state.status == .error(message: Self.somethingWentWrong, canRetry: true))
+        #expect(Self.cause(of: state.status) == AgentsError.configuration("no agent named support").localizedDescription)
         #expect(state.messages.map(\.text) == ["Where is order A-1042?"], "the question stays with its error")
         await state.close()
     }
@@ -436,13 +446,19 @@ import StreamAgentsVoice
         }
 
         #expect(await until { state.connection != .connecting })
-        #expect(state.connection == .failed(message: AgentsError.configuration("no agent named support #1").localizedDescription))
+        #expect(state.connection == .failed(message: Self.somethingWentWrong))
+        #expect(
+            state.connection.failedDetails?.cause?.localizedDescription
+                == AgentsError.configuration("no agent named support #1").localizedDescription)
         #expect(!state.isOffline)
         #expect(!state.hasMessages)
 
         state.retry()
         #expect(await until { attempts.count == 2 && state.connection != .connecting })
-        #expect(state.connection == .failed(message: AgentsError.configuration("no agent named support #2").localizedDescription))
+        #expect(state.connection == .failed(message: Self.somethingWentWrong))
+        #expect(
+            state.connection.failedDetails?.cause?.localizedDescription
+                == AgentsError.configuration("no agent named support #2").localizedDescription)
         await state.close()
     }
 
@@ -454,14 +470,16 @@ import StreamAgentsVoice
             attempts.count += 1
             throw AgentsError.configuration("no agent named support #\(attempts.count)")
         }
-        func failed(_ attempt: Int) -> ThinkingStatus {
-            .error(message: AgentsError.configuration("no agent named support #\(attempt)").localizedDescription, canRetry: true)
+        func failed(_ attempt: Int) -> Bool {
+            state.status == .error(message: Self.somethingWentWrong, canRetry: true)
+                && Self.cause(of: state.status)
+                    == AgentsError.configuration("no agent named support #\(attempt)").localizedDescription
         }
         state.createResponse("Where is order A-1042?")
-        #expect(await until { state.status == failed(1) })
+        #expect(await until { failed(1) })
 
         state.retry()
-        #expect(await until { attempts.count == 2 && state.status == failed(2) }, "the question went with the session")
+        #expect(await until { attempts.count == 2 && failed(2) }, "the question went with the session")
         #expect(state.messages.map(\.text) == ["Where is order A-1042?"])
         await state.close()
     }
@@ -478,9 +496,9 @@ import StreamAgentsVoice
         #expect(
             await until {
                 attempts.count == 2
-                    && state.status
-                        == .error(
-                            message: AgentsError.configuration("no agent named support #2").localizedDescription, canRetry: true)
+                    && state.status == .error(message: Self.somethingWentWrong, canRetry: true)
+                    && Self.cause(of: state.status)
+                        == AgentsError.configuration("no agent named support #2").localizedDescription
             })
         await state.close()
     }
@@ -494,6 +512,56 @@ import StreamAgentsVoice
                 == .failed(message: "You're offline. Check your internet connection and try again.", isOffline: true))
         #expect(state.isOffline)
         await state.close()
+    }
+
+    /// A session the router was too busy to open says so in a person's words, not the router's,
+    /// and keeps the router's answer, request id and all, as its cause.
+    @Test func aSessionTheRouterWasTooBusyToOpenSaysSoInPlainWords() async throws {
+        let refusal = HTTPFailure(status: 503, message: "service unavailable", requestID: "4858d968")
+        let state = AgentSessionState.connect { throw AgentsError.http(refusal) }
+
+        #expect(await until { state.connection != .connecting })
+        let failed = try #require(state.connection.failedDetails)
+        #expect(failed.message == "The assistant is busy. Try again in a moment.")
+        #expect(!failed.isOffline)
+        guard case .http(let cause)? = failed.cause else {
+            Issue.record("\(String(describing: failed.cause)) is not the refusal")
+            return
+        }
+        #expect(cause == refusal)
+        await state.close()
+    }
+
+    /// A question the router refused as too large says so in a person's words, and can still be
+    /// dismissed or asked again.
+    @Test func aQuestionTooLargeToSendSaysSoInPlainWords() {
+        var chat = SessionChat()
+        let attempt = SessionChat.Attempt(text: "Can you check this", attachments: [])
+        chat.send(attempt)
+        chat.failed(
+            attempt,
+            .http(
+                HTTPFailure(
+                    status: 413, message: "request body is too large limit=1048576 bytes", type: "payload_too_large",
+                    code: "payload_too_large", requestID: "3f79c63d")))
+
+        #expect(
+            chat.status
+                == .error(message: "This message is too large to send. Try fewer or smaller photos.", canRetry: true))
+    }
+
+    /// A preview whose reply fails says why in the words a live session would.
+    @Test func aPreviewThatCouldNotAnswerSaysWhyAsALiveSessionWould() async {
+        let state = AgentSessionState.preview(
+            messages: [],
+            reply: { _ in throw AgentsError.http(HTTPFailure(status: 413, message: "request body is too large")) })
+
+        state.createResponse("Can you check this")
+
+        #expect(await until { if case .error = state.status { true } else { false } })
+        #expect(
+            state.status
+                == .error(message: "This message is too large to send. Try fewer or smaller photos.", canRetry: true))
     }
 
     @Test func aPreviewAsksOnlyAQuestionWithSomethingInIt() {
