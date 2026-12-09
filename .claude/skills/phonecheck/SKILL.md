@@ -84,23 +84,23 @@ the `phone` CLI for numbers. Write `<scratchpad>/router-auth.py` once:
 ```python
 import base64, hashlib, hmac, json, os, sys, time
 
-if len(sys.argv) > 1:  # local router in noauth: the header names the customer
-    print(f'header = "X-Customer-Id: {sys.argv[1]}"')
-    sys.exit()
 b64 = lambda raw: base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+if len(sys.argv) > 1:  # local router in noauth (DEVELOPMENT=true): unsigned JWT with alg unset
+    head = b64(b'{"typ":"JWT"}')
+    claims = b64(json.dumps({"kind": "server", "app_id": sys.argv[1], "organization_id": "local-org"}).encode())
+    print(f'header = "Authorization: Bearer {head}.{claims}."')
+    sys.exit()
 now = int(time.time())
 head = b64(b'{"alg":"HS256","typ":"JWT"}')
-claims = b64(json.dumps({"server": True, "iat": now, "exp": now + 600}).encode())
+claims = b64(json.dumps({"kind": "server", "iat": now, "exp": now + 600}).encode())
 key = os.environ["STREAM_API_SECRET"].encode()
 sig = b64(hmac.new(key, f"{head}.{claims}".encode(), hashlib.sha256).digest())
-print(f'header = "api_key: {os.environ["STREAM_API_KEY"]}"')
-print('header = "Stream-Auth-Type: jwt"')
 print(f'header = "Authorization: Bearer {head}.{claims}.{sig}"')
 ```
 
 It prints curl config, so nothing secret is in an arg. Local: pass the customer id. Remote
-(Stream's hosted router, behind its proxy): no argument; it signs a 10-minute server token with
-`STREAM_API_SECRET`, and the customer is the app `STREAM_API_KEY` belongs to. Every call, with
+(pass `?api_key=$STREAM_API_KEY` on the URL): no argument; it signs a 10-minute HS256 server JWT
+with `STREAM_API_SECRET`, and the customer is the app `STREAM_API_KEY` belongs to. Every call, with
 `<auth>` the customer id or nothing:
 
 ```bash
@@ -140,7 +140,7 @@ to its database (migrations, and the router's own background work).
 3. **Local router.** Check nothing listens: `lsof -nP -iTCP:8080 -sTCP:LISTEN`; if something
    does, show it and ask. Starting it runs migrations, binds :8080 and may start background
    work that writes rows or calls models; ask a yes. Start
-   `bash -c 'set -o pipefail; set -a; . <env file>; set +a; cd acceleration && ROUTER_AUTH_MODE=noauth go run ./cmd/router 2>&1 | tee -a <scratchpad>/router.log'`
+   `bash -c 'set -o pipefail; set -a; . <env file>; set +a; cd acceleration && ROUTER_AUTH_MODE=noauth DEVELOPMENT=true go run ./cmd/router 2>&1 | tee -a <scratchpad>/router.log'`
    in the background;
    once it listens, write its process id (`lsof -tiTCP:8080 -sTCP:LISTEN`) to the state file. Wait for `listening`. If it never comes, show the last lines of
    the file and stop. Note the Stream app id from `stream_app=<id>` in

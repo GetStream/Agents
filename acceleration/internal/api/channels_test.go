@@ -47,7 +47,8 @@ type ChannelsSuite struct {
 }
 
 func TestChannelsSuite(t *testing.T) {
-	runSuite(t, new(ChannelsSuite))
+	// A database of its own: its tests put triggers on opt_outs and channel_deliveries.
+	runSuite(t, &ChannelsSuite{RouterSuite: RouterSuite{database: "channels"}})
 }
 
 func (s *ChannelsSuite) SetupSuite() {
@@ -417,6 +418,7 @@ func (s *ChannelsSuite) TestAStopTheStoreRefusedIsObeyedWhenDeliveredAgain() {
 	s.agentOn(number, "")
 	writer, id := s.writer(), "msg-"+s.utils.uuid()
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_refuse_opt_out() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql;
@@ -473,6 +475,7 @@ func (s *ChannelsSuite) TestAStopWhoseDeliveryWasHungUpOnIsObeyed() {
 	s.agentOn(number, "")
 	writer, id := s.writer(), "msg-"+s.utils.uuid()
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_slow_opt_out() RETURNS trigger AS $$
 			BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$ LANGUAGE plpgsql;
@@ -520,6 +523,7 @@ func (s *ChannelsSuite) TestAStartTheStoreRefusedIsObeyedWhenDeliveredAgain() {
 	ctx := context.Background()
 	s.Require().Equal(http.StatusAccepted, s.deliver(line, writer, "msg-"+s.utils.uuid(), "STOP"))
 	s.Require().Contains(s.answer(writer), "unsubscribed")
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_refuse_opt_in() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql;
@@ -571,6 +575,7 @@ func (s *ChannelsSuite) TestAMessageTheStoreCouldNotClaimIsA500WithoutTheStoresW
 	line := s.connect(number)
 	s.agentOn(number, "")
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `BEGIN;
 		CREATE FUNCTION channels_suite_refuse_delivery() RETURNS trigger AS $$
 			BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql;
@@ -1275,6 +1280,7 @@ func (s *ChannelsSuite) postLater(line ChannelAccount, body []byte) <-chan poste
 // refuseFirst, the first write let on is refused. name is the trigger's, apart from those of
 // suites that run at the same time.
 func (s *RouterSuite) holdOptOuts(name string, refuseFirst bool) (bun.Tx, int) {
+	s.requireOwnDatabase()
 	t, ctx := s.T(), context.Background()
 	key := rand.Int64()
 	_, err := s.store.GlobalDB().ExecContext(ctx, fmt.Sprintf(`BEGIN;

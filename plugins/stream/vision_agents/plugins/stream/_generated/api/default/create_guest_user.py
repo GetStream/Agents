@@ -105,13 +105,11 @@ def sync_detailed(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with
-    no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it
-    asks its backend, which mints the guest and hands the page the token to connect with. A router
-    reached without that gateway also takes the call from a page holding only the app's key, unless the
-    app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a
-    suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address
-    counted by its /64; the app's backend is not counted.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -149,13 +147,11 @@ def sync(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with
-    no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it
-    asks its backend, which mints the guest and hands the page the token to connect with. A router
-    reached without that gateway also takes the call from a page holding only the app's key, unless the
-    app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a
-    suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address
-    counted by its /64; the app's backend is not counted.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -188,13 +184,11 @@ async def asyncio_detailed(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with
-    no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it
-    asks its backend, which mints the guest and hands the page the token to connect with. A router
-    reached without that gateway also takes the call from a page holding only the app's key, unless the
-    app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a
-    suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address
-    counted by its /64; the app's backend is not counted.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -230,13 +224,11 @@ async def asyncio(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with
-    no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it
-    asks its backend, which mints the guest and hands the page the token to connect with. A router
-    reached without that gateway also takes the call from a page holding only the app's key, unless the
-    app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a
-    suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address
-    counted by its /64; the app's backend is not counted.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):

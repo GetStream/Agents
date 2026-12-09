@@ -28,6 +28,20 @@ entry even though a worker is server-side, because it is server-side by *credent
 runtime: it contains no Node API, and a browser opening that socket gets a 403 from the
 router, which is the correct answer rather than a bundling error.
 
+The views are the one exception, and they are a package of their own rather than an entry:
+`@stream-io/stream-agents-react` (`sdks/react`), the counterpart of Swift's `StreamAgentsUI` and
+`StreamAgentsVoice` and Kotlin's `:ui` and `:voice`. They bring React, the DOM, a Markdown
+renderer and a stylesheet, none of which a server or a page that draws its own views should
+install. They render the core's `AgentSessionState` and nothing else: no Stream Chat AI kit, no
+transport, no message mapping of their own. Voice, OpenUI and A2UI are that package's entries
+(`./voice`, `./openui`, `./a2ui`), over optional peers, as `./chat` and `./video` are here. Name a
+view as Swift's `StreamAgentsUI` does (`AgentSessionView`, `MessageComposer`, `ToolApprovalCard`).
+React Native's views are a package of their own too, `@stream-io/stream-agents-react-native`
+(`sdks/react-native`), with the same names over the same `AgentSessionState`, `./voice` and `./a2ui`
+entries, and the native modules the views need (dictation, connector sign-in, install id). Metro
+reads its TypeScript source; its build writes only declarations. Neither package depends on a
+Stream Chat UI kit.
+
 **What a caller may do is decided by what they authenticated as, never by which file they
 imported.** Do not add a `server-only` guard, a `typeof window` check, or a second class for
 the browser. `Backend.serverSide` exists to let a caller ask before a call instead of reading
@@ -69,7 +83,7 @@ to decide how a token is minted and which global `fetch` to use — which is the
 differs between a browser and a server. So: types only, no runtime emitted, output committed
 so installing the package needs no code generation.
 
-`npm run types` regenerates; `npm run types -- --check` is what CI runs. `--default-non-nullable
+`yarn types` regenerates; `yarn types --check` is what CI runs. `--default-non-nullable
 false` is deliberate: a field the spec gives a default is one the caller may leave out, and
 generated non-nullable it would be required on the way in, so every session request would have
 to spell out the defaults it wanted.
@@ -135,10 +149,8 @@ dispatch, and the four modality streams.
 - A page's credentials go in the query string, because a browser WebSocket carries no headers.
   A backend holding the secret sends the same credential as upgrade headers instead
   (`Backend.socketHeaders`, added by `Socket.open`), since its token speaks for the whole app
-  and a URL is written into access logs. **A socket never says it is a backend.** The router reads a `stream-auth-type` query
-  parameter only as `jwt` or `anonymous`, only in `proxy` mode without declared kinds, and
-  never over the header; the hosted proxy reads it only as `jwt`. That is what stops a
-  socket opened from a browser claiming to be a backend. Never send `server` there.
+  and a URL is written into access logs. The token is the only thing that says whether the caller is a
+  backend or a user, so no query parameter or header names an auth type.
 - A page's socket names the SDK as the `X-Stream-Client` query parameter (`openSocket`), since it
   cannot send the header. The router reads that parameter on a socket route when the header is
   absent, only to count the socket under client `sdk` rather than `api`. A socket passed in as
@@ -209,6 +221,32 @@ field of the state.
 - Session options keep the wire's snake_case names, with camelCase only where the phones' name
   differs from the wire's and a port would reach for it: `modelOverwrites`, `returnUrl`.
 
+## AgentSessionState: one store over the kit's own feed
+
+`AgentSessionState` (`agent-session-state.ts`, live half in `agent-session-live.ts`) is the
+screen's state, as Swift's and Kotlin's are.
+
+- **One public store.** `state` is all it publishes. The `AgentChat` and transport it reads
+  through are private: never hand them out, nor add a getter that repeats a field.
+- **The feed is the kit's, not a copy of it.** It is a private `AgentChat` under an unchanged
+  `agentChatTransport` with `AIMessage` as the message, and the kit's controller logic (the
+  exchange, status, reply timeout, offers and switch timeout) ported on top. Branches,
+  activation and asking again live in the transport only. A rule both need goes in a shared
+  internal module (`agent-messages.ts`), not in two places.
+- **Identity.** A Stream message that did not change gives the same `AIMessage` (the transport's
+  cache). Only messages whose thinking changed, or whose card carries an answer, are made again.
+  One frozen value is published per change: the transport feeds a chat change between two
+  subscribers of `chat.state`, and the second publishes.
+- **Trust.** One predicate, `asksPerson`, decides whether a call asks the person. The agent wrote
+  the message (`writtenByAgent`, which `AgentChat.decide` also uses), or an incognito session's
+  socket carried it. And the step names nobody, or the person (`openedAs`, else the session's
+  `user_id`). `connectTool` opens only the page read from the agent's own reply, never one a
+  card hands over.
+- **Letting go.** `close()` ends or detaches the session, as `closeOnDispose` says, through
+  `AgentChat`'s internal `release`. It never deletes the session: a session made by the app's
+  own function may be one it carried on. A session `fromSession` was handed is kept when its
+  channel cannot be read, since opening it again hands back the same one.
+
 ## Stream Chat and Video clients belong to the signed-in user
 
 `StreamPeers` (`stream.ts`) builds one `StreamChat` and one `StreamVideoClient` per key and user,
@@ -262,16 +300,13 @@ write lands nowhere. Chat is the transcript; `responses.create` is the way in.
 being true. The unit suite proves the SDK sends what it meant to; only a deployment proves that
 was the right thing to send. Two suites, neither in CI, both skipping when there is nothing to
 talk to: `local.test.ts` against a router on this machine, `hosted.test.ts` against the hosted
-deployments. A third, `integration.test.ts` (`npm run test:integration`), holds the client
+deployments. A third, `integration.test.ts` (`yarn test:integration`), holds the client
 promises: a device token gets 403 `server_side_only` from a router in `api_key` mode, and
 sessions share one Stream Chat and one Video socket, counted off Node's diagnostics channels.
 The README says how to run the second router it needs. Add to it when a new server-side
 operation or a new Stream connection appears.
 
-They earn it. The QA suite is what found that the hosted deployments want the credential spelled
-Stream's own way — `api_key`, not `X-Api-Key`, and `stream-auth-type: jwt` whoever the token is
-for — which is the `authenticate` switch in `backend.ts` and which the SDK simply could not do
-before. It also found that an ambient `STREAM_API_SECRET` was quietly turning a browser-shaped
+They earn it: they found that an ambient `STREAM_API_SECRET` was quietly turning a browser-shaped
 client into a backend.
 
 Where a deployment does something other than what it should, the test says what it should and is
@@ -377,15 +412,14 @@ checked.
 
 Reject it if it:
 
-- adds a runtime dependency beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
+- adds a runtime dependency to the core (`sdks/js`) beside `@stream-io/state-store`, re-exports that one (but for `useStateStore` from `/react`), or reaches
   for `node:` anything outside `folder.ts`;
 - shows `client.get/post/put/patch/delete("/v1/...")` in an example, the README or the docs
   instead of a resource method, or re-declares a generated schema;
 - copies a schema default into a request, or sends a field the caller did not set;
 - handles a tool call anywhere a caller must be iterating for it to run;
 - treats an unknown frame as fatal, or drops its payload;
-- adds reconnection, a `stream-auth-type` query parameter naming anything but `jwt` or
-  `anonymous`, or a `typeof window` branch;
+- adds reconnection, an auth-type query parameter or header, or a `typeof window` branch;
 - opens two readers on one socket;
 - asserts that a method was called, or replaces the test server with a stubbed `fetch`;
 - hand-edits `src/generated/api.ts`.
@@ -398,14 +432,17 @@ is false. See the `pagination` skill.
 
 ## Releasing
 
-Only a commit scoped `sdk-js` releases this package: `feat(sdk-js):` a minor, `fix(sdk-js):` or
-`perf(sdk-js):` a patch, and a breaking one a minor while it is 0.x. A JS change under any other
-scope (`feat(router):`, `AI-1234: …`) is in the next release but never causes one, so scope it
+Only a commit scoped `sdk-js` releases this package: `feat(sdk-js):`, `fix(sdk-js):` or
+`perf(sdk-js):` a patch, and only a breaking one a minor: it is released only as 0.x.y
+(`release-zero-major.mjs` fails any run that works out another version). A JS change under any
+other scope (`feat(router):`, `AI-1234: …`) is in the next release but never causes one, so scope it
 `sdk-js` if it should ship. The rules are in `sdks/js/release.config.mjs`; the workflow is
 `.github/workflows/release-sdk-js.yml`, dispatched by hand. See "Releasing" in the README.
+The React and React Native views (`sdks/react`, `sdks/react-native`) are released the same way,
+from the same rules, by commits scoped `sdk-react` and `sdk-react-native` (the `release-sdks` skill).
 `VERSION` in `src/backend.ts` is the release every request names in its `X-Stream-Client`
 (`stream-agents-js-vX.Y.Z-node` or `-browser`), and from Node in its `User-Agent` too
-(`stream-agents-js/X.Y.Z`): a version bump sets it to `package.json`'s version, and `npm test`
+(`stream-agents-js/X.Y.Z`): a version bump sets it to `package.json`'s version, and `yarn test`
 fails while the two differ.
 
 ## Production hardening follow-up

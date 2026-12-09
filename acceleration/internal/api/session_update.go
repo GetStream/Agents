@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -46,11 +47,9 @@ type sessionResponse struct {
 	Body Session
 }
 
-func (s *Server) registerSessionUpdate(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionUpdate(route *apirouting.Router) {
+	route.Patch("/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSession",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/sessions/{id}",
 		Summary:     "Change a session",
 		Description: "Renames a session, relabels it or moves it onto other models, for this session " +
 			"only: the agent config it started from is untouched. A field left out is left as it is. " +
@@ -77,7 +76,7 @@ func (s *Server) registerSessionUpdate(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.updateSession)
+	}, s.updateSession))
 }
 
 // updateSession renames, relabels or moves one session onto other models. A session that
@@ -92,7 +91,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	}
 
 	body := request.Body
-	settings, moving := settingsOf(body)
+	settings, moving := toSessionSettings(body)
 	// Refused before anything is changed, so a request that cannot be pinned changes nothing.
 	if body.Pinned != nil && found.Live != nil && (s.store == nil || !found.Live.Recorded()) {
 		return nil, errUnrecordedPin
@@ -127,7 +126,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 		if err != nil {
 			return nil, err
 		}
-		return &sessionResponse{Body: storedSessionOf(row, call)}, nil
+		return &sessionResponse{Body: renderStoredSession(row, call)}, nil
 	}
 
 	live := found.Live
@@ -139,7 +138,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	if labels.Title != nil || labels.Description != nil || labels.Custom != nil {
 		live.Describe(ctx, labels)
 	}
-	rendered := sessionOf(ctx, live)
+	rendered := renderSession(ctx, live)
 	if body.Pinned != nil {
 		pinnedAt, err := s.sessions.Pin(ctx, live, *body.Pinned)
 		if errors.Is(err, session.ErrNotRecorded) {
@@ -173,9 +172,9 @@ func (s *Server) livePinnedAt(ctx context.Context, live *session.Session) *time.
 	return row.PinnedAt
 }
 
-// settingsOf reads the models and voice an update asks for, and reports whether it asks
+// toSessionSettings reads the models and voice an update asks for, and reports whether it asks
 // for any.
-func settingsOf(body UpdateSessionRequest) (session.Settings, bool) {
+func toSessionSettings(body UpdateSessionRequest) (session.Settings, bool) {
 	settings := session.Settings{
 		LLM: body.Llm, STT: body.Stt, TTS: body.Tts, STS: body.Sts,
 		Voice: body.Voice, Temperature: body.Temperature, MaxOutputTokens: body.MaxOutputTokens,

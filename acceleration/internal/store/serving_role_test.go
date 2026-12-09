@@ -32,11 +32,20 @@ type ServingRoleSuite struct {
 }
 
 func TestServingRoleSuite(t *testing.T) {
-	suite.Run(t, new(ServingRoleSuite))
+	t.Parallel()
+	suite.Run(t, &ServingRoleSuite{paths: StoreSuite{redisPrefix: newRedisPrefix("srv")}})
 }
 
 func TestShardedServingRoleSuite(t *testing.T) {
-	suite.Run(t, &ServingRoleSuite{sharded: true})
+	t.Parallel()
+	suite.Run(t, &ServingRoleSuite{sharded: true, paths: StoreSuite{redisPrefix: newRedisPrefix("srvs")}})
+}
+
+func (s *ServingRoleSuite) dbName(name string) string {
+	if s.sharded {
+		return "serving_s_" + name
+	}
+	return "serving_" + name
 }
 
 func (s *ServingRoleSuite) SetupSuite() {
@@ -52,7 +61,7 @@ func (s *ServingRoleSuite) SetupSuite() {
 	var moved StoreSuite
 	moved.SetT(s.T())
 	moved.ctx = s.ctx
-	s.deploy(&s.adminMoved, &moved, true, "serving_moved")
+	s.deploy(&s.adminMoved, &moved, true, s.dbName("moved"))
 	s.move.ctx, s.move.source, s.move.destination = s.ctx, s.paths.store, moved.store
 }
 
@@ -205,7 +214,7 @@ func (s *ServingRoleSuite) TestTheServingRoleCannotMigrateItself() {
 }
 
 func (s *ServingRoleSuite) TestAnEmptyDatabaseIsRefused() {
-	empty, err := OpenShards(Options{DSN: s.admin.emptyDatabase("serving_empty")})
+	empty, err := OpenShards(Options{DSN: s.admin.emptyDatabase(s.dbName("empty"))})
 	s.Require().NoError(err)
 	defer empty.Close()
 
@@ -242,11 +251,11 @@ func (s *ServingRoleSuite) TestADatabaseThatRolledAMigrationBackIsRefused() {
 // One that ran part of the history squashed into the initial migration holds that migration's
 // version, and not its schema.
 func (s *ServingRoleSuite) TestADatabaseThatRanPartOfTheSquashedHistoryIsNotServed() {
-	behind := s.admin.ranHistory("serving_behind", globalSet.squashed, shardSet.squashed-1)
+	behind := s.admin.ranHistory(s.dbName("behind"), globalSet.squashed, shardSet.squashed-1)
 	defer behind.Close()
 	s.ErrorContains(behind.CheckMigrated(s.ctx), "has not applied migration 20270126000000, the last of the history squashed")
 
-	whole := s.admin.ranHistory("serving_whole", globalSet.squashed, shardSet.squashed)
+	whole := s.admin.ranHistory(s.dbName("whole"), globalSet.squashed, shardSet.squashed)
 	defer whole.Close()
 	s.NoError(whole.CheckMigrated(s.ctx))
 }

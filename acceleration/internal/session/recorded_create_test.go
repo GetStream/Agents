@@ -63,7 +63,7 @@ func (s *RecordedCreateSuite) SetupSuite() {
 	s.dsn = testenv.Database(dsn, "recorded_create")
 	db, err := store.Open(s.dsn)
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }

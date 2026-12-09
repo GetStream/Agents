@@ -53,12 +53,13 @@ public class FileGuestStore(private val file: File) : GuestStore {
 }
 
 /**
- * What a device asking for a guest with no token is told when the router, or Stream's proxy in
- * front of it, admits no anonymous callers.
+ * What a device asking for a guest with the key alone is told when the router refuses the key, or
+ * the deployment in front of it, such as Stream's hosted gateway, mints no guest for a device.
  */
 internal const val ANONYMOUS_GUEST_REFUSED =
-    "this router admits no anonymous callers, so a device cannot mint its own guest: mint it " +
-        "on your backend with the server SDK's guestUser and pass it to setUser"
+    "the router minted no guest for this device: either the app's key is unknown or expired, or " +
+        "this deployment admits no anonymous callers. Mint the guest on your backend with the " +
+        "server SDK's guestUser and pass it to setUser"
 
 /** Who a new guest is, for a transcript a person reads later. */
 public data class GuestOptions(

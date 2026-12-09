@@ -28,19 +28,22 @@ type AssertionResult struct {
 
 // StepReport summarizes what happened during one step and whether all its assertions passed.
 type StepReport struct {
-	ID             string            `json:"id"`
-	Passed         bool              `json:"passed"`
-	StartMs        int64             `json:"start_ms"`
-	EndMs          int64             `json:"end_ms"`
-	Heard          []string          `json:"heard,omitempty"`
-	Responded      []string          `json:"responded,omitempty"`
-	Speaking       []string          `json:"speaking,omitempty"`
-	Interrupts     int               `json:"interrupts"`
-	FirstIntMs     int64             `json:"first_interrupt_ms,omitempty"`
-	Decisions      []string          `json:"decisions,omitempty"`
-	FloorChecks    int               `json:"floor_checks"`
-	MaxRoundtripMs float64           `json:"max_roundtrip_ms,omitempty"`
-	Assertions     []AssertionResult `json:"assertions,omitempty"`
+	ID              string            `json:"id"`
+	Passed          bool              `json:"passed"`
+	StartMs         int64             `json:"start_ms"`
+	EndMs           int64             `json:"end_ms"`
+	Heard           []string          `json:"heard,omitempty"`
+	Responded       []string          `json:"responded,omitempty"`
+	Speaking        []string          `json:"speaking,omitempty"`
+	Interrupts      int               `json:"interrupts"`
+	FirstIntMs      int64             `json:"first_interrupt_ms,omitempty"`
+	AudioCutMs      int64             `json:"audio_cut_ms,omitempty"`
+	AudioResponseMs int64             `json:"audio_response_ms,omitempty"`
+	PrematureAudio  bool              `json:"premature_audio,omitempty"`
+	Decisions       []string          `json:"decisions,omitempty"`
+	FloorChecks     int               `json:"floor_checks"`
+	MaxRoundtripMs  float64           `json:"max_roundtrip_ms,omitempty"`
+	Assertions      []AssertionResult `json:"assertions,omitempty"`
 }
 
 // ScenarioReport is the machine-readable report written to report.json for CI and replay.
@@ -87,6 +90,7 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 	starts := make(map[string]int64, len(sc.Steps))
 	ends := make(map[string]int64, len(sc.Steps))
 	callerStarts := make(map[string]int64, len(sc.Steps))
+	callerEnds := make(map[string]int64, len(sc.Steps))
 	var runErrors []string
 	for _, ev := range events {
 		switch ev.Kind {
@@ -98,6 +102,8 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 			if _, ok := callerStarts[ev.Step]; !ok {
 				callerStarts[ev.Step] = ev.AtMs
 			}
+		case "caller_end":
+			callerEnds[ev.Step] = ev.AtMs
 		case "run_error":
 			runErrors = append(runErrors, ev.Text)
 		}
@@ -136,7 +142,8 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 			endMs = events[len(events)-1].AtMs
 		}
 		callerStartMs, hasCallerStart := callerStarts[step.ID]
-		sr := evaluateStep(step, startMs, endMs, callerStartMs, hasCallerStart, events)
+		callerEndMs, hasCallerEnd := callerEnds[step.ID]
+		sr := evaluateStep(step, startMs, endMs, callerStartMs, hasCallerStart, callerEndMs, hasCallerEnd, events)
 		if !sr.Passed {
 			report.Passed = false
 		}
@@ -145,7 +152,7 @@ func Evaluate(sc Scenario, callID string, events []TraceEvent) ScenarioReport {
 	return report
 }
 
-func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart bool, events []TraceEvent) StepReport {
+func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart bool, callerEndMs int64, hasCallerEnd bool, events []TraceEvent) StepReport {
 	sr := StepReport{
 		ID:      step.ID,
 		Passed:  true,
@@ -156,6 +163,8 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart
 	var floorActive bool
 	var preSpeechInterrupts int
 	var postSpeechInterrupts int
+	var hasAudioCut bool
+	var hasAudioResponse bool
 	for _, ev := range events {
 		if ev.AtMs < startMs || ev.AtMs > endMs {
 			continue
@@ -187,6 +196,23 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart
 					sr.FirstIntMs = ev.AtMs - base
 				}
 			}
+		case "agent_audio_stop":
+			base := startMs
+			if hasCallerStart {
+				base = callerStartMs
+			}
+			if !hasAudioCut && ev.AtMs >= base {
+				hasAudioCut = true
+				sr.AudioCutMs = ev.AtMs - base
+			}
+		case "agent_audio_start":
+			if hasCallerStart && hasCallerEnd && ev.AtMs > callerStartMs+100 && ev.AtMs < callerEndMs {
+				sr.PrematureAudio = true
+			}
+			if hasCallerEnd && !hasAudioResponse && ev.AtMs >= callerEndMs {
+				hasAudioResponse = true
+				sr.AudioResponseMs = ev.AtMs - callerEndMs
+			}
 		case "decision":
 			if kind, ok := ev.Frame["kind"].(string); ok && kind != "" {
 				sr.Decisions = append(sr.Decisions, kind)
@@ -216,15 +242,42 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart
 	if exp.MustNotInterrupt {
 		add("must_not_interrupt", sr.Interrupts == 0, fmt.Sprintf("interrupts=%d", sr.Interrupts))
 	}
+	if exp.MaxInterrupts > 0 {
+		add("max_interrupts", sr.Interrupts <= exp.MaxInterrupts, fmt.Sprintf("interrupts=%d limit=%d", sr.Interrupts, exp.MaxInterrupts))
+	}
 	if exp.MaxInterruptMs > 0 {
 		ok := postSpeechInterrupts > 0 && sr.FirstIntMs <= int64(exp.MaxInterruptMs)
 		add("max_interrupt_ms", ok, fmt.Sprintf("first_interrupt_ms=%d limit=%d pre_speech=%d", sr.FirstIntMs, exp.MaxInterruptMs, preSpeechInterrupts))
+	}
+	if exp.MaxAudioCutMs > 0 {
+		ok := hasAudioCut && sr.AudioCutMs <= int64(exp.MaxAudioCutMs)
+		add("max_audio_cut_ms", ok, fmt.Sprintf("audio_cut_ms=%d observed=%v limit=%d", sr.AudioCutMs, hasAudioCut, exp.MaxAudioCutMs))
+	}
+	if exp.NoPrematureAudio {
+		add("no_premature_audio", !sr.PrematureAudio, fmt.Sprintf("premature_audio=%v", sr.PrematureAudio))
+	}
+	if exp.MaxAudioResponseMs > 0 {
+		ok := hasAudioResponse && sr.AudioResponseMs <= int64(exp.MaxAudioResponseMs)
+		add("max_audio_response_ms", ok, fmt.Sprintf("audio_response_ms=%d observed=%v limit=%d", sr.AudioResponseMs, hasAudioResponse, exp.MaxAudioResponseMs))
+	}
+	if exp.MustNotHear {
+		add("must_not_hear", len(sr.Heard) == 0, fmt.Sprintf("heard=%q", sr.Heard))
 	}
 
 	allHeard := strings.ToLower(strings.Join(sr.Heard, " "))
 	for _, needle := range exp.HeardContains {
 		ok := strings.Contains(allHeard, strings.ToLower(needle))
 		add("heard_contains:"+needle, ok, fmt.Sprintf("heard=%q", allHeard))
+	}
+	if len(exp.HeardAnyOf) > 0 {
+		found := false
+		for _, needle := range exp.HeardAnyOf {
+			if strings.Contains(allHeard, strings.ToLower(needle)) {
+				found = true
+				break
+			}
+		}
+		add("heard_any_of", found, fmt.Sprintf("want_any=%v heard=%q", exp.HeardAnyOf, allHeard))
 	}
 	for _, needle := range exp.HeardNotContains {
 		ok := !strings.Contains(allHeard, strings.ToLower(needle))
@@ -248,6 +301,16 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart
 		ok := strings.Contains(allResp, strings.ToLower(needle))
 		add("response_contains:"+needle, ok, fmt.Sprintf("responded=%q", allResp))
 	}
+	if len(exp.ResponseAnyOf) > 0 {
+		found := false
+		for _, needle := range exp.ResponseAnyOf {
+			if strings.Contains(allResp, strings.ToLower(needle)) {
+				found = true
+				break
+			}
+		}
+		add("response_any_of", found, fmt.Sprintf("want_any=%v responded=%q", exp.ResponseAnyOf, allResp))
+	}
 	for _, needle := range exp.ResponseNotContains {
 		ok := !strings.Contains(allResp, strings.ToLower(needle))
 		add("response_not_contains:"+needle, ok, fmt.Sprintf("responded=%q", allResp))
@@ -261,6 +324,16 @@ func evaluateStep(step Step, startMs, endMs, callerStartMs int64, hasCallerStart
 			}
 		}
 		add("decision_kind:"+want, found, fmt.Sprintf("decisions=%v", sr.Decisions))
+	}
+	for _, banned := range exp.ForbiddenDecisions {
+		found := false
+		for _, got := range sr.Decisions {
+			if got == banned {
+				found = true
+				break
+			}
+		}
+		add("forbidden_decision:"+banned, !found, fmt.Sprintf("decisions=%v", sr.Decisions))
 	}
 	if exp.FloorActive {
 		add("floor_active", floorActive, fmt.Sprintf("floor_checks=%d", sr.FloorChecks))

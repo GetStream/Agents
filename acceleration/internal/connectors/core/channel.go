@@ -154,6 +154,13 @@ type MessageKind struct {
 	// value of the message, as Text does, with no [*] past Each. It is the kind's files in place
 	// of MessageRule.Media's. Absent: the block's.
 	Media *MediaRule `yaml:"media,omitempty" json:"media,omitempty"`
+	// Requires names an input a connection must have a value for to take a message of this
+	// kind, such as WhatsApp's waba_id for a tap on a template's button: a connection without
+	// one cannot send templates, so a tap there answers a template the customer's own backend
+	// sent. The bridge drops such a message, so the customer's destinations of unhandled
+	// events get it. A build from before Requires (a rollback) ignores it and takes the
+	// message on every connection.
+	Requires string `yaml:"requires,omitempty" json:"requires,omitempty"`
 }
 
 // MediaRule is where each file of a message is: URL and MIMEType are paths through the same
@@ -440,6 +447,10 @@ type ChannelEvent struct {
 	// Slack's channel_join. It names paths only, never a value, since a value may be a
 	// person's (AI-990 F21, F30).
 	Skipped []string
+	// Unread are the messages skipped only for their kind, such as a WhatsApp voice note, that
+	// name their author, id, provider unit and thread key. They have no text. A person still wrote
+	// them, and WhatsApp's reply window opens on any message (channelbridge.Bridge.Deliver).
+	Unread []InboundMessage
 }
 
 // ChannelMessage is one message of a body: the InboundMessage a verifier returns, and the
@@ -451,6 +462,14 @@ type ChannelMessage struct {
 	// Direct is whether the message has messages.addressed.match, which addresses it
 	// whatever its text says.
 	Direct bool
+	// Requires is the input the also kind that read the message requires (MessageKind.Requires).
+	Requires string
+}
+
+// TakenBy is whether a connection with these inputs takes the message: false when the kind
+// that read it requires an input the connection has no value for.
+func (m ChannelMessage) TakenBy(inputs map[string]string) bool {
+	return m.Requires == "" || inputs[m.Requires] != ""
 }
 
 // ReplyValues is what one reply is sent with.
@@ -668,6 +687,9 @@ func (m Manifest) checkChannel(fail func(field, format string, args ...any), inp
 				checkPath(field+".media."+name, source)
 			}
 			checkPath(field+".media.mime_type", media.MIMEType)
+		}
+		if _, ok := inputs[kind.Requires]; kind.Requires != "" && !ok {
+			fail(field+".requires", "%q is not one of the manifest's inputs", kind.Requires)
 		}
 	}
 	if lookup := msgs.MediaLookup; lookup != nil {
@@ -898,7 +920,10 @@ func (m Manifest) checkBody(fail func(field, format string, args ...any), field 
 			if extra[name] || m.Vars[name].From != "" {
 				continue
 			}
-			if _, ok := inputs[name]; ok {
+			if in, ok := inputs[name]; ok {
+				if in.Optional {
+					fail(field, "{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name)
+				}
 				continue
 			}
 			if captured, ok := strings.CutPrefix(name, metadataPrefix); ok {
@@ -985,6 +1010,10 @@ func (c ChannelRule) Read(connectorID string, body []byte) (ChannelEvent, error)
 			}
 			if skipped != "" {
 				event.Skipped = append(event.Skipped, skipped)
+				if message.ProviderMessageID != "" {
+					message.ConnectorID = connectorID
+					event.Unread = append(event.Unread, message.InboundMessage)
+				}
 				continue
 			}
 			message.ConnectorID = connectorID
@@ -1062,7 +1091,9 @@ func (rule SignalRule) read(root any, connectorID string) ([]Signal, error) {
 }
 
 // read reads the message at one binding of the each path. skipped is set when the message is
-// not one the block reads, naming the rule that left it out.
+// not one the block reads, naming the rule that left it out. A message skipped only for its kind
+// (match) still comes back with its author, id, provider unit and thread key and no text, when it
+// has them, since a person wrote it (ChannelEvent.Unread).
 func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, skipped string, err error) {
 	differs, err := mismatch(root, bound, rule.Match)
 	if err != nil {
@@ -1073,7 +1104,8 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 	// a caption that is an object, leaves it out as before instead of failing the delivery
 	// with the messages beside it, as media leaves out a file it cannot read.
 	// kindMedia is the also entry's media rule, when it has one, and file what it found.
-	caption := ""
+	// requires is the input the also entry requires, for the bridge to check.
+	caption, requires := "", ""
 	var kindMedia *MediaRule
 	var file []Media
 	if differs != "" {
@@ -1083,12 +1115,52 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 			}
 			caption, _, _ = readPath(root, kind.Text, bound)
 			kindMedia, file = kind.Media, kind.Media.file(root, bound)
+			requires = kind.Requires
 			break
 		}
 		if caption == "" && len(file) == 0 {
-			return ChannelMessage{}, "match " + differs, nil
+			// A message whose paths have a shape the block cannot read is skipped, not failed, so
+			// one odd message does not fail the delivery of the messages beside it. The error of
+			// identify is dropped for that reason. Its message is empty on an error and for a
+			// message it skips; otherwise it names who wrote the message.
+			unread, _, _ := rule.identify(root, bound)
+			return unread, "match " + differs, nil
 		}
 	}
+	message, skipped, err = rule.identify(root, bound)
+	if err != nil || skipped != "" {
+		return ChannelMessage{}, skipped, err
+	}
+	message.Text = caption
+	if message.Text == "" {
+		if message.Text, err = rule.text(root, bound); err != nil {
+			return ChannelMessage{}, "", err
+		}
+	}
+	message.Media = file
+	if kindMedia == nil {
+		if message.Media, err = rule.media(root, bound); err != nil {
+			return ChannelMessage{}, "", err
+		}
+	}
+	if rule.Addressed != nil && len(rule.Addressed.Match) > 0 {
+		message.Direct = true
+		for _, path := range slices.Sorted(maps.Keys(rule.Addressed.Match)) {
+			value, found, err := readPath(root, path, bound)
+			if err != nil {
+				return ChannelMessage{}, "", err
+			}
+			message.Direct = message.Direct && found && value == rule.Addressed.Match[path]
+		}
+	}
+	message.Requires = requires
+	return message, "", nil
+}
+
+// identify reads who wrote the message at one binding and where: its author, id, provider unit
+// and thread key. skipped is set when it has a skip_if_present path or lacks one of them, and the
+// message is then empty, as it is on an error.
+func (rule MessageRule) identify(root any, bound []int) (message ChannelMessage, skipped string, err error) {
 	for _, path := range rule.SkipIfPresent {
 		_, found, err := readPath(root, path, bound)
 		if err != nil {
@@ -1141,40 +1213,14 @@ func (rule MessageRule) read(root any, bound []int) (message ChannelMessage, ski
 	case missingPart != "":
 		return ChannelMessage{}, "no thread_key part " + missingPart, nil
 	}
-	text := caption
-	if text == "" {
-		if text, err = rule.text(root, bound); err != nil {
-			return ChannelMessage{}, "", err
-		}
-	}
-	media := file
-	if kindMedia == nil {
-		if media, err = rule.media(root, bound); err != nil {
-			return ChannelMessage{}, "", err
-		}
-	}
-	direct := false
-	if rule.Addressed != nil && len(rule.Addressed.Match) > 0 {
-		direct = true
-		for _, path := range slices.Sorted(maps.Keys(rule.Addressed.Match)) {
-			value, found, err := readPath(root, path, bound)
-			if err != nil {
-				return ChannelMessage{}, "", err
-			}
-			direct = direct && found && value == rule.Addressed.Match[path]
-		}
-	}
 	return ChannelMessage{
 		InboundMessage: InboundMessage{
 			ProviderUnitID:    unit,
 			ThreadKey:         strings.Join(keys, ":"),
 			AuthorID:          author,
-			Text:              text,
-			Media:             media,
 			ProviderMessageID: id,
 		},
 		ThreadParts: parts,
-		Direct:      direct,
 	}, "", nil
 }
 

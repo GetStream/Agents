@@ -35,6 +35,9 @@ class AgentResponse:
         branch (ResponseBranch | Unset):
         parent_response_id (str | Unset): The response this one was answered after, absent for a session's first.
         rewound_to (RewoundTo | Unset):
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An
+            older turn can have error and no error_code.
     """
 
     created_at: datetime.datetime
@@ -47,6 +50,7 @@ class AgentResponse:
     branch: ResponseBranch | Unset = UNSET
     parent_response_id: str | Unset = UNSET
     rewound_to: RewoundTo | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -76,6 +80,8 @@ class AgentResponse:
         if not isinstance(self.rewound_to, Unset):
             rewound_to = self.rewound_to.to_dict()
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -98,6 +104,8 @@ class AgentResponse:
             field_dict["parent_response_id"] = parent_response_id
         if rewound_to is not UNSET:
             field_dict["rewound_to"] = rewound_to
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -142,6 +150,8 @@ class AgentResponse:
         else:
             rewound_to = RewoundTo.from_dict(_rewound_to)
 
+        error_code = d.pop("error_code", UNSET)
+
         agent_response = cls(
             created_at=created_at,
             id=id,
@@ -153,6 +163,7 @@ class AgentResponse:
             branch=branch,
             parent_response_id=parent_response_id,
             rewound_to=rewound_to,
+            error_code=error_code,
         )
 
         agent_response.additional_properties = d

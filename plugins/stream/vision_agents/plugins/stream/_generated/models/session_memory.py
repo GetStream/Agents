@@ -18,26 +18,31 @@ T = TypeVar("T", bound="SessionMemory")
 
 @_attrs_define
 class SessionMemory:
-    """Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call
-    with nobody identified on it.
+    """The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session
+    has no memory.
 
         Attributes:
+            enabled (bool): If true, the session recalls and stores memories for one user: the user in a device's token, or
+                the user_id a backend sends. If false, the session has no memory.
             app_id (str | Unset): Tells apart two deployments that share one memory account. A device may set it or leave it
                 out. It only narrows what is recalled: it does not keep the user's other memories out of reach.
             filter_ (SessionMemoryFilter | Unset): Your own labels, which narrow recall further. A filter never widens
                 recall, because it is applied together with the user id. A device may set it or leave it out, so it does not
                 keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for
                 each group from your backend.
-            user_id (str | Unset): Who the memories belong to. Empty means the customer. An end user's device may only name
-                its own user id, and an anonymous caller none; a backend may name any of its users.
+            user_id (str | Unset): The ID of the user whose memories the session recalls and stores. A backend must send it
+                when enabled is true. Server-side only: a device that sends it gets a 403.
     """
 
+    enabled: bool
     app_id: str | Unset = UNSET
     filter_: SessionMemoryFilter | Unset = UNSET
     user_id: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        enabled = self.enabled
+
         app_id = self.app_id
 
         filter_: dict[str, Any] | Unset = UNSET
@@ -48,7 +53,11 @@ class SessionMemory:
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
+        field_dict.update(
+            {
+                "enabled": enabled,
+            }
+        )
         if app_id is not UNSET:
             field_dict["app_id"] = app_id
         if filter_ is not UNSET:
@@ -63,6 +72,8 @@ class SessionMemory:
         from ..models.session_memory_filter import SessionMemoryFilter
 
         d = dict(src_dict)
+        enabled = d.pop("enabled")
+
         app_id = d.pop("app_id", UNSET)
 
         _filter_ = d.pop("filter", UNSET)
@@ -75,6 +86,7 @@ class SessionMemory:
         user_id = d.pop("user_id", UNSET)
 
         session_memory = cls(
+            enabled=enabled,
             app_id=app_id,
             filter_=filter_,
             user_id=user_id,

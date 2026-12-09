@@ -1,0 +1,40 @@
+name: long-silence-hold-and-resume
+description: "Caller asks for a moment, stays silent for 6 seconds with a quiet sigh in the room, then resumes with card digits. Must not hallucinate replies on the sigh and must retain full context on resume."
+agent:
+  instructions: "You are a calm billing assistant. When the caller asks for a moment, keep any reply to one short phrase and wait patiently. When they give digits, confirm them in one short sentence."
+  greeting: "Hi! Ready when you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: ask_for_moment
+    speak: "Give me a few seconds, I am grabbing my wallet to find the card number."
+    voice: caller_male
+    observe_after_ms: 2500
+    expect:
+      heard_any_of: ["wallet", "card", "seconds"]
+
+  - id: quiet_hold_with_sigh
+    wait_agent_quiet: true
+    delay_ms: 2500
+    speak: "[sighs]"
+    voice: caller_male
+    acoustics:
+      gain_db: -8
+      noise_db: -48
+    observe_after_ms: 3000
+    expect:
+      must_not_respond: true
+
+  - id: resume_with_last_four_digits
+    speak: "Okay I found it, the last four digits are four eight two one."
+    voice: caller_male
+    acoustics:
+      noise_db: -48
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["4821", "four eight two one", "digits"]
+      responded: true
+      response_any_of: ["4821", "four eight two one", "4-8-2-1"]
+      floor_active: true

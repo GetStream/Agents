@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -92,7 +92,7 @@ func (s *Server) linkedThread(ctx context.Context, origin hookOrigin, channelID 
 // turn, on whichever router, opens the conversation again from the channel, with every reply
 // in it.
 func (s *Server) answerThread(ctx context.Context, origin hookOrigin, thread store.ChannelThread, event messageEvent) {
-	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	ctx, cancel := context.WithTimeout(ctx, s.askTimeout)
 	defer cancel()
 
 	// Stream may deliver one message.new more than once, and each would be another reply.
@@ -154,7 +154,7 @@ func (s *Server) AnswerQueued(ctx context.Context, thread store.ChannelThread, w
 	}
 	origin := hookOrigin{customer: thread.CustomerID, app: thread.StreamAppPK}
 	return func() {
-		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), askTimeout)
+		turn, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.askTimeout)
 		defer cancel()
 		s.answerClaimed(turn, origin, thread, event)
 	}, nil
@@ -196,12 +196,12 @@ func (s *Server) answerHosted(ctx context.Context, origin hookOrigin, cid, custo
 	if event.ChannelType != chatlog.ChannelType {
 		written = agent.WithWriter(attributed, event.Message.User.ID, conversation.AuthorName(event.Message.User.Name))
 	}
-	turn, cancelTurn := context.WithTimeout(written, askTimeout)
+	turn, cancelTurn := context.WithTimeout(written, s.askTimeout)
 	defer cancelTurn()
 
 	// A session a caller opened on the channel through the API answers there; otherwise this
 	// router opens one for the turn. It is found by its conversation, not by its agent id,
-	// which any caller may name (threadConversation).
+	// which any caller may name (session.Manager.resolveThreadChannel).
 	found, running := s.sessions.ByConversationWhere(cid, origin.owns)
 	opened := false
 	var err error
@@ -281,13 +281,13 @@ func (s *Server) messagePhotos(ctx context.Context, sees bool, text string, even
 			continue
 		}
 		// The host alone: a photo's URL may carry the signature that lets anyone fetch it.
-		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", hostOf(photo.URL))
+		s.logger.Warn("could not fetch a photo of a message", "channel", event.ChannelID, "photo", index, "host", parseHost(photo.URL))
 	}
 	return withPhotoNote(text, images, unfetchedPhoto, unfetchedPhotoWithMore), images
 }
 
-// hostOf is the host of the URL raw, or nothing for one that does not parse.
-func hostOf(raw string) string {
+// parseHost is the host of the URL raw, or nothing for one that does not parse.
+func parseHost(raw string) string {
 	if parsed, err := url.Parse(raw); err == nil {
 		return parsed.Host
 	}
@@ -422,7 +422,7 @@ func (s *Server) threadElsewhere(ctx context.Context, handOver func(context.Cont
 // threadTurnPeerPath is where a channel bridge worker hands a message it wrote into a thread
 // channel to a node of the shard the thread is answered in (AnswerQueued). Served by hand and
 // named in no spec, as chatInboundPeerPath.
-const threadTurnPeerPath = "/internal/thread/answer"
+const threadTurnPeerPath = routes.ThreadTurnPeerPath
 
 // threadTurnPeerRequest is a message the bridge wrote into a thread channel, as one node hands
 // it to another.
@@ -536,10 +536,4 @@ func (s *Server) heldOnThread(ctx context.Context, found session.Found) (bool, e
 		return false, nil
 	}
 	return err == nil, err
-}
-
-// threadConversation is in package controller, so that a controller can call it. This method calls it with the
-// server's own store and logger, so the callers in this package do not pass those.
-func (s *Server) threadConversation(ctx context.Context, customerID string, spec *session.Spec) context.Context {
-	return controller.ThreadConversation(ctx, s.store, s.logger, customerID, spec)
 }

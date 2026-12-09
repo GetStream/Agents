@@ -12,6 +12,23 @@ from vision_agents.plugins.stream import router as router_module
 
 SETTLE = 2.0
 
+
+def _jwt_claims(headers: Any) -> dict[str, Any]:
+    token = ""
+    proto = headers.get("Sec-WebSocket-Protocol", "")
+    for part in proto.split(","):
+        p = part.strip()
+        if p.startswith("stream-auth."):
+            token = p.removeprefix("stream-auth.")
+            break
+    if not token:
+        auth = headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth.removeprefix("Bearer ")
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
 # A job the fake finishes on the first ask, so a test polling it takes one turn of the
 # loop rather than a real interval.
 QUICK_POLL = 0.01
@@ -264,8 +281,9 @@ class TestRouter:
             opening = await backend.opening("stt")
 
         assert opening["config_id"] == "healthcare"
-        assert backend.headers["stt"]["X-Stream-User-Id"] == "jlahey"
-        assert backend.headers["stt"]["X-Customer-Id"] == "acme"
+        claims = _jwt_claims(backend.headers["stt"])
+        assert claims["user_id"] == "jlahey"
+        assert claims["app_id"] == "acme"
 
     async def test_a_router_for_a_user_names_them_whoever_the_client_acts_for(
         self, backend: Router
@@ -279,7 +297,7 @@ class TestRouter:
         async with client.router("healthcare", user_id="alice").stt.realtime():
             await backend.opening("stt")
 
-        assert backend.headers["stt"]["X-Stream-User-Id"] == "alice"
+        assert _jwt_claims(backend.headers["stt"])["user_id"] == "alice"
         assert client.backend.acting_for == "jlahey"
 
     async def test_a_router_without_a_user_opens_as_it_did_before(
@@ -305,7 +323,8 @@ class TestRouter:
             for name, value in backend.headers["stt"].items()
             if name.lower().startswith("x-")
         }
-        assert sent == {"X-Customer-Id": "acme", "X-Stream-Client": "sdk"}
+        assert sent == {"X-Stream-Client": "sdk"}
+        assert _jwt_claims(backend.headers["stt"])["app_id"] == "acme"
 
     async def test_a_keyword_overrides_one_field_of_the_config(
         self, router: stream.Router, backend: Router

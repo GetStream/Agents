@@ -80,8 +80,9 @@ type Edge struct {
 	inbound chan agent.InboundAudio
 
 	mu sync.Mutex
-	// queue is speech published and not sent yet, at the socket's rate.
-	queue []int16
+	// queue is speech published and not sent yet, at the socket's rate, unread from queueAt.
+	queue   []int16
+	queueAt int
 	// drained is closed and replaced whenever the queue shrinks, which is what a publisher
 	// waiting for room waits on.
 	drained chan struct{}
@@ -161,8 +162,12 @@ func (e *Edge) PublishAudio(pcm audio.PcmData) error {
 		e.mu.Unlock()
 		return ErrLeft
 	}
+	if e.queueAt > 0 && e.queueAt >= len(e.queue)/2 {
+		e.queue = e.queue[:copy(e.queue, e.queue[e.queueAt:])]
+		e.queueAt = 0
+	}
 	e.queue = append(e.queue, samples...)
-	for len(e.queue) > ahead {
+	for len(e.queue)-e.queueAt > ahead {
 		drained := e.drained
 		e.mu.Unlock()
 		select {
@@ -184,15 +189,16 @@ func (e *Edge) PublishAudio(pcm audio.PcmData) error {
 func (e *Edge) SpeechPending() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return len(e.queue) > 0
+	return len(e.queue) > e.queueAt
 }
 
 // DropSpeech throws away speech not sent yet, so a caller who cuts in stops the agent within
 // a frame.
 func (e *Edge) DropSpeech() {
 	e.mu.Lock()
-	dropped := len(e.queue) > 0
+	dropped := len(e.queue) > e.queueAt
 	e.queue = nil
+	e.queueAt = 0
 	e.paused = false
 	e.signalLocked()
 	e.mu.Unlock()
@@ -259,6 +265,7 @@ func (e *Edge) Leave() error {
 func (e *Edge) startClosingLocked() {
 	e.state = stateClosing
 	e.queue = nil
+	e.queueAt = 0
 	e.paused = false
 }
 
@@ -284,6 +291,7 @@ func (e *Edge) playout() {
 	ticker := time.NewTicker(chunkDuration)
 	defer ticker.Stop()
 	size := e.rate * int(chunkDuration/time.Millisecond) / 1000
+	ahead := e.rate * int(playoutAhead/time.Millisecond) / 1000
 
 	for {
 		select {
@@ -292,17 +300,26 @@ func (e *Edge) playout() {
 		case <-ticker.C:
 		}
 		e.mu.Lock()
-		if e.paused || len(e.queue) == 0 {
+		avail := len(e.queue) - e.queueAt
+		if e.paused || avail == 0 {
 			e.mu.Unlock()
 			continue
 		}
-		n := min(size, len(e.queue))
-		frame := audio.PcmData{Samples: e.queue[:n:n], SampleRate: e.rate, Channels: 1}
-		e.queue = e.queue[n:]
+		n := min(size, avail)
+		raw := audio.PcmData{Samples: e.queue[e.queueAt : e.queueAt+n], SampleRate: e.rate, Channels: 1}.Bytes()
+		e.queueAt += n
+		if e.queueAt == len(e.queue) {
+			if cap(e.queue) > 2*ahead {
+				e.queue = nil
+			} else {
+				e.queue = e.queue[:0]
+			}
+			e.queueAt = 0
+		}
 		e.signalLocked()
 		e.mu.Unlock()
 
-		if err := e.send(frame.Bytes()); err != nil {
+		if err := e.send(raw); err != nil {
 			e.mu.Lock()
 			if e.state != stateJoined {
 				e.mu.Unlock()

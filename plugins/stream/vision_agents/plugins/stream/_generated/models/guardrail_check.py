@@ -28,12 +28,14 @@ class GuardrailCheck:
         held_ms (float | Unset): How long a reply the model had begun waited on the verdict, which is what a parallel
             check costs the caller. Absent when it did not wait, and in blocking mode, where the model is asked only after
             the verdict.
-        model (str | Unset): The provider and model that answered, as provider/model. Absent for a webhook, and for a
-            check that failed.
+        model (str | Unset): The provider and model that answered, as provider/model. Absent for a webhook, for a
+            decision_model check, which has label instead, and for a check that failed.
         probability (float | Unset): The probability the model put on the turn going against the policy. Absent for a
             webhook, which answers yes or no, and for a check that failed.
         threshold (float | Unset): The guardrail.md's threshold: a probability at or above it refuses the turn. Absent
             for a webhook.
+        label (str | Unset): The name of the check, for a decision_model check, in place of its model. Absent for an llm
+            or webhook check.
     """
 
     allowed: bool
@@ -45,6 +47,7 @@ class GuardrailCheck:
     model: str | Unset = UNSET
     probability: float | Unset = UNSET
     threshold: float | Unset = UNSET
+    label: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -66,6 +69,8 @@ class GuardrailCheck:
 
         threshold = self.threshold
 
+        label = self.label
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -86,6 +91,8 @@ class GuardrailCheck:
             field_dict["probability"] = probability
         if threshold is not UNSET:
             field_dict["threshold"] = threshold
+        if label is not UNSET:
+            field_dict["label"] = label
 
         return field_dict
 
@@ -110,6 +117,8 @@ class GuardrailCheck:
 
         threshold = d.pop("threshold", UNSET)
 
+        label = d.pop("label", UNSET)
+
         guardrail_check = cls(
             allowed=allowed,
             kind=kind,
@@ -120,6 +129,7 @@ class GuardrailCheck:
             model=model,
             probability=probability,
             threshold=threshold,
+            label=label,
         )
 
         guardrail_check.additional_properties = d

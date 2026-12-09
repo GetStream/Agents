@@ -7,7 +7,7 @@ import {
   type AIUIComponentDefinition,
   defineAIUIComponent,
   parseAIUIComponentDefinition,
-} from 'stream-chat-expo/ai-components';
+} from '@stream-io/stream-agents-react-native';
 
 import uiComponents from '../agent/UIComponents.json';
 import { useBrand } from './Brand';

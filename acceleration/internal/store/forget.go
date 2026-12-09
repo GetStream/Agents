@@ -54,8 +54,7 @@ const streamUserAddressee = "substr(cm.address, strpos(cm.address, ':') + 1)"
 func (s *Store) UserOrganizations(ctx context.Context, appID string, userIDs ...string) ([]string, error) {
 	var shared []string
 	users := bun.In(userIDs)
-	err := s.global.NewSelect().Model((*AppOrganization)(nil)).Column("organization_id").Where("app_id = ?", appID).
-		Union(s.global.NewSelect().Model((*App)(nil)).Column("organization_id").Where("id = ?", appID)).
+	err := s.global.NewSelect().Model((*App)(nil)).Column("organization_id").Where("id = ?", appID).
 		Union(s.global.NewSelect().Model((*Limit)(nil)).Column("organization_id").
 			Where("level = ? AND app_id = ? AND user_id IN (?)", LevelUser, appID, users)).
 		Union(s.global.NewSelect().Model((*UsageReset)(nil)).Column("organization_id").Where("app_id = ? AND user_id IN (?)", appID, users)).

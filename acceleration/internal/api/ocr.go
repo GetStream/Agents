@@ -9,6 +9,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -51,7 +52,7 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 	reading, err := s.streams.OCR.Read(ctx, ocrrouter.Request{
 		CustomerID: customerID,
 		Tags:       tags,
-		DataPolicy: dataPolicyOf(sent.DataPolicy),
+		DataPolicy: toDataPolicy(sent.DataPolicy),
 		Target:     value(sent.Target),
 		Providers:  value(sent.Providers),
 		Page:       page,
@@ -67,7 +68,7 @@ func (s *Server) readPage(ctx context.Context, request *readPageRequest) (*readP
 	if err != nil {
 		recordFailure(ctx, err, stack.Trace(err))
 	}
-	return &readPageResponse{Body: ocrResultOf(reading, err)}, nil
+	return &readPageResponse{Body: toOCRResult(reading, err)}, nil
 }
 
 // ocrFailures is what a failed reading says, by its code. What the provider said names its
@@ -78,8 +79,8 @@ var ocrFailures = map[ocr.Code]string{
 	ocr.Cancelled:      "the caller stopped waiting for the page",
 }
 
-// ocrResultOf renders a reading for the wire, and why nothing was read when it failed.
-func ocrResultOf(reading ocrrouter.Reading, failure error) OcrResult {
+// toOCRResult renders a reading for the wire, and why nothing was read when it failed.
+func toOCRResult(reading ocrrouter.Reading, failure error) OcrResult {
 	rendered := OcrResult{
 		Id:         "ocr_" + uuid.NewString(),
 		Status:     OcrStatusCompleted,
@@ -99,11 +100,9 @@ func ocrResultOf(reading ocrrouter.Reading, failure error) OcrResult {
 }
 
 // registerOCR declares the operations served in ocr.go.
-func (s *Server) registerOCR(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerOCR(route *apirouting.Router) {
+	route.Post("/ocr", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "readPage",
-		Method:      http.MethodPost,
-		Path:        "/v1/ocr",
 		Summary:     "Read the text of one page, and return it as Markdown",
 		Description: "Routed like detection: a target or a priority list picks the model, failover and billing " +
 			"work as they do everywhere else, and one page is one stat row. ocr-default asks Mistral OCR and " +
@@ -120,7 +119,7 @@ func (s *Server) registerOCR(api huma.API) {
 		},
 		MaxBodyBytes: maxOCRBody,
 		Errors:       []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.readPage)
+	}, s.readPage))
 }
 
 type readPageRequest struct {
@@ -147,7 +146,7 @@ type OcrRequest struct {
 // Resolve refuses what a reading request may not hold, before the page is read.
 func (r *OcrRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
 	r.resolved = ocr.Request{Image: r.Image}
-	return problems(topLevelModelProblem(prefix, r.Model), problemOf(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
+	return problems(topLevelModelProblem(prefix, r.Model), errorDetailFrom(prefix, "", r.resolved.Validate()), tagsProblem(prefix, r.Tags))
 }
 
 // OcrOptions is the OcrOptions schema.

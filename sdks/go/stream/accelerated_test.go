@@ -391,6 +391,32 @@ func TestWatchingAttachesToASessionSomethingElseCreated(t *testing.T) {
 	}
 }
 
+func TestAWatchedTextSessionOnAKeyedRouterKeepsItsKeyAndItsQuery(t *testing.T) {
+	backend := newRouter(t, hold)
+	pipeline := Accelerated(Config{Backend: Backend{
+		URL: backend.URL, Authenticate: true, APIKey: "k1", APISecret: "s1",
+	}})
+
+	// A text session's socket is resumable, so it asks with a query of its own beside the
+	// key: both have to reach the router as parameters of one query.
+	if err := pipeline.Watch(t.Context(), &acceleration.Session{
+		Id: "session-9", State: "running", CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer pipeline.Leave(context.Background())
+
+	backend.mu.Lock()
+	asked := backend.watchedWith
+	backend.mu.Unlock()
+	if asked.Get("api_key") != "k1" {
+		t.Errorf("the socket was opened with api_key %q", asked.Get("api_key"))
+	}
+	if asked.Get("resumable") != "true" {
+		t.Errorf("the socket was opened with resumable %q", asked.Get("resumable"))
+	}
+}
+
 func TestTheModelIsOfferedEveryRegisteredFunction(t *testing.T) {
 	backend := newRouter(t, hold)
 	pipeline := Accelerated(Config{Backend: Backend{URL: backend.URL, CustomerID: "acme"}})
@@ -959,6 +985,26 @@ func TestWhatTheBackendDidArrivesAsEvents(t *testing.T) {
 	answered := next(t, pipeline.Events())
 	if answered.Kind != "responded" || answered.Text != "It is sunny." {
 		t.Errorf("the second event is %+v", answered)
+	}
+}
+
+// A caller uses the code to find a refusal for money.
+func TestAnErrorEventSaysItsErrorCode(t *testing.T) {
+	backend := newRouter(t, func(t *testing.T, connection *websocket.Conn) {
+		_ = connection.WriteJSON(map[string]any{"type": "error", "context": "llm", "error": "no credit left",
+			"code": "insufficient_credits", "error_type": "payment_required"})
+		hold(t, connection)
+	})
+
+	pipeline := Accelerated(Config{Backend: Backend{URL: backend.URL, CustomerID: "acme"}})
+	if _, err := pipeline.Join(t.Context(), Call{Voice: true}); err != nil {
+		t.Fatal(err)
+	}
+	defer pipeline.Leave(context.Background())
+
+	failed := next(t, pipeline.Events())
+	if failed.Kind != "error" || failed.ErrorCode != "insufficient_credits" || failed.Error != "no credit left" {
+		t.Errorf("the error event is %+v", failed)
 	}
 }
 

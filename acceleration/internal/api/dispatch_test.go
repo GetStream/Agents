@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -43,6 +44,15 @@ func (s *DispatchSuite) TestAWorkerWithoutACredentialCannotWaitForCalls() {
 	_, status := s.unauthenticatedClient.watch("/v1/dispatch")
 
 	s.Equal(http.StatusUnauthorized, status)
+}
+
+func (s *DispatchSuite) TestARouterWithNoDispatchIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
+
+	status, body := s.serverClient.on(node).call(http.MethodGet, "/v1/dispatch", nil)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *DispatchSuite) TestACapacityThatIsNotANumberOfCallsIsRefused() {
@@ -275,7 +285,7 @@ func (s *DispatchSuite) TestAFrameThatIsNotJSONEndsTheWorkerWithPolicyViolation(
 	s.Require().Len(read, 1)
 	s.Equal(frame{
 		"type": "error", "error": errUnreadableFrame.Message,
-		"code": errUnreadableFrame.Code, "error_type": string(errUnreadableFrame.Type),
+		"code": errUnreadableFrame.Code, "error_type": string(errUnreadableFrame.Type), "doc_url": errUnreadableFrame.DocURL(),
 	}, read[0])
 	s.Equal(errUnreadableFrame.Message, s.closedWith(ended, websocket.ClosePolicyViolation).Text)
 	s.Require().Eventually(func() bool {
@@ -407,6 +417,7 @@ func (s *DispatchSuite) failsItsCall(opening, closing string) {
 	s.Equal(frame{
 		"type": "error", "error": "a frame on this socket is at most 5 MiB",
 		"code": "payload_too_large", "error_type": "payload_too_large",
+		"doc_url": "https://getstream.io/agents/docs/api/errors/#payload_too_large",
 	}, s.next(worker))
 	s.Require().NoError(worker.WriteJSON(frame{"type": "tool_result", "id": "call-2", "output": "done"}))
 	got := s.hostedAnswer(other)

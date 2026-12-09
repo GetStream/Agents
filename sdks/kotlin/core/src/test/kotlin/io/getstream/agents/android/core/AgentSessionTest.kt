@@ -1,7 +1,12 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import android.content.ContextWrapper
 import android.util.Log
+import io.getstream.chat.android.models.Attachment
+import io.getstream.chat.android.models.Message
+import io.getstream.chat.android.models.User as ChatUser
 import io.ktor.websocket.CloseReason
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -21,7 +26,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlin.time.Duration.Companion.microseconds
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -119,10 +126,13 @@ class AgentSessionTest {
         val chat = agents.chat()
 
         val handshake = router.handshakes.single()
+        val expectedToken = Backend.unsignedToken("acme", "jlahey")
         assertEquals("/v1/agents/sessions/s1/events", handshake.path)
-        assertEquals("jwt", handshake.header("Stream-Auth-Type"))
-        assertEquals("acme", handshake.header("X-Customer-Id"))
-        assertEquals("jlahey", handshake.header("X-Stream-User-Id"))
+        assertNull(handshake.header("Stream-Auth-Type"))
+        assertNull(handshake.header("X-Customer-Id"))
+        assertNull(handshake.header("X-Stream-User-Id"))
+        assertEquals("Bearer $expectedToken", handshake.header("Authorization"))
+        assertEquals("stream-agents.v1, stream-auth.$expectedToken", handshake.header("Sec-WebSocket-Protocol"))
         assertEquals(Backend.CLIENT, handshake.header("X-Stream-Client"))
         assertEquals("stream-agents-kotlin/${SDK_VERSION}", handshake.header("User-Agent"))
         assertEquals(
@@ -177,6 +187,38 @@ class AgentSessionTest {
         onCall.startVoice()
         assertTrue(onCall.isOnCall)
         onCall.close()
+    }
+
+    /**
+     * A session the agent has left the call of, which its record still names, is in writing again:
+     * in the background its socket is let go once the grace period is over, as a text session's is.
+     */
+    @Test
+    fun `a session whose voice stopped lets its socket go in the background`() = runBlocking {
+        val voice = call()
+        router.script.send(Script.Send("""{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":false}"""))
+        until { !voice.isOnCall }
+        val recovery = Recovery()
+        recovery.on(Recovery.Signal.Background)
+
+        assertTrue(recovery.letsGo(recovery.on(Recovery.Signal.GraceOver), voice.onCall))
+        assertTrue(recovery.letsGoOnOpening(voice.onCall))
+        assertFalse(recovery.mayTry(voice.onCall))
+        voice.close()
+    }
+
+    @Test
+    fun `a session still on its call keeps its socket in the background`() = runBlocking {
+        val voice = call()
+        router.script.send(Script.Send("""{"type":"joined","at":"2026-10-02T17:00:00Z","on_call":true}"""))
+        until { voice.conversation.value.onCallReports == 1 }
+        val recovery = Recovery()
+        recovery.on(Recovery.Signal.Background)
+
+        assertFalse(recovery.letsGo(recovery.on(Recovery.Signal.GraceOver), voice.onCall))
+        assertFalse(recovery.letsGoOnOpening(voice.onCall))
+        assertTrue(recovery.mayTry(voice.onCall))
+        voice.close()
     }
 
     /**
@@ -439,6 +481,29 @@ class AgentSessionTest {
         assertEquals(setOf("text", "request_id", "max_output_tokens", "reasoning_effort"), body.keys)
         assertEquals(JsonPrimitive(512), body["max_output_tokens"])
         assertEquals(JsonPrimitive("high"), body["reasoning_effort"])
+        chat.close()
+    }
+
+    @Test
+    fun `a tool's own timeout is declared in milliseconds, and one without leaves it to the session`() = runBlocking {
+        val refund = AgentTool("issue_refund", "Refund an order.", timeout = 5.minutes) { "Refunded." }
+        val ping = AgentTool("ping", "Check the line.", timeout = 400.microseconds) { "pong" }
+        val lookup = AgentTool.typed<WeatherLookup>("weather_lookup", "Look up the weather.", timeout = 90.seconds) { "Sunny." }
+        val plain = AgentTool("lookup_order", "Look up an order.") { "Order A-1042." }
+        val chat = agents.chat(SessionOptions(tools = listOf(refund, ping, lookup, plain)))
+
+        val declared = Json.parseToJsonElement(router.requests.single().body).jsonObject["tools"]!!.jsonArray
+            .associate { it.jsonObject["name"]!!.jsonPrimitive.content to it.jsonObject["timeout_ms"] }
+        assertEquals(
+            mapOf(
+                "issue_refund" to JsonPrimitive(300_000),
+                // Under a millisecond is still a time of its own, not the router's default of 0.
+                "ping" to JsonPrimitive(1),
+                "weather_lookup" to JsonPrimitive(90_000),
+                "lookup_order" to null,
+            ),
+            declared,
+        )
         chat.close()
     }
 
@@ -974,11 +1039,57 @@ class AgentSessionTest {
         chat.close()
     }
 
+    @Test
+    fun `an answer that cannot be sent while the socket is opened again puts its call back`() = runBlocking {
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(CopyOnWriteArrayList()))))
+        router.script.send(Script.Send(refundCall))
+        chat.approvals.first { it.isNotEmpty() }
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && !chat.isConnected.value }
+
+        assertFailsWith<AgentsException> { chat.decide("c1", allowed = true) }
+
+        assertEquals(listOf("c1"), chat.approvals.value.map { it.id })
+        reopening.complete(Unit)
+        chat.close()
+    }
+
+    /**
+     * The session is closed as the answer goes out, once the call has left [AgentSession.approvals]
+     * and before the answer fails on the dropped socket: closing emptied the calls waiting, and
+     * nothing could answer one put back.
+     */
+    @Test
+    fun `an answer that cannot be sent once the session is closed does not put its call back`() = runBlocking {
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(CopyOnWriteArrayList()))))
+        router.script.send(Script.Send(refundCall))
+        chat.approvals.first { it.isNotEmpty() }
+        val reopening = CompletableDeferred<Unit>()
+        router.holdHandshake = reopening
+        router.script.send(Script.HangUp)
+        until { router.handshakes.size == 2 && !chat.isConnected.value }
+        // Unconfined, so it runs the moment the call leaves the calls waiting, and blocking, so the
+        // session is closed all the way before the answer is sent.
+        val closing = launch(Dispatchers.Unconfined) {
+            chat.approvals.first { it.isEmpty() }
+            runBlocking { chat.close() }
+        }
+
+        assertFailsWith<AgentsException> { chat.decide("c1", allowed = true) }
+
+        closing.join()
+        reopening.complete(Unit)
+        assertEquals(emptyList(), chat.approvals.value)
+    }
+
     /** `c1` as an approval card restored from the channel shows it, which this session's socket was never asked. */
     private val shownRefund = ShownToolCall(
         "c1",
         "issue_refund",
         """{"order_id":"A-1042","reason":"it arrived unopened"}""",
+        writtenBy = "a1",
         requestId = "m1",
         turnId = "t1",
     )
@@ -1018,6 +1129,80 @@ class AgentSessionTest {
             router.nextSent(),
         )
         assertEquals(emptyList(), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call shown on a message somebody else wrote is refused and nothing is sent`() = runBlocking {
+        val ran = CopyOnWriteArrayList<String>()
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(ran))))
+
+        val refused = assertFailsWith<AgentsException.Configuration> { chat.decide(shownRefund.copy(writtenBy = "mallory"), allowed = true) }
+        chat.interrupt("still-there")
+
+        assertTrue(refused.message.orEmpty().contains("only the agent asks for a tool"), refused.message)
+        assertEquals("""{"type":"interrupt","request_id":"still-there"}""", router.nextSent())
+        assertEquals(emptyList(), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call shown waiting for somebody else is refused and nothing is sent`() = runBlocking {
+        agents.setUser(User("ana"), "token-for-ana")
+        val ran = CopyOnWriteArrayList<String>()
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(ran))))
+
+        val refused = assertFailsWith<AgentsException.Configuration> { chat.decide(shownRefund.copy(targetUserId = "bob"), allowed = true) }
+        chat.interrupt("still-there")
+
+        assertTrue(refused.message.orEmpty().contains("waits for bob"), refused.message)
+        assertEquals("""{"type":"interrupt","request_id":"still-there"}""", router.nextSent())
+        assertEquals(emptyList(), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call read from the agent's reply in the channel is answered and runs here`() = runBlocking {
+        agents.setUser(User("ana"), "token-for-ana")
+        val ran = CopyOnWriteArrayList<String>()
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(ran))))
+        val reply = Message(
+            id = "m1",
+            user = ChatUser(id = "a1"),
+            attachments = listOf(
+                Attachment(
+                    type = "ai_tool_call",
+                    name = "issue_refund",
+                    extraData = mapOf(
+                        "id" to "c1",
+                        "status" to "awaiting_approval",
+                        "target_user_id" to "ana",
+                        "arguments" to mapOf("order_id" to "A-1042", "reason" to "it arrived unopened"),
+                    ),
+                ),
+            ),
+            extraData = mapOf("support_runtime" to mapOf("command_id" to "m1", "turn_id" to "t1")),
+        )
+
+        chat.decide(assertNotNull(chat.shownToolCall(listOf(reply), "c1")), allowed = true)
+
+        assertEquals(
+            """{"type":"tool_approval","tool_call_id":"c1","allowed":true,"request_id":"m1","turn_id":"t1"}""",
+            router.nextSent(),
+        )
+        assertEquals(JsonPrimitive("Refunded A-1042"), Json.parseToJsonElement(router.nextSent()).jsonObject["output"])
+        assertEquals(listOf("A-1042"), ran)
+        chat.close()
+    }
+
+    @Test
+    fun `a call shown waiting for this person is answered`() = runBlocking {
+        agents.setUser(User("ana"), "token-for-ana")
+        val chat = agents.chat(SessionOptions(tools = listOf(refund(CopyOnWriteArrayList()))))
+
+        chat.decide(shownRefund.copy(targetUserId = "ana"), allowed = false)
+
+        assertEquals(JsonPrimitive("tool_approval"), Json.parseToJsonElement(router.nextSent()).jsonObject["type"])
         chat.close()
     }
 
@@ -1631,7 +1816,7 @@ class AgentSessionTest {
 
     @Test
     fun `a session not yet watching has not stopped, and stops once the router ends it`() = runBlocking {
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         val stop = async { chat.awaitStop() }
         delay(200)
@@ -1779,6 +1964,14 @@ class AgentSessionTest {
         assertEquals(
             listOf("Bearer token-1", "Bearer token-2"),
             router.handshakes.map { it.header("Authorization") },
+        )
+        assertEquals(
+            listOf("stream-agents.v1, stream-auth.token-1", "stream-agents.v1, stream-auth.token-2"),
+            router.handshakes.map { it.header("Sec-WebSocket-Protocol") },
+        )
+        assertEquals(
+            listOf(listOf("key"), listOf("key")),
+            router.handshakes.map { it.query["api_key"] },
         )
         chat.close()
         signedIn.close()
@@ -2779,7 +2972,7 @@ class AgentSessionTest {
     fun `attaching follows a session that is already open`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1")
+        val chat = agents.sessions.resume("s1")
 
         assertEquals("GET /v1/agents/sessions/s1", router.requests.single().let { "${it.method} ${it.path}" })
         until { router.handshakes.isNotEmpty() }
@@ -2791,7 +2984,7 @@ class AgentSessionTest {
     fun `attaching without starting comes back before the socket opens`() = runBlocking {
         router.answer = { Reply(200, SESSION) }
 
-        val chat = agents.sessions.attach("s1", start = false)
+        val chat = agents.sessions.resume("s1", start = false)
 
         assertEquals("s1", chat.id)
         assertTrue(router.handshakes.isEmpty())
@@ -2807,7 +3000,7 @@ class AgentSessionTest {
         router.answer = { Reply(200, SESSION) }
         router.refuseHandshake = Reply(403, envelope("permission", "forbidden", "not your session"))
 
-        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.attach("s1") }
+        val refused = assertFailsWith<AgentsException.Http> { agents.sessions.resume("s1") }
 
         assertEquals(403, refused.status)
         assertEquals(listOf("GET /v1/agents/sessions/s1"), router.requests.map { "${it.method} ${it.path}" })

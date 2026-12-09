@@ -9,9 +9,13 @@
 # Telnyx's pages, opened October 8, 2026:
 #   [webhooks] https://developers.telnyx.com/docs/messaging/messages/receiving-webhooks
 #   [send]     https://developers.telnyx.com/docs/messaging/messages/send-message
+# Opened December 7, 2026:
+#   [profiles] https://developers.telnyx.com/api-reference/messaging-profiles/list-messaging-profiles.md
 id: telnyx
 # A new revision for any change to what this file says; see AGENTS.md.
-revision: 1
+# Revision 2 (AI-4837): a validate lists the account's messaging profiles with the key
+# (endpoints.credential_check), so a key Telnyx refuses is caught before the first reply.
+revision: 2
 name: Telnyx
 category: Communication
 description: Answer people over SMS on the customer's own Telnyx number.
@@ -25,6 +29,12 @@ inputs:
   - name: phone_number
     pattern: \+[1-9][0-9]{7,14}
 identity: [phone_number]
+endpoints:
+  # [profiles]: «GET /messaging_profiles» on https://api.telnyx.com/v2, every query parameter
+  # optional, bearerAuth, 200 with the list and «4XX» on an error. A read: nothing is sent.
+  # A made-up key got 401 with error code 10009 (probe, December 7, 2026). # unverified: that
+  # every key that can send messages may list the profiles.
+  credential_check: https://api.telnyx.com/v2/messaging_profiles
 client:
   # The customer's own Telnyx account is the provider app: its public key ([webhooks], «Keys &
   # Credentials → Public Key», base64) is the signing secret. Telnyx has no OAuth client, so

@@ -281,7 +281,16 @@ public sealed class VisionAgentsClient : IDisposable
         CancellationToken cancellationToken)
     {
         var operation = $"{method.Method} {path}";
-        using var request = new HttpRequestMessage(method, Url + path + QueryString(query));
+        var fullQuery = query;
+        if (Backend.ApiKey != "")
+        {
+            var merged = query is null
+                ? new Dictionary<string, string?>()
+                : new Dictionary<string, string?>(query);
+            merged[Backend.ApiKeyParam] = Backend.ApiKey;
+            fullQuery = merged;
+        }
+        using var request = new HttpRequestMessage(method, Url + path + QueryString(fullQuery));
         foreach (var (name, value) in Backend.Headers())
         {
             request.Headers.TryAddWithoutValidation(name, value);

@@ -7,13 +7,14 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	phonetelnyx "github.com/GetStream/Vision-Agents/acceleration/internal/phone/telnyx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/telnyxsig"
 )
 
 // telnyxCallHookPath is the voice URL of the Telnyx TeXML application every attached
 // Telnyx number is on. Telnyx asks it what to do with each call to one of them.
-const telnyxCallHookPath = "/v1/phone/hooks/telnyx"
+const telnyxCallHookPath = routes.Version + routes.TelnyxCallHookPath
 
 // telnyxCallAnsweredFor is how long an answered CallSid is remembered, and so how long a copy of a
 // signed call is refused. Telnyx signs the time, and the router accepts a request up to
@@ -52,7 +53,7 @@ const telnyxCallLimit = 64 << 10
 func (s *Server) receiveTelnyxCall(w http.ResponseWriter, r *http.Request) {
 	if s.telnyxPublicKey == nil {
 		// Without the key anyone could ask this path for a number's trunk credentials.
-		writeError(w, notFound("telnyx calls are not configured"))
+		writeError(w, notConfigured("telnyx calls are not configured"))
 		return
 	}
 

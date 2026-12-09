@@ -4,7 +4,8 @@ import Network
 import Testing
 import os
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
+@testable import StreamAgentsVoice
 
 @Suite struct SessionsTests {
     @Test func anUpdateSendsOnlyWhatChangedAndReturnsTheSession() async throws {
@@ -161,7 +162,7 @@ import os
         #expect(body["custom"] == .dictionary(["ticket": .string("T-7")]))
         #expect(
             body["memory"]
-                == .dictionary(["user_id": .string("jlahey"), "filter": .dictionary(["topic": .string("billing")])]))
+                == .dictionary(["enabled": .bool(true), "filter": .dictionary(["topic": .string("billing")])]))
     }
 
     @Test func aSessionWithoutMemoryOrLabelsSendsNeither() async throws {
@@ -229,6 +230,59 @@ import os
         _ = try await agents.createSession(options)
 
         #expect(try await server.request().body["timezone"] == nil)
+    }
+
+    @Test func aSessionAndEachOfItsToolsSayHowLongACallMayTakeInMilliseconds() async throws {
+        let server = try SessionServer(answer: .session(status: 201, callID: ""))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        var options = SessionOptions(agent: "myagent")
+        options.toolTimeout = 600
+        options.tools = [
+            AgentTool(name: "issue_refund", description: "Refund an order.", timeout: 300) { _ in "Refunded." },
+            AgentTool(name: "ping", description: "Check the line.", timeout: 0.0004) { _ in "pong" },
+            AgentTool(name: "lookup_order", description: "Look up an order.") { _ in "Order A-1042." },
+        ]
+
+        _ = try await agents.createSession(options)
+
+        let body = try await server.request().body
+        #expect(body["tool_timeout_ms"] == .number(600_000))
+        let declared = try #require(body["tools"]?.arrayValue)
+        #expect(declared.map { $0["name"] } == [.string("issue_refund"), .string("ping"), .string("lookup_order")])
+        // Under a millisecond is still a time of its own, not the router's default of 0.
+        #expect(declared.map { $0["timeout_ms"] } == [.number(300_000), .number(1), nil])
+    }
+
+    @Test func aSessionWithNoTimeoutsLeavesThemToTheRouter() async throws {
+        let server = try SessionServer(answer: .session(status: 201, callID: ""))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        let options = SessionOptions(
+            agent: "myagent",
+            tools: [AgentTool(name: "lookup_order", description: "Look up an order.") { _ in "Order A-1042." }])
+
+        _ = try await agents.createSession(options)
+
+        let body = try await server.request().body
+        #expect(body["tool_timeout_ms"] == nil)
+        let declared = try #require(body["tools"]?.arrayValue)
+        #expect(declared.count == 1)
+        #expect(declared.first?["timeout_ms"] == nil)
+    }
+
+    /// The router multiplies the session's into nanoseconds, so an `Int.max` there would come out
+    /// negative and be read as its 30 seconds.
+    @Test func anEndlessToolTimeoutIsTheLongestTheRouterCanCountRatherThanACrash() async throws {
+        let server = try SessionServer(answer: .session(status: 201, callID: ""))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        var options = SessionOptions(agent: "myagent")
+        options.toolTimeout = .infinity
+
+        _ = try await agents.createSession(options)
+
+        #expect(try await server.request().body["tool_timeout_ms"] == .number(Double(Int32.max)))
     }
 
     @Test func aForkNamesTheAgentAndWhatItChanges() async throws {
@@ -354,6 +408,34 @@ import os
 
     private static let lookup = AgentTool(name: "local_lookup", description: "Read local state") { _ in
         "local result"
+    }
+
+    /// The token a socket carries sits in the subprotocol, next to the one that names the
+    /// protocol, because a browser or a phone cannot always set an Authorization header on a socket.
+    @MainActor
+    @Test func aSocketOffersItsTokenAsASubprotocolAndSaysWhoTheUserIs() async throws {
+        let server = try RouterServer()
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+        agents.setUser(User(id: "jlahey"), token: "unused")
+
+        let session = try await agents.agent("myagent").sessions.create(SessionOptions())
+        defer { Task { await session.close() } }
+
+        var requests = server.requests.makeAsyncIterator()
+        _ = try #require(try await requests.next())
+        let watched = try #require(try await requests.next())
+        let offered = try #require(watched.headers["sec-websocket-protocol"])
+            .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        #expect(offered.first == "stream-agents.v1")
+        let token = try #require(offered.last?.dropFirst("stream-auth.".count))
+        #expect(watched.headers["authorization"] == "Bearer \(token)")
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false)
+        #expect(parts.count == 3 && parts[2].isEmpty, "a noauth token is unsigned")
+        var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        payload += String(repeating: "=", count: (4 - payload.count % 4) % 4)
+        let claims = try JSONDecoder().decode([String: String].self, from: try #require(Data(base64Encoded: payload)))
+        #expect(claims == ["kind": "authenticated", "app_id": "acme", "user_id": "jlahey"])
     }
 
     /// A session opened is watched by the time it returns, so the router's call of one of its
@@ -497,7 +579,8 @@ import os
         #expect(created.body["title"] == .string("Trip to Lisbon"))
         #expect(created.body["incognito"] == .bool(true))
         #expect(created.body["return_url"] == .string("com.example.app:/connected"))
-        #expect(created.body["memory"]?["user_id"] == .string("jlahey"))
+        #expect(created.body["memory"]?["enabled"] == .bool(true))
+        #expect(created.body["memory"]?["user_id"] == nil, "the router keeps a device's memories under its token's user")
         #expect(created.body["tools"]?.arrayValue?.first?["name"] == .string("local_lookup"))
     }
 

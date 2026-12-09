@@ -2,7 +2,7 @@ import Foundation
 import StreamCore
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// The UI a reply's turn streamed on the socket, shown on its message in Stream Chat until the
 /// message's own `ai_ui` settles.

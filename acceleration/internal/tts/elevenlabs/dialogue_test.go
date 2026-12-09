@@ -5,6 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -441,4 +447,220 @@ func (s *DialogueSuite) TestAnInvalidKeyFrameIsCountedOncePerConnection() {
 
 func (s *DialogueSuite) TestAnotherErrorFrameIsNotAnInvalidKey() {
 	s.Zero(s.refusedBy(`{"message":"API key is invalid.","error":"invalid_request","code":1008}`))
+}
+
+func (s *DialogueSuite) TestCloseDuringInterruptReopenAbortsDialAndLeaksNoSocket() {
+	var dials atomic.Int32
+	secondDialStarted := make(chan struct{}, 1)
+	releaseSecond := make(chan struct{})
+	var releaseOnce sync.Once
+	conns := make(chan *websocket.Conn, 2)
+	done := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if dials.Add(1) == 2 {
+			select {
+			case secondDialStarted <- struct{}{}:
+			default:
+			}
+			<-releaseSecond
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conns <- conn
+		<-done
+	}))
+	defer func() {
+		releaseOnce.Do(func() { close(releaseSecond) })
+		close(done)
+		server.Close()
+	}()
+
+	provider := s.newDialogue(Options{
+		BaseURL:          "ws" + strings.TrimPrefix(server.URL, "http"),
+		VoiceID:          "v1",
+		HandshakeTimeout: 15 * time.Second,
+		CloseTimeout:     100 * time.Millisecond,
+	})
+	ctx, cancel := context.WithTimeout(keypool.WithCaller(s.T().Context(), "tts", "eleven"), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	first := <-conns
+	s.frames(first, 1)
+
+	interruptDone := make(chan error, 1)
+	go func() {
+		interruptDone <- provider.Interrupt()
+	}()
+
+	select {
+	case <-secondDialStarted:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Interrupt did not start reopen dial")
+	}
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close hung waiting on Interrupt's reopen dial")
+	}
+	select {
+	case err := <-interruptDone:
+		s.Require().Error(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Interrupt did not abort when Close ran")
+	}
+	s.Nil(provider.Client(), "no replacement socket may remain installed after Close")
+}
+
+func (s *DialogueSuite) TestCloseDoesNotHangWhenSocketDropsMidDrain() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{VoiceID: "v1", CloseTimeout: 5 * time.Second})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "a", Text: "Hello.", Final: true}))
+	s.frames(conn, 3)
+
+	collected := make(chan []tts.Event, 1)
+	go func() {
+		var events []tts.Event
+		for ev := range provider.Events() {
+			events = append(events, ev)
+		}
+		collected <- events
+	}()
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	// Wait for the close_socket frame, then drop TCP without sending is_final.
+	s.frames(conn, 1)
+	s.Require().NoError(conn.Close())
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close waited full CloseTimeout after socket dropped mid-drain")
+	}
+
+	select {
+	case events := <-collected:
+		var completed int
+		for _, ev := range events {
+			if done, ok := ev.(tts.SynthesisComplete); ok && done.SynthesisID == "a" {
+				completed++
+				s.True(done.Interrupted)
+			}
+		}
+		s.Equal(1, completed, "dropped mid-drain turn must be settled once")
+	case <-time.After(2 * time.Second):
+		s.FailNow("Events channel never closed")
+	}
+}
+
+func (s *DialogueSuite) TestContinuationSendErrorKeepsUtteranceTrackedUntilTurnEnds() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{VoiceID: "v1"})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "a", Text: "first"}))
+	s.frames(conn, 2)
+
+	// Half-close client writes so the continuation fails while the server can still finish
+	// streaming audio for the opening line it already accepted.
+	tcpConn, ok := provider.Client().UnderlyingConn().(*net.TCPConn)
+	s.Require().True(ok)
+	s.Require().NoError(tcpConn.CloseWrite())
+
+	s.Require().Error(provider.Synthesize(tts.Request{ID: "a", Text: "second", Final: true}))
+
+	s.says(conn, make([]int16, 160))
+	s.endsTurn(conn)
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "a"
+	})
+	var chunks int
+	for _, ev := range events {
+		if chunk, ok := ev.(tts.AudioChunk); ok && chunk.SynthesisID == "a" {
+			chunks++
+		}
+	}
+	s.Equal(1, chunks, "a failed continuation must not forget an utterance the server already accepted")
+}
+
+func (s *DialogueSuite) TestCloseStillDrainsAfterMidCallDropAndInterruptReopen() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, first := s.connect(fake, Options{VoiceID: "v1", CloseTimeout: 2 * time.Second})
+
+	// Drop the first socket mid-call (non-shutdown), then reopen via Interrupt.
+	s.Require().NoError(first.Close())
+	s.collect(provider, func(event tts.Event) bool {
+		_, failed := event.(tts.Error)
+		return failed
+	})
+
+	s.Require().NoError(provider.Interrupt())
+	reopened := s.accepts(fake)
+	s.frames(reopened, 1) // voice registration
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "b", Text: "still here", Final: true}))
+	s.frames(reopened, 2) // text + flush
+
+	collected := make(chan []tts.Event, 1)
+	go func() {
+		var all []tts.Event
+		for ev := range provider.Events() {
+			all = append(all, ev)
+		}
+		collected <- all
+	}()
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+
+	// Server receives close_socket and only then emits the tail audio and turn end.
+	s.frames(reopened, 1)
+	s.says(reopened, make([]int16, 160))
+	s.endsTurn(reopened)
+
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("Close never returned")
+	}
+
+	var events []tts.Event
+	select {
+	case events = <-collected:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Events never closed")
+	}
+	var completed *tts.SynthesisComplete
+	for _, ev := range events {
+		if done, ok := ev.(tts.SynthesisComplete); ok && done.SynthesisID == "b" {
+			cp := done
+			completed = &cp
+		}
+	}
+	s.Require().NotNil(completed, "b must be settled")
+	s.False(completed.Interrupted, "Close must still wait to drain audio after an earlier mid-call drop")
 }

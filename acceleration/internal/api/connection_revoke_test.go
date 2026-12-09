@@ -156,7 +156,7 @@ func (s *AuthorizationsSuite) TestACallerThatHangsUpStillEndsTheGrantAtTheProvid
 
 	ctx, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
-	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.server.URL+"/v1/agents/connections/"+id, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.serverClient.requestURL(s.server.URL, "/v1/agents/connections/"+id), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	answered := make(chan error, 1)

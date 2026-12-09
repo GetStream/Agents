@@ -138,7 +138,7 @@ func (s *ProviderKeysSuite) TestDeletingAKeyThatIsNotKeptIsNotFound() {
 	status, failure := s.refused(http.MethodDelete, "/v1/agents/provider-keys/turbopuffer", nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal("provider_key_not_found", failure.Code)
+	s.Equal("not_found", failure.Code)
 }
 
 func (s *ProviderKeysSuite) TestOnlyTheAppsOwnBackendMayPutListOrDeleteAKey() {

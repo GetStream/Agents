@@ -3,6 +3,7 @@ package agent
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // minChunkRunes stops an abbreviation or a stray initial from being sent on its own. "Dr."
@@ -33,6 +34,9 @@ type chunker struct {
 	// decimalPoint defers a period after a digit until the next rune shows whether it is
 	// part of a number or the end of an integer sentence.
 	decimalPoint bool
+	// endedSpace records whether the previous taken chunk ended with whitespace (such as a
+	// newline), so the next chunk knows whitespace originally separated them.
+	endedSpace bool
 	// read is how many runes of the reply it has been given, and from where the pending
 	// text starts among them.
 	read, from int
@@ -43,6 +47,7 @@ type chunker struct {
 // sentence ends where the next starts.
 type sentence struct {
 	text       string
+	spaced     bool
 	start, end int
 }
 
@@ -86,10 +91,11 @@ func (c *chunker) Add(text string) []sentence {
 // Flush returns whatever is left, for the end of a reply that did not end in punctuation.
 func (c *chunker) Flush() sentence {
 	defer c.Reset()
-	if strings.TrimSpace(c.pending.String()) == "" {
+	raw := c.pending.String()
+	if strings.TrimSpace(raw) == "" {
 		return sentence{}
 	}
-	return sentence{text: strings.TrimSpace(c.pending.String()), start: c.from, end: c.read}
+	return c.makeSentence(raw)
 }
 
 // Reset throws away the text in hand, for a reply that was interrupted, and makes the next
@@ -99,16 +105,30 @@ func (c *chunker) Reset() {
 	c.started = false
 	c.last = 0
 	c.decimalPoint = false
+	c.endedSpace = false
 	c.read, c.from = 0, 0
 }
 
 // take returns the pending text and clears it.
 func (c *chunker) take() sentence {
-	chunk := sentence{text: strings.TrimSpace(c.pending.String()), start: c.from, end: c.read}
+	chunk := c.makeSentence(c.pending.String())
 	c.pending.Reset()
 	c.from = c.read
 	c.started = true
 	return chunk
+}
+
+func (c *chunker) makeSentence(raw string) sentence {
+	first, _ := utf8.DecodeRuneInString(raw)
+	last, _ := utf8.DecodeLastRuneInString(raw)
+	spaced := c.endedSpace || unicode.IsSpace(first)
+	c.endedSpace = unicode.IsSpace(last)
+	return sentence{
+		text:   strings.TrimSpace(raw),
+		spaced: spaced,
+		start:  c.from,
+		end:    c.read,
+	}
 }
 
 // pendingRunes counts characters rather than bytes, so a multi-byte language is not treated

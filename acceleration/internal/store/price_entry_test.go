@@ -79,6 +79,17 @@ func (s *StoreSuite) TestAPriceChangeWritesItsEntriesAndOneAuditRow() {
 	s.Equal("Ada", audit[0].ActorName)
 }
 
+func (s *StoreSuite) TestAPriceChangeLeavesItsEntriesAsTheyWere() {
+	s.seeded(priced("a", 1))
+	halved := []pricing.Entry{pricing.AtCost(priced("a", 0.5))}
+
+	s.buildListsDuring(halved, func() {
+		_, rows, _, err := s.store.PriceChanges.Insert(s.ctx, apiChange("halve_a", "key-halve", halved...), accept)
+		s.Require().NoError(err)
+		s.Len(rows, 1)
+	})
+}
+
 func (s *StoreSuite) TestAPriceChangeResubmittedUnderItsKeyIsWrittenOnce() {
 	s.seeded(priced("a", 1))
 	write := apiChange("resubmitted", "key-once", priced("a", 0.5))

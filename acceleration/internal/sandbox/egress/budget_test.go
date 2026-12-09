@@ -156,11 +156,13 @@ func (s *ProxySuite) TestACheckPastTheWholeBudgetIsRefused() {
 		s.Equal(failed+1, s.requestCount(c.host, http.MethodPost, "error", "5xx"), c.name)
 		s.Len(s.dialed(), reached, "%s: the refused request reaches no host", c.name)
 		_ = first.Close()
-		defer second.Close()
 		s.Eventually(func() bool { return proxy.KeptBodies() == keptBody }, 5*time.Second, 10*time.Millisecond,
 			"%s: the closed tunnel gives its share back", c.name)
 		status, _ = s.sendChecked(other, c)
 		s.Equal(http.StatusOK, status, "%s: the check goes through once the budget has room", c.name)
+		_ = second.Close()
+		s.Eventually(func() bool { return proxy.KeptBodies() == 0 }, 5*time.Second, 10*time.Millisecond,
+			"%s: the second tunnel gives its share back", c.name)
 	}
 	s.Contains(s.logs.String(), "refused a request body past the kept-body budget")
 }

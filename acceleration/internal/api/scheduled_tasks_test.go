@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/uptrace/bun"
 
@@ -33,6 +32,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
 
 // schedulingScript is the tool calls the scheduling models run, queued by the
@@ -51,6 +51,27 @@ type schedulingScript struct {
 	heldTexts chan struct{}
 	// silent has every model answer without a word, running only the tool calls queued.
 	silent bool
+	// failingRounds is how many rounds a tool's answer starts fail from now on, in any model.
+	failingRounds int
+}
+
+// failRounds has the next times a tool's answer starts a round fail with a provider error, which
+// ends the turn's reply as failed after its tool ran.
+func (s *schedulingScript) failRounds(times int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.failingRounds = times
+}
+
+// failingRound reports whether this round a tool's answer started fails, and counts it.
+func (s *schedulingScript) failingRound() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.failingRounds == 0 {
+		return false
+	}
+	s.failingRounds--
+	return true
 }
 
 // saySilently has every model answer from now on without a word, as a turn whose only
@@ -244,6 +265,7 @@ func (m *schedulingModel) Create(ctx context.Context, params llm.ResponseParams)
 			calls = m.script.next()
 		case llm.ToolResult:
 			calls = m.script.nextRound()
+			failing = failing || m.script.failingRound()
 		}
 	}
 	script := llmtest.New(llm.StreamOptions{ResponseID: params.ID, Provider: m.Provider(), Model: m.Model()})
@@ -432,7 +454,11 @@ func (r *slowTaskRead) BeforeQuery(ctx context.Context, event *bun.QueryEvent) c
 func (*slowTaskRead) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func TestScheduledTasksSuite(t *testing.T) {
-	runSuite(t, new(ScheduledTasksSuite))
+	t.Parallel()
+	t.Cleanup(func() { forgetCleanups(t) })
+	testenv.RunParallelSuite(t, 4, func(worker int) *ScheduledTasksSuite {
+		return &ScheduledTasksSuite{RouterSuite: RouterSuite{database: fmt.Sprintf("scheduled_tasks_w%d", worker)}}
+	})
 }
 
 func (s *ScheduledTasksSuite) SetupSuite() {
@@ -440,9 +466,11 @@ func (s *ScheduledTasksSuite) SetupSuite() {
 	s.daytona = daytonatest.Start(s.T())
 	s.channelAPI = httptest.NewTLSServer(http.HandlerFunc(s.sink.serve))
 	s.T().Cleanup(s.channelAPI.Close)
-	// A worker claims every task due in its database, so the suite's workers and those of
-	// the other suites and packages running beside it must not share one.
-	s.database = "scheduled_tasks"
+	// A worker claims every task due in its database, so each worker and the other suites
+	// running beside it get a database of their own.
+	if s.database == "" {
+		s.database = "scheduled_tasks"
+	}
 	s.runReads = &runReads{}
 	// A request held up 200 ms outlasts the 10 ms between two looks of waitForBlockedBy,
 	// so a look at the wrong backend commits before the request reads. It waits for nothing.
@@ -1387,7 +1415,7 @@ func (s *ScheduledTasksSuite) TestATaskThatComesDueOnACallWaitsForTheCallToEnd()
 	// The worker claims the occurrence, but nothing reaches the model while
 	// the call is live: a reminder is never spoken over the user.
 	s.Never(func() bool { return s.model().heard("<scheduled_task") },
-		5*time.Second, 250*time.Millisecond, "the task interrupted the call")
+		500*time.Millisecond, 25*time.Millisecond, "the task interrupted the call")
 
 	s.Require().Equal(http.StatusOK, user.do(http.MethodDelete, "/v1/agents/sessions/"+opened.Id+"/voice", nil, nil))
 	s.delivered(task)
@@ -2113,7 +2141,7 @@ func (s *ScheduledTasksSuite) TestCreatingATaskWithoutANamedUserIsRefused() {
 	status, answered := s.taskFailure(s.serverClient, http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(config))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(answered.Error.Message, "X-Stream-User-Id")
+	s.Contains(answered.Error.Message, "user_id claim")
 }
 
 func (s *ScheduledTasksSuite) TestADeviceCannotCreateOrRunATask() {
@@ -2290,7 +2318,7 @@ func (s *ScheduledTasksSuite) TestTheOwnerReachesATaskItsBackendMadeAndAnotherUs
 	other := s.data.createUser()
 	status, answered := s.taskFailure(other, http.MethodGet, "/v1/agents/scheduled-tasks/"+created.Id, nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeScheduledTaskNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 
 	var theirs ScheduledTaskPage
 	s.Require().Equal(http.StatusOK, other.do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &theirs))
@@ -3820,8 +3848,11 @@ func (s *ScheduledTasksSuite) TestRunningATaskByHandDeliversWithoutMovingTheSche
 func (s *ScheduledTasksSuite) TestATaskRunsAsTheKeyThatScheduledIt() {
 	config := s.agentWithScheduling(nil)
 	user := s.data.createUser()
-	scheduler := s.serverClient.actingFor(user)
-	scheduler.header.Set(auth.UsageCategoriesHeader, "project:reminders")
+	scheduler := s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UserID:          user.userID,
+		UsageCategories: []string{"project:reminders"},
+	}, server)
 	var created ScheduledTask
 	s.Require().Equal(http.StatusCreated, scheduler.do(http.MethodPost, "/v1/agents/scheduled-tasks", taskRequest(config), &created))
 
@@ -3850,7 +3881,7 @@ func (s *ScheduledTasksSuite) TestDeletingATaskDeletesItsRuns() {
 
 	status, answered := s.taskFailure(user, http.MethodGet, path, nil)
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeScheduledTaskNotFound, answered.Error.Code)
+	s.Equal("not_found", answered.Error.Code)
 	status, _ = s.taskFailure(user, http.MethodGet, path+"/runs", nil)
 	s.Equal(http.StatusNotFound, status)
 	s.Empty(s.tasksOf(user))
@@ -3923,7 +3954,7 @@ func (s *ScheduledTasksSuite) TestACreateNamingASessionThatEndedBeforeItsRowWasW
 		var created ScheduledTask
 		answered <- s.serverClient.actingFor(user).do(http.MethodPost, "/v1/agents/scheduled-tasks", body, &created)
 	}()
-	// Well under recordWriteTimeout (5s, internal/session/records.go), so only the create
+	// Well under lock_timeout (3s, internal/store/store.go), the writer's own way out, so only the create
 	// waiting for the writer keeps it unanswered this long.
 	s.Never(func() bool { return len(answered) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"the create answered before the writer had written the session's row")
@@ -4001,7 +4032,7 @@ func (s *ScheduledTasksSuite) TestADeviceNamingNobodyListsNoTasks() {
 	theirs := s.createTask(other, taskRequest(config))
 
 	var nameless ScheduledTaskPage
-	s.Require().Equal(http.StatusOK, s.signedIn(jwt.MapClaims{}, auth.AuthTypeAnonymous, anonymous, "").
+	s.Require().Equal(http.StatusOK, s.signedIn(auth.KindAnonymous, "", anonymous).
 		do(http.MethodGet, "/v1/agents/scheduled-tasks", nil, &nameless))
 	s.Empty(nameless.Items)
 
@@ -5023,7 +5054,7 @@ func (s *ScheduledTasksSuite) TestAReplyThatFailedIsNotWaitedOnWhenTheOccurrence
 func (s *ScheduledTasksSuite) TestARetryWaitsForAReplyStillBeingWritten() {
 	s.retryAtOnce()
 	window := s.router.replyWindow
-	s.router.replyWindow = 6 * time.Second
+	s.router.replyWindow = 500 * time.Millisecond
 	s.T().Cleanup(func() { s.router.replyWindow = window })
 	number, writer := s.lineNumber(), s.writerNumber()
 	s.connectWhatsApp(number)

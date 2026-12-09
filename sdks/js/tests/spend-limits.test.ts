@@ -358,7 +358,7 @@ describe("a team on the client", () => {
     await router.stop();
   });
 
-  it("is signed into the tokens it mints and sent as the header a router without the proxy reads", async () => {
+  it("is signed into the tokens it mints", async () => {
     const api = new Client({
       url: router.url,
       apiKey: "vak_live_x",
@@ -369,15 +369,15 @@ describe("a team on the client", () => {
 
     const headers = await api.backend.headers();
 
-    assert.equal(headers["X-Stream-Usage-Categories"], "project:a,project:b,team:finance");
+    assert.equal(headers["X-Stream-Usage-Categories"], undefined);
     assert.deepEqual(api.backend.usageCategories, ["project:a", "project:b"]);
     const claims = claimsOf(headers["Authorization"]?.replace(/^Bearer /, "") ?? "");
-    assert.equal(claims["server"], true);
+    assert.equal(claims["kind"], "server");
     assert.equal(claims["team"], "finance");
     assert.deepEqual(claims["usage_categories"], ["project:a", "project:b"]);
   });
 
-  it("is on the token alone behind the proxy, which deletes the header", async () => {
+  it("is on the token alone behind the proxy", async () => {
     const api = new Client({
       url: router.url,
       authenticate: true,
@@ -391,29 +391,33 @@ describe("a team on the client", () => {
 
     assert.equal(headers["X-Stream-Usage-Categories"], undefined);
     const claims = claimsOf(headers["Authorization"]?.replace(/^Bearer /, "") ?? "");
+    assert.equal(claims["kind"], "authenticated");
     assert.equal(claims["user_id"], "user-42");
     assert.equal(claims["team"], "finance");
     assert.equal(claims["usage_categories"], undefined);
   });
 
-  it("is sent as the header to a router reached by customer id", async () => {
+  it("is placed in the noauth JWT for a local router", async () => {
     router.serve("GET", "/v1/teams", { body: [] });
     const api = new Client({ url: router.url, customerId: "local", team: "finance" });
 
     await api.teams.list();
 
-    assert.equal(router.last.headers["x-stream-usage-categories"], "team:finance");
-    assert.equal(router.last.headers["x-customer-id"], "local");
+    const claims = claimsOf((router.last.headers["authorization"] ?? "").replace(/^Bearer /, ""));
+    assert.equal(claims["app_id"], "local");
+    assert.equal(claims["team"], "finance");
+    assert.equal(router.last.headers["x-stream-usage-categories"], undefined);
+    assert.equal(router.last.headers["x-customer-id"], undefined);
   });
 
-  it("sends no header when there is no team", async () => {
+  it("sends no legacy headers when there is no team", async () => {
     const api = new Client({ url: router.url, customerId: "local" });
-
-    assert.deepEqual(await api.backend.headers(), {
-      "X-Stream-Client": `stream-agents-js-v${VERSION}-node`,
-      "User-Agent": `stream-agents-js/${VERSION}`,
-      "X-Customer-Id": "local",
-    });
+    const headers = await api.backend.headers();
+    assert.equal(headers["X-Stream-Client"], `stream-agents-js-v${VERSION}-node`);
+    assert.equal(headers["User-Agent"], `stream-agents-js/${VERSION}`);
+    assert.ok(headers["Authorization"]?.startsWith("Bearer "));
+    assert.equal(headers["X-Customer-Id"], undefined);
+    assert.equal(headers["X-Stream-Usage-Categories"], undefined);
   });
 
   it("refuses a team or categories beside a token, which carries its own", async () => {
@@ -461,7 +465,10 @@ describe("a team on the client", () => {
     assert.equal(claims["team"], "finance");
     assert.deepEqual(claims["usage_categories"], ["project:a", "project:b"]);
     assert.equal((claims["exp"] as number) - (claims["iat"] as number), 60);
-    assert.deepEqual(Object.keys(claimsOf(await api.createUserToken("user-42"))).sort(), ["exp", "iat", "user_id"]);
+    assert.deepEqual(
+      Object.keys(claimsOf(await api.createUserToken("user-42"))).sort(),
+      ["exp", "iat", "kind", "user_id"],
+    );
   });
 
   it("mints no user token without the secret, nor for a team the router would refuse", async () => {

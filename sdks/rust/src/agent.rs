@@ -777,6 +777,7 @@ async fn connector_bindings(
             sandbox: None,
             loading: None,
             output_retention: None,
+            templates: None,
             timeout_ms: None,
         });
     }
@@ -840,7 +841,10 @@ fn memory_of(filter: &BTreeMap<String, String>) -> Option<types::SessionMemory> 
     let mut memory = types::SessionMemory::default();
     for (key, value) in filter {
         if key == USER_KEY {
-            memory.user_id = Some(value.clone());
+            if !value.is_empty() {
+                memory.user_id = Some(value.clone());
+                memory.enabled = true;
+            }
         } else {
             memory.filter.insert(key.clone(), value.clone());
         }

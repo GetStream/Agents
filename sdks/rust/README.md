@@ -517,8 +517,7 @@ Work counts under a team, and so against its limits, three ways. Whichever comes
 and a session is counted under one team at most:
 
 1. The team signed into the caller's token: `ClientOptions::team` and `usage_categories` are
-   signed into every token this client mints, and sent as `X-Stream-Usage-Categories` to a
-   router with no proxy in front of it. `api.user_token("user-42", Some("finance"), &[], 3600)`
+   signed into every token this client mints. `api.user_token("user-42", Some("finance"), &[], 3600)`
    mints one for a device. A session cannot be moved off it, so a `team` naming another is
    refused with a 400.
 2. `team` on `CreateSessionRequest`, or `Agent::team`, from a backend. A device sending a team
@@ -556,8 +555,8 @@ let theirs = connections
 connections.delete(&connection.id, Some("alice")).await?;
 ```
 
-Each call names its user once, as `user_id`, and the SDK sends it as the owner and as
-`X-Stream-User-Id`, so the two never differ. Another user's connection is not found, the same
+Each call names its user once, as `user_id`, and the SDK sends it as the owner and signs it
+into the token as the user the call acts for, so the two never differ. Another user's connection is not found, the same
 as one that does not exist. An app's connection is reached by every call of a backend, one
 naming a user included, but `list` with a user lists only that user's. Leave `user_id` as
 `None` for the app's own connection, which any of its agents may be bound to; the client then

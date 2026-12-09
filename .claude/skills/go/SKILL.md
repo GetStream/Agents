@@ -14,7 +14,9 @@ Before any change to Go code or Go tests, read the file for what you change, by 
 - A table, a column, a query, a model, a repository or a Redis key: `.claude/skills/go/store.md`.
 - A log line, or a value that you log: `.claude/skills/go/logging.md`.
 - A goroutine or background work: `.claude/skills/go/async.md`.
-- What an HTTP request accepts (a request field, a struct tag, a `Resolve` rule), or a
+- Routes, route groups, controllers, or server binding: `.claude/skills/go/routes.md`.
+- Authentication, authorization middleware, scopes, or caller identity: `.claude/skills/go/auth.md`.
+- What an HTTP request accepts (a request field, a struct tag, a `Validate` rule), or a
   description of the API (a `doc:` tag, the summary of an operation): `.claude/skills/go/api.md`.
 - A test: `.claude/skills/go-testing/SKILL.md`, and also the file above for what the test checks.
 
@@ -39,6 +41,14 @@ Before any change to Go code or Go tests, read the file for what you change, by 
 - Do not start a fire-and-forget goroutine for work that an HTTP request, webhook or session callback triggers: the work is lost when the pod stops.
 - `async.md` says what to use instead, how to add a background task and how to test it.
 
+## Tests
+
+Full rules live in `.claude/skills/go-testing/SKILL.md` (`store.md`, `controllers.md`). Key pointers when adding a new test:
+
+- Store-backed integration tests: embed `storetest.SeededSuite` (preloaded immutable baseline `Org`/`App`/`Agent`/`User` guarded by Postgres triggers), `storetest.Suite` (empty dirty-tracked DB), or `storetest.ShardedSuite`, and run via `storetest.RunParallel` (`internal/store/storetest`).
+- HTTP integration tests in `internal/api`: embed `RouterSuite` and launch with `runSuite`.
+- Parallel safety (enforced by `internal/testenv/conventions_test.go`): stay on Redis DB `0` with `store.Redis.KeyPrefix` + prefix-scoped `UNLINK` (never `FLUSHDB`/`FLUSHALL`, bare `KEYS *`, or non-zero Redis DBs), keep `MaxIdleConns >= MaxOpenConns`, and never mutate `slog.SetDefault` or read `runtime.NumGoroutine` in parallel test files.
+
 ## Comments
 
 - A comment says why, once, in the fewest words. Do not narrate what the code does.
@@ -47,7 +57,7 @@ Before any change to Go code or Go tests, read the file for what you change, by 
 
 ## Other skills
 
-- Validating what an HTTP request sends (struct tags, `serverside`, `Resolve`, `huma.ErrorDetail`): "HTTP API" in `AGENTS.md` and `acceleration/internal/api/validate.go`.
+- Validating what an HTTP request sends (struct tags, `validate`, `serverside`, `Validate`): "HTTP API" in `AGENTS.md` and `acceleration/internal/api/validate.go`.
 - Tests: the `go-testing` skill (`.claude/skills/go-testing/SKILL.md`).
 - Timeouts on outbound calls and streams: the `security` skill (`.claude/skills/security/go.md`, "Abuse limits").
 - N+1 queries and batch sizes: the `loop_performance_bench` skill (`.claude/skills/loop_performance_bench/SKILL.md`).

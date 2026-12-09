@@ -420,3 +420,66 @@ func (s *GeminiSocketSuite) TestTheKeyTextOnAnotherCloseCodeIsNotAnInvalidKey() 
 	s.Require().Error(err)
 	s.Zero(counted)
 }
+
+func (s *GeminiSocketSuite) TestHandshakeAbortsImmediatelyOnContextCancel() {
+	upgrader := websocket.Upgrader{}
+	block := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _, _ = conn.ReadMessage() // read setup frame, then hang before setupComplete
+		<-block
+	}))
+	defer func() {
+		close(block)
+		server.Close()
+	}()
+
+	provider, err := New(Options{
+		APIKey:           "test-key",
+		URL:              "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		HandshakeTimeout: 30 * time.Second,
+	})
+	s.Require().NoError(err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err = provider.Start(ctx)
+	s.Require().Error(err)
+	s.Less(time.Since(start), 2*time.Second, "cancelled handshake must not wait out HandshakeTimeout")
+	s.Nil(provider.Client())
+}
+
+func (s *GeminiSocketSuite) TestCloseWakesImmediatelyWhenSocketDropsMidFlush() {
+	fake := newFakeLive()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{FlushTimeout: 10 * time.Second})
+
+	go func() {
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var frame clientMessage
+			if json.Unmarshal(raw, &frame) == nil && frame.RealtimeInput != nil && frame.RealtimeInput.AudioStreamEnd {
+				_ = conn.Close()
+				return
+			}
+		}
+	}()
+
+	s.speak(provider, []int16{1, 2, 3})
+	// Set an in-flight hypothesis so Close uses the full FlushTimeout (10s) unless readDone wakes it.
+	provider.mu.Lock()
+	provider.hypothesis = "still speaking"
+	provider.mu.Unlock()
+
+	closing := time.Now()
+	s.Require().NoError(provider.Close())
+	s.Less(time.Since(closing), 2*time.Second, "Close must wake when readLoop exits instead of waiting out FlushTimeout")
+}

@@ -20,6 +20,33 @@ registerChat(installed.StreamChat, installed.version);
 
 export { LiveUI } from "./live-ui.js";
 export {
+  AgentSessionState,
+  type AIMessage,
+  type AIToolApproval,
+  type AIToolAuthorization,
+  type AIToolCall,
+  type AIToolCallStatus,
+  type AgentSessionPreviewOptions,
+  type AgentSessionStateOptions,
+  type AgentSessionStateValue,
+  previewMessage,
+  type CreateAgentSession,
+  type AgentSessionResponseOptions,
+  type MessageAttachment,
+  type MessageBranch,
+  type MessagePart,
+  type MessageRating,
+  type MessageRole,
+  type OtherPart,
+  type ReasoningPart,
+  type SessionConnectionState,
+  type SourcePart,
+  type TextPart,
+  type ThinkingStatus,
+  type ToolPart,
+  type UIPart,
+} from "./agent-session-state.js";
+export {
   AgentChat,
   type AgentActivity,
   type AgentChatFailure,

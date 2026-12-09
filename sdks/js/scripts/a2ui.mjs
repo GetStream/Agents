@@ -7,7 +7,7 @@
  *
  * The output is a module, not the files themselves, since the package also runs in a browser.
  *
- *     npm run a2ui
+ *     yarn a2ui
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -25,7 +25,7 @@ const writing = readFileSync(join(source, "writing.md"), "utf8");
 const generated = `/**
  * Generated from sdks/go/agents/a2ui. Do not edit.
  *
- * Regenerate with \`npm run a2ui\` in sdks/js, after sdks/go/agents/a2ui/generate.sh.
+ * Regenerate with \`yarn a2ui\` in sdks/js, after sdks/go/agents/a2ui/generate.sh.
  */
 
 /** A JSON Schema as the A2UI catalog has it. */

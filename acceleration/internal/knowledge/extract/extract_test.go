@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/metrics"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,8 @@ import (
 	"github.com/klippa-app/go-pdfium/responses"
 	"github.com/stretchr/testify/suite"
 	"github.com/xuri/excelize/v2"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 )
 
 type ExtractSuite struct {
@@ -36,7 +39,34 @@ type ExtractSuite struct {
 }
 
 func TestExtractSuite(t *testing.T) {
-	suite.Run(t, new(ExtractSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *ExtractSuite { return new(ExtractSuite) })
+}
+
+func (s *ExtractSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestACellIsCountedAsItsNumberFormatWritesIt":                                   true,
+		"TestADocumentTableIsWrittenOnlyUntilTheDeadline":                               true,
+		"TestAPartMayHoldAsManyElementsOutsideItsCellsAsTheLimitAndNoMore":              true,
+		"TestAPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":                         true,
+		"TestARichTextTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":               true,
+		"TestARowOfOneLongSharedStringIsRefusedBeforeItIsBuilt":                         true,
+		"TestASharedStringIsCountedAtTheIndexItIsReadAt":                                true,
+		"TestAStringOfMoreRunsThanACellShowsIsRefusedBeforeItIsDecoded":                 true,
+		"TestATableLongerThanTheTextBudgetIsRefused":                                    true,
+		"TestATagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead":                   true,
+		"TestAWideTableOfTwoColumnsReadsWithinItsDeadline":                              true,
+		"TestAWordOrOpenDocumentPartNestedPastTheLimitIsRefusedBeforeItIsDecoded":       true,
+		"TestAWordOrOpenDocumentTagOfMoreAttributesThanTheLimitIsRefusedBeforeItIsRead": true,
+		"TestAWordTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":                   true,
+		"TestAWorkbookIsRefusedPastItsTextBudget":                                       true,
+		"TestAWorkbookMayHoldAsManyRowsAndCellsAsTheCellLimitAndNoMore":                 true,
+		"TestAWorkbookOfSheetsReachingTheirLastRowIsRefusedWithinABudget":               true,
+		"TestAWorkbookThatSaysItUnpacksPastTheLimitIsRefusedBeforeItIsRead":             true,
+		"TestAWorkbookWithAValueInItsLastColumnOfEveryRowIsRefusedWithinABudget":        true,
+		"TestAnOpenDocumentTablePaddedPastTheBudgetIsRefusedBeforeItIsWritten":          true,
+		"TestTablesAfterARefusedTableAreNotWritten":                                     true,
+		"TestTheTablesOfADocumentMayBeAsLongAsTheBudgetAndNoLonger":                     true,
+	}
 }
 
 func (s *ExtractSuite) SetupSuite() {
@@ -1330,6 +1360,41 @@ func (c *stopsAfter) Err() error {
 	return nil
 }
 
+// workBudget is a context that is done once Err has been asked more often than it was given, or
+// once the process has allocated more bytes than it was given since the context was made. A read
+// stopped by it stops for the work it did, not for how long a busy machine took to do it.
+type workBudget struct {
+	*stopsAfter
+	sample [1]metrics.Sample
+	start  uint64
+	limit  uint64
+}
+
+// allocationEvery is how many asks pass between two looks at the allocation.
+const allocationEvery = 64
+
+func newWorkBudget(asks int, bytes uint64) *workBudget {
+	budget := &workBudget{stopsAfter: &stopsAfter{Context: context.Background(), left: asks}, limit: bytes}
+	budget.sample[0].Name = "/gc/heap/allocs:bytes"
+	budget.start = budget.allocated()
+	return budget
+}
+
+func (b *workBudget) allocated() uint64 {
+	metrics.Read(b.sample[:])
+	return b.sample[0].Value.Uint64()
+}
+
+func (b *workBudget) Err() error {
+	if err := b.stopsAfter.Err(); err != nil {
+		return err
+	}
+	if b.left%allocationEvery == 0 && b.allocated()-b.start > b.limit {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // The deadline is checked between the rows of a sheet, not only between sheets.
 func (s *ExtractSuite) TestASheetIsReadOnlyUntilTheDeadline() {
 	data := s.workbook(500, 1)
@@ -2371,16 +2436,22 @@ func (s *ExtractSuite) TestTablesAfterARefusedTableAreNotWritten() {
 }
 
 // The work of writing a table is that of its kept columns, not of its widest row: a row of a
-// million empty cells and one filled, over many empty rows, is read within the deadline.
+// million empty cells and one filled, over many empty rows, is read in work that does not grow
+// with the width times the rows. The work is counted, not timed, so a busy runner cannot fail it.
 func (s *ExtractSuite) TestAWideTableOfTwoColumnsReadsWithinItsDeadline() {
 	const width, rows = 1 << 20, 200000
 	body := `<w:tbl><w:tr>` + strings.Repeat(`<w:tc/>`, width) + `<w:tc><w:p>x</w:p></w:tc></w:tr>` +
 		strings.Repeat(`<w:tr/>`, rows) + `<w:tr><w:tc><w:p>end</w:p></w:tc></w:tr></w:tbl>`
 	data := s.rezip(s.fixture("handbook.docx"), map[string][]byte{"word/document.xml": []byte(`<w:document><w:body>` + body + `</w:body></w:document>`)})
-	extractor := New(Options{Timeout: 10 * time.Second})
-	defer extractor.Close()
+	// The reader asks the deadline once for every token, and the table writer once for every row
+	// after the first. The 4 more are the table's last row, which it asks for too, and the 3 tokens
+	// after the table.
+	asks := s.tokensThroughTable(data, "word/document.xml", "tbl") + rows + 4
+	// Reading the million cells allocates about 400 MB. A read that pads each row to the full width
+	// allocates 16 MB more for every row, so it passes this limit within a few dozen rows.
+	ctx := newWorkBudget(asks, 1<<30)
 
-	read, err := extractor.Extract(context.Background(), "wide.docx", data)
+	read, err := readDOCX(ctx, data)
 
 	s.Require().NoError(err)
 	s.Require().Len(read.Pages, 1)

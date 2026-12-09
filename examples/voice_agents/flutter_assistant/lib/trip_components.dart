@@ -11,8 +11,10 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:stream_agents/stream_agents.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart'
+    show AIUIArguments, AIUIComponent, AIUIComponentContext, AIUIComponentDefinition;
+import 'package:stream_core_flutter/core.dart';
 
 import 'agent_chat.dart';
 import 'assistant.dart';
