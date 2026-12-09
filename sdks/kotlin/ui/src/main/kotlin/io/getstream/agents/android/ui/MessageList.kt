@@ -125,11 +125,11 @@ public fun MessageList(
     state: AgentSessionState,
     modifier: Modifier = Modifier,
     showToolCalls: Boolean = LocalShowToolCalls.current,
-    componentFactory: SessionComponentFactory? = null,
+    componentFactory: AgentSessionComponentFactory? = null,
     ui: AIUIHost? = LocalAIUIHost.current,
 ) {
     CompositionLocalProvider(LocalShowToolCalls provides showToolCalls, LocalAIUIHost provides ui) {
-        WithSessionComponentFactory(componentFactory) {
+        WithAgentSessionComponentFactory(componentFactory) {
             MessageListContent(
                 state = state,
                 ui = ui,
@@ -147,7 +147,7 @@ private fun MessageListContent(
     modifier: Modifier,
     showToolCalls: Boolean,
 ) {
-    val factory = LocalSessionComponentFactory.current
+    val factory = LocalAgentSessionComponentFactory.current
     val footer: @Composable () -> Unit = { factory.Footer(FooterParams(state = state, showToolCalls = showToolCalls)) }
     val messages by state.messages.collectAsStateWithLifecycle()
     val status by state.status.collectAsStateWithLifecycle()
@@ -376,7 +376,7 @@ private fun MessageListContent(
  */
 @Composable
 internal fun DefaultUserMessage(params: UserMessageParams) {
-    val factory = LocalSessionComponentFactory.current
+    val factory = LocalAgentSessionComponentFactory.current
     val message = params.message
     Column(
         modifier = params.modifier.fillMaxWidth(),

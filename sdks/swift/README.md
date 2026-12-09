@@ -23,7 +23,7 @@ conversation too. It is iOS only, because Stream Video is and Stream Chat's macO
 not compile under Swift 6.
 
 An app adds it with Swift Package Manager from this repository,
-`https://github.com/GetStream/Vision-Agents.git`, and takes the `StreamAgentsCore` product,
+`https://github.com/GetStream/Agents.git`, and takes the `StreamAgentsCore` product,
 `StreamAgentsUI` for the views, and `StreamAgentsVoice` too if it talks to an agent on a call. An
 app that only writes to an agent takes `StreamAgentsCore`, and `StreamAgentsUI` if it shows the
 conversation, and does not compile or link Stream Video. SwiftPM still downloads

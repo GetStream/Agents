@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -284,6 +285,37 @@ func (s *ShardedStoreSuite) SetupTest() {
 	s.StoreSuite.SetupTest()
 	trimIdle(s.other)
 	s.emptyTables(s.other.shard)
+}
+
+// countsMetrics names the tests that check how far a process-wide counter moved. Both store suites
+// run their tests at once, so another test's open or refusal could land in the middle of the count.
+var countsMetrics = map[string]bool{
+	"TestAKeySealedUnderAnOlderKEKStillAuthenticatesAfterRotation": true,
+	"TestAUseRefusedOnWhoseTheGrantIsIsCountedOnMetrics":           true,
+}
+
+// metricsMu lets a test in countsMetrics run while no other test of the two store suites does.
+// Every other test of those suites holds it for reading. Other suites of the package take no lock,
+// so they must not move these counters.
+var metricsMu sync.RWMutex
+
+// BeforeTest takes metricsMu once per test method. It is not in SetupTest because some tests call
+// SetupTest again inside a subtest, and a second read lock can deadlock behind a waiting writer.
+func (s *StoreSuite) BeforeTest(_, method string) {
+	if countsMetrics[method] {
+		metricsMu.Lock()
+		s.T().Cleanup(metricsMu.Unlock)
+		return
+	}
+	metricsMu.RLock()
+	s.T().Cleanup(metricsMu.RUnlock)
+}
+
+func (s *StoreSuite) TestEveryCountsMetricsKeyNamesAStoreSuiteMethod() {
+	for method := range countsMetrics {
+		_, ok := reflect.TypeFor[*StoreSuite]().MethodByName(method)
+		s.True(ok, "countsMetrics names %s, which is not a method of StoreSuite, so no test takes the write lock for it", method)
+	}
 }
 
 // keptIdle is how many idle connections trimIdle leaves in each pool, so the statements a test

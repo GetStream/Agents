@@ -8,7 +8,6 @@ import (
 	"time"
 
 	webrtcaudio "github.com/GetStream/getstream-go-webrtc/audio"
-	"github.com/GetStream/getstream-go-webrtc/audio/opus"
 	"github.com/GetStream/getstream-go-webrtc/track"
 	webrtcmedia "github.com/pion/webrtc/v4/pkg/media"
 	"github.com/thesyncim/gopus"
@@ -53,6 +52,8 @@ const (
 	silenceLeadFrames = 2
 	// echoFrameSamples is one Opus frame of the agent's voice as echo cancellation takes it.
 	echoFrameSamples = echocancel.SampleRate * int(opusFrameDuration) / int(time.Second)
+	// maxOpusPacketBytes is the largest packet Opus can produce.
+	maxOpusPacketBytes = 4000
 )
 
 // silenceFrame is the canonical Opus silence packet. The track is published for the whole
@@ -90,9 +91,17 @@ type speaker struct {
 	// armed are the replies waiting for the track to take the first frame of theirs that is
 	// not silence, oldest first.
 	armed []armedMark
-	// encoder resamples, frames and encodes PCM at whatever rate it is written. A provider
-	// changes rate when routing fails over mid-call, and the encoder follows it.
-	encoder *opus.Encoder
+	// pooled owns the borrowed gopus.Encoder and output packet scratch buffer while an
+	// utterance is active, returning ~170 KB of arenas to the pool once playout goes silent.
+	// resampler is created only when a provider sends a non-Opus rate or switches rates
+	// mid-utterance.
+	pooled       *pooledOpusEncoder
+	gopusEnc     *gopus.Encoder
+	encRate      int
+	frameSamples int
+	partial      []int16
+	packet       []byte
+	resampler    *webrtcaudio.StreamResampler
 	// unflushed is set while the encoder may still be holding the tail of an utterance,
 	// so it is only pushed out once rather than on every quiet frame.
 	unflushed bool
@@ -219,17 +228,10 @@ func (s *speaker) queueGated(pcm audio.PcmData, marks agent.PlayoutMarks, abando
 	if abandoned != nil && abandoned() {
 		return time.Time{}, true, nil
 	}
-	if s.encoder == nil {
-		// Low delay keeps the encoder in CELT, which a voice is coded in at these rates
-		// anyway, without the speech or music analysis that picks a mode.
-		encoder, err := opus.NewEncoder(opus.Config{
-			SampleRate: encoderRate(pcm.SampleRate), FrameDuration: opusFrameDuration,
-			Application: opus.ApplicationLowDelay, Complexity: opusComplexity, DTX: true,
-		})
-		if err != nil {
-			return time.Time{}, false, fmt.Errorf("streamedge: build opus encoder: %w", err)
+	if s.gopusEnc == nil {
+		if err := s.initEncoder(pcm.SampleRate); err != nil {
+			return time.Time{}, false, err
 		}
-		s.encoder = encoder
 	}
 
 	// Nothing queued and nothing held in the encoder: this chunk starts an utterance.
@@ -375,12 +377,180 @@ func (s *speaker) enqueue(packets [][]byte) {
 	s.peak = max(s.peak, len(s.frames))
 }
 
+// pooledOpusEncoder pairs a gopus.Encoder with its scratch output buffer so silent calls
+// return ~170 KB of encoder arenas to the pool between utterances instead of pinning them.
+type pooledOpusEncoder struct {
+	enc    *gopus.Encoder
+	packet []byte
+}
+
+var opusEncoderPools = map[int]*sync.Pool{
+	8_000:          {},
+	12_000:         {},
+	16_000:         {},
+	24_000:         {},
+	opusSampleRate: {},
+}
+
+func acquireOpusEncoder(rate int) (*pooledOpusEncoder, error) {
+	if pool := opusEncoderPools[rate]; pool != nil {
+		if pooled, ok := pool.Get().(*pooledOpusEncoder); ok {
+			return pooled, nil
+		}
+	}
+	// Low delay keeps the encoder in CELT, which a voice is coded in at these rates
+	// anyway, without the speech or music analysis that picks a mode.
+	enc, err := gopus.NewEncoder(gopus.EncoderConfig{
+		SampleRate:  rate,
+		Channels:    1,
+		Application: gopus.ApplicationLowDelay,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("streamedge: build opus encoder: %w", err)
+	}
+	if err := enc.SetComplexity(opusComplexity); err != nil {
+		return nil, fmt.Errorf("streamedge: set opus complexity: %w", err)
+	}
+	enc.SetDTX(true)
+	return &pooledOpusEncoder{
+		enc:    enc,
+		packet: make([]byte, maxOpusPacketBytes),
+	}, nil
+}
+
+func (s *speaker) initEncoder(sampleRate int) error {
+	rate := encoderRate(sampleRate)
+	pooled, err := acquireOpusEncoder(rate)
+	if err != nil {
+		return err
+	}
+	s.pooled = pooled
+	s.gopusEnc = pooled.enc
+	s.encRate = rate
+	s.frameSamples = rate * int(opusFrameDuration) / int(time.Second)
+	if cap(s.partial) < s.frameSamples {
+		s.partial = make([]int16, 0, s.frameSamples)
+	} else {
+		s.partial = s.partial[:0]
+	}
+	s.packet = pooled.packet
+	return nil
+}
+
+// releaseEncoderLocked resets and returns the Opus encoder to the per-rate pool so idle
+// calls do not pin encoder arenas in memory. The caller must hold s.mu.
+func (s *speaker) releaseEncoderLocked() {
+	if s.pooled == nil {
+		return
+	}
+	s.pooled.enc.Reset()
+	if pool := opusEncoderPools[s.encRate]; pool != nil {
+		pool.Put(s.pooled)
+	}
+	s.pooled = nil
+	s.gopusEnc = nil
+	s.packet = nil
+	s.resampler = nil
+	s.partial = s.partial[:0]
+}
+
 func (s *speaker) encode(samples []int16, sampleRate int) ([][]byte, error) {
-	packets, err := s.encoder.Encode(webrtcaudio.FromInt16(samples, sampleRate, 1))
+	if s.resampler == nil && sampleRate == s.encRate {
+		return s.encodeDirect(samples)
+	}
+	return s.encodeResampled(samples, sampleRate)
+}
+
+func (s *speaker) encodeDirect(samples []int16) ([][]byte, error) {
+	total := len(s.partial) + len(samples)
+	if total < s.frameSamples {
+		s.partial = append(s.partial, samples...)
+		return nil, nil
+	}
+	out := make([][]byte, 0, total/s.frameSamples)
+	if len(s.partial) > 0 {
+		need := s.frameSamples - len(s.partial)
+		s.partial = append(s.partial, samples[:need]...)
+		samples = samples[need:]
+		pkt, err := s.encodeFrame(s.partial)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pkt)
+		s.partial = s.partial[:0]
+	}
+	for len(samples) >= s.frameSamples {
+		pkt, err := s.encodeFrame(samples[:s.frameSamples])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pkt)
+		samples = samples[s.frameSamples:]
+	}
+	if len(samples) > 0 {
+		s.partial = append(s.partial[:0], samples...)
+	}
+	return out, nil
+}
+
+func (s *speaker) encodeResampled(samples []int16, sampleRate int) ([][]byte, error) {
+	var out [][]byte
+	if s.resampler == nil {
+		s.resampler = webrtcaudio.NewStreamResampler(webrtcaudio.FormatS16, s.encRate, 1, s.frameSamples)
+		if len(s.partial) > 0 {
+			frames, err := s.resampler.Write(webrtcaudio.FromInt16(s.partial, s.encRate, 1))
+			s.partial = s.partial[:0]
+			if err != nil {
+				return nil, fmt.Errorf("streamedge: encode speech: %w", err)
+			}
+			encoded, err := s.encodeResampledFrames(frames)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, encoded...)
+		}
+	}
+	frames, err := s.resampler.Write(webrtcaudio.FromInt16(samples, sampleRate, 1))
 	if err != nil {
 		return nil, fmt.Errorf("streamedge: encode speech: %w", err)
 	}
-	return packets, nil
+	encoded, err := s.encodeResampledFrames(frames)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, encoded...), nil
+}
+
+func (s *speaker) encodeResampledFrames(frames []webrtcaudio.PCM) ([][]byte, error) {
+	if len(frames) == 0 {
+		return nil, nil
+	}
+	out := make([][]byte, 0, len(frames))
+	for _, frame := range frames {
+		pcm := frame.ToInt16().Int16()
+		if len(pcm) < s.frameSamples {
+			padded := s.partial[:s.frameSamples]
+			n := copy(padded, pcm)
+			clear(padded[n:])
+			pcm = padded
+		}
+		pkt, err := s.encodeFrame(pcm)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pkt)
+	}
+	return out, nil
+}
+
+func (s *speaker) encodeFrame(frame []int16) ([]byte, error) {
+	n, err := s.gopusEnc.EncodeInt16(frame, s.packet)
+	if err != nil {
+		return nil, fmt.Errorf("streamedge: encode speech: %w", err)
+	}
+	pkt := make([]byte, n)
+	copy(pkt, s.packet[:n])
+	return pkt, nil
 }
 
 // encoderRate is the rate to encode a voice at: its own when Opus takes it, so the speech
@@ -498,6 +668,7 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, ech
 		// the rounding of the frames: it went out with the last of them, and the utterance
 		// is over.
 		s.voice, s.voiceAt, s.keeping = s.voice[:0], 0, false
+		s.releaseEncoderLocked()
 		return s.silenceSampleLocked(), nil, time.Time{}, echoRelease
 	}
 	s.quiet = 0
@@ -561,12 +732,29 @@ func (s *speaker) next() (webrtcmedia.Sample, agent.PlayoutMarks, time.Time, ech
 // and without this the tail of every utterance stays in the encoder and the caller hears
 // the agent stop short of its final word.
 func (s *speaker) flush() {
-	if s.encoder == nil || !s.unflushed {
+	if s.gopusEnc == nil || !s.unflushed {
 		return
 	}
 	s.unflushed = false
 
-	packets, err := s.encoder.Flush()
+	var packets [][]byte
+	var err error
+	if s.resampler != nil {
+		var frames []webrtcaudio.PCM
+		frames, err = s.resampler.Flush()
+		if err == nil {
+			packets, err = s.encodeResampledFrames(frames)
+		}
+	} else if len(s.partial) > 0 {
+		padded := s.partial[:s.frameSamples]
+		clear(padded[len(s.partial):])
+		var pkt []byte
+		pkt, err = s.encodeFrame(padded)
+		s.partial = s.partial[:0]
+		if err == nil {
+			packets = [][]byte{pkt}
+		}
+	}
 	if s.keeping {
 		if tail, err := s.toEcho.Flush(); err == nil {
 			s.appendVoice(tail)
@@ -619,9 +807,7 @@ func (s *speaker) drop() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.encoder != nil {
-		s.encoder.Reset()
-	}
+	s.releaseEncoderLocked()
 	s.unflushed = false
 	s.paused = false
 	s.forgetFramesLocked()
@@ -704,6 +890,7 @@ func (s *speaker) Close() error {
 	s.forgetFramesLocked()
 	s.forgetVoice()
 	s.drained.Broadcast()
-	s.encoder = nil
+	s.releaseEncoderLocked()
+	s.partial = nil
 	return nil
 }

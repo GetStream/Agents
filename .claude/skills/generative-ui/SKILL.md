@@ -8,7 +8,8 @@ description: How an agent's interactive UI (OpenUI, A2UI) travels from the model
 An agent can answer with a card instead of text: a restaurant with its tables, a trip with a map.
 The model writes the card as a program in a fenced block, the router splits it off its words as it
 streams, and the apps render it with their own renderer (`AIUIHost` in
-`@stream-io/stream-agents-react`, with its `./openui` and `./a2ui` entries, `stream_agents_ui`,
+`@stream-io/stream-agents-react`, with its `./openui` and `./a2ui` entries, `AIUIHost` in
+`@stream-io/stream-agents-react-native`, with its `./a2ui` entry, `stream_agents_ui`,
 `StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it carries the program as
 text.
 

@@ -3,7 +3,7 @@ description: >-
   The Flutter chat and UI SDK for Stream Agents: open a conversation with an agent, stream replies
   and tool calls, persist history in Stream Chat, and drop in Material 3 chat widgets — with zero
   WebRTC dependencies.
-version: 0.8.0
+version: 0.9.0
 repository: https://github.com/GetStream/Agents/tree/main/sdks/dart/stream_agents_ui
 topics: [ai, agents, chat, flutter, ui]
 resolution: workspace
@@ -17,7 +17,7 @@ dependencies:
   flutter:
     sdk: flutter
   # Pure-Dart client, socket, and conversation state layer.
-  stream_agents_core: ^0.8.0
+  stream_agents_core: ^0.9.0
   # Whether the device has a network, so a dropped socket is opened again once it does.
   connectivity_plus: ^7.0.0
   # ui: renders GFM markdown and LaTeX math in pure Dart.

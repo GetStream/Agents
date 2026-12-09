@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -20,7 +21,6 @@ import (
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
-	"github.com/GetStream/getstream-go-webrtc/audio/opus"
 	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
 	"github.com/GetStream/getstream-go-webrtc/coordinator"
 	"github.com/GetStream/getstream-go-webrtc/pc"
@@ -546,8 +546,7 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 
 	codec := remote.Track.Codec().RTPCodecCapability
 	stream := e.quality.inbound(remote.Track, codec.ClockRate)
-	reader, err := audiortc.NewRTPReader(stream, codec,
-		audiortc.ReaderConfig{Opus: opus.Config{SampleRate: stt.SampleRate}})
+	reader, err := newInboundReader(stream, codec)
 	if err != nil {
 		e.logger.Error("could not decode a participant's audio",
 			"participant", participant.UserID, "error", err)
@@ -577,13 +576,18 @@ func (e *Edge) listen(remote rtc.OnTrackReceived) {
 			}
 			e.mu.Unlock()
 		}()
-		e.hear(reader, stream, participant, stop)
+		e.hearFrames(reader, stream, participant, stop)
 	})
 }
 
 // hear hands one participant's decoded audio to the agent until the track ends or stop is
 // closed.
 func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, participant stt.Participant,
+	stop <-chan struct{}) {
+	e.hearFrames(&trackReaderAdapter{reader: reader}, stream, participant, stop)
+}
+
+func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, participant stt.Participant,
 	stop <-chan struct{}) {
 	defer reader.Close()
 	defer e.quality.stopped(stream)
@@ -609,9 +613,12 @@ func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, partici
 	// next is where in the track the next frame starts, by the audio handed over so far:
 	// the reader times the first frame at zero.
 	var next time.Duration
-	for pcm, err := range reader.Frames() {
+	for {
+		frame, err := reader.readFrame()
 		if err != nil {
-			e.logger.Debug("stopped hearing a participant", "participant", participant.UserID, "error", err)
+			if !errors.Is(err, io.EOF) {
+				e.logger.Debug("stopped hearing a participant", "participant", participant.UserID, "error", err)
+			}
 			return
 		}
 		stream.decoded()
@@ -620,7 +627,7 @@ func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, partici
 			return
 		default:
 		}
-		samples := pcm.ToInt16().Int16()
+		samples := frame.samples
 		if line != nil {
 			// The reader fills in lost packets only up to a point, and none at all where the
 			// phone sent nothing for a while (Opus DTX), whose timestamps move on regardless.
@@ -630,23 +637,27 @@ func (e *Edge) hear(reader *audiortc.TrackReader, stream *inboundStream, partici
 			// out against the frames after them rather than each adding silence. Only a whole
 			// frame or more of missing time is stepped over, and only a jump of a second or
 			// more, past anything a line holds, starts the timeline again.
-			switch gap := pcm.PTS - next; {
+			switch gap := frame.pts - next; {
 			case gap >= time.Second || gap <= -time.Second:
 				if gap > 0 {
 					line.Missed(gap)
 				}
-				next = pcm.PTS
+				next = frame.pts
 			case gap >= echocancel.FrameDuration:
 				missed := (gap + echocancel.FrameDuration/2).Truncate(echocancel.FrameDuration)
 				line.Missed(missed)
 				next += missed
 			}
-			next += pcm.Duration()
+			next += frame.duration
 			// A call's 20 ms packets are whole frames and come back at once; anything else
 			// waits for the rest of its last frame.
 			if samples = line.Clean(samples); len(samples) == 0 {
 				continue
 			}
+		} else if frame.borrowed {
+			owned := make([]int16, len(samples))
+			copy(owned, samples)
+			samples = owned
 		}
 		e.inbound.Send(agent.InboundAudio{
 			Participant: participant,

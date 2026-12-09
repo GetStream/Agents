@@ -66,7 +66,7 @@ import io.getstream.agents.android.ui.LocalShowToolCalls
 import io.getstream.agents.android.ui.MessageComposerParams
 import io.getstream.agents.android.ui.MessagePart
 import io.getstream.agents.android.ui.ReplyActionsParams
-import io.getstream.agents.android.ui.SessionComponentFactory
+import io.getstream.agents.android.ui.AgentSessionComponentFactory
 import io.getstream.agents.android.ui.TopBarParams
 import io.getstream.agents.android.ui.UserMessageParams
 
@@ -114,7 +114,7 @@ private val LixStarters = listOf(
  * a single [AgentSessionScreen]:
  * - `LixComponentFactory` supplies the top bar (which adapts to `hasMessages`), the welcome
  *   content, and the composers, renders [LixAudioNoteBubble] for typed audio-note attachments, and
- *   customizes reply actions via [SessionComponentFactory.ReplyActions]
+ *   customizes reply actions via [AgentSessionComponentFactory.ReplyActions]
  */
 @Composable
 fun LixChatScreen(
@@ -460,7 +460,7 @@ private fun LixSendOrStopButton(
 /**
  * Customizes [AgentSessionScreen]'s message bubbles and reply actions to match Screen 3 of LIX:
  * - Assistant messages: small purple-pink orb avatar + white rounded card + fanned visual deck
- * - Reply actions: renders LIX's `Regenerate | 👍 | 👎` row via [SessionComponentFactory.ReplyActions]
+ * - Reply actions: renders LIX's `Regenerate | 👍 | 👎` row via [AgentSessionComponentFactory.ReplyActions]
  * - User messages: renders [LixAudioNoteBubble] for audio-note attachments, or black text pill
  */
 private class LixComponentFactory(
@@ -469,7 +469,7 @@ private class LixComponentFactory(
     private val onToggleToolCalls: () -> Unit,
     private val onOpenVoice: () -> Unit,
     private val onMenuClick: () -> Unit,
-) : SessionComponentFactory {
+) : AgentSessionComponentFactory {
     @Composable
     override fun TopBar(params: TopBarParams) {
         val active = params.hasMessages

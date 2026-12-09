@@ -15,6 +15,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import io.getstream.agents.android.core.AgentEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlin.test.Test
@@ -84,6 +85,26 @@ class VoiceComponentFactoryTest {
 
         assertEquals(listOf(approval), drawn)
         assertEquals(listOf("call-1" to true), decided)
+    }
+
+    @Test
+    fun `the agent's tool calls are drawn by the factory's ToolCalls, and nothing for none`() {
+        val calls = listOf(
+            VoiceToolCall(id = "c1", title = "Look up order", status = AgentEvent.ToolCallState.Status.Success, durationMs = 840),
+            VoiceToolCall(id = "c2", title = "Check stock", status = AgentEvent.ToolCallState.Status.InProgress),
+        )
+        val drawn = mutableListOf<List<VoiceToolCall>>()
+        val factory = object : VoiceComponentFactory {
+            @Composable
+            override fun ToolCalls(params: VoiceToolCallsParams) {
+                drawn += params.toolCalls
+            }
+        }
+
+        compose { VoiceFeedbackSlot(state = VoiceState.preview(toolCalls = calls), factory = factory) }
+        compose { VoiceFeedbackSlot(state = VoiceState.preview(), factory = factory) }
+
+        assertEquals(listOf(calls), drawn)
     }
 
     @Test

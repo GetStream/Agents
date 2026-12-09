@@ -114,8 +114,8 @@ public struct MessageList<
         if turns.isEmpty {
             // The footer can say why a first message isn't there, such as an error to retry.
             VStack(spacing: layout.spacingMd) {
-                componentFactory.makeEmptyView()
-                componentFactory.makeFooter(state: state, showToolCalls: effectiveShowToolCalls)
+                componentFactory.makeEmptyView(options: .init())
+                componentFactory.makeFooter(options: .init(state: state, showToolCalls: effectiveShowToolCalls))
             }
             .padding(.horizontal, layout.spacingMd)
             .frame(maxWidth: .infinity, minHeight: height)
@@ -160,7 +160,7 @@ public struct MessageList<
                         AIThinkingView()
                     }
                     if isLatest {
-                        componentFactory.makeFooter(state: state, showToolCalls: effectiveShowToolCalls)
+                        componentFactory.makeFooter(options: .init(state: state, showToolCalls: effectiveShowToolCalls))
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

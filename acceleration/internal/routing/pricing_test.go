@@ -131,7 +131,7 @@ func (s *RoutingSuite) TestATierThePriceListDoesNotNameIsLoggedOnce() {
 	logs := &bytes.Buffer{}
 	// Its writer runs no stage, so every stat stays in the queue rather than being written.
 	writer := &Writer{live: &live.Client{}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		queue: make(chan queued, 16), queueSize: 16}
+		queue: make(chan *queued, 16), queueSize: 16}
 	recorder := &Recorder{modality: LLM, writer: writer, pricer: list, logger: slog.New(slog.NewTextHandler(logs, nil))}
 
 	for _, tier := range []string{"turbo", "turbo", "flex", "default", ""} {
@@ -157,7 +157,7 @@ func (s *RoutingSuite) TestABuiltInModelsTiersAreNamedByTheVendorFile() {
 	logs := &bytes.Buffer{}
 	// Its writer runs no stage, so every stat stays in the queue rather than being written.
 	writer := &Writer{live: &live.Client{}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		queue: make(chan queued, 16), queueSize: 16}
+		queue: make(chan *queued, 16), queueSize: 16}
 	recorder := &Recorder{modality: LLM, writer: writer, pricer: list, logger: slog.New(slog.NewTextHandler(logs, nil))}
 
 	for _, tier := range []string{"flex", "batch", "fast", "priority", "default"} {

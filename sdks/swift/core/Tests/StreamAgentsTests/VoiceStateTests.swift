@@ -161,6 +161,68 @@ import Testing
         await state.close()
     }
 
+    /// The tools the agent calls on the call show, finished ones too, until it starts to talk, and
+    /// after that only while they run: on a call the router counts the agent on an answer until it
+    /// stops talking, so the answer is never done while it is said. What was answered in writing
+    /// before the call shows its calls in the chat, not here.
+    @Test func theToolsTheAgentCallsOnTheCallShowUntilItTalks() async throws {
+        let server = try ScriptedServer()
+        defer { server.listener.cancel() }
+        let url = try #require(try await server.addresses.first(where: { @Sendable _ in true }))
+        let backend = Backend(url: url, customerID: "test")
+        backend.setUser(User(id: "john"), token: "unread")
+        let session = AgentSession(
+            backend: backend,
+            session: Session(
+                .init(
+                    agentId: "test", callId: "test", callType: "agent", createdAt: Date(), id: "test",
+                    modality: .text, state: .live, text: true, userId: "john")),
+            tools: [])
+        await session.start()
+        func call(_ id: String, _ turn: String, _ status: String, ms: Int = 0) -> String {
+            let type = status == "in_progress" ? "started" : "finished"
+            return #"{"type":"tool_call.\#(type)","tool_call_id":"\#(id)","tool":"look_up_order","turn_id":"\#(turn)","status":"\#(status)","started_at":"2026-11-18T12:00:00Z","duration_ms":\#(ms)}"#
+        }
+        try await server.send(#"{"type":"responding","turn_id":"t0"}"#)
+        try await server.send(call("c0", "t0", "in_progress"))
+        #expect(await until { session.turns.contains { $0.id == "t0" } })
+
+        // Its join fails, with no Stream key to make a video client with; the session is followed
+        // all the same.
+        let state = VoiceState(createVoiceSession: { VoiceSession(session, holding: .watching) })
+        state.start()
+        #expect(await until { state.phase == .failed })
+        #expect(state.toolCalls.isEmpty, "the call answered in writing is the chat's")
+
+        try await server.send(#"{"type":"heard","text":"Where is my order?"}"#)
+        try await server.send(#"{"type":"responding","turn_id":"t1"}"#)
+        try await server.send(call("c1", "t1", "in_progress"))
+        #expect(await until { state.toolCalls.map(\.id) == ["c1"] })
+        #expect(state.toolCalls.first?.status == .running)
+        try await server.send(call("c1", "t1", "success", ms: 840))
+        #expect(await until { state.toolCalls.map(\.status) == [.completed] }, "done, while the agent said nothing")
+        #expect(state.toolCalls.first?.duration == 0.84)
+
+        // As on a call: the agent says it is on it as it calls the next tool.
+        try await server.send(#"{"type":"response_delta","turn_id":"t1","text":"Just a second."}"#)
+        try await server.send(call("c2", "t1", "in_progress"))
+        #expect(
+            await until { state.toolCalls.map(\.id) == ["c2"] },
+            "the done call goes once the agent talks, the running one shows")
+        try await server.send(call("c2", "t1", "success", ms: 300))
+        #expect(await until { state.toolCalls.isEmpty }, "it goes once it ends while the agent talks")
+
+        // The router counts the agent on the answer while it talks, so the turn ends with work
+        // still pending, and the answer is a turn that carries it on.
+        try await server.send(#"{"type":"responded","turn_id":"t1","text":"Just a second.","pending_work":true}"#)
+        try await server.send(#"{"type":"responding","turn_id":"t2","continues":"t1"}"#)
+        try await server.send(#"{"type":"response_delta","turn_id":"t2","text":"It ships today."}"#)
+        #expect(await until { session.turns.contains { $0.id == "t2" && !$0.text.isEmpty } })
+        #expect(state.toolCalls.isEmpty)
+        await state.close()
+        await session.close()
+    }
+
     /// A voice session on a session nothing opened, whose join fails at once: there is no Stream
     /// key to build a video client with. Leaving it detaches its session.
     private static func voice() -> VoiceSession {

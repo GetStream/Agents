@@ -32,6 +32,24 @@ enum L10n {
         }
     }
 
+    enum ToolCall {
+        static var awaitingApproval: String {
+            localized("tool_call.status.awaiting_approval", comment: "A tool call waiting for a person to allow or decline it.")
+        }
+
+        static var awaitingAuthorization: String {
+            localized("tool_call.status.awaiting_authorization", comment: "A tool call waiting for a person to sign in at a provider it needs.")
+        }
+
+        static var failed: String {
+            localized("tool_call.status.failed", comment: "A tool call that failed, when the agent gave no reason.")
+        }
+
+        static var cancelled: String {
+            localized("tool_call.status.cancelled", comment: "A tool call that was cancelled.")
+        }
+    }
+
     private static func localized(_ key: String, comment: StaticString) -> String {
         AIAppearance.localizationProvider(key, "Localizable")
     }

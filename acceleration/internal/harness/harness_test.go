@@ -528,6 +528,33 @@ func (s *HarnessSuite) TestAReplyToAToolResultThinksAndACallerTurnDoesNot() {
 		"at none the model asks to book a free table instead of booking it")
 }
 
+func (s *HarnessSuite) TestATextReplyToAToolResultDoesNotRaiseReasoningEffort() {
+	s.fast = newStubLLM()
+	s.fast.capabilities = llm.Capabilities{ReasoningEfforts: []string{"none", "low", "medium"}, DefaultEffort: "none"}
+	h, err := New(Options{Text: true, Model: s.session(s.fast)})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = h.Close() })
+	s.harness = h
+
+	s.answer(Turn{
+		ID:        "tool-1",
+		History:   []llm.Message{{Role: llm.User, Content: "what is my renewal date"}},
+		AfterTool: true,
+	})
+	s.answer(Turn{
+		ID:        "tool-2",
+		History:   []llm.Message{{Role: llm.User, Content: "what is my renewal date"}},
+		AfterTool: true,
+		Asked:     llmoptions.LLM{ReasoningEffort: "low"},
+	})
+
+	s.Require().Len(s.fast.requests(), 2)
+	s.Empty(s.fast.requests()[0].Reasoning.Effort,
+		"text mode has no spoken filler to hide thinking behind")
+	s.Equal("low", s.fast.requests()[1].Reasoning.Effort,
+		"an explicit effort asked on the turn is still honoured in text mode")
+}
+
 func (s *HarnessSuite) TestAReplyToAToolResultKeepsADefaultThatThinksHarder() {
 	s.build(false)
 	s.fast.capabilities = llm.Capabilities{ReasoningEfforts: []string{"low", "medium", "high"}, DefaultEffort: "high"}

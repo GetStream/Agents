@@ -1,7 +1,6 @@
 {
   "name": "@stream-io/stream-agents-react",
   "version": "0.0.0-development",
-  "private": true,
   "description": "Stream Agents for React: the views of a conversation with an agent, on the state of @stream-io/stream-agents.",
   "license": "Apache-2.0",
   "repository": {
@@ -47,7 +46,8 @@
   "scripts": {
     "build": "vite build && tsc -p tsconfig.build.json --emitDeclarationOnly",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "prepublishOnly": "yarn build"
   },
   "dependencies": {
     "chart.js": "^4.5.1",
@@ -80,7 +80,7 @@
     "@a2ui/web_core": "~0.15.0",
     "@openuidev/react-lang": "~1.0.2",
     "@openuidev/react-ui": "~0.18.1",
-    "@stream-io/stream-agents": ">=0.8.0 <1.0.0",
+    "@stream-io/stream-agents": "~0.9.0",
     "@stream-io/video-client": "^1.0.0",
     "react": ">=18",
     "react-dom": ">=18",

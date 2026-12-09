@@ -255,6 +255,11 @@ func (f UsageFilter) where() (string, []any) {
 // kept in, in micros, by the providers whose answers carry one.
 const VendorCostAttribute = "vendor_cost_micros"
 
+// HedgeLostAttribute is "true" on the row of the first of two hedged requests, still silent
+// when the other answered. Its error code is a timeout, for its provider's health, but the
+// caller was served by the other, so its agent log row is no error (requestLogEntry).
+const HedgeLostAttribute = "hedge_lost"
+
 // VendorCostModel is, for one model, how far the cost the price list gave each row is from what
 // the vendor said it charged: each row's gap as a fraction of the vendor's figure, negative
 // where the list billed less, and the rows with the widest gaps.
@@ -1215,6 +1220,9 @@ func requestLogEntry(request Request, call requestCall) AgentLog {
 		// A caller closing its own request is routine, a superseded flow decision or a
 		// barge-in, and no failure, as the rollups count it.
 		outcome = "cancelled"
+	case request.Attributes[HedgeLostAttribute] == "true":
+		// The caller got the other attempt's answer: nothing failed for the customer.
+		outcome = "superseded"
 	case !request.Success:
 		outcome, severity = "failed", "error"
 	}
