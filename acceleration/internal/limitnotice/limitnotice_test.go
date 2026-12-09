@@ -24,12 +24,12 @@ type memory struct {
 	mu      sync.Mutex
 	written map[string]store.LimitNotice
 	posted  map[string]bool
-	names   map[string]string
 	fail    error
+	names   map[string]store.Names
 }
 
 func newMemory() *memory {
-	return &memory{written: map[string]store.LimitNotice{}, posted: map[string]bool{}, names: map[string]string{}}
+	return &memory{written: map[string]store.LimitNotice{}, posted: map[string]bool{}}
 }
 
 func (m *memory) NoteLimit(_ context.Context, notice store.LimitNotice) (bool, error) {
@@ -57,10 +57,10 @@ func (m *memory) MarkLimitPosted(_ context.Context, organization, kind string) e
 	return nil
 }
 
-func (m *memory) OrganizationNameOf(_ context.Context, organizationID string) (string, error) {
+func (m *memory) NamesOf(_ context.Context, organizationID, appID string) (store.Names, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.names[organizationID], nil
+	return m.names[organizationID+"/"+appID], nil
 }
 
 func (m *memory) isPosted(key string) bool {
@@ -113,6 +113,19 @@ func TestTheFirstHitOfEachKindIsPostedOnce(t *testing.T) {
 	require.Len(t, slack.all(), 2, "another router finds it written")
 }
 
+func TestTheNoticeNamesTheOrganizationAndTheAppByTheirStoredNames(t *testing.T) {
+	db, slack := newMemory(), &posts{}
+	db.names = map[string]store.Names{"org-1/app-1": {Organization: "Acme Corp", App: "Acme Prod"}}
+	notifier := New(db, slack, "prod", Links{}, slog.New(slog.DiscardHandler))
+	defer notifier.Close()
+
+	notifier.Hit(policy.LimitHit{OrganizationID: "org-1", AppID: "app-1", Kind: store.LimitNoCredit, Enforced: true, Message: "no credit"})
+
+	require.Eventually(t, func() bool { return db.isPosted("org-1/no_credit") }, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, []string{":no_entry: Organization `org-1` (Acme Corp) was refused for the first time at its credit (the balance is spent)." +
+		"\nApp: `app-1` (Acme Prod)\n> no credit"}, slack.all())
+}
+
 func TestAHitThatCouldNotBeWrittenIsNotPosted(t *testing.T) {
 	db, slack := newMemory(), &posts{}
 	db.fail = errors.New("postgres is down")
@@ -131,48 +144,11 @@ func TestTheMessageSaysWhetherTheWorkWasRefused(t *testing.T) {
 		Enforced: true, Message: "the organization's day spend hard limit of $5.00 is reached",
 	}
 	require.Equal(t, ":no_entry: Organization `org-1` was refused for the first time at Stream's spend hard limit."+
-		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice))
+		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice, store.Names{}))
 
 	notice.Enforced = false
-	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice), "[STAGING] :eyes: Organization `org-1`"))
-	require.Contains(t, Message("staging", Links{}, notice), "limits are in shadow, so the work was admitted")
-
-	notice.Enforced = true
-	notice.OrganizationName = "Acme & <Friends>\nInc"
-	require.Equal(t, ":no_entry: Organization `org-1` (Acme &amp; &lt;Friends&gt; Inc) was refused for the first time at Stream's spend hard limit."+
-		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice))
-
-	notice.AppName = "<!here> Prod"
-	require.Contains(t, Message("prod", Links{}, notice), "\nApp: `app-1` (&lt;!here&gt; Prod)\n")
-}
-
-func TestTheNotifierNamesTheAppTheHitNamed(t *testing.T) {
-	db, slack := newMemory(), &posts{}
-	notifier := New(db, slack, "prod", Links{}, slog.New(slog.DiscardHandler))
-	defer notifier.Close()
-
-	notifier.Hit(policy.LimitHit{
-		OrganizationID: "org-1", OrganizationName: "Acme Corp", AppID: "app-1", AppName: "Acme Prod",
-		Kind: store.LimitNoCredit, Enforced: true, Message: "no credit",
-	})
-
-	require.Eventually(t, func() bool { return db.isPosted("org-1/no_credit") }, 2*time.Second, 5*time.Millisecond)
-	require.Equal(t, []string{":no_entry: Organization `org-1` (Acme Corp) was refused for the first time at its credit " +
-		"(the balance is spent).\nApp: `app-1` (Acme Prod)\n> no credit"}, slack.all())
-}
-
-func TestTheNotifierResolvesTheOrganizationNameFromTheStoreWhenMissingOnTheHit(t *testing.T) {
-	db, slack := newMemory(), &posts{}
-	db.names["org-1"] = "Acme Corp"
-	notifier := New(db, slack, "prod", Links{}, slog.New(slog.DiscardHandler))
-	defer notifier.Close()
-
-	notifier.Hit(policy.LimitHit{OrganizationID: "org-1", AppID: "app-1", Kind: store.LimitNoCredit, Enforced: true, Message: "no credit"})
-
-	require.Eventually(t, func() bool { return db.isPosted("org-1/no_credit") }, 2*time.Second, 5*time.Millisecond)
-	sent := slack.all()
-	require.Len(t, sent, 1)
-	require.Contains(t, sent[0], "Organization `org-1` (Acme Corp) was refused")
+	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice, store.Names{}), "[STAGING] :eyes: Organization `org-1`"))
+	require.Contains(t, Message("staging", Links{}, notice, store.Names{}), "limits are in shadow, so the work was admitted")
 }
 
 func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
@@ -180,16 +156,16 @@ func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
 		Staff: "https://dash.example/internal/organizations/{organization}"}
 	notice := store.LimitNotice{OrganizationID: "5380", Kind: store.LimitNoCredit, AppID: "1733675", Message: "no credit"}
 
-	require.Contains(t, Message("staging", links, notice), "\nApp: `1733675`\n"+
+	require.Contains(t, Message("staging", links, notice, store.Names{}), "\nApp: `1733675`\n"+
 		"<https://dash.example/organization/5380/1733675/agents/|App> · <https://dash.example/internal/organizations/5380|Staff page>\n> no credit")
 
 	notice.AppID = ""
-	require.Contains(t, Message("staging", links, notice), "\n<https://dash.example/internal/organizations/5380|Staff page>\n> no credit",
+	require.Contains(t, Message("staging", links, notice, store.Names{}), "\n<https://dash.example/internal/organizations/5380|Staff page>\n> no credit",
 		"with no app, only what names none")
-	require.NotContains(t, Message("staging", Links{}, notice), "<", "no templates, no links")
+	require.NotContains(t, Message("staging", Links{}, notice, store.Names{}), "<", "no templates, no links")
 
 	notice.AppID = "a|b>c"
-	require.Contains(t, Message("staging", links, notice), "/organization/5380/a%7Cb%3Ec/agents/|App>", "an id cannot break the link")
+	require.Contains(t, Message("staging", links, notice, store.Names{}), "/organization/5380/a%7Cb%3Ec/agents/|App>", "an id cannot break the link")
 }
 
 func TestOnlyProductionIsNotTagged(t *testing.T) {
@@ -241,11 +217,8 @@ func TestTheAnomalyMessageIsTaggedAndLinksOnlyTheStaffPage(t *testing.T) {
 
 	require.Equal(t, "[STAGING] :chart_with_upwards_trend: Organization `org-1` spent $12.35 on 2026-03-10 (UTC), "+
 		"6.2x its median day of the 7 before ($2.00).\n<https://dash.example/internal/organizations/org-1|Staff page>",
-		AnomalyMessage("staging", links, anomaly))
-	anomaly.OrganizationName = "Acme & <Co>"
-	require.Equal(t, "[STAGING] :chart_with_upwards_trend: Organization `org-1` (Acme &amp; &lt;Co&gt;) spent $12.35 on 2026-03-10 (UTC), "+
-		"6.2x its median day of the 7 before ($2.00).\n<https://dash.example/internal/organizations/org-1|Staff page>",
-		AnomalyMessage("staging", links, anomaly))
-	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly), "<",
+		AnomalyMessage("staging", links, anomaly, ""))
+	require.Contains(t, AnomalyMessage("staging", links, anomaly, "Acme Corp"), "Organization `org-1` (Acme Corp) spent $12.35")
+	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly, ""), "<",
 		"a staff page naming an app links nothing: an anomaly has none")
 }

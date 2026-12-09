@@ -119,11 +119,9 @@ type Settings struct {
 
 // LimitHit is an organization refused at a money limit, or one that would have been in shadow.
 type LimitHit struct {
-	OrganizationID   string
-	OrganizationName string
-	AppID            string
-	AppName          string
-	Tier             string
+	OrganizationID string
+	AppID          string
+	Tier           string
 	// Kind is store.LimitNoCredit, store.LimitSpendHardLimit or store.LimitSpendLimit.
 	Kind string
 	// Enforced says the work was refused; false is shadow, which admitted it.
@@ -213,13 +211,6 @@ type Enforcer struct {
 	// organization_tiers, and what it last wrote there.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
-	// names is each organization's display name as this process last knew it, from a request,
-	// and what it last wrote to organization_names.
-	namesMu sync.Mutex
-	names   map[string]nameSeen
-	// appNames is each app's display name as this process last saw it from a request, by app
-	// id. Kept in memory only: a money limit is hit by a request, which named it.
-	appNames sync.Map
 	// now is the clock the tiers are kept by.
 	now func() time.Time
 	// userQuotaLogs throttles (quota.Throttle) the line a user's own quota that cannot be read logs, to once a minute per customer.
@@ -234,15 +225,6 @@ type Enforcer struct {
 // be so; and the tier this process last wrote to organization_tiers, and when.
 type tierSeen struct {
 	tier      string
-	at        time.Time
-	written   string
-	writtenAt time.Time
-}
-
-// nameSeen is an organization's display name as this process last saw it, and what it last
-// wrote to organization_names, and when.
-type nameSeen struct {
-	name      string
 	at        time.Time
 	written   string
 	writtenAt time.Time
@@ -291,7 +273,7 @@ func New(config *appconfig.Store, settings Settings, logger *slog.Logger) (*Enfo
 	}
 	e := &Enforcer{
 		config: config, logger: logger, settings: settings.withDefaults(),
-		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, names: map[string]nameSeen{}, now: time.Now,
+		decisions: map[string]decision{}, tiers: map[string]tierSeen{}, now: time.Now,
 	}
 	e.money.start(e)
 	return e, nil
@@ -468,69 +450,6 @@ func (e *Enforcer) warm(appID string) {
 		e.mu.Unlock()
 		e.money.want(decided.organization)
 	}()
-}
-
-// SeeOrganizationName keeps the display name a request named for an organization, and records
-// it in organization_names in the background when it changed, at most once per organization per
-// tierTTL. Empty names none.
-func (e *Enforcer) SeeOrganizationName(organizationID, name string) {
-	if e == nil || organizationID == "" || name == "" {
-		return
-	}
-	now := e.now()
-	e.namesMu.Lock()
-	seen := e.names[organizationID]
-	seen.name, seen.at = name, now
-	due := seen.written != name && now.Sub(seen.writtenAt) >= tierTTL
-	if due {
-		seen.written, seen.writtenAt = name, now
-	}
-	e.names[organizationID] = seen
-	e.namesMu.Unlock()
-	if due {
-		e.writeOrganizationName(organizationID, name, now, now)
-	}
-}
-
-func (e *Enforcer) writeOrganizationName(organizationID, name string, seenAt, writtenAt time.Time) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
-		defer cancel()
-		if err := e.config.DB().SetOrganizationName(ctx, organizationID, name, seenAt); err != nil {
-			e.namesMu.Lock()
-			if current := e.names[organizationID]; current.written == name && current.writtenAt.Equal(writtenAt) {
-				current.written, current.writtenAt = "", time.Time{}
-				e.names[organizationID] = current
-			}
-			e.namesMu.Unlock()
-			e.logger.Error("could not record an organization's name", "organization", organizationID, "error", err)
-		}
-	}()
-}
-
-// SeeAppName keeps the display name a request named for an app. Empty names none.
-func (e *Enforcer) SeeAppName(appID, name string) {
-	if e == nil || appID == "" || name == "" {
-		return
-	}
-	if held, ok := e.appNames.Load(appID); !ok || held.(string) != name {
-		e.appNames.Store(appID, name)
-	}
-}
-
-// knownAppName is the display name this process last saw the app by, without reading anything.
-func (e *Enforcer) knownAppName(appID string) string {
-	held, _ := e.appNames.Load(appID)
-	name, _ := held.(string)
-	return name
-}
-
-// knownOrganizationName is the display name this process last knew the organization by,
-// without reading anything.
-func (e *Enforcer) knownOrganizationName(organizationID string) string {
-	e.namesMu.Lock()
-	defer e.namesMu.Unlock()
-	return e.names[organizationID].name
 }
 
 // seeTier keeps the tier a request named for an organization, and records it in the background

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/uptrace/bun"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -50,6 +52,57 @@ func (s *Store) CreateApp(ctx context.Context, app *App) error {
 		return fmt.Errorf("store: create app: %w", err)
 	}
 	return nil
+}
+
+// SetNames records an organization and one of its apps by the names Stream's proxy gives
+// them, creating the rows the first time and writing again only when a name or the app's
+// organization changed. A blank id or name writes nothing.
+func (s *Store) SetNames(ctx context.Context, organizationID, organizationName, appID, appName string) error {
+	if organizationID == "" || organizationName == "" || appID == "" || appName == "" {
+		return nil
+	}
+	now := time.Now().UTC()
+	err := s.db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+		org := &Organization{ID: organizationID, Name: organizationName, CreatedAt: now}
+		if _, err := tx.NewInsert().Model(org).
+			On("CONFLICT (id) DO UPDATE").
+			Set("name = EXCLUDED.name").
+			Where("o.name <> EXCLUDED.name").
+			Exec(ctx); err != nil {
+			return err
+		}
+		app := &App{ID: appID, OrganizationID: organizationID, Name: appName, CreatedAt: now}
+		_, err := tx.NewInsert().Model(app).
+			Column("id", "organization_id", "name", "created_at").
+			On("CONFLICT (id) DO UPDATE").
+			Set("name = EXCLUDED.name").
+			Set("organization_id = EXCLUDED.organization_id").
+			Where("(ap.name, ap.organization_id) <> (EXCLUDED.name, EXCLUDED.organization_id)").
+			Exec(ctx)
+		return err
+	})
+	if err != nil {
+		return stack.Wrap(fmt.Errorf("store: set names: %w", err))
+	}
+	return nil
+}
+
+// Names is an organization's and an app's names, each empty when it has no row.
+type Names struct {
+	Organization string `bun:"organization"`
+	App          string `bun:"app"`
+}
+
+// NamesOf returns the names of an organization and an app. Either id may be empty.
+func (s *Store) NamesOf(ctx context.Context, organizationID, appID string) (Names, error) {
+	var names Names
+	err := s.db.NewRaw(`SELECT
+  COALESCE((SELECT name FROM organizations WHERE id = ?), '') AS organization,
+  COALESCE((SELECT name FROM apps WHERE id = ?), '') AS app`, organizationID, appID).Scan(ctx, &names)
+	if err != nil {
+		return Names{}, stack.Wrap(fmt.Errorf("store: names of: %w", err))
+	}
+	return names, nil
 }
 
 // CreateAPIKey stores a credential. The id is minted by the caller rather than here,

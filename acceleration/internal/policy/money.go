@@ -683,8 +683,7 @@ func (e *Enforcer) limitHit(organization, appID, tier, reason string, enforced b
 		return
 	}
 	e.settings.LimitHit(LimitHit{
-		OrganizationID: organization, OrganizationName: e.knownOrganizationName(organization),
-		AppID: appID, AppName: e.knownAppName(appID), Tier: tier, Kind: kind, Enforced: enforced, Message: refusal.Error(),
+		OrganizationID: organization, AppID: appID, Tier: tier, Kind: kind, Enforced: enforced, Message: refusal.Error(),
 	})
 }
 

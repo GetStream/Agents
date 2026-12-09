@@ -269,8 +269,9 @@ by `X-Stream-User-Id` and the sort of caller by `Stream-Auth-Type`. Nothing is v
 it is only safe where a proxy in front has already authenticated the caller and nothing
 else can reach the router. That proxy owns rate limiting, and it has to overwrite all four
 rather than pass a caller's own through. It may also send `X-Stream-Organization-Name` and
-`X-Stream-App-Name`, display names percent-encoded where they are not printable ASCII, which
-the router only uses to name the organization and the app in its Slack notices.
+`X-Stream-App-Name`, display names percent-encoded where they are not printable ASCII. `POST
+/v1/agents/sync` writes them to `organizations` and `apps` when they changed, and the Slack
+notices name the organization and the app from there.
 
 `noauth` reads `X-Customer-Id`, or a `customer_id` query parameter on a socket since a
 browser WebSocket carries no headers, and takes every caller for that customer's own

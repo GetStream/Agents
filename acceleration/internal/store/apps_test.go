@@ -124,6 +124,42 @@ func (s *StoreSuite) TestKeyUseIsRecordedOncePerIntervalRatherThanPerRequest() {
 	s.True(keys[0].LastUsedAt.After(first))
 }
 
+func (s *StoreSuite) TestTheProxysNamesAreRecordedAndFollowARename() {
+	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "Acme Corp", "1737276", "Acme Prod"))
+	names, err := s.store.NamesOf(s.ctx, "1572268", "1737276")
+	s.Require().NoError(err)
+	s.Equal(Names{Organization: "Acme Corp", App: "Acme Prod"}, names)
+
+	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "Acme Inc", "1737276", "Acme Live"))
+	names, err = s.store.NamesOf(s.ctx, "1572268", "1737276")
+	s.Require().NoError(err)
+	s.Equal(Names{Organization: "Acme Inc", App: "Acme Live"}, names)
+
+	settings, err := s.store.AppSettingsFor(s.ctx, "1737276")
+	s.Require().NoError(err)
+	s.Equal(AppSettings{}, settings, "an app the proxy named has the settings of one never written")
+}
+
+func (s *StoreSuite) TestAnAppTheProxyMovesFollowsItsOrganization() {
+	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "Acme Corp", "1737276", "Acme Prod"))
+	s.Require().NoError(s.store.SetNames(s.ctx, "1572269", "Globex", "1737276", "Acme Prod"))
+
+	app, err := s.store.AppByID(s.ctx, "1737276")
+	s.Require().NoError(err)
+	s.Equal("1572269", app.OrganizationID)
+}
+
+func (s *StoreSuite) TestABlankNameIsNotRecorded() {
+	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "", "1737276", "Acme Prod"))
+	names, err := s.store.NamesOf(s.ctx, "1572268", "1737276")
+	s.Require().NoError(err)
+	s.Equal(Names{}, names)
+
+	names, err = s.store.NamesOf(s.ctx, "", "")
+	s.Require().NoError(err)
+	s.Equal(Names{}, names, "nothing is no names rather than an error")
+}
+
 func (s *StoreSuite) TestAnAppNeedsAnOrganizationAndAName() {
 	s.Error(s.store.CreateApp(s.ctx, &App{Name: "production"}))
 	s.Error(s.store.CreateApp(s.ctx, &App{OrganizationID: "org-1"}))

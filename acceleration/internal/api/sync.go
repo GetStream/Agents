@@ -223,6 +223,11 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	if err := retiredComplaint(body.Plugins, body.PluginEvents, body.McpServers); err != nil {
 		return nil, err
 	}
+	// For the operator's Slack notices; a sync is not refused for them.
+	names := namesFrom(ctx)
+	if err := s.store.SetNames(ctx, OrganizationFrom(ctx), names.Organization, customerID, names.App); err != nil {
+		s.logger.Warn("could not record the organization's and the app's names", "app", customerID, "error", err)
+	}
 
 	existing, found, err := s.configs.AgentConfigByName(ctx, customerID, name)
 	if err != nil {

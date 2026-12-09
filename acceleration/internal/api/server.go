@@ -97,6 +97,9 @@ type customerContextKey struct{}
 // rate limit and a bill are counted against.
 type organizationContextKey struct{}
 
+// namesContextKey holds the organization's and the app's names as Stream's proxy gave them.
+type namesContextKey struct{}
+
 // serverSideContextKey holds whether the caller is a process the customer runs.
 type serverSideContextKey struct{}
 
@@ -1283,6 +1286,9 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		if err == nil && principal.AppID != "" {
 			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
 			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
+			ctx = context.WithValue(ctx, namesContextKey{}, store.Names{
+				Organization: principal.OrganizationName, App: principal.AppName,
+			})
 			ctx = context.WithValue(ctx, serverSideContextKey{}, principal.ServerSide)
 			ctx = context.WithValue(ctx, kindContextKey{}, principal.Kind)
 			ctx = context.WithValue(ctx, requestKeyContextKey{}, s.vouchedKey(r, principal))
@@ -1297,8 +1303,6 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 			ctx = routing.WithAttribution(ctx, attributionOf(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(principal.AppID, principal.OrganizationID, principal.OrganizationTier)
-			s.policies.SeeOrganizationName(principal.OrganizationID, principal.OrganizationName)
-			s.policies.SeeAppName(principal.AppID, principal.AppName)
 			s.recordUser(ctx, principal)
 			s.recordEmail(ctx, principal)
 			s.keepServerToken(ctx, r, principal.AppID)
@@ -1474,6 +1478,13 @@ func CustomerFrom(ctx context.Context) (string, bool) {
 func OrganizationFrom(ctx context.Context) string {
 	organizationID, _ := ctx.Value(organizationContextKey{}).(string)
 	return organizationID
+}
+
+// namesFrom returns the organization's and the app's names the request carried, empty
+// outside proxy mode or when the proxy gave none.
+func namesFrom(ctx context.Context) store.Names {
+	names, _ := ctx.Value(namesContextKey{}).(store.Names)
+	return names
 }
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather

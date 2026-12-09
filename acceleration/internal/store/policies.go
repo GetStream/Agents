@@ -163,52 +163,6 @@ func (s *Store) TierOf(ctx context.Context, organizationID string) (string, erro
 	return seen.Tier, nil
 }
 
-// OrganizationName is the display name Stream last sent for an organization, kept for operator
-// Slack notifications (limit notices and hourly cost anomalies).
-type OrganizationName struct {
-	bun.BaseModel `bun:"table:organization_names,alias:oname"`
-
-	OrganizationID string    `bun:"organization_id,pk"`
-	Name           string    `bun:"name,notnull"`
-	SeenAt         time.Time `bun:"seen_at,notnull"`
-}
-
-// SetOrganizationName records the display name an organization was seen with at seenAt. A name
-// seen earlier than the one recorded changes nothing.
-func (s *Store) SetOrganizationName(ctx context.Context, organizationID, name string, seenAt time.Time) error {
-	if organizationID == "" || name == "" {
-		return errors.New("store: an organization's name needs an organization and a name")
-	}
-	seen := &OrganizationName{OrganizationID: organizationID, Name: name, SeenAt: seenAt.UTC()}
-	_, err := s.db.NewInsert().Model(seen).
-		On("CONFLICT (organization_id) DO UPDATE").
-		Set("name = EXCLUDED.name").
-		Set("seen_at = EXCLUDED.seen_at").
-		Where("oname.seen_at < EXCLUDED.seen_at").
-		Exec(ctx)
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("store: set organization name: %w", err))
-	}
-	return nil
-}
-
-// OrganizationNameOf returns the display name an organization was last seen with, or nothing
-// for one never seen with any.
-func (s *Store) OrganizationNameOf(ctx context.Context, organizationID string) (string, error) {
-	if organizationID == "" {
-		return "", nil
-	}
-	var seen OrganizationName
-	err := s.db.NewSelect().Model(&seen).Where("organization_id = ?", organizationID).Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("store: organization name of: %w", err))
-	}
-	return seen.Name, nil
-}
-
 // Policy returns a scope's document. A scope nobody has written a policy for gets the
 // empty document rather than an error, since that is what almost every scope is.
 func (s *Store) Policy(ctx context.Context, scope PolicyScope, id string) (PolicyDocument, error) {

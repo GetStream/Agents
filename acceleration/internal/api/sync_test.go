@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -33,6 +34,47 @@ func (s *SyncSuite) SetupSuite() {
 // is called and applying one again is what it means to change it.
 func (s *SyncSuite) SetupTest() {
 	s.useApp(s.data.createApp())
+}
+
+// ProxiedSyncSuite syncs as a router behind Stream's proxy is synced, which names the
+// organization and the app.
+type ProxiedSyncSuite struct {
+	RouterSuite
+}
+
+func TestProxiedSyncSuite(t *testing.T) {
+	proxied := new(ProxiedSyncSuite)
+	proxied.proxied = true
+	runSuite(t, proxied)
+}
+
+func (s *ProxiedSyncSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+func (s *ProxiedSyncSuite) syncNamed(organizationName, appName string) {
+	header := http.Header{}
+	header.Set(auth.AppHeader, s.customerID())
+	header.Set(auth.OrganizationHeader, s.app.organization.ID)
+	header.Set(auth.AuthTypeHeader, auth.AuthTypeServer)
+	header.Set(auth.OrganizationNameHeader, organizationName)
+	header.Set(auth.AppNameHeader, appName)
+	client := &testClient{suite: &s.RouterSuite, header: header}
+	s.Equal(http.StatusOK, client.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief."}, nil))
+}
+
+func (s *ProxiedSyncSuite) TestASyncRecordsTheNamesTheProxyGave() {
+	s.syncNamed("Łódź %26 Co", "Acme Prod")
+
+	names, err := s.store.NamesOf(context.Background(), s.app.organization.ID, s.customerID())
+	s.Require().NoError(err)
+	s.Equal(store.Names{Organization: "Łódź & Co", App: "Acme Prod"}, names)
+
+	s.syncNamed("Acme Corp", "Acme Live")
+	names, err = s.store.NamesOf(context.Background(), s.app.organization.ID, s.customerID())
+	s.Require().NoError(err)
+	s.Equal(store.Names{Organization: "Acme Corp", App: "Acme Live"}, names, "a sync with the same hash still follows a rename")
 }
 
 func (s *SyncSuite) TestSyncingAnAgentStoresItsInstructionsAndSkills() {
