@@ -91,11 +91,11 @@ development build.
 
 ### Releasing
 
-The **Release React Native SDK** workflow (`release-sdk-react-native.yml`) publishes to npm, run
-by hand from `main` or by a release of the whole repository. It works as the JS SDK's does (see
-"Releasing" in `sdks/js/README.md`), with the same rules (`release.config.mjs`) on commits scoped
-`sdk-react-native`: `feat(sdk-react-native):`, `fix(sdk-react-native):` and
-`perf(sdk-react-native):` move the patch, a breaking change the minor. A commit scoped `sdk-js`
+The **Release React Native SDK** workflow (`release-sdk-react-native.yml`) publishes to npm, run by
+hand from `main` or by a release of the whole repository. It works as the JS SDK's does (see
+"Releasing" in `sdks/js/README.md`), with the same rules (`release.config.mjs`) on the commits that
+changed what it ships (the paths in `release.config.mjs`) or are scoped `sdk-react-native`: `feat`,
+`fix` and `perf` move the patch, a breaking change the minor. A commit that changes only the core
 releases only the core. Tags are `sdk-react-native-v*`, which the podspec names as its source.
 `prepublishOnly` builds the declarations in `dist/`, so the core's `dist/` is built first. The
 `release-sdks` skill has the one-time npm setup.

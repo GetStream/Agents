@@ -401,13 +401,14 @@ func (s *SessionToolsSuite) TestARefusedValueLongerThanTheLimitIsNotRepeated() {
 	s.NotContains(refused(atLimit+"x"), atLimit)
 }
 
-// A guest is the caller a refusal is most worth bounding for: anyone may open a guest session.
-func (s *SessionToolsSuite) TestAGuestSendingAToolWithALongNameIsToldOnlyTheStartOfIt() {
+// A device's refusal is bounded: what it sent is echoed only in part. A guest has no session.tools,
+// so the device is a signed-in user's.
+func (s *SessionToolsSuite) TestADeviceSendingAToolWithALongNameIsToldOnlyTheStartOfIt() {
 	name, kept := aLongToolName()
 	request := textSession(nil)
 	request.Tools = &[]SessionTool{{Name: name}}
 
-	status, body := s.guestClient.call(http.MethodPost, "/v1/agents/sessions", request)
+	status, body := s.client.call(http.MethodPost, "/v1/agents/sessions", request)
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(string(body), kept)
@@ -415,9 +416,9 @@ func (s *SessionToolsSuite) TestAGuestSendingAToolWithALongNameIsToldOnlyTheStar
 	s.Less(len(body), 1000)
 
 	request.Tools = &[]SessionTool{{Name: name, Description: "mine"}}
-	opened := s.guestClient.createSession(request)
+	opened := s.client.createSession(request)
 
-	status, body = s.guestClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+	status, body = s.client.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
 		AddSessionToolsRequest{Tools: []SessionTool{{Name: name, Description: "again"}}})
 
 	s.Equal(http.StatusConflict, status)

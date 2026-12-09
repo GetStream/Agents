@@ -34,6 +34,7 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 	manageKeys, err := auth.ParseKeySet("m1:secret-manage-key-32-bytes-long!!")
 	require.NoError(t, err)
 	srv, err := NewServer(Options{
+		Permissions:  testPermissions,
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		ManageKeys:   manageKeys,
 		Tasks:        tasks.NewManager(tr),
@@ -103,7 +104,8 @@ func TestOnlyAPeerCanSendATaskToThisRouter(t *testing.T) {
 
 func TestARouterWithoutATaskReceiverAnswersAPeersTaskUnavailable(t *testing.T) {
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 	})
 	require.NoError(t, err)
 
@@ -136,6 +138,7 @@ func (f failingEnqueuer) EnqueueRaw(context.Context, tasks.TaskType, []byte, tas
 
 func TestAPeerTaskTheRouterRefusesIsAnsweredInvalidRequestWithItsReason(t *testing.T) {
 	srv, err := NewServer(Options{
+		Permissions:  testPermissions,
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		TaskReceiver: shardroute.NewReceiver(taskstest.New(t, taskstest.Manual())),
 	})
@@ -152,6 +155,7 @@ func TestAPeerTaskTheRouterRefusesIsAnsweredInvalidRequestWithItsReason(t *testi
 
 func TestAPeerTaskTheBrokerCannotTakeIsAnsweredUnavailableWithNothingOfTheCause(t *testing.T) {
 	srv, err := NewServer(Options{
+		Permissions:  testPermissions,
 		Routers:      map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		TaskReceiver: shardroute.NewReceiver(failingEnqueuer{err: errors.New("dial tcp 10.0.0.5:6379: connection refused")}),
 		Logger:       slog.New(slog.DiscardHandler),
@@ -170,8 +174,9 @@ func TestAPeerTaskTheBrokerCannotTakeIsAnsweredUnavailableWithNothingOfTheCause(
 func TestQueueFailureAnswersAStrictMessageNoShardTookWithResidencyDown(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Tasks:   tasks.NewManager(tr),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:       tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 
@@ -188,8 +193,9 @@ func TestQueueFailureCountsAMessageAlreadyQueuedAsDone(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	tasks.RegisterFunc(tr.Registry(), func(context.Context, chatinboundtasks.DispatchMessage) error { return nil })
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Tasks:   tasks.NewManager(tr),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:       tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 	publish := func() error {
@@ -206,8 +212,9 @@ func TestQueueFailureCountsAMessageAlreadyQueuedAsDone(t *testing.T) {
 func TestChatInboundInMemoryFenceAndHeardCache(t *testing.T) {
 	tr := taskstest.New(t, taskstest.Manual())
 	srv, err := NewServer(Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Tasks:   tasks.NewManager(tr),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Tasks:       tasks.NewManager(tr),
 	})
 	require.NoError(t, err)
 

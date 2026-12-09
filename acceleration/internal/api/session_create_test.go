@@ -949,13 +949,16 @@ func (s *SessionCreateSuite) TestADeviceMayNotSendMemoryUserId() {
 }
 
 // A device's memory is its own: the router takes the user from its token.
+// A guest has no session.memory, so only a signed-in user's device remembers.
 func (s *SessionCreateSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
-	for _, device := range []*testClient{s.data.createUser(), s.data.createGuest()} {
-		request := textSession(nil)
-		request.Memory = &SessionMemory{Enabled: true}
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true}
+	device := s.data.createUser()
 
-		s.Equal(device.userID, s.memoryUserOf(device.createSession(request).Id), "%s", device.kind)
-	}
+	s.Equal(device.userID, s.memoryUserOf(device.createSession(request).Id))
+	status, failure := s.data.createGuest().failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusForbidden, status)
+	s.Contains(failure, `"session.memory"`)
 }
 
 // A user id Stream keeps for itself is refused as memory.user_id, so a device going by one gets a session that

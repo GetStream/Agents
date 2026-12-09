@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -113,6 +114,9 @@ func RefusedRequest(err error) error {
 	}
 	if answer, unkept := unkeptAnswer(err); unkept {
 		return answer
+	}
+	if denied, ok := errors.AsType[*permission.DeniedError](err); ok {
+		return apierr.PermissionDenied(denied.Error())
 	}
 	switch {
 	case errors.Is(err, routing.ErrCustomerKeyUnavailable):

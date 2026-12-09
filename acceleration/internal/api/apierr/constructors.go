@@ -32,6 +32,11 @@ func Forbidden(message string) APIError {
 	return New(ErrorTypePermission, message)
 }
 
+// PermissionDenied refuses a device that lacks the permissions the message names.
+func PermissionDenied(message string) APIError {
+	return APIError{Type: ErrorTypePermission, Code: errcode.PermissionDenied, Message: message}
+}
+
 // PaymentRequired is work refused for money: the code says whose money and why.
 func PaymentRequired(code, message string) APIError {
 	return APIError{Type: ErrorTypePaymentRequired, Code: code, Message: message}

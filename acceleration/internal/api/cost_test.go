@@ -81,8 +81,13 @@ func (s *CostSuite) TestAnImageSaysWhatItCost() {
 }
 
 func (s *CostSuite) TestAnEndUserSeesNoCost() {
+	// A guest or an anonymous caller has no search.run: its refusal tells it nothing of money either.
 	for name, client := range map[string]*testClient{"user": s.client, "guest": s.guestClient, "anonymous": s.anonymousClient} {
-		response := s.answered(client, http.MethodPost, "/v1/search", SearchRequest{Query: "what it cost"}, http.StatusOK)
+		status := http.StatusOK
+		if client.onTheGuestLine() {
+			status = http.StatusForbidden
+		}
+		response := s.answered(client, http.MethodPost, "/v1/search", SearchRequest{Query: "what it cost"}, status)
 
 		for _, header := range []string{headerCostMicros, headerCostEstimated, headerBalanceMicros, headerBalanceWarning} {
 			s.Empty(response.Header.Get(header), "%s: an end user is told nothing of money (%s)", name, header)

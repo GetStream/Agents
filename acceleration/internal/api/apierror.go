@@ -44,6 +44,7 @@ const (
 	codeValidationFailed         = errcode.ValidationFailed
 	codeMissingOrganization      = errcode.MissingOrganization
 	codeServerSideOnly           = errcode.ServerSideOnly
+	codePermissionDenied         = errcode.PermissionDenied
 	codeNotConfigured            = errcode.NotConfigured
 	codeContactDuplicate         = errcode.ContactDuplicate
 	codeCampaignLocked           = errcode.CampaignLocked
@@ -119,6 +120,7 @@ func newAPIError(errorType ErrorType, message string) APIError { return apierr.N
 func invalidRequest(message string) APIError                   { return apierr.InvalidRequest(message) }
 func unauthenticated(message string) APIError                  { return apierr.Unauthenticated(message) }
 func forbidden(message string) APIError                        { return apierr.Forbidden(message) }
+func permissionDenied(message string) APIError                 { return apierr.PermissionDenied(message) }
 func notFound(message string) APIError                         { return apierr.NotFound(message) }
 func unknownOr(err, missing error, unknown APIError) error {
 	return apierr.UnknownOr(err, missing, unknown)

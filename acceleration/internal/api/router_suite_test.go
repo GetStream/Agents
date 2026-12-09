@@ -84,6 +84,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/siptrunk"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -315,6 +316,10 @@ type RouterSuite struct {
 	// limitsMode is the suite's ROUTER_LIMITS_MODE, for a suite to set before it starts the
 	// harness. Empty is enforce.
 	limitsMode config.LimitsMode
+	// permissionsMode is the suite's ROUTER_PERMISSIONS_MODE, for a suite to set before it starts
+	// the harness. Empty is enforce, as the spec has tests run.
+	permissionsMode config.PermissionsMode
+	permissions     *permission.Checker
 	// privateModels lets the suite's custom models sit on a private address, as a self-hosted
 	// router's models.private_endpoints does; a suite sets it before it starts the harness.
 	privateModels bool
@@ -587,7 +592,10 @@ type RouterSuite struct {
 	sttInstances []routing.ProviderConfig
 	// speechToSpeech gives the sessions the suite's speech-to-speech stub, for a suite to set
 	// before it starts the harness. Off, a session naming one is refused.
-	speechToSpeech   bool
+	speechToSpeech bool
+	// sessionSearch gives the sessions the suite's search router, so a session offers the search
+	// tool, for a suite to set before it starts the harness. Off, no session offers it.
+	sessionSearch    bool
 	llmFactories     func(*llmrouter.Registry)
 	knowledgeRegions map[string]knowledge.Backend
 	sandboxTargets   map[string]string
@@ -826,6 +834,7 @@ func (s *RouterSuite) SetupSuite() {
 	// Every text, call and number asks the same admission as a model, as in cmd/router.
 	s.gate = dlc.NewGate(pgStore, liveClient.Redis(), s.sandbox, logger).Charging(policies).Limiting(s.limitsMode)
 	s.phoneRecorder = s.telephonyRecorder(logger)
+	s.permissions = permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions := s.sessionManager(streams, directory, session.Connectors{Registry: s.connectors, Transports: transports,
 		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, dataKeys, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
 	s.inbound = s.channels(sessions, logger)
@@ -929,6 +938,7 @@ func (s *RouterSuite) SetupSuite() {
 		Live:            liveClient,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		Permissions:     s.permissions,
 		ShardRouting:    s.shardRouting,
 		Shards:          s.shards,
 		Phone:           s.telephony(logger),
@@ -1781,8 +1791,13 @@ func (s *RouterSuite) sessionManager(
 	if s.speechToSpeech {
 		speechToSpeech = streams.STS
 	}
+	var finding *searchrouter.Router
+	if s.sessionSearch {
+		finding = streams.Search
+	}
 	sessions, err := session.NewManager(session.ManagerOptions{
 		STS:           speechToSpeech,
+		Search:        finding,
 		Phone:         telephony,
 		Sandboxes:     sandboxes,
 		LLM:           streams.LLM,
@@ -1812,6 +1827,7 @@ func (s *RouterSuite) sessionManager(
 			s.speechMu.Unlock()
 			return edge, nil
 		},
+		Permissions: s.permissions,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
@@ -2173,6 +2189,7 @@ func (s *RouterSuite) otherRouterSealedBy(workers *dispatch.Pool, keyring *auth.
 func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sealer, logger *slog.Logger, adjust ...func(*Options)) (*httptest.Server, *Server, *session.Manager) {
 	other := s.unstartedNode()
 	directory := s.nodeDirectory(other, s.otherShard, logger)
+	permissions := permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions, err := session.NewManager(session.ManagerOptions{
 		LLM:           s.streams.LLM,
 		STT:           s.streams.STT,
@@ -2189,6 +2206,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return &silentEdge{inbound: make(chan agent.InboundAudio, 4)}, nil
 		},
+		Permissions: permissions,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
@@ -2211,6 +2229,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Live:            s.live,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		Permissions:     permissions,
 		Stream:          s.stream,
 		HookSecret:      suiteStreamSecret,
 		ChatInboundKeys: s.chatInboundKeys,
@@ -2845,6 +2864,36 @@ func (c *testClient) watch(path string) (*websocket.Conn, int) {
 	return connection, response.StatusCode
 }
 
+// onTheGuestLine says whether the client's token kind, guest or anonymous, gets the guest permissions. They lack
+// session.voice, session.incognito, session.tools and session.memory. A minted guest's token is of kind authenticated,
+// so it does not count here.
+func (c *testClient) onTheGuestLine() bool {
+	return c.kind == guest || c.kind == anonymous
+}
+
+// enforced says whether the suite's router refuses a device what the permission map does not
+// give it. Production runs shadow by default, where a guest or an anonymous caller still reaches
+// it, so a shadow suite reruns the tests whose guest or anonymous checks enforce hides.
+func (s *RouterSuite) enforced() bool {
+	return cmp.Or(s.permissionsMode, config.PermissionsEnforce) == config.PermissionsEnforce
+}
+
+// runsOnly skips the test named test unless it is one of tests: a shadow suite reruns only the
+// tests of the suite it embeds whose answers the permission mode changes.
+func runsOnly(t *testing.T, test string, tests ...string) {
+	if !slices.Contains(tests, test) {
+		t.Skip("does not depend on the permission mode, run by the suite this one embeds")
+	}
+}
+
+// assertRefusedTheVoiceSocket checks that the session socket refuses device, which has no
+// session.voice, before the upgrade.
+func (s *RouterSuite) assertRefusedTheVoiceSocket(device *testClient) {
+	status, message := device.refusal("/v1/agents/socket")
+	s.Equal(http.StatusForbidden, status, string(device.kind))
+	s.Contains(message, `"session.voice"`, string(device.kind))
+}
+
 // refusal is what the router said when it refused to open a socket, for a test asserting
 // on the message as well as the status.
 func (c *testClient) refusal(path string) (int, string) {
@@ -2942,6 +2991,15 @@ func (c *testClient) createSession(request CreateSessionRequest) Session {
 	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
 	c.suite.Require().NoError(json.Unmarshal(payload, &created))
 	return created
+}
+
+// forkSession forks session id, which the router must accept.
+func (c *testClient) forkSession(id string, request ForkSessionRequest) Session {
+	var forked Session
+	status, payload := c.call(http.MethodPost, "/v1/agents/sessions/"+id+"/fork", request)
+	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
+	c.suite.Require().NoError(json.Unmarshal(payload, &forked))
+	return forked
 }
 
 // getSession reads one back.

@@ -27,6 +27,7 @@ const (
 	ValidationFailed         = "validation_failed"
 	MissingOrganization      = "missing_organization"
 	ServerSideOnly           = "server_side_only"
+	PermissionDenied         = "permission_denied"
 	NotConfigured            = "not_configured"
 	ContactDuplicate         = "contact_duplicate"
 	CampaignLocked           = "campaign_locked"

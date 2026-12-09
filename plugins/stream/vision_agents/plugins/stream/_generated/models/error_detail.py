@@ -22,41 +22,43 @@ class ErrorDetail:
             conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and
             timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code
             not_found. It is the code of each resource that does not exist, a session included. The other codes are
-            validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this
-            deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of
-            another person), name_taken (a 409: another agent config, router config or voice already has the name. For a
-            skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of
-            the app already runs on this router. The router runs one import at a time. The same import can succeed after the
-            first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as
-            fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered
-            (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer,
-            failed or canceled. The router refuses to open the session. If the status came while the agent joined the call,
-            the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a
-            consent found no OAuth client for the connector. The message names each way that the app can give the connector
-            a client), invalid_config (a 400: an agent config that a run names does not start a session),
-            tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config
-            names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent.
-            The router refuses work that costs money until the organization adds credit. The router still serves a model
-            that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or
-            the month. The credit does not change this. The message gives the interval, the amount and the time of the
-            reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on
-            the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its
-            reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the
-            request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the
-            limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the
-            organization with the other routers. Until it can, the router refuses work that costs money. The router still
-            serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a
-            policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit
-            of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject
-            already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the
-            subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a
-            category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a
-            grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20
-            live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the
-            work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that
-            the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the
-            same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits
-            of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is
+            validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the
+            caller's token does not give the permission that the operation or a feature of the session needs. The message
+            names each missing permission), not_configured (a 400: this deployment does not have the feature),
+            unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another
+            agent config, router config or voice already has the name. For a skill, another skill of the same agent config
+            has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The
+            router runs one import at a time. The same import can succeed after the first one ends),
+            channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent
+            answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody
+            answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or
+            canceled. The router refuses to open the session. If the status came while the agent joined the call, the router
+            ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no
+            OAuth client for the connector. The message names each way that the app can give the connector a client),
+            invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a
+            session under an agent config got a function that no tool group of the config names. The message names the
+            function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that
+            costs money until the organization adds credit. The router still serves a model that costs nothing),
+            system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit
+            does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached
+            (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a
+            key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router
+            refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops
+            only that user. Retry-After contains the number of seconds until the window of the limit ends),
+            spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with
+            the other routers. Until it can, the router refuses work that costs money. The router still serves a model that
+            costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget.
+            Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the
+            same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit
+            at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend
+            limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts
+            with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the
+            future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is
+            the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field
+            contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not
+            reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an
+            agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the
+            organization. The message names the tier and the limit), account_suspended (a 403: the organization is
             suspended. The router refuses each request until Stream restores the organization. This includes a request for a
             model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the
             maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503:

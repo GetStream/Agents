@@ -59,6 +59,7 @@ func TestAnAPIKeyTokenThatSaysNoKindIsReadAsTheWeakestCallerItCouldBe(t *testing
 		{"a server token naming a user", jwt.MapClaims{"server": true, "user_id": "alice"}, KindAuthenticated, "alice"},
 		{"a token naming nobody", jwt.MapClaims{}, KindAnonymous, ""},
 		{"a null kind", jwt.MapClaims{"kind": nil, "user_id": "alice"}, KindAuthenticated, "alice"},
+		{"a Chat guest's id in a token that expires", jwt.MapClaims{"user_id": chatGuestID}, KindAuthenticated, chatGuestID},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			principal, err := a.Authenticate(context.Background(), signedRequest(t, keyID, secret, row.claims))
@@ -70,6 +71,36 @@ func TestAnAPIKeyTokenThatSaysNoKindIsReadAsTheWeakestCallerItCouldBe(t *testing
 		})
 	}
 }
+
+// chatGuestID is an id of the shape Stream Chat's guest endpoint gives a guest.
+const chatGuestID = "guest-3f2504e0-4f89-11d3-9a0c-0305e82c3301-alice"
+
+// Stream Chat's guest endpoint needs no credential and signs, with the app's secret, a token that
+// says no kind and has no expiry. If the router read it like any token that names a user, the guest
+// would get the permissions of a signed-in user.
+func TestAChatGuestTokenWithNoExpiryIsRefused(t *testing.T) {
+	a, keyID, secret := keyedAuth(t, App{AppID: "app-1", OrganizationID: "org-1"})
+
+	for name, exp := range map[string]any{"no exp": absent{}, "exp 0": 0, "exp null": nil} {
+		t.Run(name, func(t *testing.T) {
+			claims := jwt.MapClaims{"user_id": chatGuestID, "iat": time.Now().Unix()}
+			if _, left := exp.(absent); !left {
+				claims["exp"] = exp
+			}
+			tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(secret))
+			require.NoError(t, err)
+			r := httptest.NewRequest(http.MethodGet, "/v1/agents/sessions?api_key="+keyID, nil)
+			r.Header.Set("Authorization", "Bearer "+tok)
+
+			_, err = a.Authenticate(context.Background(), r)
+
+			require.ErrorIs(t, err, ErrUnauthenticated)
+		})
+	}
+}
+
+// absent marks a claim the token leaves out.
+type absent struct{}
 
 // The kind a token says is the kind it is, and one that is not a kind is refused.
 func TestAnAPIKeyTokenThatSaysAnInvalidKindIsRefused(t *testing.T) {

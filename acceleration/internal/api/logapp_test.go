@@ -569,8 +569,9 @@ func (s *LogAppSuite) TestARequestThatIsNoHealthProbeIsLoggedWhenItSucceeds() {
 func (s *LogAppSuite) healthServer(failing bool) (*Server, *lockedLog) {
 	logged := &lockedLog{}
 	options := Options{
-		Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Logger:  slog.New(NewLogHandler(slog.NewTextHandler(logged, nil))),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Logger:      slog.New(NewLogHandler(slog.NewTextHandler(logged, nil))),
 	}
 	if failing {
 		closed, err := store.Open(testDatabase(s.T(), os.Getenv("ROUTER_POSTGRES_DSN")))

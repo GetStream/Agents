@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -35,6 +36,10 @@ const guestTokenValidity = 24 * time.Hour
 // guestPrefix marks the ids this mints, so a guest is recognisable as one in a transcript
 // and in the Stream dashboard without looking the row up.
 const guestPrefix = "guest-"
+
+// mintedGuestID matches the ids newGuest mints: guestPrefix and store.NewID, which is 32 lowercase
+// hex digits.
+var mintedGuestID = regexp.MustCompile("^" + guestPrefix + "[0-9a-f]{32}$")
 
 // guestRole is what Stream is told these users are. It is the role an app turns off when it
 // does not admit guests, so naming it here is what makes that switch mean anything.
