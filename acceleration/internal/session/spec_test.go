@@ -1,6 +1,7 @@
 package session
 
 import (
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -1107,6 +1108,98 @@ func (s *SpecSuite) TestAFailedSkillReadRefusesNoSessionInShadowOrOff() {
 		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
 
 		s.NoError(manager.checkPermissions(s.T().Context(), &spec), mode)
+	}
+}
+
+// A guest's voice session without a subagent never loads its skills, so unreadable skills mean no camera.
+// Shadow counts a camera only for skills it read.
+func (s *SpecSuite) TestShadowCountsNoCameraForSkillsItCouldNotRead() {
+	for skill, counted := range map[string]bool{"deleted-skill": false, "vision": true} {
+		var logged strings.Builder
+		checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+		manager := &Manager{options: ManagerOptions{Permissions: checker}}
+		spec := FromConfig(store.AgentConfig{Skills: []string{skill}, Models: store.AgentModels{Subagent: noSubagent}})
+		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+		spec.CustomerID = "app-" + rand.Text()
+
+		s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+		s.Equal(counted, strings.Contains(logged.String(), "session.video"), "%s: %s", skill, logged.String())
+	}
+}
+
+// The session loads the skills the check read, so a skill edited between the check and the load cannot give a
+// guest the camera.
+func (s *SpecSuite) TestTheSessionLoadsTheSkillsTheCheckRead() {
+	for _, mode := range []config.PermissionsMode{config.PermissionsEnforce, config.PermissionsShadow} {
+		checker := permission.NewChecker(config.Permissions{Mode: mode}, slog.New(slog.DiscardHandler))
+		manager := &Manager{options: ManagerOptions{Permissions: checker}}
+		spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+
+		s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+		s.Require().NotNil(spec.checkedSkills, mode)
+		s.Equal("vision", spec.checkedSkills.Skills[0].Name, mode)
+	}
+}
+
+// In an app listed for enforce, a skill that cannot be read still takes the camera away, even though the
+// global mode is shadow.
+func (s *SpecSuite) TestAnAppListedForEnforceLosesTheCameraOfSkillsItCouldNotRead() {
+	app := "app-" + rand.Text()
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{app}}, slog.New(slog.DiscardHandler))
+	manager := &Manager{options: ManagerOptions{Permissions: checker}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"deleted-skill"}})
+	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind, spec.CustomerID = true, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest, app
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.True(spec.dropped(permission.SessionVideo))
+}
+
+// Off drops nothing, so the check reads no skills. A guest's voice session without a subagent must cost the
+// store no extra read.
+func (s *SpecSuite) TestOffReadsNoSkillsForAGuest() {
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsOff}, slog.New(slog.DiscardHandler))
+	manager := &Manager{options: ManagerOptions{Permissions: checker}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}, Models: store.AgentModels{Subagent: noSubagent}})
+	spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = false, noSearch, routing.Caller{UserID: "g"}, auth.KindGuest
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.Nil(spec.checkedSkills)
+	s.False(spec.configCaptures)
+}
+
+// The same rules hold for a scheduled run for a guest's task: off reads no skills.
+func (s *SpecSuite) TestOffReadsNoSkillsForAGuestsRun() {
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsOff}, slog.New(slog.DiscardHandler))
+	manager := &Manager{options: ManagerOptions{Permissions: checker}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+	spec.Text, spec.SearchTarget = true, noSearch
+	asGuestsRun(&spec)
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.Nil(spec.checkedSkills)
+	s.False(spec.configCaptures)
+}
+
+// The same rules hold for a scheduled run for a guest's task: shadow counts a camera only for skills it read.
+func (s *SpecSuite) TestShadowCountsNoCameraForAGuestsRunWhoseSkillsCouldNotBeRead() {
+	for skill, counted := range map[string]bool{"deleted-skill": false, "vision": true} {
+		var logged strings.Builder
+		checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+		manager := &Manager{options: ManagerOptions{Permissions: checker}}
+		spec := FromConfig(store.AgentConfig{Skills: []string{skill}})
+		spec.Text, spec.SearchTarget = true, noSearch
+		asGuestsRun(&spec)
+		spec.CustomerID = "app-" + rand.Text()
+
+		s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+		s.Equal(counted, strings.Contains(logged.String(), "session.video"), "%s: %s", skill, logged.String())
 	}
 }
 
