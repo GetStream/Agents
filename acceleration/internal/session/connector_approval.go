@@ -14,6 +14,7 @@ import (
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -117,7 +118,7 @@ func (a *approvals) mayApprove(ctx context.Context, spec Spec, checkedAtOpen boo
 // into a session its backend opened. A turn that was heard, or sent by the session's own device,
 // is decided by the session's caller, as when the session opened.
 func approver(ctx context.Context, spec Spec, checkedAtOpen bool) (permission.Set, bool) {
-	if sender, ok := agent.SenderFrom(ctx); ok && !(DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID) {
+	if sender, ok := agent.SenderFrom(ctx); ok && !sentByOwnDevice(spec, sender) {
 		kind := auth.KindAnonymous
 		if sender.Verified {
 			kind = auth.KindAuthenticated
@@ -136,6 +137,15 @@ func approver(ctx context.Context, spec Spec, checkedAtOpen bool) (permission.Se
 		return permission.Set{}, false
 	}
 	return permission.For(spec.CallerKind, caller), true
+}
+
+// sentByOwnDevice reports whether the device that opened the session sent the turn. The backend
+// sends for the same user id but is not that device, except in a scheduled run, which acts for it.
+func sentByOwnDevice(spec Spec, sender routing.Caller) bool {
+	if sender.ServerSide && !spec.runForDevice() {
+		return false
+	}
+	return DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID
 }
 
 // cannotApprove is what the model reads, and how the call is recorded, when the person behind the

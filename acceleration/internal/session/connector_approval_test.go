@@ -304,24 +304,31 @@ func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker 
 // A guest cannot answer approvals, so a tool that gains approval after its session opened is
 // answered at once and never waits out approvalWait, whatever kind of device the caller is. A
 // guest the router minted has an account's kind, and a scheduled run of a guest's task acts for
-// that guest.
+// that guest, also in the turn the task sends, whose sender is server-side.
 func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() {
 	for name, caller := range map[string]struct {
 		kind              auth.Kind
 		guest, serverSide bool
+		sender            *routing.Caller
 	}{
 		"guest": {kind: auth.KindGuest}, "anonymous": {kind: auth.KindAnonymous},
 		"minted guest": {kind: auth.KindAuthenticated, guest: true}, "run of a guest's task": {kind: auth.KindGuest, serverSide: true},
+		"turn of a run of a guest's task": {kind: auth.KindGuest, serverSide: true,
+			sender: &routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
 	} {
 		s.Run(name, func() {
 			d, connection := s.approvalAddedAfterOpen(caller.kind, testPermissions)
 			d.spec.Caller.Guest, d.spec.Caller.ServerSide = caller.guest, caller.serverSide
 			d.approvals.wait = time.Minute
+			ctx := s.ctx
+			if caller.sender != nil {
+				ctx = agent.WithSender(ctx, *caller.sender)
+			}
 
-			said, err := s.call(d, "crm__whoami", "{}")
+			parts, err := d.Run(ctx, llm.ToolCall{ID: "call-" + name, Name: "crm__whoami", Arguments: "{}"})
 
 			s.Require().NoError(err)
-			s.JSONEq(`{"status":"unavailable","message":"crm__whoami runs only once the user allows it, and this user may not allow it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat."}`, said)
+			s.JSONEq(`{"status":"unavailable","message":"crm__whoami runs only once the user allows it, and this user may not allow it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat."}`, llm.TextOf(parts))
 			s.Empty(s.questionOfAny(), "nobody was asked")
 			s.Zero(s.provider.calls("primary"))
 			row := s.rows(connection)[0]
@@ -389,18 +396,26 @@ func (s *ConnectorApprovalSuite) TestAGuestsTurnOnItsBackendsSessionIsAnsweredAt
 }
 
 // The control: on the same session the backend's own turn, a scheduled turn and a signed-in
-// user's turn still wait, since each of them can answer.
+// user's turn still wait, since each of them can answer. The backend's turn waits on a session its
+// guest opened too: the backend sends for the guest's user id, but it can answer.
 func (s *ConnectorApprovalSuite) TestOtherTurnsOnTheBackendsSessionStillWait() {
-	for name, sender := range map[string]routing.Caller{
-		"backend":   {UserID: "alice", ServerSide: true, Verified: true},
-		"scheduled": {UserID: "alice", ServerSide: true, Guest: true},
-		"signed in": {UserID: "alice", Verified: true},
+	for name, turn := range map[string]struct {
+		sender      routing.Caller
+		guestOpened bool
+	}{
+		"backend":                        {sender: routing.Caller{UserID: "alice", ServerSide: true, Verified: true}},
+		"scheduled":                      {sender: routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
+		"signed in":                      {sender: routing.Caller{UserID: "alice", Verified: true}},
+		"backend on its guest's session": {sender: routing.Caller{UserID: "alice", ServerSide: true, Verified: true}, guestOpened: true},
 	} {
 		s.Run(name, func() {
 			d := s.backendsSession(testPermissions)
+			if turn.guestOpened {
+				d, _ = s.approvalAddedAfterOpen(auth.KindGuest, testPermissions)
+			}
 			callID := "call-" + name
 
-			answer := s.callInBackground(agent.WithSender(s.ctx, sender), d, callID, "crm__whoami", "{}")
+			answer := s.callInBackground(agent.WithSender(s.ctx, turn.sender), d, callID, "crm__whoami", "{}")
 
 			s.Require().Eventually(func() bool { return s.questionOf(callID) != nil }, 5*time.Second, 10*time.Millisecond)
 			s.NoError(d.answerApproval(callID, "command-1", anyone, true, ""))
