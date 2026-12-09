@@ -17517,13 +17517,13 @@ namespace GetStream.VisionAgents.Models
         public SessionToolApproval? Approval { get; set; } = default!;
 
         /// <summary>
-        /// What the model is told the function does. The model uses it to decide when to call the function.
+        /// A text that says what the function does.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("description")]
         public string Description { get; set; } = default!;
 
         /// <summary>
-        /// The title people in the conversation see while a call runs, such as "Checking your location".
+        /// A short title for a call of the function, such as "Checking your location". If you do not send it, the function has no title.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("display_title")]
         public string? DisplayTitle { get; set; } = default!;

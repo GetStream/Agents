@@ -2212,9 +2212,9 @@ func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 // ToolDefinition is what the model is told about one function of a tool group.
 type ToolDefinition struct {
 	Name         string               `json:"name" doc:"The name of the function, as the group's tools names it."`
-	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"What the model is told the function does. The model uses it to decide when to call the function."`
+	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"A text that says what the function does."`
 	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments."`
-	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"The title people in the conversation see while a call runs, such as \"Checking your location\"."`
+	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"A short title for a call of the function, such as \"Checking your location\". If you do not send it, the function has no title."`
 	Approval     *SessionToolApproval `json:"approval,omitempty"`
 }
 

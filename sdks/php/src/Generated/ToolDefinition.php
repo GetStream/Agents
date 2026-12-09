@@ -14,12 +14,12 @@ use GetStream\VisionAgents\Json;
 final readonly class ToolDefinition
 {
     public function __construct(
-        // What the model is told the function does. The model uses it to decide when to call the function.
+        // A text that says what the function does.
         public string $description,
         // The name of the function, as the group's tools names it.
         public string $name,
         public ?SessionToolApproval $approval = null,
-        // The title people in the conversation see while a call runs, such as "Checking your location".
+        // A short title for a call of the function, such as "Checking your location". If you do not send it, the func...
         public ?string $displayTitle = null,
         // A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels dee...
         /** @var array<string, mixed>|null */

@@ -14800,9 +14800,9 @@ impl ::std::convert::TryFrom<::std::string::String> for ToolCallStatus {
 pub struct ToolDefinition {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub approval: ::std::option::Option<SessionToolApproval>,
-    ///What the model is told the function does. The model uses it to decide when to call the function.
+    ///A text that says what the function does.
     pub description: ::std::string::String,
-    ///The title people in the conversation see while a call runs, such as "Checking your location".
+    ///A short title for a call of the function, such as "Checking your location". If you do not send it, the function has no title.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display_title: ::std::option::Option<::std::string::String>,
     ///The name of the function, as the group's tools names it.

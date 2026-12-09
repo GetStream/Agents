@@ -11518,9 +11518,9 @@ export type components = {
         /** @description The description, arguments and approval of one function in a tool group. */
         readonly ToolDefinition: {
             readonly approval?: components["schemas"]["SessionToolApproval"];
-            /** @description What the model is told the function does. The model uses it to decide when to call the function. */
+            /** @description A text that says what the function does. */
             readonly description: string;
-            /** @description The title people in the conversation see while a call runs, such as "Checking your location". */
+            /** @description A short title for a call of the function, such as "Checking your location". If you do not send it, the function has no title. */
             readonly display_title?: string;
             /** @description The name of the function, as the group's tools names it. */
             readonly name: string;

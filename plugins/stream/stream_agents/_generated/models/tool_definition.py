@@ -21,8 +21,7 @@ class ToolDefinition:
     """The description, arguments and approval of one function in a tool group.
 
     Attributes:
-        description (str): What the model is told the function does. The model uses it to decide when to call the
-            function.
+        description (str): A text that says what the function does.
         name (str): The name of the function, as the group's tools names it.
         approval (SessionToolApproval | Unset): Says a person must allow each call before it runs. In a persistent
             conversation the call's ai_tool_call attachment opens as awaiting_approval, addressed to the person whose
@@ -35,8 +34,8 @@ class ToolDefinition:
             written; a speech-to-speech model is told to ask it in those words. Only a yes within 15 seconds of the question
             finishing sends the call, under its own id and with approved true, and the tool's timeout starts then. A no, or
             silence, declines it, and the call is never sent.
-        display_title (str | Unset): The title people in the conversation see while a call runs, such as "Checking your
-            location".
+        display_title (str | Unset): A short title for a call of the function, such as "Checking your location". If you
+            do not send it, the function has no title.
         parameters (ToolDefinitionParameters | Unset): A JSON Schema object that describes the arguments of the
             function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
     """
