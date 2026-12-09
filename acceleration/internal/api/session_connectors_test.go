@@ -368,6 +368,53 @@ func (s *SessionConnectorsSuite) TestTheBackendCarryingOnItsGuestsSessionKeepsTh
 	s.Contains(carried.Tools(), openEcho)
 }
 
+// The connectors a guest's session lost are the config's, so its backend gets them back by carrying
+// the session on, whether this process holds it or reads it from its row.
+func (s *SessionConnectorsSuite) TestABackendCarryingOnAGuestsSessionGetsTheConfigsConnectorsOnBothPaths() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+	guest := s.data.createGuest()
+	backend := s.serverClient.actingFor(guest)
+
+	for _, endsHere := range []bool{false, true} {
+		opened := guest.createSession(CreateSessionRequest{ConfigId: &config})
+		s.Empty(s.heldSession(opened.Id).Spec().ConnectorBindings, "the guest's own session")
+		if endsHere {
+			s.endHere(opened.Id)
+		} else {
+			guest.stopSession(opened.Id)
+		}
+
+		status, payload := backend.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+
+		s.Require().Equal(http.StatusOK, status, string(payload))
+		s.Contains(s.heldSession(opened.Id).Tools(), connectorEcho, "ended here: %v", endsHere)
+	}
+}
+
+// The binding that needs approval comes back the same way: a guest's carry-on of its backend's session
+// took it out, and the backend's next carry-on, in this process, gives it back.
+func (s *SessionConnectorsSuite) TestTheBackendCarryingOnAfterAGuestGetsTheConnectorThatNeedsApprovalBack() {
+	guest := s.data.createGuest()
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	held := s.binding("crm", connector, "fixed", app, echo)
+	held["require_approval"] = []string{"echo"}
+	config := s.config(held, s.binding("open", connector, "fixed", app, echo))
+	acting := s.serverClient.actingFor(guest)
+	opened := acting.createSession(CreateSessionRequest{ConfigId: &config})
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusOK, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+	s.NotContains(s.heldSession(opened.Id).Tools(), connectorEcho)
+	s.endHere(opened.Id)
+
+	s.Require().Equal(http.StatusOK, acting.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+
+	s.Contains(s.heldSession(opened.Id).Tools(), connectorEcho)
+	s.Contains(s.heldSession(opened.Id).Tools(), openEcho)
+}
+
 // A guest can send a turn into a session its backend opened for it and that still runs, so the
 // session keeps the binding that needs approval. The guest cannot answer approvals, so the call
 // of its turn is answered at once and never waits.

@@ -690,7 +690,7 @@ func (s *Server) carryOn(ctx context.Context, id string, refuse func(error) erro
 		otherKind = spec.CallerKind != KindFrom(ctx)
 		// A backend is not checked, so it gets the config's features whether this process holds the
 		// session or reads it from its row.
-		if !session.DeviceKind(KindFrom(ctx)) && !spec.BackendOpened && spec.HasDroppedFeatures() {
+		if !session.DeviceKind(KindFrom(ctx)) && spec.HasDroppedFeatures() {
 			config, failure := s.configSpec(ctx, spec.CustomerID, spec.ConfigID)
 			if failure != nil {
 				return nil, nil, failure

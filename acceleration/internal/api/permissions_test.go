@@ -1137,6 +1137,53 @@ func (s *PermissionsSuite) TestABackendCarryingOnADevicesSessionGetsTheSameFeatu
 	}
 }
 
+// A session of no agent config has the default search, which a guest's session loses. Its backend
+// gets the search back on both paths, though there is no config to read.
+func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfNoConfigGetsTheSearchOnBothPaths() {
+	backend := s.serverClient.actingFor(s.guestClient)
+	fromRow := s.guestClient.createSession(CreateSessionRequest{})
+	s.guestClient.stopSession(fromRow.Id)
+	fromMemory := s.guestClient.createSession(CreateSessionRequest{})
+	s.endHere(fromMemory.Id)
+
+	for _, id := range []string{fromRow.Id, fromMemory.Id} {
+		s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/sessions/"+id+"/resume", ResumeSessionRequest{}, nil))
+		s.Contains(s.heldSession(id).Tools(), "search", id)
+	}
+}
+
+// A backend that cannot read the config of a guest's session gets the answer on both paths: the
+// features it would get are the config's, so it does not get the guest's instead.
+func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfADeletedConfigIsAnsweredAsOnBothPaths() {
+	configID := s.schedulingConfig()
+	backend := s.serverClient.actingFor(s.guestClient)
+	fromRow := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.guestClient.stopSession(fromRow.Id)
+	fromMemory := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.endHere(fromMemory.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+
+	rowStatus, rowPayload := backend.call(http.MethodPost, "/v1/agents/sessions/"+fromRow.Id+"/resume", ResumeSessionRequest{})
+	memoryStatus, memoryPayload := backend.call(http.MethodPost, "/v1/agents/sessions/"+fromMemory.Id+"/resume", ResumeSessionRequest{})
+
+	s.Equal(http.StatusNotFound, rowStatus, string(rowPayload))
+	s.Equal(rowStatus, memoryStatus, string(memoryPayload))
+}
+
+// The control: nothing was taken out of a backend's own session, so its carry-on reads no config and
+// is answered as before when the config is gone.
+func (s *PermissionsSuite) TestABackendCarryingOnItsOwnSessionOfADeletedConfigIsLetIn() {
+	configID := s.schedulingConfig()
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+
+	s.Equal(http.StatusOK, status, string(payload))
+	s.Contains(s.heldSession(opened.Id).Tools(), "search")
+}
+
 // The control: the device's own carry-on of a session ended here is checked as before. A backend's
 // carry-on in between does not hand the device what it restored.
 func (s *PermissionsSuite) TestADeviceCarryingOnItsSessionEndedHereStillLosesTheFeatures() {
