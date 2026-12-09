@@ -34,10 +34,11 @@ export const AssistantMessageItem = ({
   const { Attachment } = useComponentFactory();
   const actions = toolCallActions(state, { onConnectTool, onDecideTool, onDeclineAuthorization, onRetryAuthorization });
   const showsUI = generatedUI !== undefined && generatedUI !== null;
-  // The list holds the reply's actions until its last text is typed out.
+  // The list holds the reply's actions until its last text is typed out: the last that shows, as
+  // an empty one draws nothing.
   let lastText: MessagePart | undefined;
   for (const part of parts) {
-    if (part.type === "text") {
+    if (part.type === "text" && part.text !== "") {
       lastText = part;
     }
   }

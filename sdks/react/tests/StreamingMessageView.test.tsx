@@ -75,6 +75,16 @@ describe("StreamingMessageView", () => {
     expect(writing).toEqual([false, true, false]);
   });
 
+  it("reports it stopped typing when it goes while it types", () => {
+    const writing: boolean[] = [];
+    const onWritingChange = (isWriting: boolean) => void writing.push(isWriting);
+    const { rerender, unmount } = render(<StreamingMessageView onWritingChange={onWritingChange} text="Hi" />);
+    rerender(<StreamingMessageView onWritingChange={onWritingChange} text="Hi there, friend" />);
+    unmount();
+
+    expect(writing).toEqual([false, true, false]);
+  });
+
   it("shows another text of the same length at once, rather than typing it from where the last stopped", () => {
     const { container, rerender } = render(<StreamingMessageView text="" />);
     rerender(<StreamingMessageView text="First answer" />);

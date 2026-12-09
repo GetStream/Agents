@@ -23,6 +23,8 @@ export const StreamingMessageView = ({ className, codeBlocks, imageUrl, onWritin
   useEffect(() => {
     reportWriting(isWriting);
   }, [isWriting, reportWriting]);
+  // A view that goes while it types, as the reply's UI takes the place of its text, is done.
+  useEffect(() => () => reportWriting(false), [reportWriting]);
   return (
     <div className={cx("str-agents__streaming-message", className)}>
       <AIMarkdown codeBlocks={codeBlocks} imageUrl={imageUrl}>
