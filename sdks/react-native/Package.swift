@@ -62,6 +62,11 @@ let dictationEnabled =
 let dictationSwiftSources = ["StreamAgentsDictationModule.swift"]
 let dictationObjCSources = ["StreamAgentsDictation.h", "StreamAgentsDictation.mm"]
 
+// The camera frames module reads the call's camera track from Stream Video's WebRTC
+// (`@stream-io/react-native-webrtc`), which has no Swift package, so a SwiftPM build leaves it out
+// and the agent is told the camera showed nothing.
+let cameraFramesSources = ["StreamAgentsCameraFrames.h", "StreamAgentsCameraFrames.mm"]
+
 let package = Package(
   name: packageName,
   platforms: [.iOS("15.1")],
@@ -97,7 +102,8 @@ let package = Package(
         .product(name: "ReactAppHeaders", package: "React-GeneratedCode"),
       ],
       path: "ios",
-      exclude: ["interfaces"] + swiftSources + (dictationEnabled ? [] : dictationObjCSources),
+      exclude: ["interfaces"] + swiftSources + cameraFramesSources
+        + (dictationEnabled ? [] : dictationObjCSources),
       // Nothing imports this module (React Native looks the modules up by class name), but SwiftPM
       // requires the public headers directory to exist.
       publicHeadersPath: ".",
