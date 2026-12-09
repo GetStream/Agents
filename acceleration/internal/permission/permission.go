@@ -38,7 +38,7 @@ const (
 )
 
 // All lists every permission, in the order they are declared. The server gets exactly this list, so a name
-// missing here is a permission it loses. TestAllListsEveryDeclaredName fails when one is.
+// missing here is a permission it loses. TestAllListsEveryDeclaredName fails when one is missing.
 var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
@@ -59,8 +59,8 @@ func of(names ...Name) permissions {
 	return permissions{names: set}
 }
 
-// userPermissions is written out in full, not as All, so a new permission is denied to a signed-in user until
-// someone decides to grant it. TestEveryKindHasADecisionForEveryPermission fails until that decision is made.
+// userPermissions names each permission and does not use All. A new permission stays denied to a signed-in user
+// until someone adds it here. TestEveryKindDecidesEveryPermission fails until someone decides.
 var userPermissions = of(
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
@@ -74,7 +74,7 @@ var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, 
 // permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here
 // gets nothing.
 var permissionsByCallerKind = map[auth.Kind]permissions{
-	// The server may do everything, and the test on All keeps that list complete.
+	// The server gets every permission in All. TestAllListsEveryDeclaredName keeps All complete.
 	auth.KindServer:        of(All...),
 	auth.KindAuthenticated: userPermissions,
 	auth.KindGuest:         guestPermissions,
