@@ -12,10 +12,9 @@ export type CameraFrameEvent = {
 };
 
 /**
- * Codegen spec of the native module that samples the call's own camera for the agent, as the
- * Swift and Kotlin SDKs do through Stream Video's filter: it reads the frames a local video track
- * publishes and keeps one every `every` milliseconds, upright, at most `longestSide` pixels on its
- * longest side, as a JPEG of `quality` (0 to 1).
+ * Codegen spec of the native module that samples the call's own camera for the agent: it reads
+ * the frames a local video track publishes and keeps one every `every` milliseconds, upright, at
+ * most `longestSide` pixels on its longest side, as a JPEG of `quality` (0 to 1).
  */
 export interface Spec extends TurboModule {
   start(trackId: string, every: number, longestSide: number, quality: number): void;

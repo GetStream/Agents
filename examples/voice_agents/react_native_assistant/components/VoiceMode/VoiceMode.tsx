@@ -131,7 +131,7 @@ const CameraPreview = ({ call }: { call: NonNullable<VoiceStateValue['call']> })
   );
 };
 
-/** Turns the camera on or off. Android asks for the camera first, as iOS does by itself. */
+/** Turns the camera on or off, asking for the camera permission first on Android. */
 const setCamera = async (voice: VoiceState, enabled: boolean) => {
   if (enabled && Platform.OS === 'android') {
     const answer = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);

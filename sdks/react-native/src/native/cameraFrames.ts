@@ -6,9 +6,9 @@ import NativeStreamAgentsCameraFrames, { type CameraFrameEvent } from "../native
 export const CAMERA_FRAME_EVENT = "StreamAgentsCameraFramesOnFrame";
 
 /**
- * Lets a `VoiceSession` sample the call's camera for the agent, which in a browser it draws in the
- * page. Here the native module reads the camera track's frames. Without the module, as in an app
- * without Stream Video, nothing is registered and the agent is told the camera showed nothing.
+ * Lets a `VoiceSession` sample the call's camera for the agent, through the native module that
+ * reads the camera track's frames. Without the module, as in an app without Stream Video, nothing
+ * is registered and the agent is told the camera showed nothing.
  */
 export const registerCameraFrames = () => {
   const native = NativeStreamAgentsCameraFrames;

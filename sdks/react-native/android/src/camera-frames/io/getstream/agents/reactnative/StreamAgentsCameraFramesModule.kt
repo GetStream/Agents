@@ -11,8 +11,7 @@ import org.webrtc.VideoTrack
 
 /**
  * The `StreamAgentsCameraFrames` TurboModule: samples a local video track of the call for the
- * agent, as the Kotlin SDK's `CameraFilter` does through Stream Video's filter. Compiled only when
- * the app has Stream Video's WebRTC, whose module holds the track.
+ * agent. Compiled only when the app has Stream Video's WebRTC, whose module holds the track.
  */
 class StreamAgentsCameraFramesModule(
   reactContext: ReactApplicationContext,

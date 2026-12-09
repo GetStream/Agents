@@ -3,8 +3,8 @@
 
 import { registerCameraFrames } from "./native/cameraFrames";
 
-// The agent can look through the call's camera wherever this package is loaded, as it can in a
-// browser, with nothing for the app to set up.
+// The agent can look through the call's camera wherever this package is loaded, with nothing for
+// the app to set up.
 registerCameraFrames();
 
 export { AgentSessionView, type AgentSessionViewProps } from "./session/AgentSessionView";

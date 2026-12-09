@@ -7,9 +7,6 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import kotlin.math.max
 
-// Ported from the Kotlin SDK's `CameraJpeg.kt` (stream-agents-android-voice), so a frame reaches
-// the agent the same way from either SDK.
-
 /** One picture in the NV21 layout `YuvImage` encodes: the luma plane, then V and U interleaved. */
 internal class Nv21(val bytes: ByteArray, val width: Int, val height: Int)
 
