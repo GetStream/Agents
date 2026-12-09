@@ -141,6 +141,13 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
 }
 
+// chooseAnotherPolicy is the advice of a refusal that the caller fixes by picking a different routing_policy.
+// The agent saves and the app settings share it, so both give the caller the same words.
+const chooseAnotherPolicy = "choose another routing_policy"
+
+// changeAppPolicy is the advice of a refusal that no routing_policy of the agent can fix.
+const changeAppPolicy = "change the app's routing_policy first"
+
 // routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept. It runs
 // on every save, an unchanged one too, because a kept agent would still run outside the geography.
 func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentConfig) (APIError, bool, error) {
@@ -155,16 +162,21 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 	}
 	refuse := func(message string) APIError { return bodyFieldRefusal("routing_policy", message, sent) }
 	if sent != nil && effective != shardmap.Policy(config.RoutingPolicy) {
-		return refuse(fmt.Sprintf("this app's routing_policy is %s, and an agent cannot loosen it: "+
-			"set routing_policy to %s, or to empty to follow the app", app, app)), true, nil
+		advice := fmt.Sprintf("set routing_policy to %s, or to empty to follow the app", app)
+		// Every save of an agent in a canada_only app is refused below, so no policy of the agent helps.
+		if app == shardmap.PolicyCanadaOnly {
+			advice = changeAppPolicy
+		}
+		return refuse(fmt.Sprintf("this app's routing_policy is %s, and its agents cannot use a different one: %s",
+			app, advice)), true, nil
 	}
 
-	named, fix := "routing_policy "+string(effective), "choose another routing_policy"
+	named, fix := "routing_policy "+string(effective), chooseAnotherPolicy
 	if sent == nil {
 		named = "this app's " + named
 	}
 	if app.Strict() {
-		fix = "change the app's routing_policy first"
+		fix = changeAppPolicy
 	}
 	if effective == shardmap.PolicyCanadaOnly {
 		return refuse(fmt.Sprintf("%s keeps work in Canada, and no model runs there yet: %s", named, fix)), true, nil
