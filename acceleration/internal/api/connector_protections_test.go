@@ -256,9 +256,9 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsLeavesAConnectio
 	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[1]).Status)
 }
 
-// Removing the app's client marks only the grants its revokes ended: a connection connected again
-// after its own revoke, while the next one runs, stays connected.
-func (s *AuthorizationsSuite) TestRemovingTheAppsClientLeavesAConnectionReconnectedAfterItsRevokeConnected() {
+// Removing the app's client also marks a connection connected again after its own revoke, while
+// the next one runs: the new grant came from the client being removed, so it ends with it.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientMarksAConnectionReconnectedDuringItsRevokes() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
 	ids := s.connectedAppConnections(connector, 2)
 	second, resume := make(chan struct{}), make(chan struct{})
@@ -280,8 +280,9 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientLeavesAConnectionReconnec
 	close(resume)
 
 	s.Equal(http.StatusNoContent, <-answered)
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
-	s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(ids[1]).Status)
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionNeedsReauthorization), s.get(id).Status, id)
+	}
 }
 
 // A caller who hangs up while the app's client is removed does not stop the revoked connections
