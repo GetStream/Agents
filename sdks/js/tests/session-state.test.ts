@@ -651,6 +651,17 @@ describe("SessionFold", () => {
       );
     });
 
+    it("leaves a reply still owed when a text agent joins off a call, as each one's joined says", () => {
+      const into = fold({});
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1", prompt: "book a table" } }, 1000);
+      into.apply({ type: "frame", frame: { type: "responded", turn_id: "t1", text: "Booking it.", pending_work: true } }, 1001);
+      assert.equal(into.state.activity.kind, "responding");
+
+      into.apply({ type: "frame", frame: { type: "joined", on_call: false } }, 1002);
+      assert.equal(into.state.activity.kind, "responding");
+      assert.equal(into.state.turns.at(-1)!.done, undefined);
+    });
+
     it("leaves a reply whose call is running owed when voice starts or stops, the router's to settle", () => {
       const call = { tool_call_id: "c1", tool: "search", turn_id: "t1", started_at: "2026-01-01T00:00:00Z" };
       const running = (): SessionFold => {
