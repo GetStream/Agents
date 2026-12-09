@@ -150,6 +150,9 @@ const chooseAnotherPolicy = "choose another routing_policy"
 // changeAppPolicy is the advice of a refusal that no routing_policy of the agent can fix.
 const changeAppPolicy = "change the app's routing_policy first"
 
+// routingPolicyField names the routing_policy request field in a refusal.
+const routingPolicyField = "routing_policy"
+
 // routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept. It runs
 // on every save, an unchanged one too, because a kept agent would still run outside the geography.
 func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentConfig) (APIError, bool, error) {
@@ -162,7 +165,7 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 	if config.RoutingPolicy != "" {
 		sent = config.RoutingPolicy
 	}
-	refuse := func(message string) APIError { return bodyFieldRefusal("routing_policy", message, sent) }
+	refuse := func(message string) APIError { return bodyFieldRefusal(routingPolicyField, message, sent) }
 	if sent != nil && effective != shardmap.Policy(config.RoutingPolicy) {
 		advice := fmt.Sprintf("set routing_policy to %s, or to empty to follow the app", app)
 		// Every save of an agent in a canada_only app is refused below, so no policy of the agent helps.

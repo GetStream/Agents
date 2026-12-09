@@ -253,15 +253,42 @@ func (s *ConfigsSuite) TestASyncOfAnEmptyRoutingPolicyClearsTheStoredOne() {
 	s.storedPolicy(synced.Config.Id, "")
 }
 
-// Catches the sync skipping the check every other write makes: a policy of a geography this
-// sharded deployment runs no shard in.
-func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnAShardedDeployment() {
-	status, body := s.onShardedNode().call(http.MethodPost, "/v1/agents/sync",
-		map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": "us_only"})
+// Catches a sync of a policy that no shard of the deployment can serve answering invalid_request
+// with no field. The sync must name routing_policy and the policy it was sent, as its other
+// refusals do.
+func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnAShardedDeployment() {
+	for _, policy := range []string{"us_only", "canada_only"} {
+		status, body := s.onShardedNode().call(http.MethodPost, "/v1/agents/sync",
+			map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": policy})
 
-	s.Equal(http.StatusBadRequest, status, string(body))
-	s.Contains(string(body), "choose another routing_policy")
-	s.NotContains(string(body), "shard_routing")
+		message := s.refusedAt("routing_policy", writeAnswer{write: "sync " + policy, status: status, body: body})
+		s.Contains(message, "choose another routing_policy", policy)
+		s.Contains(message, "(body.routing_policy: "+policy+")", policy)
+		s.NotContains(message, "shard_routing", policy)
+	}
+}
+
+// Catches a sync of canada_only that loses its field once the deployment has a Canada shard. The
+// app's us_only policy then refuses the sync, and the refusal must still name routing_policy.
+func (s *ConfigsSuite) TestASyncOfCanadaOnlyInAUSOnlyAppIsRefusedAtTheFieldOnADeploymentWithACanadaShard() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
+		o.ShardRouting = shardmap.Map{Home: "there", Residency: map[string][]string{shardmap.GeographyCanada: {"there"}}}
+	})
+	s.setAppPolicy(shardmap.PolicyUSOnly)
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": "canada_only", "region": "us"})
+
+	message := s.refusedAt("routing_policy", writeAnswer{write: "sync", status: status, body: body})
+	s.Contains(message, "this app's routing_policy is us_only")
+}
+
+// Control: a sync of a policy whose geography the sharded deployment has a shard in is taken.
+func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithAShardIsTakenOnAShardedDeployment() {
+	status, body := s.onShardedNode().call(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": "eu_only", "region": "eu"})
+
+	s.Equal(http.StatusOK, status, string(body))
 }
 
 // storedPolicy checks the routing policy the agent config holds.
