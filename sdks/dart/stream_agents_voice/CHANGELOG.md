@@ -2,9 +2,8 @@
 
 🔄 Changed
 
-- `VoiceController.leave()` on a controller attached to a chat session stops voice only while the
-  agent is on the call (`AgentSession.isOnCall`). Once voice stopped on another device it leaves
-  the call alone, where stopping voice again could end a call started since.
+- `VoiceController.leave()` no longer stops voice when the agent has already left the call, for
+  example because voice was stopped on another device.
 
 ## 0.9.0
 

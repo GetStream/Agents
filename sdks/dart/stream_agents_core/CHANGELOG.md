@@ -2,31 +2,21 @@
 
 🔄 Changed
 
-- A reply that ends with tools or work still to come stays open, and `state` stays `Responding`
-  while its calls run or wait for the person, where it went `Idle` at once. It is done once the
-  turn that carries it on begins, or once a call of it was stopped and none is still running or
-  waiting. A call the person declined keeps it open, since the model answers that.
-- Voice stopping, here or on another device, ends every reply still owed its work, except one
-  whose call is still running or waiting: on a call each reply is owed while it is spoken, and
-  nothing carries it on once the call ends.
-- The model failing while it writes (an `error` with `context` `llm`) ends every reply still
-  open, and the agent rests, unless somebody is talking. The reply stayed open and `Responding`.
-  An error from another part, such as the transcriber or the voice, still ends nothing.
-- `Conversation.failure` lasts until the person asks again or a reply begins. A line heard, or
-  UI being written, no longer clears it.
-- A `responding` for a turn an early tool call already began no longer adds a second turn with
-  the same id.
-- `AgentSession.isOnCall` follows `conversation`: it starts from whether the session was opened
-  on its call, then each `joined` that says so, where it only read `session.callId`, which a
-  change made on another device leaves as it was.
+- A reply that ends while its tools are still running now stays in progress until the agent
+  continues it: `state` stays `Responding` and the turn's `isDone` stays false. Previously the
+  agent showed as `Idle` and the reply was never marked done.
+- Such a reply is also marked done when the router cancels its tool calls, when the model fails
+  while writing it (an `error` with context `llm`), or when voice stops and none of its tool calls
+  is still running.
+- `Conversation.failure` is now cleared only when the person asks something or the agent starts a
+  new reply. Heard speech and streamed UI no longer clear it.
+- A tool call that starts a turn before its `responding` event no longer leads to a duplicate turn.
+- `AgentSession.isOnCall` now also changes when voice starts or stops on another device.
 
 ✅ Added
 
-- `Conversation.isOnCall` - whether the agent is on the session's call: voice started here or on
-  another device, and not stopped since. It follows each `joined` that says so, and an answer to
-  `startVoice()`, `stopVoice()` or `update()` sent before such a `joined` does not undo it. A
-  socket that comes back having lost some of the frames it missed reads the session again for
-  it.
+- `Conversation.isOnCall`: whether the agent is on the session's call, kept up to date from the
+  router's `joined` events.
 
 ## 0.9.0
 
