@@ -1889,24 +1889,23 @@ the node the socket opened on, and that is where it stays.
 ### More than one node
 
 A session lives in one process's memory, and a load balancer has no reason to send a
-caller to the process holding theirs. Two things make the deployment answer anyway, and
-both need `redis.addr`:
+caller to the process holding theirs. `internal/node` keeps a register in Redis
+(`redis.addr`) of which node is running which session, renewed while it runs, and routes
+requests and sockets to that node:
 
-- The events socket is relayed. `internal/relay` publishes a session's frames on one
-  Redis pub/sub channel and the watcher's commands on another, and the node holding the
-  socket attaches a real watcher on the node holding the conversation. Every node is sent
-  every session's events, so each keeps a cuckoo filter of the owners it holds sockets for
-  and drops the rest before they cost anything.
-- Everything else is carried to the node that can answer it. `internal/node` keeps a
-  register in Redis of which node is running which session, renewed while it runs, and a
-  request naming a session that is not here is handed to the node that is by gRPC. Peers
-  are reached over h2c on the API's own port, so there is no second port to open between
-  them, and the node answering runs its own handler: it authenticates and authorizes the
-  caller itself rather than taking a peer's word for either. Since anyone reaching that
-  port can speak gRPC to it, a peer presents a credential derived from the key encryption
-  keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED`, or `ROUTER_DEV_KEK` on a laptop), and a node accepts the one of any key
-  it holds, so a rotation needs no pause. A node with no keyring refuses every peer, and
-  every node holding one refuses it.
+- The events socket (and other WebSocket/streaming endpoints) is proxied directly from
+  the node it landed on to the node running the session (`httputil.ReverseProxy`),
+  upgrade and all, preserving strict TCP frame ordering without going through Redis
+  pub/sub.
+- Every other HTTP request naming a session that is not here is handed to the node that
+  runs it by gRPC. Peers are reached over h2c on the API's own port, so there is no
+  second port to open between them, and the node answering runs its own handler: it
+  authenticates and authorizes the caller itself rather than taking a peer's word for
+  either. Since anyone reaching that port can speak gRPC to it, a peer presents a
+  credential derived from the key encryption keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED`, or
+  `ROUTER_DEV_KEK` on a laptop), and a node accepts the one of any key it holds, so a
+  rotation needs no pause. A node with no keyring refuses every peer, and every node
+  holding one refuses it.
 
 That register also answers who is writing as an agent, which is what an arriving chat
 message names. Without it a message landing on the wrong node finds nothing running and
@@ -2433,7 +2432,7 @@ is left out when the request has none:
 | `build_version` | The release the router was built from. None in a local build |
 | `close_reason` | Why a socket closed: the events socket (`/v1/agents/sessions/{id}/events`), `/v1/agents/socket`, `/v1/dispatch` and `/v1/{modality}/stream`. None for any other request or socket. The values are below |
 | `close_code` | The code of the close frame the caller sent, or of the one the router sent. None for `client_gone` and `timeout` |
-| `end_reason` | Why the session ended, as its row keeps it (`closed`, `agent_hangup` and the rest), with `session_ended` only. None on a socket relayed from another node: the node running the session keeps it. None on `/v1/dispatch` and `/v1/{modality}/stream`, which hold no session |
+| `end_reason` | Why the session ended, as its row keeps it (`closed`, `agent_hangup` and the rest), with `session_ended` only. None on `/v1/dispatch` and `/v1/{modality}/stream`, which hold no session |
 
 A socket is logged once, when it closes, so its `duration` is how long the connection lived
 rather than a time to respond and its status is the `101` of the upgrade. A socket's
@@ -2445,7 +2444,6 @@ rather than a time to respond and its status is the `101` of the upgrade. A sock
 | `client_gone` | The connection broke with no close frame, or a write to the caller failed |
 | `timeout` | The caller answered no ping in time, or sent no start frame in time on `/v1/agents/socket` and `/v1/{modality}/stream` |
 | `session_ended` | The session ended for another reason. `end_reason` says which. Session sockets only |
-| `relay_ended` | A socket relayed from another node lost the watcher the node running the session held for it, such as one given back for a socket it had not heard from in time, while the session went on (`1011`). A resumable socket's caller reconnects to go on watching (the Go SDK does, for a text session); the other clients see their socket fail with that code; the session still runs. Events socket only |
 | `refused` | The router refused the caller: a start frame it would not take, a session it would not open, a frame it could not read (`1008`) or one past the size limit (`1009`). A stream socket closes a refused start frame with the code it always has (`1011`, or `1008` for an unknown target, a setting the model cannot take or a refusal about money), and a frame it cannot read after the start (`tts`, `llm`) with `1000` |
 | `server_error` | A failure that is not the caller's: `/v1/agents/socket` could not open the session for a failure of the router's own, such as a database read (`1008`), or a stream socket could not read the config it names or start a provider (`1011`) |
 | `shutdown` | The router stopped a resumable socket's session on its way down (`1012`), or sent a dispatch worker to reconnect elsewhere (`1001`) |

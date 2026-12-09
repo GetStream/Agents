@@ -3,16 +3,12 @@
 package api
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"runtime/pprof"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -20,7 +16,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -834,7 +829,7 @@ func (s *AgentTeamsSuite) TestASignedGuestInTheTeamWatchesAChatRunningOnAnotherN
 	s.Equal(http.StatusSwitchingProtocols, status)
 }
 
-// A backend is not limited by teams on whichever node it watches from, and a watcher relayed
+// A backend is not limited by teams on whichever node it watches from, and a watcher proxied
 // for it asks Stream nothing.
 func (s *AgentTeamsSuite) TestABackendWatchesAChatOfAnyTeamRunningOnAnotherNodeWithoutAskingStream() {
 	other, _ := s.otherRouter(nil)
@@ -848,56 +843,7 @@ func (s *AgentTeamsSuite) TestABackendWatchesAChatOfAnyTeamRunningOnAnotherNodeW
 	s.Equal(asked, s.teamReads())
 }
 
-// A socket on another node that gives up while the node running the chat asks Stream about its
-// user leaves no watcher held there for it: its Detach overtakes the check, and the attach the
-// check then lets through finds it gone, rather than standing until pongWait.
-func (s *AgentTeamsSuite) TestASocketThatGivesUpDuringItsTeamCheckLeavesNoWatcherHeld() {
-	other, _ := s.otherRouter(nil)
-	anya := s.inTeams("red")
-	opened := anya.createSession(s.naming(s.configOf("red")))
-	backends := s.serverClient.createSession(s.naming(s.configOf("")))
-	detached := s.detachOf(opened.Id)
-	s.teamsLapse(s.router)
-	asking, release := s.teamsChat.Hold("/users")
-
-	giveUp := anya.on(other).handshaking("/v1/agents/sessions/" + opened.Id + "/events")
-	s.closedWithin(asking, "the node running the chat never asked Stream")
-	giveUp()
-	s.closedWithin(detached, "the other node sent no Detach")
-	// Taken after that Detach on the one subscription every node's requests come in on.
-	s.serverClient.on(other).opens("/v1/agents/sessions/" + backends.Id + "/events")
-	release()
-
-	s.Require().Eventually(func() bool { return s.proxyHeldFor(anya.userID) || s.teamChecksRunning() == 0 },
-		settleFor, 10*time.Millisecond, "the team check never ended")
-	s.False(s.proxyHeldFor(anya.userID), "a watcher is held for a socket that gave up")
-}
-
-// An attach the node running the chat refuses leaves nothing of it there, though the node that
-// asked may be gone before it says it gave up.
-func (s *AgentTeamsSuite) TestARefusedRelayedAttachLeavesNothingPending() {
-	anya := s.inTeams("red")
-	opened := anya.createSession(s.naming(s.configOf("red")))
-	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
-	s.teamsLapse(s.router)
-	asked, watcher, bus := s.teamReads(), s.utils.uuid(), s.router.relayed.bus
-
-	s.Require().NoError(bus.Publish(s.T().Context(), bus.CommandChannel(), relay.Request{
-		Type: relay.Attach, Node: "gone-" + s.utils.uuid(), Session: opened.Id, Watcher: watcher,
-		Owner: relay.Owner{CustomerID: s.customerID(), UserID: anya.userID, Kind: string(auth.KindAuthenticated)},
-	}))
-
-	s.Require().Eventually(func() bool {
-		s.router.relayed.mu.Lock()
-		_, pending := s.router.relayed.pending[watcher]
-		s.router.relayed.mu.Unlock()
-		return s.teamReads() > asked && !pending
-	}, settleFor, 10*time.Millisecond, "the refused attach is still pending")
-	s.False(s.proxyHeldFor(anya.userID))
-}
-
-// The node running a chat asks Stream about a relayed watcher's user off the subscription every
-// node's requests come in on, so a slow answer holds up no other socket's attach.
+// A slow Stream teams read for one proxied watcher holds up no other socket on the node.
 func (s *AgentTeamsSuite) TestASlowTeamsReadHoldsUpNoOtherSocketOnTheNode() {
 	other, _ := s.otherRouter(nil)
 	anya := s.inTeams("red")
@@ -912,10 +858,10 @@ func (s *AgentTeamsSuite) TestASlowTeamsReadHoldsUpNoOtherSocketOnTheNode() {
 
 	_, status := s.serverClient.on(other).watch("/v1/agents/sessions/" + backends.Id + "/events")
 
-	s.Equal(http.StatusSwitchingProtocols, status, "the backend's attach waited for anya's teams")
+	s.Equal(http.StatusSwitchingProtocols, status, "the backend's watch waited for anya's teams")
 }
 
-// A node running a chat that cannot read a relayed watcher's teams says so, and the socket is
+// A node running a chat that cannot read a proxied watcher's teams says so, and the socket is
 // told to try again, rather than taken for a chat no node runs and opened a second time on the
 // node it came to, whose own teams of Anya would let her through.
 func (s *AgentTeamsSuite) TestAWatcherFromAnotherNodeWhoseTeamsCannotBeReadIsToldToTryAgain() {
@@ -925,20 +871,6 @@ func (s *AgentTeamsSuite) TestAWatcherFromAnotherNodeWhoseTeamsCannotBeReadIsTol
 
 	status, message := anya.on(other).refusal("/v1/agents/sessions/" + opened + "/events")
 
-	s.Equal(http.StatusServiceUnavailable, status, message)
-	s.Equal(errTeamsUnreadable.Message, message)
-	s.running(opened)
-}
-
-// The same holds for a read that takes longer than the socket waits: the node running the chat
-// stops asking in time to say so.
-func (s *AgentTeamsSuite) TestAWatcherFromAnotherNodeWhoseTeamsAreReadTooSlowlyIsToldToTryAgain() {
-	other, anya, opened := s.chatAnyasTeamsAreHeldForOnAnotherNode()
-	asking, _ := s.teamsChat.Hold("/users")
-
-	status, message := anya.on(other).refusal("/v1/agents/sessions/" + opened + "/events")
-
-	s.closedWithin(asking, "the node running the chat never asked Stream")
 	s.Equal(http.StatusServiceUnavailable, status, message)
 	s.Equal(errTeamsUnreadable.Message, message)
 	s.running(opened)
@@ -1078,22 +1010,6 @@ func (s *RouterSuite) teamsAge(node *Server, by time.Duration) {
 	clock.offset += by
 }
 
-// detachOf is closed once a node has said on the relay that a watcher of the session id is no
-// longer wanted.
-func (s *AgentTeamsSuite) detachOf(id string) <-chan struct{} {
-	detached := make(chan struct{})
-	var once sync.Once
-	bus := s.router.relayed.bus
-	_, err := bus.Subscribe(s.T().Context(), bus.CommandChannel(), func(payload []byte) {
-		var request relay.Request
-		if json.Unmarshal(payload, &request) == nil && request.Type == relay.Detach && request.Session == id {
-			once.Do(func() { close(detached) })
-		}
-	})
-	s.Require().NoError(err)
-	return detached
-}
-
 // closedWithin waits for done to close, failing the test as why when it does not within settleFor.
 func (s *AgentTeamsSuite) closedWithin(done <-chan struct{}, why string) {
 	select {
@@ -1101,37 +1017,6 @@ func (s *AgentTeamsSuite) closedWithin(done <-chan struct{}, why string) {
 	case <-time.After(settleFor):
 		s.Require().FailNow(why)
 	}
-}
-
-// proxyHeldFor is whether the suite's node holds a watcher for a socket of user's on another node.
-func (s *AgentTeamsSuite) proxyHeldFor(user string) bool {
-	state := s.router.relayed
-	state.mu.Lock()
-	defer state.mu.Unlock()
-	for _, proxy := range state.proxies {
-		if proxy.owner.UserID == user {
-			return true
-		}
-	}
-	return false
-}
-
-// teamChecksRunning is how many relayed watchers' team checks are running, on any node of the
-// process: each ends within teamCheckWait.
-func (s *AgentTeamsSuite) teamChecksRunning() int {
-	var dump bytes.Buffer
-	s.Require().NoError(pprof.Lookup("goroutine").WriteTo(&dump, 1))
-	total := 0
-	for _, stack := range strings.Split(dump.String(), "\n\n") {
-		if !strings.Contains(stack, "internal/api.(*Server).attachProxy.func") {
-			continue
-		}
-		var count int
-		_, err := fmt.Sscanf(stack, "%d @", &count)
-		s.Require().NoError(err)
-		total += count
-	}
-	return total
 }
 
 // status is the status of a call, for an assertion that reads only that.
