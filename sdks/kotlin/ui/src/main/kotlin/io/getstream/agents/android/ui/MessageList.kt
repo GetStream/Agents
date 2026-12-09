@@ -543,7 +543,8 @@ internal fun attachmentViewIntent(attachment: MessageAttachment): Intent? {
     }
 }
 
-private fun openAttachment(context: Context, intent: Intent) {
+/** Opens [intent] in the app that views its attachment, and does nothing when none can. */
+internal fun openAttachment(context: Context, intent: Intent) {
     // Outside an activity the viewer needs a task of its own.
     if (context.findActivity() == null) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
@@ -552,6 +553,8 @@ private fun openAttachment(context: Context, intent: Intent) {
         // No app on the device views this attachment.
     } catch (_: FileUriExposedException) {
         // A file:// address can't be handed to another app.
+    } catch (_: SecurityException) {
+        // The right to read it is gone, as after a restart, so it can't be handed on.
     }
 }
 
