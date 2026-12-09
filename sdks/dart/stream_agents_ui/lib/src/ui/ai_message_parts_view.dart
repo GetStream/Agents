@@ -49,8 +49,8 @@ class AIMessagePartsView extends StatelessWidget {
   /// Optional resolver returning the full live reasoning text for a reasoning step.
   final String? Function(AIReasoningPart step)? reasoningText;
 
-  /// Optional override controlling whether non-approval tool calls are shown, but for a sign-in
-  /// the person can retry. Defaults to [ShowToolCalls.of].
+  /// Optional override controlling whether non-approval tool calls are shown. Defaults to
+  /// [ShowToolCalls.of].
   final bool? showToolCalls;
 
   /// Optional link handler for links inside reasoning traces.
@@ -173,8 +173,7 @@ class AIMessagePartsView extends StatelessWidget {
           continue;
         }
 
-        // A sign-in the person can retry shows even with tool calls hidden.
-        if (effectiveShowToolCalls || (call.authorization?.canRetry ?? false)) {
+        if (effectiveShowToolCalls) {
           final canRetryAuth =
               canAsk &&
               call.canRetryAuthorization(userId: userId) &&
