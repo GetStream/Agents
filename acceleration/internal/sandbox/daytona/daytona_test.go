@@ -776,6 +776,82 @@ func (s *DaytonaSuite) TestASandboxReachesOnlyWhatItsAllowListsName() {
 	s.NotContains(created, "networkAllowList", "Daytona refuses a sandbox given two allow lists")
 }
 
+// ranPrinting has the next run of code print output and exit 1.
+func (s *DaytonaSuite) ranPrinting(output string) {
+	printed, err := json.Marshal(map[string]any{"result": output, "exitCode": 1})
+	s.Require().NoError(err)
+	s.platform.mu.Lock()
+	s.platform.runBody = string(printed)
+	s.platform.mu.Unlock()
+}
+
+func (s *DaytonaSuite) TestACodesConnectItsProxyRefusedSaysWhatTheSandboxMayReach() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	// What Python's urllib prints for Daytona's bare 403 to the CONNECT (probed, 2026-12-08).
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Require().NotNil(result.Refused)
+	s.Equal(sandbox.Refusal{Reachable: []string{"example.com"}}, *result.Refused, "Daytona's proxy refused it, not the router's")
+}
+
+// refusedBy has the next run print what a client prints for a proxy's 403 to its CONNECT, and
+// says whether the run was taken for a refusal.
+func (s *DaytonaSuite) refusedBy(printed string) bool {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting(printed)
+	result, err := box.Run(s.ctx, "fetch('https://www.wikipedia.org')", nil)
+	s.Require().NoError(err)
+	return result.Refused != nil
+}
+
+// The texts below were printed by each client against a local proxy answering a bare
+// "HTTP/1.1 403 Forbidden" (curl 8.7.1, httpx, requests), or read in its source (curl 7.68 to
+// 7.81 lib/http_proxy.c, undici lib/dispatcher/proxy-agent.js).
+
+func (s *DaytonaSuite) TestCurlsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("curl: (56) CONNECT tunnel failed, response 403"))
+}
+
+func (s *DaytonaSuite) TestAnOlderCurlsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("curl: (56) Received HTTP code 403 from proxy after CONNECT"))
+}
+
+func (s *DaytonaSuite) TestHttpxsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("httpx.ProxyError: 403 Forbidden"))
+}
+
+func (s *DaytonaSuite) TestRequestsRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("requests.exceptions.ProxyError: HTTPSConnectionPool(host='www.wikipedia.org', port=443): Max retries exceeded " +
+		"with url: / (Caused by ProxyError('Unable to connect to proxy', OSError('Tunnel connection failed: 403 Forbidden')))"))
+}
+
+func (s *DaytonaSuite) TestUndicisRefusedConnectIsARefusal() {
+	s.True(s.refusedBy("RequestAbortedError: Proxy response (403) !== 200 when HTTP Tunneling"))
+}
+
+func (s *DaytonaSuite) TestAHostsOwn403ThroughTheProxyIsNoRefusal() {
+	box := s.configured(Options{Config: sandbox.Config{AllowedDomains: []string{"example.com"}}})
+	s.ranPrinting("urllib.error.HTTPError: HTTP Error 403: Forbidden")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://example.com/private')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused, "example.com was reached and answered 403 itself")
+}
+
+func (s *DaytonaSuite) TestASandboxOpenToTheInternetIsNotSaidToBeRefused() {
+	box := s.configured(Options{Config: sandbox.Config{Network: true}})
+	s.ranPrinting("URLError: <urlopen error Tunnel connection failed: 403 Forbidden>")
+
+	result, err := box.Run(s.ctx, "urllib.request.urlopen('https://www.wikipedia.org')", nil)
+
+	s.Require().NoError(err)
+	s.Nil(result.Refused, "a sandbox open to the internet has no proxy of Daytona's, so the 403 came from elsewhere")
+}
+
 func (s *DaytonaSuite) TestASandboxReachesOnlyTheRangesItsAllowListNames() {
 	box := s.configured(Options{Config: sandbox.Config{NetworkAllowList: []string{"10.0.0.0/8", "192.168.1.0/24"}}})
 

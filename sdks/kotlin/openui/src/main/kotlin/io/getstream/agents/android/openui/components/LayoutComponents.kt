@@ -43,7 +43,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -67,9 +66,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import io.getstream.agents.android.openui.R
 import io.getstream.agents.android.openui.lang.ElementNode
-import io.getstream.agents.android.openui.lang.OpenUIJson
 import io.getstream.agents.android.openui.lang.OpenUIValue
-import io.getstream.agents.android.openui.lang.plainJson
 import io.getstream.agents.android.openui.rendering.ComponentProps
 import io.getstream.agents.android.openui.rendering.ComponentRenderProps
 import io.getstream.agents.android.openui.rendering.ComponentRenderer
@@ -99,9 +96,6 @@ internal val standardLayoutRenderers: Map<String, ComponentRenderer> = mapOf(
 
 /** Item props shared by `TabItem`, `AccordionItem` and `SectionItem`. */
 private class ContainerItem(val value: String, val trigger: String, val content: OpenUIValue) {
-    /** A cheap size measure used to follow content as it streams in. */
-    val contentSize: Int get() = OpenUIJson.stringify(content.plainJson).encodeToByteArray().size
-
     companion object {
         fun from(element: ElementNode, index: Int, requireValue: Boolean = true): ContainerItem? {
             val props = ComponentProps(element.props)
@@ -125,29 +119,11 @@ private class ContainerItem(val value: String, val trigger: String, val content:
 private fun TabsComponent(context: ComponentRenderProps) {
     val theme = OpenUITheme.current
     val items = ContainerItem.list(context.props.elements("items"))
+    // Only a tab the person picked is kept: tabs streaming in, or the reply finishing, never move it.
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
-    var userInteracted by rememberSaveable { mutableStateOf(false) }
-    val previousSizes = remember { mutableMapOf<String, Int>() }
     if (items.isEmpty()) return
 
-    // While the person hasn't picked a tab, follow the tab whose content is growing.
-    val sizes = items.map { it.value to it.contentSize }
-    LaunchedEffect(sizes, context.isStreaming) {
-        if (userInteracted) return@LaunchedEffect
-        var candidate: String? = null
-        for ((value, size) in sizes) {
-            if (size > (previousSizes[value] ?: 0)) candidate = value
-        }
-        previousSizes.clear()
-        previousSizes.putAll(sizes)
-        if (context.isStreaming && candidate != null && candidate != selection) {
-            selection = candidate
-        } else if (selection == null) {
-            selection = sizes.firstOrNull()?.first
-        }
-    }
-
-    val active = selection?.takeIf { value -> items.any { it.value == value } } ?: items[0].value
+    val active = activeTab(items.map { it.value }, selection)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(theme.spacing.m)) {
         Row(
             Modifier
@@ -167,10 +143,8 @@ private fun TabsComponent(context: ComponentRenderProps) {
                         .then(if (selected) Modifier.shadow(1.dp, RoundedCornerShape(theme.radius.pill)) else Modifier)
                         .clip(RoundedCornerShape(theme.radius.pill))
                         .then(if (selected) Modifier.background(theme.colors.surface) else Modifier)
-                        .selectable(selected = selected, role = Role.Tab) {
-                            userInteracted = true
-                            selection = item.value
-                        }.padding(horizontal = 14.dp, vertical = 7.dp),
+                        .selectable(selected = selected, role = Role.Tab) { selection = item.value }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
         }
@@ -181,6 +155,13 @@ private fun TabsComponent(context: ComponentRenderProps) {
         }
     }
 }
+
+/**
+ * The tab [Tabs][TabsComponent] shows from its tab [values]: the one the person picked while it
+ * is still there, else the first. Tabs streaming in after it never take its place.
+ */
+internal fun activeTab(values: List<String>, selection: String?): String =
+    selection?.takeIf { it in values } ?: values.first()
 
 // Accordion -----------------------------------------------------------------------------------
 

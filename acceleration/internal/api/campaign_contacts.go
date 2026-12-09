@@ -25,7 +25,7 @@ var (
 	errDuplicateContact = APIError{
 		Type: ErrorTypeConflict, Code: codeContactDuplicate,
 		Message: "another contact of the campaign has this number",
-	}
+	}.WithExceptionFields(map[string]string{"to_number": "another contact of the campaign has this number"})
 	// errContactsFixed is a change to one contact once the campaign has launched, when calls may
 	// already have been made to them.
 	errContactsFixed = APIError{
@@ -192,7 +192,8 @@ func (s *Server) updateCampaignContact(ctx context.Context, request *updateCampa
 		}
 		contact, reason := contactFrom(input, country)
 		if reason != "" {
-			return store.Contact{}, invalidRequest("the contact was not changed: " + string(reason))
+			message := "the contact was not changed: " + string(reason)
+			return store.Contact{}, invalidRequest(message).WithExceptionFields(map[string]string{refusedFields[reason]: message})
 		}
 		return contact, nil
 	})
@@ -607,6 +608,14 @@ const (
 	RefusedReasonInvalidVariable RefusedReason = "invalid_variable"
 	RefusedReasonInvalidTimeZone RefusedReason = "invalid_time_zone"
 )
+
+// refusedFields maps each refusal reason of contactFrom to the contact field that the reason is
+// about.
+var refusedFields = map[RefusedReason]string{
+	RefusedReasonInvalidNumber:   "to_number",
+	RefusedReasonInvalidVariable: "variables",
+	RefusedReasonInvalidTimeZone: "time_zone",
+}
 
 func (RefusedReason) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "RefusedReason", "Why a contact was not added: invalid_number is a number "+

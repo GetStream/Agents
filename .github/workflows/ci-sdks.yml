@@ -140,10 +140,11 @@ jobs:
           cache-dependency-path: yarn.lock
 
       # Only the SDK, its React and React Native views, the example built on the React views and
-      # what they need: the other example apps in the workspace are not installed.
+      # what they need: the other example apps in the workspace are not installed. The workspace
+      # root is, for the release tooling the release plugin's tests run.
       - name: 'JS: install'
         if: ${{ !cancelled() }}
-        run: yarn workspaces focus @stream-io/stream-agents @stream-io/stream-agents-react @stream-io/stream-agents-react-native react-assistant
+        run: yarn workspaces focus @stream-io/stream-agents-root @stream-io/stream-agents @stream-io/stream-agents-react @stream-io/stream-agents-react-native react-assistant
 
       # The generated types are committed so that installing the package needs no code
       # generation, which only holds while they are the ones the spec describes.
@@ -156,6 +157,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: sdks/js
         run: yarn test
+
+      # Which commits release the JS SDK and its views (release-commits.mjs), on real git history.
+      - name: 'JS: test the release plugin'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: node --test release-commits.test.mjs
 
       - name: 'JS: build'
         if: ${{ !cancelled() }}

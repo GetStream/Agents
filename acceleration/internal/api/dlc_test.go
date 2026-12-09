@@ -1469,6 +1469,17 @@ func (s *DLCSuite) TestAUseCaseMissingWhatTheRegistryAsksForIsNotSubmitted() {
 	s.Contains(failure, "message_samples")
 }
 
+func (s *DLCSuite) TestAUseCaseWithoutRequiredValuesGetsAnExceptionFieldForEachValue() {
+	var created UseCase
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "bare"}, &created))
+	s.completeProfile()
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/use-cases/"+created.Id+"/submit", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("Enter a value.", failure.ExceptionFields["use_case.use_case_type"])
+}
+
 func (s *DLCSuite) TestOnlyABackendManagesUseCases() {
 	s.assertPosture(serverOnly, func(as *testClient) int {
 		return as.do(http.MethodPost, "/v1/phone/use-cases", UseCaseRequest{Name: "posture"}, nil)
@@ -1509,19 +1520,21 @@ func (s *DLCSuite) TestAnIMessageHandlesAddressIsAnOptOutOnIMessageOnly() {
 	}
 }
 
-func (s *DLCSuite) TestADialToSomebodyWhoOptedOutIsRefused() {
+func (s *DLCSuite) TestADialToSomebodyWhoOptedOutIsRefusedAsACallRefused() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/sandbox/recipients",
 		SetSandboxRecipientsRequest{Recipients: []string{"+15551110000"}}, nil))
 	var optOut OptOut
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/opt-outs",
 		CreateOptOutRequest{Recipient: "+15551110000", Channel: OptOutChannel(dlc.Voice)}, &optOut))
 
-	status, failure := s.dial("+15551110000")
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls",
+		PlaceCallRequest{From: "+15550000001", To: "+15551110000"})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "opted out")
+	s.Equal("call_refused", refusal.Code)
+	s.Contains(refusal.Message, "opted out")
 
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/phone/opt-outs/"+optOut.Id, nil, nil))
-	status, failure = s.dial("+15551110000")
+	status, failure := s.dial("+15551110000")
 	s.Equal(http.StatusBadRequest, status, "past the gate, the call fails for want of Stream")
 	s.Contains(failure, "no Stream app")
 }
@@ -1540,15 +1553,17 @@ func (s *DLCSuite) TestASandboxedAppReachesOnlyItsTwoRecipients() {
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *DLCSuite) TestATransferToSomebodyWhoOptedOutIsRefused() {
+func (s *DLCSuite) TestATransferToSomebodyWhoOptedOutIsRefusedAsACallRefused() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/sandbox/recipients",
 		SetSandboxRecipientsRequest{Recipients: []string{"+15551110000"}}, nil))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/phone/opt-outs",
 		CreateOptOutRequest{Recipient: "+15551110000", Channel: OptOutChannel(dlc.Voice)}, nil))
 
-	status, failure := s.transfer("+15551110000")
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls/transfer",
+		TransferCallRequest{From: "+15550000001", To: "+15551110000", SessionId: s.data.storedSession()})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "opted out")
+	s.Equal("call_refused", refusal.Code)
+	s.Contains(refusal.Message, "opted out")
 }
 
 func (s *DLCSuite) TestASandboxedAppTransfersOnlyToItsRecipients() {
@@ -1563,14 +1578,20 @@ func (s *DLCSuite) TestASandboxedAppTransfersOnlyToItsRecipients() {
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *DLCSuite) TestThirtyMinutesOfCallsInADayRefuseTheNextDial() {
+func (s *DLCSuite) TestThirtyMinutesOfCallsInADayRefuseTheNextDialAndTransferAsSandboxMinutesReached() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/phone/sandbox/recipients",
 		SetSandboxRecipientsRequest{Recipients: []string{"+15551110000"}}, nil))
 	s.spend("audio_seconds", 30*60)
 
-	status, failure := s.dial("+15551110000")
+	status, refusal := s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls",
+		PlaceCallRequest{From: "+15550000001", To: "+15551110000"})
 	s.Equal(http.StatusForbidden, status)
-	s.Contains(failure, "30 minutes")
+	s.Equal("sandbox_minutes_reached", refusal.Code)
+	s.Contains(refusal.Message, "30 minutes")
+	status, refusal = s.serverClient.failureDetail(http.MethodPost, "/v1/phone/calls/transfer",
+		TransferCallRequest{From: "+15550000001", To: "+15551110000", SessionId: s.data.storedSession()})
+	s.Equal(http.StatusForbidden, status)
+	s.Equal("sandbox_minutes_reached", refusal.Code)
 	var sandbox PhoneSandbox
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/phone/sandbox", nil, &sandbox))
 	s.Equal(int64(30*60), sandbox.AudioSecondsToday)

@@ -432,14 +432,16 @@ is false. See the `pagination` skill.
 
 ## Releasing
 
-Only a commit scoped `sdk-js` releases this package: `feat(sdk-js):`, `fix(sdk-js):` or
-`perf(sdk-js):` a patch, and only a breaking one a minor: it is released only as 0.x.y
-(`release-zero-major.mjs` fails any run that works out another version). A JS change under any
-other scope (`feat(router):`, `AI-1234: …`) is in the next release but never causes one, so scope it
-`sdk-js` if it should ship. The rules are in `sdks/js/release.config.mjs`; the workflow is
-`.github/workflows/release-sdk-js.yml`, dispatched by hand. See "Releasing" in the README.
-The React and React Native views (`sdks/react`, `sdks/react-native`) are released the same way,
-from the same rules, by commits scoped `sdk-react` and `sdk-react-native` (the `release-sdks` skill).
+A commit releases this package when it changed what the package ships (`src`, `package.json`),
+whatever its scope, or is scoped `sdk-js`, whatever it changed (`release-commits.mjs`): a `feat`,
+`fix` or `perf` a patch, and only a breaking one a minor: it is released only as 0.x.y
+(`release-zero-major.mjs` fails any run that works out another version). A merged pull request
+counts by its title. A commit whose title is not conventional (`AI-1234: …`) is a patch, listed
+under Other Changes, so give a pull request a conventional title for a feature or a break to show.
+The rules are in `sdks/js/release.config.mjs`; the workflow is
+`.github/workflows/release-sdk-js.yml`, dispatched by hand. See "Releasing" in the README. The React
+and React Native views (`sdks/react`, `sdks/react-native`) are released the same way, from the same
+rules, by the commits that changed what they ship or carry their scope (the `release-sdks` skill).
 `VERSION` in `src/backend.ts` is the release every request names in its `X-Stream-Client`
 (`stream-agents-js-vX.Y.Z-node` or `-browser`), and from Node in its `User-Agent` too
 (`stream-agents-js/X.Y.Z`): a version bump sets it to `package.json`'s version, and `yarn test`

@@ -362,16 +362,20 @@ func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []strin
 	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) ForgetRun(ctx context.Context, _, runID string) (memory.Billed, error) {
+func (m *stubMemory) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{Billed: memory.Billed{Requests: 1}}, nil
+}
+
+func (m *stubMemory) ForgetRun(ctx context.Context, _, runID string) (memory.Forgot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.forgot = append(m.forgot, runID)
 	m.forgetBy, _ = ctx.Deadline()
-	return memory.Billed{Requests: 1}, nil
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
 func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
@@ -709,6 +713,7 @@ func (s *SessionSuite) manages() {
 	}
 
 	manager, err := NewManager(ManagerOptions{
+		Permissions:        shadowPermissions,
 		LLM:                reasoner,
 		STT:                transcriber,
 		TTS:                speaker,
@@ -1282,7 +1287,7 @@ func (s *SessionSuite) TestATextSessionOpensNoEdgeBecauseThereIsNoCall() {
 
 func (s *SessionSuite) TestAnLLMOnlyManagerAnswersTextAndRefusesVoice() {
 	s.manages()
-	manager, err := NewManager(ManagerOptions{LLM: s.manager.options.LLM, Edge: s.manager.options.Edge})
+	manager, err := NewManager(ManagerOptions{Permissions: testPermissions, LLM: s.manager.options.LLM, Edge: s.manager.options.Edge})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	s.manager = manager
@@ -1307,7 +1312,7 @@ func (s *SessionSuite) TestAManagerWithNoStoreHasNoRowsToWaitFor() {
 
 func (s *SessionSuite) TestVoiceWithoutATTSRouterIsRefusedBeforeOpeningACall() {
 	s.manages()
-	manager, err := NewManager(ManagerOptions{LLM: s.manager.options.LLM, STT: s.manager.options.STT, Edge: s.manager.options.Edge})
+	manager, err := NewManager(ManagerOptions{Permissions: testPermissions, LLM: s.manager.options.LLM, STT: s.manager.options.STT, Edge: s.manager.options.Edge})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	_, err = manager.Create(s.ctx, Spec{CallID: "voice", CustomerID: "acme"})

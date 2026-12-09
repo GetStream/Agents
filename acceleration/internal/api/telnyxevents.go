@@ -51,7 +51,7 @@ func (e telnyxEvent) fields() telnyxEventFields {
 func (s *Server) receiveTelnyxEvent(w http.ResponseWriter, r *http.Request) {
 	if s.telnyxPublicKey == nil {
 		// Without the key anyone could raise the counter a monitor pages on.
-		writeError(w, notConfigured("telnyx events are not configured"))
+		writeError(w, notConfigured("telnyx", "telnyx events are not configured"))
 		return
 	}
 

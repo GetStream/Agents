@@ -12,7 +12,7 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
 | `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
 | `sdks/react/`     | `@stream-io/stream-agents-react`: the React views of a conversation (`AgentSessionView`, `MessageComposer`, the voice views in `./voice`), on the core's `AgentSessionState`, as Swift's `StreamAgentsUI`/`StreamAgentsVoice` |
-| `sdks/react-native/` | `@stream-io/stream-agents-react-native`: the React Native views of a conversation (`AgentSessionView`, `MessageComposer`, `VoiceGlow`/`VoiceWave` in `./voice`, A2UI in `./a2ui`), on the core's `AgentSessionState`, with its native modules (dictation, sign-in, install id) and an Expo config plugin |
+| `sdks/react-native/` | `@stream-io/stream-agents-react-native`: the React Native views of a conversation (`AgentSessionView`, `MessageComposer`, `VoiceView` (a voice call over Stream Video) and `VoiceGlow`/`VoiceWave` in `./voice`, A2UI in `./a2ui`), on the core's `AgentSessionState`, with its native modules (dictation, sign-in, install id) and an Expo config plugin |
 | `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
 | `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
@@ -164,8 +164,12 @@ is never edited by hand.
   an `APIError` value of its own, named `errX` (`errUnknownConfig`, `errNoSessions`, built with
   `notConfigured(...)` for a feature the deployment lacks), returned as is: one code, one status,
   everywhere. Every failure is the `{"error": {"message", "type", "code",
-  "doc_url"}}` envelope; any other error an operation returns is a 500 saying only "something went
-  wrong", logged with its stack. A request that fails validation is a 400 `validation_failed`.
+  "doc_url"}}` envelope; any other error an operation
+  returns is a 500 saying only "something went wrong", logged with its stack. A request that fails
+  validation is a 400 `validation_failed`, and `exception_fields` lists each field. A refusal about
+  one field sets `exception_fields` too. The context of one code is a field of `context`
+  (`limit`, `feature`, `uses`), and `not_configured` sets its `feature`. `exception_fields`
+  copies Stream Chat. Do not change the envelope to the shape of the Chat error.
   Write the message and select the code as "Messages for a caller" in
   `.claude/skills/go/errors.md` tells. In short: a code tells the caller what to do, and one code
   has one status. An existing error keeps its code and status unless the task says to change them.
@@ -173,8 +177,7 @@ is never edited by hand.
   the deployment does not have is a 400 `not_configured`. A wrong state is a 409: `conflict`, or a
   code of its own when the caller must act first. An incorrect field is a 400 `validation_failed`. A
   socket error frame carries `error`, `code`, `error_type` and `doc_url`, and the `error` field of
-  a resource has an `error_code` field next to it. The envelope is different from the error of
-  Stream Chat on purpose: do not change it to match Chat.
+  a resource has an `error_code` field next to it.
 - An operation is server-side only unless it sets `Extensions: {"x-client-accessible": true}`
   (a controller: `Access: endpoint.AccessClientAccessible` in its `Spec`).
 - List endpoints page by cursor. Read the `pagination` skill

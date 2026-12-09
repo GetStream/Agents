@@ -18,11 +18,11 @@ import (
 )
 
 // errNoProviderKeys is what the provider key paths say on a deployment without a database.
-var errNoProviderKeys = notConfigured("provider keys are not available: no database configured")
+var errNoProviderKeys = notConfigured("provider_keys", "provider keys are not available: no database configured")
 
 // errNoProviderKeySealer is a provider key put on a deployment that could only store it in the
 // clear.
-var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no key encryption key configured")
+var errNoProviderKeySealer = notConfigured("provider_keys", "a provider key cannot be stored: no key encryption key configured")
 
 var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 

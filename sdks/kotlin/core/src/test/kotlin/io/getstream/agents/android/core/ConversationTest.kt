@@ -571,6 +571,75 @@ class ConversationTest {
     }
 
     /**
+     * On a call the router says every reply's work is still to come while the agent speaks it,
+     * and a call that ends sends nothing more for it: voice stopping ends it, or the conversation
+     * carried on in writing would show the agent still answering.
+     */
+    @Test
+    fun `voice stopping ends a spoken reply still owed`() {
+        val spoken = Conversation().after(
+            """{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}""",
+            """{"type":"responding","turn_id":"t1","prompt":"what time is it"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"It is five.","time_to_first_token_ms":0}""",
+        )
+        assertEquals(Conversation.State.Responding, spoken.state)
+
+        val off = spoken.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+
+        assertEquals(false, off.isOnCall)
+        assertEquals(Conversation.State.Idle, off.state)
+        assertTrue(off.turns.last().isDone)
+        val next = off.after("""{"type":"responding","turn_id":"t2","prompt":""}""")
+        assertEquals(listOf(true, false), next.turns.map { it.isDone }, "nothing was owed to end")
+    }
+
+    /**
+     * Each text agent's `joined` says off the call too: one joining while no call runs ends no
+     * reply still owed its work.
+     */
+    @Test
+    fun `a text agent joining off a call leaves a reply still owed`() {
+        val owed = Conversation().after(
+            """{"type":"responding","turn_id":"t1","prompt":"book a table"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"Booking it.","time_to_first_token_ms":0}""",
+        )
+        assertEquals(Conversation.State.Responding, owed.state)
+
+        val joined = owed.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+
+        assertEquals(Conversation.State.Responding, joined.state)
+        assertEquals(false, joined.turns.last().isDone)
+    }
+
+    /**
+     * A call of a reply still running is the router's to settle, call or no call: voice stopping
+     * leaves it owed, and voice starting ends nothing either.
+     */
+    @Test
+    fun `voice starting or stopping leaves a reply whose call is running owed`() {
+        val running = Conversation().after(
+            """{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}""",
+            """{"type":"responding","turn_id":"t1"}""",
+            call("c1", "search", "in_progress"),
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}""",
+        )
+
+        val on = running.after("""{"type":"joined","at":"2026-09-02T17:01:00Z","on_call":true}""")
+        assertEquals(Conversation.State.Responding, on.state)
+        assertEquals(false, on.turns.last().isDone)
+
+        val off = running.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+        assertEquals(Conversation.State.Responding, off.state)
+        assertEquals(false, off.turns.last().isDone)
+
+        val carried = off.after(
+            call("c1", "search", "success", finished = true),
+            """{"type":"responding","turn_id":"t2","prompt":""}""",
+        )
+        assertEquals(listOf(true, false), carried.turns.map { it.isDone }, "the turn after carries it on")
+    }
+
+    /**
      * The session a request's answer brings back was read when the request arrived, so a `joined`
      * read since it was sent says more lately whether the agent is on the call. An answer to a
      * request sent after that `joined` says so itself.

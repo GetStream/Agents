@@ -13,8 +13,9 @@ name: Release all SDKs
 #   raise), and whether it is a dry run (the default).
 #
 # Four decide their version themselves, whatever is asked for: JS, React and React Native read
-# their own commits (scoped `sdk-js`, `sdk-react`, `sdk-react-native`) and release nothing when
-# there are none, and Dart releases the version in its pubspec.yaml if that one is not out yet.
+# their own commits (those that changed what the package ships or carry its scope: `sdk-js`,
+# `sdk-react`, `sdk-react-native`) and release nothing when there are none, and Dart releases the
+# version in its pubspec.yaml if that one is not out yet.
 #
 # Not started from here: Go is a tag on main made by hand (the sdk-go skill).
 # See the release-sdks skill.

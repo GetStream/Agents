@@ -720,6 +720,6 @@ func (s *CallShardSuite) TestACallAnotherShardAnsweredIsItsCustomersHereToo() {
 	s.Equal(http.StatusConflict, s.serverClient.do(http.MethodPost, "/v1/agents/sessions", textSession(&theirs), nil))
 	status, payload = callInto(mine)
 	s.Equal(http.StatusServiceUnavailable, status, payload)
-	s.Contains(payload, "phone_vendor_failed")
+	s.Contains(payload, "call_not_confirmed")
 	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/sessions", textSession(&mine), nil))
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2/humatest"
@@ -136,6 +137,16 @@ func TestANameTakenInTheStoreIsAConflictTheCallerCanFix(t *testing.T) {
 	require.NotContains(t, logged.String(), "stack=", "a name taken is not a failure to trace")
 }
 
+func TestEveryNameTakenIsAnsweredAtTheNameField(t *testing.T) {
+	for _, taken := range []APIError{errAgentNameTaken, errSkillNameTaken, errVoiceNameTaken, errRouterNameTaken, errModelNameTaken} {
+		handler, _ := served(t, func() error { return storeFailure(stack.Wrap(store.ErrNameTaken), taken) })
+
+		failure := answered(t, postSync(handler, `{"name":"jean"}`).Body.Bytes())
+
+		require.Equal(t, map[string]string{"name": taken.Message}, failure.ExceptionFields, taken.Message)
+	}
+}
+
 func TestASwitchUnderAnIDAnotherCustomerHasIsAConflict(t *testing.T) {
 	taken := stack.Wrap(fmt.Errorf("%w: branch switch sw1", store.ErrIDTaken))
 	handler, logged := served(t, func() error { return branchRefused(taken) })
@@ -217,4 +228,113 @@ func TestARefusalAnsweredByHandIsNotedByItsReasonNotItsMessage(t *testing.T) {
 			require.Equal(t, refused.Code, noted.refusal)
 		})
 	}
+}
+
+func TestAFieldThatFailsTheSchemaGetsASentenceForAPerson(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	response := postSync(handler, `{"name":""}`)
+
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	failure := answered(t, response.Body.Bytes())
+	require.Equal(t, "validation_failed", failure.Code)
+	require.Equal(t, map[string]string{"name": "Enter a value."}, failure.ExceptionFields)
+	require.Contains(t, failure.Message, "(body.name")
+}
+
+func TestATooLongValueGetsTheMaximumLength(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","code":"abcdefghi"}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"code": "Use 8 characters or fewer."}, failure.ExceptionFields)
+}
+
+func TestATooShortValueGetsTheMinimumLength(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","code":"ab"}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"code": "Use 3 characters or more."}, failure.ExceptionFields)
+}
+
+func TestAValueOutsideTheListGetsTheChoices(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","kind":"c"}`).Body.Bytes())
+
+	text := failure.ExceptionFields["kind"]
+	require.True(t, strings.HasPrefix(text, "Choose one of: "), text)
+	require.Contains(t, text, "a")
+	require.Contains(t, text, "b")
+}
+
+func TestANumberAboveTheMaximumGetsTheLimit(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","count":10}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"count": "Use a number that is 9 or lower."}, failure.ExceptionFields)
+}
+
+func TestANumberBelowTheMinimumGetsTheLimit(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","count":0}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"count": "Use a number that is 1 or higher."}, failure.ExceptionFields)
+}
+
+func TestAValueOfTheWrongFormatGetsAnInstructionToCheckIt(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","code":"ABC"}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"code": "Check the format of this value."}, failure.ExceptionFields)
+}
+
+func TestOnlyTheFirstProblemOfAFieldIsSent(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","code":"A!"}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"code": "Use 3 characters or more."}, failure.ExceptionFields)
+}
+
+func TestAFieldOfAnArrayItemHasItsIndexInItsPath(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	failure := answered(t, postSync(handler, `{"name":"x","items":[{"name":"y"},{"name":""}]}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"items.1.name": "Enter a value."}, failure.ExceptionFields)
+}
+
+func TestAMissingPropertyHasItsOwnPath(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	nested := answered(t, postSync(handler, `{"name":"x","items":[{}]}`).Body.Bytes())
+	top := answered(t, postSync(handler, `{}`).Body.Bytes())
+
+	require.Equal(t, map[string]string{"items.0.name": "Enter a value."}, nested.ExceptionFields)
+	require.Equal(t, map[string]string{"name": "Enter a value."}, top.ExceptionFields)
+}
+
+func TestAQueryParameterHasItsLocationInItsPath(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+	request := httptest.NewRequest(http.MethodPost, "/v1/agents/sync?limit=0", strings.NewReader(`{"name":"x"}`))
+	request.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+
+	handler.ServeHTTP(response, request)
+
+	require.Equal(t, map[string]string{"query.limit": "Use a number that is 1 or higher."}, answered(t, response.Body.Bytes()).ExceptionFields)
+}
+
+func TestABodyThatIsNotJSONHasNoExceptionFields(t *testing.T) {
+	handler, _ := served(t, func() error { return nil })
+
+	response := postSync(handler, `not json`)
+
+	require.Equal(t, http.StatusBadRequest, response.Code)
+	require.Empty(t, answered(t, response.Body.Bytes()).ExceptionFields)
 }

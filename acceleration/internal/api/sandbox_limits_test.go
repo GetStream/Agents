@@ -94,6 +94,7 @@ func (s *AdmissionSuite) TestAConfigOverItsSandboxLimitsIsATierLimitReachedNamin
 		s.Require().NoError(json.Unmarshal(payload, &answered))
 		s.Equal(ErrorTypeInvalidRequest, answered.Error.Type, limit)
 		s.Equal("tier_limit_reached", answered.Error.Code, limit)
-		s.Equal(limit, answered.Error.Limit)
+		s.Require().NotNil(answered.Error.Context, limit)
+		s.Equal(limit, answered.Error.Context.Limit)
 	}
 }

@@ -428,7 +428,8 @@ func (s *RecordedCreateSuite) managerOn(on *store.Store, conversations *persiste
 	s.T().Cleanup(speaker.Close)
 
 	options := ManagerOptions{
-		LLM: reasoner, STT: transcriber, TTS: speaker, Store: on, Conversations: conversations, Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, STT: transcriber, TTS: speaker, Store: on, Conversations: conversations, Logger: logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) { return edge, nil },
 	}
 	if finder != nil {

@@ -26,8 +26,15 @@ import (
 )
 
 type syncInput struct {
-	Body struct {
-		Name string `json:"name" minLength:"1"`
+	Limit int `query:"limit" minimum:"1" default:"1"`
+	Body  struct {
+		Name  string `json:"name" minLength:"1"`
+		Items []struct {
+			Name string `json:"name" minLength:"1"`
+		} `json:"items,omitempty"`
+		Code  string `json:"code,omitempty" minLength:"3" maxLength:"8" pattern:"^[a-z]+$"`
+		Kind  string `json:"kind,omitempty" enum:"a,b"`
+		Count int    `json:"count,omitempty" minimum:"1" maximum:"9"`
 	}
 }
 
@@ -152,8 +159,9 @@ func TestACredentialTheKeyStoreCouldNotCheckIsAnsweredAsInternalNotAsAWrongKey(t
 	refused := false
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(ctx context.Context, _ *http.Request) (auth.Principal, error) {
 			if refused {
 				return auth.Principal{}, auth.ErrUnauthenticated
@@ -194,8 +202,9 @@ func TestACallerThatHangsUpWhileItsKeyIsCheckedIsNoFailure(t *testing.T) {
 	require.NoError(t, err)
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(ctx context.Context, _ *http.Request) (auth.Principal, error) {
 			_, err := lookup(ctx, key)
 			return auth.Principal{}, err
@@ -224,9 +233,10 @@ func TestWhetherACallerIsAGuestCouldNotBeRead(t *testing.T) {
 	t.Cleanup(func() { _ = broken.Close() })
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Store:    broken,
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Store:       broken,
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{AppID: "app", UserID: "guest-1", Kind: auth.KindAuthenticated}, nil
 		}),
@@ -254,8 +264,9 @@ func TestWhetherACallerIsAGuestCouldNotBeRead(t *testing.T) {
 
 func TestACancelledCheckOfACallerStillThereIsAFailure(t *testing.T) {
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, fmt.Errorf("a read another caller began: %w", context.Canceled)
 		}),
@@ -279,8 +290,9 @@ func TestAKeyStoreDownIsAFailureEvenIfTheCallerHasGone(t *testing.T) {
 	require.NoError(t, err)
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		// The lookup fails on its own, as an unreachable store does, not for the caller leaving.
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			_, err := lookup(context.Background(), key)
@@ -301,8 +313,9 @@ func TestAKeyStoreDownIsAFailureEvenIfTheCallerHasGone(t *testing.T) {
 func TestALookupCancelledWhileTheCallerWaitsIsStillAFailure(t *testing.T) {
 	logged := &bytes.Buffer{}
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, stack.Wrap(fmt.Errorf("store: get api key: %w", context.Canceled))
 		}),

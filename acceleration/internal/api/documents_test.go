@@ -218,7 +218,7 @@ func (s *DocumentsSuite) TestABackendCannotForkAPersonsConversationWithTheirFile
 
 	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
 
-	s.Equal(http.StatusBadRequest, status, "a person's conversation is theirs to fork, file and all")
+	s.Equal(http.StatusNotFound, status, "a person's conversation is theirs to fork, file and all")
 }
 
 func (s *DocumentsSuite) TestAnotherPersonForkingAConversationWithAFileIsToldThereIsNoSuchSession() {

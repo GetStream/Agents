@@ -196,7 +196,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notConfigured("message events are not configured"))
+		writeError(w, notConfigured("message_events", "message events are not configured"))
 		return
 	}
 

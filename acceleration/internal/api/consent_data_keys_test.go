@@ -512,7 +512,7 @@ func (s *ConsentDataKeysSuite) server(dataKeys *appkeys.Keys) *Server {
 
 // serverWith is server with sealer as the router's key.
 func (s *ConsentDataKeysSuite) serverWith(sealer *auth.Sealer, dataKeys *appkeys.Keys) *Server {
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: sealer, ConnectorDataKeys: dataKeys, Connectors: s.registry,
 		PublicURL: consentPublicURL, DashboardURL: consentDashboard, SlackApps: s.slackApps,
 		Logger: slog.New(slog.NewTextHandler(s.logged, nil))})

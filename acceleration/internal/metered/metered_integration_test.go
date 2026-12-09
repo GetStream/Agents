@@ -312,7 +312,8 @@ func (s *MeteredSuite) TestEachMemoryCallIsARowOfItsRequests() {
 	s.Require().Len(recalled, 1)
 	s.Require().NoError(owned.Remember(s.ctx, scope, []llm.Message{{Role: llm.User, Content: "I moved to Austin"}}))
 	s.Require().NoError(owned.Remember(s.ctx, scope, []llm.Message{{Role: llm.User}}), "an exchange with nothing said")
-	s.Require().NoError(owned.ForgetRun(s.ctx, s.owner.CustomerID, "session-1"))
+	_, err = owned.ForgetRun(s.ctx, s.owner.CustomerID, "session-1")
+	s.Require().NoError(err)
 
 	rows := s.rows()
 	s.Require().Len(rows, 3)

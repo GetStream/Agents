@@ -61,7 +61,7 @@ func NewDocumentReader(options extract.Options) *extract.Extractor {
 }
 
 var (
-	errNoDocuments     = notConfigured("this deployment does not read files sent with a question")
+	errNoDocuments     = notConfigured("documents", "this deployment does not read files sent with a question")
 	errDocumentNative  = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
 	errDocumentShared  = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
 	errDocumentRefused = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,

@@ -19,7 +19,7 @@ import (
 )
 
 // errNoImages is what the image path says on a deployment that does not generate images.
-var errNoImages = notConfigured("this deployment does not generate images")
+var errNoImages = notConfigured("images", "this deployment does not generate images")
 
 // generateImage draws pictures from a prompt and returns them.
 //

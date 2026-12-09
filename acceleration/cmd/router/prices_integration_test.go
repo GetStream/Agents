@@ -259,7 +259,7 @@ func (s *PriceSyncSuite) TestShowSaysTheListInForce() {
 		s.InDelta(rate.USD*1.08, priced.Prices[meter].USD, 1e-12)
 	}
 	for _, entry := range shown.Entries {
-		s.Equal(pricing.RegionUS, entry.Region, prices.Name(entry.Entry))
+		s.Contains([]string{pricing.RegionUS, pricing.RegionEU}, entry.Region, prices.Name(entry.Entry))
 		if !entry.BYOK || entry.Free {
 			continue
 		}
@@ -268,6 +268,7 @@ func (s *PriceSyncSuite) TestShowSaysTheListInForce() {
 		}
 	}
 	s.Contains(out.String(), `"region": "us"`)
+	s.Contains(out.String(), `"region": "eu"`)
 	s.Contains(out.String(), `"byok": true`)
 	s.NotContains(out.String(), "markup")
 	out.Reset()

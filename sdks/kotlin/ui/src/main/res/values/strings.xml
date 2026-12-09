@@ -27,9 +27,11 @@
 
     <!-- Message list & attachments -->
     <string name="stream_ai_scroll_to_latest">Scroll to latest message</string>
+    <string name="stream_ai_loading_older">Loading older messages</string>
     <string name="stream_ai_attachment_image">Image attachment</string>
     <string name="stream_ai_attachment_video">Video</string>
     <string name="stream_ai_attachment_file">Attachment</string>
+    <string name="stream_ai_attachment_open">Open</string>
     <string name="stream_ai_thinking">Thinking…</string>
     <string name="stream_ai_thinking_checking_sources">Checking sources…</string>
     <string name="stream_ai_thinking_working_on">Working on %1$s</string>
@@ -41,6 +43,7 @@
 
     <!-- Markdown, reasoning & sources -->
     <string name="stream_ai_reasoning_thinking">Thinking…</string>
+    <string name="stream_ai_reasoning_thinking_for">Thinking… %1$s</string>
     <string name="stream_ai_reasoning_thought_for">Thought for %1$s</string>
     <string name="stream_ai_reasoning_thought">Thought</string>
     <string name="stream_ai_reasoning_collapse">Collapse reasoning</string>

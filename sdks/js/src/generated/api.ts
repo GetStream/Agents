@@ -1137,7 +1137,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Add a custom connector
-         * @description Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+         * @description Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
          *
          *     An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens an MCP session with it, with no credential. A server that does not answer as an MCP server is refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 or 504 is refused with a 503 unavailable, and the same request can pass later.
          *
@@ -1168,7 +1168,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Delete a custom connector
-         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -2128,12 +2128,12 @@ export type paths = {
          *     A `decision` frame is one judgement the conversation made, carrying the same fields as a CallEvent. Together they are why the call went the way it did, and they are also written down, so a finished call replays them from `/v1/agents/calls/{id}/events`.
          *     Two frames are only sent when asked for, because they are far more frequent than the rest and most consumers want neither. `interim=true` adds `hearing`, which is a transcript revision as it arrives rather than a settled turn. `decisions=false` drops `decision`.
          *     `replay_pending_tools=true` opts a durable tool host into replay of external tool calls still awaiting results in a live voice session. Completed, cancelled and timed-out requests are excluded at snapshot time. Replays retain their tool and turn IDs and may duplicate live delivery; the host must persist execution receipts and refuse to repeat uncertain writes. Ordinary status watchers should leave this disabled. Persistent text command recovery is unchanged.
-         *     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From an end user's device the socket answers with an `error` (`context` `command`), says nothing and stays open. A session's instructions are its agent config's, so there is no command to change them. A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the tool answers, and a result from any other is dropped while the call waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on the side that created the session: a backend for a session a backend created, the same person for one a device created. A tool a backend declared runs only on a backend, whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled, timed out, naming another call, or a call of a durable command without its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call times out may be taken and lost without either. A result from a watcher that does not run a call still waiting for it is dropped without a word, since the watcher that runs it answers. Once the call waits no longer, a result from any watcher, running it or not, is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
+         *     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From an end user's device the socket answers with an `error` (`context` `command`), says nothing and stays open. From an end user's device, `respond` and `interrupt` need the permissions of `createResponse`, `close` those of `stopSession`, and `tool_approval` those of `answerConversationToolApproval`. A frame whose permissions the user lacks is answered with an `error` with the code `permission_denied`, and the socket stays open. A user who may not read the session is refused the handshake with 403 and the code `permission_denied`. A session's instructions are its agent config's, so there is no command to change them. A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the tool answers, and a result from any other is dropped while the call waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on the side that created the session: a backend for a session a backend created, the same person for one a device created. A tool a backend declared runs only on a backend, whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled, timed out, naming another call, or a call of a durable command without its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call times out may be taken and lost without either. A result from a watcher that does not run a call still waiting for it is dropped without a word, since the watcher that runs it answers. Once the call waits no longer, a result from any watcher, running it or not, is answered with `tool_result_ignored` like any other. An `id` that is not a string names no call.
          *     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call going when the caller talks over the agent, which would otherwise cancel a call to an `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel` when the call had already stopped, its `id` the call's whole id, or the first 128 bytes of the one sent when the session knows no such call. An explicit `interrupt` still cancels a held call. It may also send `tool_update` (`tool_call_id`, `text`, `verbatim`, `custom`) to say how the call is going: the agent tells a voice caller in its own words once nobody is talking, and a persistent conversation shows `text` as the summary of the call's step until it ends. On speech-to-speech, OpenAI Realtime, Gemini 3.1 Flash Live and Gemini 3.8 Live are told while the call is open; other models only report it. With `verbatim` true, the agent says or posts `text` as written instead. From an end user's device `verbatim` is ignored, so the update is handled as one without it. A newer update replaces one not yet said, and a call's result replaces both. `custom`, an object, replaces the call's `custom` in its `ToolCallState`; an update with `custom` and no `text` changes nothing else and is not said. Every watcher is sent `tool_updated` (`id`, `turn_id`, `tool`, `text`, `verbatim`, `custom`) for each update with text. An update or hold from a watcher that does not run the call is dropped.
          *     On a voice call, a call to a tool declared with an `approval` is asked about out loud instead, and sent only once the caller said yes, with `approved` true; a watcher does not ask again. In writing, a call to a tool declared with an `approval` waits for a person. The client reports their answer with `tool_approval` (`tool_call_id`, `request_id`, `turn_id`, `allowed`, and optionally a `summary` shown when they declined), before it answers the call with `tool_result`. A connector call waiting for the person to sign in (`awaiting_authorization`) is declined with `tool_approval` too, naming only its `tool_call_id` with `allowed` false: the router answers that call itself. A connector call whose binding sets `require_approval` waits on its step (`awaiting_approval`) for the session's user, and the router sends it only once they allow it: `tool_approval` with its `tool_call_id`, the `request_id` of the command it answers and `allowed`, from that user or their backend, `turn_id` left out or not. Declined, or not answered in 10 minutes, it is not sent and the model is told so. It needs no `tool_result`. A `tool_approval` no call waits for (answered already, stopped, or naming another `request_id` or `turn_id`) is answered with `tool_approval_ignored`: the `tool_call_id`, `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket stays open. Every watcher is sent it. The call of a durable command answered with its `request_id` and no `turn_id` is answered so too, its `reason` naming the missing `turn_id`. A call outside a durable command waits for its `tool_result`, so an approval sent before it without a `request_id` gets no answer.
          *     `tool_result.output` is a string, or an array of parts `[{type: text|image_url, ...}]`. An image has an `image_url` object containing `url` (HTTP(S) or data URI), optionally with `detail` of `auto`, `low` or `high`. One socket message is at most 5 MB.
          *     `respond` may carry `images: [{url, detail}]`. These schedule the vision skill; the conversation receives the question and later the findings, without raw images. Video capture uses task-correlated `get_video_frames` tool requests and `tool_result` replies. Frames are never attached automatically to conversational turns.
-         *     A watcher that may lose its connection, such as to the router restarting, asks for a resumable socket with `resumable=true`. Its first frame is `resumed`, and every frame after it except `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with the same credentials and `cursor` set to the last one received: the frames sent after it are sent again, then the live ones. A session keeps its last 256 frames for this, for as long as it is held: a persistent text session until 5 minutes after its last watcher left, a call until it ends. `resumed` carries `cursor`, where the stream now carries on from, and `complete`, false when some frames after the cursor asked from are gone, because the router restarted, the conversation was reopened, or the watcher missed more than 256: read what was missed back from the conversation then. `request_id` names a command the watcher was waiting on, and `resumed.command` is its receipt. A command whose reply the router stopped on its way down is `interrupted`: it is never run again, so a client that still wants the answer asks once more under a new request id. A session the router stopped on its way down closes a resumable socket with 1012 (service restart) rather than 1000, which is the cue to reconnect. A socket relayed from another node closes with 1011 (the relay to the session ended) when the watcher the node running the session held for it is given back while the session goes on, or when that node has not been heard from for 90 seconds (it is asked every 30, so the socket closes within 2 minutes of the node going away): a resumable socket can reconnect to go on watching. A socket that does not ask to resume is sent no `resumed` and no `cursor`, and a session stopped on the router's way down closes it with 1000; a relayed one is still closed with 1011 as above, which ends it.
+         *     A watcher that may lose its connection, such as to the router restarting, asks for a resumable socket with `resumable=true`. Its first frame is `resumed`, and every frame after it carries a `cursor`, except `hearing`, `healthcheck` and the `error` for a frame the router refused for a missing permission. That error goes only to the socket that sent the frame, and a socket that resumes is not sent it again. To reconnect, open the socket again with the same credentials and `cursor` set to the last one received: the frames sent after it are sent again, then the live ones. A session keeps its last 256 frames for this, for as long as it is held: a persistent text session until 5 minutes after its last watcher left, a call until it ends. `resumed` carries `cursor`, where the stream now carries on from, and `complete`, false when some frames after the cursor asked from are gone, because the router restarted, the conversation was reopened, or the watcher missed more than 256: read what was missed back from the conversation then. `request_id` names a command the watcher was waiting on, and `resumed.command` is its receipt. A command whose reply the router stopped on its way down is `interrupted`: it is never run again, so a client that still wants the answer asks once more under a new request id. A session the router stopped on its way down closes a resumable socket with 1012 (service restart) rather than 1000, which is the cue to reconnect. A socket relayed from another node closes with 1011 (the relay to the session ended) when the watcher the node running the session held for it is given back while the session goes on, or when that node has not been heard from for 90 seconds (it is asked every 30, so the socket closes within 2 minutes of the node going away): a resumable socket can reconnect to go on watching. A socket that does not ask to resume is sent no `resumed` and no `cursor`, and a session stopped on the router's way down closes it with 1000; a relayed one is still closed with 1011 as above, which ends it.
          *     A browser answers the router's WebSocket pings without telling the page, so a page whose network went away without a close cannot tell its socket is dead until TCP gives up, minutes later. A watcher that asks with `healthcheck=true` is sent `{"type": "healthcheck", "interval_ms": 10000}` every `interval_ms` from when it opens, whatever else it is sent. A healthcheck carries no `cursor` and is never sent again to a socket that resumes. A router from before healthchecks ignores `healthcheck=true`, so a client starts watching only once its first healthcheck arrives. From then on, a client that has read no frame for two or three intervals treats the socket as gone: it closes it and opens it again, with `cursor` when it asked to resume.
          */
         readonly get: operations["watchSession"];
@@ -2193,7 +2193,11 @@ export type paths = {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get?: never;
+        /**
+         * What one session taught the memory store
+         * @description Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+         */
+        readonly get: operations["listSessionMemories"];
         readonly put?: never;
         readonly post?: never;
         /**
@@ -2793,7 +2797,7 @@ export type paths = {
          *     The client's first frame is `start`, with `session` (a `CreateSessionRequest`) and an optional `sample_rate`, from 8000 to 192000, and 16000 when left out. A rate outside that range is refused with an `error` frame carrying `code` `invalid_request`. `call_id` may be left out: the router makes one up for the records. A `text` session is refused, because the socket carries audio. A field that `createSession` refuses from an end user's device is refused here too: `history`, `instructions`, `call`, `phone`, the models and limits, `greeting` and `tags` are server-side only. A `call` is refused from a backend too. The socket sends the audio, so the session joins no Stream call.
          *     The server answers `session`, with the `Session` and the `sample_rate` in use. Then binary frames are PCM16 mono at that rate in both directions: the caller's audio in, and the agent's speech out at the pace it would be heard on a call. A `cleared` frame says speech already sent was thrown away because the caller cut in. Tool calls and every other event go over the session's events socket, as they do for a call.
          *     A refused start is an `error` frame, and the socket closes. The frame contains `error` (the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` and `type` that `createSession` answers the same refusal with. A session refused for money is `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or `spend_limit_reached` (`payment_required`).
-         *     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a speech-to-speech conversation that spends it closes.
+         *     A caller who has spent their daily quota is refused the handshake with 429 and `Retry-After`, and a speech-to-speech conversation that spends it closes. A user who may not open a voice session, such as a guest, is refused the handshake with 403 and the code `permission_denied`.
          *     The session lasts as long as the socket. Closing the socket, or sending `stop`, ends the conversation. A conversation that ends closes the socket.
          */
         readonly get: operations["openSocketSession"];
@@ -2892,7 +2896,13 @@ export type paths = {
             readonly path?: never;
             readonly cookie?: never;
         };
-        readonly get?: never;
+        /**
+         * What is remembered about one user
+         * @description Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+         *
+         *     A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+         */
+        readonly get: operations["listUserMemories"];
         readonly put?: never;
         readonly post?: never;
         /**
@@ -3394,7 +3404,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Place an outbound call and bridge it into a Stream call
-         * @description Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out.
+         * @description Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent is already on, rather than Stream dialling out. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
          */
         readonly post: operations["placePhoneCall"];
         readonly delete?: never;
@@ -3434,7 +3444,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Bring a human onto a call that is already happening
-         * @description Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers.
+         * @description Stream's SIP is inbound only, so a transfer is a second leg rather than a handover: the vendor dials the human and the answered leg is routed into the same Stream call, after which the agent can leave. The caller is never moved, so nothing is lost if nobody answers. A number that the router does not call, for example the number of a person who opted out, is a 403 `call_refused`. A transfer from a sandboxed app that used all its call minutes for the day is a 403 `sandbox_minutes_reached`. A transfer that the vendor did not confirm is a 503 `call_not_confirmed`. The human can still get the call. Do not transfer again at once.
          */
         readonly post: operations["transferPhoneCall"];
         readonly delete?: never;
@@ -3955,7 +3965,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Submit a 10DLC use case for review
-         * @description Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+         * @description Sends a use case to Stream's review, once it and the business profile have everything the registry asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream approving it registers it with the vendor.
          *
          *     Server-side only.
          */
@@ -6669,11 +6679,17 @@ export type components = {
             readonly description?: string;
             /** @description Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does. */
             readonly id: string;
+            /** @description The claims of the id_token that make the account id, in order. Shown only on a custom connector. */
+            readonly identity?: readonly string[];
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
+            /** @description If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector. */
+            readonly owner_email?: boolean;
             /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
+            /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector. */
+            readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
             /**
              * Format: uri
              * @description The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -6681,15 +6697,24 @@ export type components = {
             readonly redirect_uri?: string;
             /**
              * Format: int64
+             * @description How long a refresh token lives, in seconds. Shown only on a custom connector.
+             */
+            readonly refresh_ttl_seconds?: number;
+            /**
+             * Format: int64
              * @description The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
              */
             readonly revision: number;
+            /** @description If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector. */
+            readonly revoke_on_delete?: boolean;
             /** @description How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access. */
             readonly sandbox?: components["schemas"]["ConnectorSandbox"];
             /** @description How a connection may authenticate, such as oauth2_code. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for. */
             readonly scopes: readonly string[] | null;
+            /** @description If true, the connector's tools read private data. Shown only on a custom connector. */
+            readonly sensitive?: boolean;
             /** @description What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing. */
             readonly setup?: components["schemas"]["ConnectorSetup"];
             /**
@@ -6962,6 +6987,11 @@ export type components = {
             /** @description The app's name in the customer's workspace. */
             readonly name: string;
         };
+        /**
+         * @description Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+         * @enum {string}
+         */
+        readonly ConnectorRateLimitScope: "app" | "tenant" | "user";
         /** @description How code in an agent's sandbox reaches the provider's API with a connection's credential. */
         readonly ConnectorSandbox: {
             /** @description The env var code in the sandbox reads, such as GITHUB_TOKEN. Its value is a placeholder: the sandbox's egress puts the connection's credential in its place, only in a request header and only to one of hosts. */
@@ -6984,9 +7014,13 @@ export type components = {
             readonly description: string;
             readonly title: string;
         };
-        /** @description One way a connector's tools are reached. Only its kind is shown. */
+        /** @description One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential. */
         readonly ConnectorSource: {
             readonly kind: components["schemas"]["ConnectorSourceKind"];
+            /** @description If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector. */
+            readonly read_only?: boolean;
+            /** @description The tools of the source that only read, by name. Shown only on a custom connector. */
+            readonly read_only_tools?: readonly string[];
         };
         /**
          * @description mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
@@ -6999,6 +7033,22 @@ export type components = {
             readonly name: string;
             /** @description The SHA-256 of the tool's name, description and input schema, as 64 lowercase hex characters. A tool whose schema has changed since no longer matches and is not offered. Required on a fixed binding. A session binding may leave it out: the first session that opens a person's connection pins the digest the provider lists then, later sessions offer the tool only while it still matches, and a reconnect pins again. */
             readonly schema_digest?: string;
+        };
+        readonly ConnectorUseBinding: {
+            /** @description The name the agent config binds the connector under. */
+            readonly binding: string;
+            /** @description The name of the agent config. */
+            readonly config_name: string;
+        };
+        readonly ConnectorUseConnection: {
+            /** @description The ID of the connection. */
+            readonly id: string;
+        };
+        readonly ConnectorUses: {
+            /** @description The bindings of live agent configs that name the connector. */
+            readonly bindings: readonly components["schemas"]["ConnectorUseBinding"][];
+            /** @description The live connections to the connector. */
+            readonly connections: readonly components["schemas"]["ConnectorUseConnection"][];
         };
         readonly Contact: {
             /** @description Every dial made to them, oldest first. Only on a contact read alone. */
@@ -7135,14 +7185,14 @@ export type components = {
             readonly source?: "api" | "dashboard";
         };
         readonly CreateResponseRequest: {
-            /** @description A voice note to answer. The router transcribes it and answers what was said, after text when both are sent; text may then be empty. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. Refused before any turn starts when it is not audio, has no words in it, or the deployment transcribes nothing in the agent's region. */
+            /** @description A voice note to answer. The router transcribes it and answers what was said, after text when both are sent; text may then be empty. In a conversation kept in Stream Chat the person's message carries the transcript and shows the voice note. Refused before any turn starts when it is not audio, has no words in it, or the deployment transcribes nothing in the agent's region. A device without the session.voice permission is refused with a 403. */
             readonly audio?: components["schemas"]["AudioSource"];
-            /** @description A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy. */
+            /** @description A file to answer questions about: a PDF or a Word document. The router reads it as text before the turn starts, and the agent answers from it on this turn and on every turn of the conversation after it, including a conversation carried on later or forked by the same person. In a conversation kept in Stream Chat the person's message shows the file. At most 100 pages, and at most 120,000 characters of text together with the files the conversation already holds, or a quarter of what the model reads at once. Only in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy. A device without the turn.files permission is refused with a 403. */
             readonly files?: readonly components["schemas"]["FileSource"][];
             readonly images?: readonly components["schemas"]["ImageSource"][];
-            /** @description Caps this answer, reasoning included, and the replies that finish it after its tools. Omitted keeps the session's. */
+            /** @description Caps this answer, reasoning included, and the replies that finish it after its tools. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403. */
             readonly max_output_tokens?: number;
-            /** @description How long the model may think before this answer, and the replies that finish it after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or max; any other is a 400. Omitted keeps the session's. */
+            /** @description How long the model may think before this answer, and the replies that finish it after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or max; any other is a 400. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403. */
             readonly reasoning_effort?: string;
             /** @description An earlier response of a conversation kept in Stream Chat to regenerate or edit. With text sent empty, as "", its question is answered again: text is required, so it is sent even then. With text, the text is asked in its place. Requires request_id, and takes no images, audio, videos, files or ui_action. */
             readonly replaces?: string;
@@ -7154,7 +7204,7 @@ export type components = {
             readonly ui_action?: {
                 readonly [key: string]: unknown;
             };
-            /** @description Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole. */
+            /** @description Recorded clips to show the agent. The router samples evenly spaced frames from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a video, since none of the ones routed here take one whole. A device without the session.video permission is refused with a 403. */
             readonly videos?: readonly components["schemas"]["VideoSource"][];
         };
         readonly CreateRunRequest: {
@@ -7366,11 +7416,30 @@ export type components = {
             readonly http?: components["schemas"]["CustomHTTPAPI"];
             /** @description Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same. */
             readonly id: string;
+            /** @description The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes. */
+            readonly identity?: readonly string[] | null;
             readonly name: string;
+            /** @description If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes. */
+            readonly owner_email?: boolean;
+            /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call. */
+            readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
+            /** @description If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write. */
+            readonly read_only?: boolean;
+            /** @description The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only. */
+            readonly read_only_tools?: readonly string[] | null;
+            /**
+             * Format: int64
+             * @description How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+             */
+            readonly refresh_ttl_seconds?: number;
+            /** @description If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes. */
+            readonly revoke_on_delete?: boolean;
             /** @description How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for, each an RFC 6749 scope token. */
             readonly scopes?: readonly string[] | null;
+            /** @description If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive. */
+            readonly sensitive?: boolean;
             /** @description The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one. */
             readonly sync_hash?: string;
         };
@@ -7706,16 +7775,28 @@ export type components = {
             readonly $eq?: string;
             readonly $in?: readonly string[];
         };
+        readonly ErrorContext: {
+            /** @description The feature that this deployment does not have, present with not_configured only: for example agent_configs, sessions, memory, spend_limits, connectors, connections, knowledge, knowledge_urls, telephony, sip_trunks, dlc, campaigns, billing, price_list, policies, scheduled_tasks, voices, simulations, management or agent_call_type. More may be added. */
+            readonly feature?: string;
+            /** @description Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb for an agent config's sandbox. More may be added. */
+            readonly limit?: string;
+            /** @description What uses the connector. It is present only when a delete of the connector without force=true fails with a conflict. It lists all of them. */
+            readonly uses?: components["schemas"]["ConnectorUses"];
+        };
         readonly ErrorDetail: {
-            /** @description What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know. */
+            /** @description What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know. */
             readonly code: string;
+            /** @description What the code of the failure adds to it. It is present only with the codes that add something. Each field of it names the code that sends it. */
+            readonly context?: components["schemas"]["ErrorContext"];
             /**
              * Format: uri
              * @description Where the code is explained.
              */
             readonly doc_url: string;
-            /** @description Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or sandbox_disk_gb for an agent config's sandbox. More may be added. */
-            readonly limit?: string;
+            /** @description The fields of the request that the failure is about. It is present with any code when the failure is about one or more fields. Each key is the path of a field in the JSON of the request. The path is the names of the field and of the objects that contain it, joined with dots. An array index is a name in the path (skills.0.name). The path of a query parameter starts with query. (query.limit). Each value is a text to show at that field. Most values are a sentence for a person. */
+            readonly exception_fields?: {
+                readonly [key: string]: string;
+            };
             /** @description What went wrong, for a person to read. Its wording may change; branch on code. */
             readonly message: string;
             readonly type: components["schemas"]["ErrorType"];
@@ -8181,6 +8262,16 @@ export type components = {
          * @enum {string}
          */
         readonly KnowledgeDocumentState: "pending" | "indexed" | "failed";
+        /** @description A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content. */
+        readonly KnowledgeFileDigest: {
+            /** @description The hex SHA-256 of the file's content. */
+            readonly sha256: string;
+            /**
+             * @description The file's path under knowledge/, which the upload is keyed by.
+             * @example manual.pdf
+             */
+            readonly source: string;
+        };
         readonly KnowledgePassage: {
             readonly id: string;
             /** @description The heading or file the passage sits under. */
@@ -8661,6 +8752,11 @@ export type components = {
             readonly name?: string;
             /** @description The scope claim carried by the management JWT. */
             readonly scope: string;
+        };
+        readonly MemoryPage: {
+            readonly has_more: boolean;
+            readonly items: readonly components["schemas"]["UserMemory"][];
+            readonly next_cursor?: string;
         };
         readonly MessageContent: string | readonly components["schemas"]["ContentPart"][];
         /**
@@ -11060,6 +11156,8 @@ export type components = {
             readonly instructions?: string;
             readonly keyterms?: readonly string[];
             readonly knowledge?: readonly components["schemas"]["KnowledgeDocument"][];
+            /** @description The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone. */
+            readonly knowledge_files?: readonly components["schemas"]["KnowledgeFileDigest"][];
             /** @description The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both. */
             readonly knowledge_urls?: readonly components["schemas"]["KnowledgeUrlDeclaration"][];
             /** @description The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors. */
@@ -11126,6 +11224,8 @@ export type components = {
             /** @description What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true. */
             readonly changes?: readonly components["schemas"]["SyncChange"][];
             readonly config: components["schemas"]["AgentConfig"];
+            /** @description Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged. */
+            readonly knowledge_files_to_upload?: readonly string[];
             /** @description True when the hash matched and nothing was written. */
             readonly unchanged: boolean;
             /** @description What was stored but will not work yet, such as a channel line the app has not connected. */
@@ -12068,6 +12168,28 @@ export type components = {
          * @enum {string}
          */
         readonly UseCaseStatus: "draft" | "submitted" | "changes_requested" | "rejected" | "vendor_pending" | "approved" | "vendor_rejected";
+        readonly UserMemory: {
+            /** @description The agent config that learned it, or the agent id of a session that named no config. */
+            readonly agent_id?: string;
+            /**
+             * Format: date-time
+             * @description When it was learned.
+             */
+            readonly created_at: string;
+            /** @description The memory store's id for it. */
+            readonly id: string;
+            /** @description The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it. */
+            readonly session_id?: string;
+            /** @description The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves. */
+            readonly text: string;
+            /**
+             * Format: date-time
+             * @description When the memory store last rewrote it, as it does when a later conversation corrects it.
+             */
+            readonly updated_at: string;
+            /** @description Who it is about: the memory user id of the session that learned it. */
+            readonly user_id: string;
+        };
         /** @description One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today. */
         readonly UserPolicy: {
             readonly effective: components["schemas"]["EffectiveQuota"];
@@ -15828,6 +15950,7 @@ export interface operations {
             readonly 401: components["responses"]["Unauthorized"];
             readonly 402: components["responses"]["PaymentRequired"];
             readonly 403: components["responses"]["Forbidden"];
+            readonly 404: components["responses"]["NotFound"];
             readonly 500: components["responses"]["InternalError"];
             readonly 503: components["responses"]["Unavailable"];
         };
@@ -17495,6 +17618,7 @@ export interface operations {
             readonly 400: components["responses"]["BadRequest"];
             readonly 401: components["responses"]["Unauthorized"];
             readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
             readonly 404: components["responses"]["NotFound"];
             readonly 500: components["responses"]["InternalError"];
             readonly 503: components["responses"]["Unavailable"];
@@ -17631,7 +17755,7 @@ export interface operations {
                 readonly replay_pending_tools?: boolean;
                 /** @description A command to report the receipt of in `resumed`, for a watcher that was waiting on it. */
                 readonly request_id?: string;
-                /** @description Send `resumed` first and a `cursor` on every frame after it, so the socket can be resumed. */
+                /** @description Send `resumed` first and a `cursor` on every frame after it, except `hearing`, `healthcheck` and the error for a refused frame, so the socket can be resumed. */
                 readonly resumable?: boolean;
                 /** @description The session's tools this watcher runs, separated by commas; empty for none. Left out, it runs the session's tools when it is on the side that created the session. */
                 readonly tools?: string;
@@ -17653,6 +17777,7 @@ export interface operations {
                 content?: never;
             };
             readonly 401: components["responses"]["Unauthorized"];
+            readonly 403: components["responses"]["Forbidden"];
             readonly 404: components["responses"]["NotFound"];
             readonly 500: components["responses"]["InternalError"];
         };
@@ -17727,6 +17852,45 @@ export interface operations {
             readonly 503: components["responses"]["Unavailable"];
         };
     };
+    readonly listSessionMemories: {
+        readonly parameters: {
+            readonly query?: {
+                /** @description The next_cursor of the previous page. Omitted is the first page. */
+                readonly cursor?: string;
+                /** @description Up to 200. Omitted is 50. */
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                /** @description The session whose memories to list. */
+                readonly id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description A page of memories */
+            readonly 200: {
+                headers: {
+                    readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
+                    readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
+                    readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
+                    readonly "X-Stream-Cost-Micros": components["headers"]["X-Stream-Cost-Micros"];
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MemoryPage"];
+                };
+            };
+            readonly 400: components["responses"]["BadRequest"];
+            readonly 401: components["responses"]["Unauthorized"];
+            readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
+            readonly 404: components["responses"]["NotFound"];
+            readonly 500: components["responses"]["InternalError"];
+            readonly 503: components["responses"]["Unavailable"];
+        };
+    };
     readonly deleteSessionMemories: {
         readonly parameters: {
             readonly query?: never;
@@ -17742,6 +17906,7 @@ export interface operations {
             /** @description The memories are deleted */
             readonly 204: {
                 headers: {
+                    readonly "X-Deleted-Count"?: number;
                     readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
                     readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
                     readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
@@ -18290,6 +18455,7 @@ export interface operations {
             readonly 400: components["responses"]["BadRequest"];
             readonly 401: components["responses"]["Unauthorized"];
             readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
             readonly 404: components["responses"]["NotFound"];
             readonly 500: components["responses"]["InternalError"];
             readonly 503: components["responses"]["Unavailable"];
@@ -18516,6 +18682,7 @@ export interface operations {
             readonly 400: components["responses"]["BadRequest"];
             readonly 401: components["responses"]["Unauthorized"];
             readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
             readonly 404: components["responses"]["NotFound"];
             readonly 500: components["responses"]["InternalError"];
             readonly 503: components["responses"]["Unavailable"];
@@ -18550,6 +18717,7 @@ export interface operations {
             readonly 400: components["responses"]["BadRequest"];
             readonly 401: components["responses"]["Unauthorized"];
             readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
             readonly 500: components["responses"]["InternalError"];
             readonly 503: components["responses"]["Unavailable"];
         };
@@ -19234,6 +19402,44 @@ export interface operations {
             readonly 503: components["responses"]["Unavailable"];
         };
     };
+    readonly listUserMemories: {
+        readonly parameters: {
+            readonly query?: {
+                /** @description The next_cursor of the previous page. Omitted is the first page. */
+                readonly cursor?: string;
+                /** @description Up to 200. Omitted is 50. */
+                readonly limit?: number;
+            };
+            readonly header?: never;
+            readonly path: {
+                /** @description The memory user id sessions were opened with, memory.user_id on a session. */
+                readonly user_id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description A page of memories */
+            readonly 200: {
+                headers: {
+                    readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
+                    readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
+                    readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
+                    readonly "X-Stream-Cost-Micros": components["headers"]["X-Stream-Cost-Micros"];
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["MemoryPage"];
+                };
+            };
+            readonly 400: components["responses"]["BadRequest"];
+            readonly 401: components["responses"]["Unauthorized"];
+            readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
+            readonly 500: components["responses"]["InternalError"];
+            readonly 503: components["responses"]["Unavailable"];
+        };
+    };
     readonly truncateMemories: {
         readonly parameters: {
             readonly query?: never;
@@ -19249,6 +19455,7 @@ export interface operations {
             /** @description The memories are deleted */
             readonly 204: {
                 headers: {
+                    readonly "X-Deleted-Count"?: number;
                     readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
                     readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
                     readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];

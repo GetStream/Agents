@@ -21,7 +21,7 @@ import (
 const detectionDeadline = 30 * time.Second
 
 // errNoDetection is what the detection path says on a deployment that does not detect.
-var errNoDetection = notConfigured("this deployment does not detect objects")
+var errNoDetection = notConfigured("detection", "this deployment does not detect objects")
 
 // detect finds objects in one image and returns their boxes.
 //

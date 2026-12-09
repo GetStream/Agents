@@ -19,7 +19,7 @@ import (
 )
 
 // errNoDLC is what the 10DLC paths say on a deployment with nowhere to keep a registration.
-var errNoDLC = notConfigured("10DLC registration is not available: no database configured")
+var errNoDLC = notConfigured("dlc", "10DLC registration is not available: no database configured")
 
 // maxReportBytes caps a registrar's report, which is a few hundred bytes of JSON.
 const maxReportBytes = 64 << 10
@@ -28,7 +28,7 @@ const maxReportBytes = 64 << 10
 func dlcError(err error) error {
 	switch {
 	case errors.Is(err, dlc.ErrInvalid):
-		return invalidRequest(err.Error())
+		return invalidRequest(err.Error()).WithExceptionFields(dlc.InvalidFields(err))
 	case errors.Is(err, dlc.ErrLocked), errors.Is(err, store.ErrUseCaseMoved):
 		return conflict(err.Error())
 	case errors.Is(err, store.ErrUnknownUseCase), errors.Is(err, store.ErrNoBusinessProfile),
@@ -995,7 +995,9 @@ func (s *Server) registerDLC(route *apirouting.Router) {
 		OperationID: "submitUseCase",
 		Summary:     "Submit a 10DLC use case for review",
 		Description: "Sends a use case to Stream's review, once it and the business profile have " +
-			"everything the registry asks for; a 400 says what is missing. Stream approving it " +
+			"everything the registry asks for; a 400 says what is missing. Its `exception_fields` " +
+			"names each field of the stored business profile or use case that is missing, as " +
+			"`business_profile.<field>` or `use_case.<field>`. Stream approving it " +
 			"registers it with the vendor.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The submitted use case"}},
 		Errors:    withConflict,

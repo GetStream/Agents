@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,8 @@ const keepAlivePeriod = 20 * time.Second
 type Options struct {
 	APIKey string
 	Model  string
+	// BaseURL overrides the host (e.g. https://api.eu.deepgram.com for EU residency).
+	BaseURL string
 	// LanguageHints is only valid with MultilingualModel.
 	LanguageHints     []string
 	EagerEotThreshold float64
@@ -92,6 +95,21 @@ type STT struct {
 	started   bool
 	closed    bool
 	cancel    context.CancelFunc
+}
+
+// deepgramHost extracts the host (and optional port) from a BaseURL such as
+// "https://api.eu.deepgram.com" or "api.eu.deepgram.com" for Deepgram's ClientOptionsV2.Host.
+func deepgramHost(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	if strings.Contains(rawURL, "://") {
+		if parsed, err := url.Parse(rawURL); err == nil && parsed.Host != "" {
+			return parsed.Host
+		}
+	}
+	return strings.Trim(rawURL, "/")
 }
 
 // New validates the options and returns an unstarted provider.
@@ -150,10 +168,15 @@ func (s *STT) Start(ctx context.Context) error {
 		MipOptOut:         s.options.MipOptOut,
 	}
 
+	clientOpts := &clientinterfaces.ClientOptionsV2{}
+	if host := deepgramHost(s.options.BaseURL); host != "" {
+		clientOpts.Host = host
+	}
+
 	client, err := listenv2.NewWSUsingCallback(
 		clientCtx,
 		s.options.APIKey,
-		&clientinterfaces.ClientOptionsV2{},
+		clientOpts,
 		transcription,
 		&callbacks{stt: s},
 	)

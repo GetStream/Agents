@@ -132,24 +132,25 @@ var limits = map[string]string{
 	store.LimitSpendLimit:     "one of its own spend limits",
 }
 
-// Message is the notice as it is posted, in Slack's mrkdwn. A notice from anywhere but
-// production starts with its environment, such as [STAGING], so the channel can tell them apart.
-func Message(environment string, links Links, notice store.LimitNotice) string {
+// Message is the notice as it is posted, in Slack's mrkdwn, naming its organization and its
+// app by org's and app's names where they have them. A notice from anywhere but production
+// starts with its environment, such as [STAGING], so the channel can tell them apart.
+func Message(environment string, links Links, notice store.LimitNotice, org store.Organization, app store.App) string {
 	limit := cmp.Or(limits[notice.Kind], notice.Kind)
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
 	if notice.Enforced {
-		fmt.Fprintf(&b, ":no_entry: Organization `%s` was refused for the first time at %s.",
-			notice.OrganizationID, limit)
+		fmt.Fprintf(&b, ":no_entry: Organization %s was refused for the first time at %s.",
+			named(notice.OrganizationID, org.Name), limit)
 	} else {
-		fmt.Fprintf(&b, ":eyes: Organization `%s` reached %s for the first time; limits are in shadow, so the work was admitted.",
-			notice.OrganizationID, limit)
+		fmt.Fprintf(&b, ":eyes: Organization %s reached %s for the first time; limits are in shadow, so the work was admitted.",
+			named(notice.OrganizationID, org.Name), limit)
 	}
 	if notice.Tier != "" {
 		fmt.Fprintf(&b, "\nTier: %s", notice.Tier)
 	}
 	if notice.AppID != "" {
-		fmt.Fprintf(&b, "\nApp: `%s`", notice.AppID)
+		fmt.Fprintf(&b, "\nApp: %s", named(notice.AppID, app.Name))
 	}
 	var pages []string
 	if app := link(links.App, notice); app != "" {
@@ -165,6 +166,14 @@ func Message(environment string, links Links, notice store.LimitNotice) string {
 		fmt.Fprintf(&b, "\n> %s", strings.ReplaceAll(notice.Message, "\n", "\n> "))
 	}
 	return b.String()
+}
+
+// named is an id as a message says it, followed by its name when there is one.
+func named(id, name string) string {
+	if name == "" {
+		return "`" + id + "`"
+	}
+	return "`" + id + "` (" + name + ")"
 }
 
 // link fills template with the notice's ids, path-escaped so none can break out of a Slack

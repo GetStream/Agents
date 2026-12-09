@@ -144,6 +144,8 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	spec := FromConfig(config)
 	spec.CustomerID = r.spec.CustomerID
+	// The child's session gets the same permission check as its parent's. Without it, a device could
+	// use a feature through the child that it may not use itself.
 	spec.Caller, spec.CallerKind = r.spec.Caller, r.spec.CallerKind
 	// What the parent's conversation is, as the router opened it, goes on to the child: a child of a
 	// thread everyone writes in, or of a conversation open to its members, is as shared as its

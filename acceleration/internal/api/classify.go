@@ -26,7 +26,7 @@ func (s *Server) classify(ctx context.Context, request *classifyRequest) (*class
 		return nil, errMissingCustomer
 	}
 	if s.streams == nil || s.streams.DecisionModel == nil {
-		return nil, notConfigured("this deployment does not route classification")
+		return nil, notConfigured("classification", "this deployment does not route classification")
 	}
 
 	asked, err := buildDecisionRequest(request.Body)

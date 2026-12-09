@@ -117,12 +117,13 @@ func (s *RuntimeSuite) manages() {
 	s.T().Cleanup(speaker.Close)
 
 	manager, err := NewManager(ManagerOptions{
-		LLM:    reasoner,
-		STT:    transcriber,
-		TTS:    speaker,
-		Store:  s.store,
-		Pricer: s.prices,
-		Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner,
+		STT:         transcriber,
+		TTS:         speaker,
+		Store:       s.store,
+		Pricer:      s.prices,
+		Logger:      logger,
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			edge := newQuietEdge()
 			s.edgesMu.Lock()

@@ -69,12 +69,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/relay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
@@ -131,14 +131,10 @@ type Options struct {
 	// Sessions runs conversations. Absent when the deployment only inspects routing, in
 	// which case the session paths report that there are none rather than 500ing.
 	Sessions *session.Manager
-	// Relay reaches the sessions the other nodes of this deployment are running, so a
-	// watcher's socket need not land on the node holding the conversation. Absent when
-	// there is no Redis to carry it, in which case this node is the whole deployment as
-	// far as a socket is concerned.
-	Relay *relay.Bus
 	// Directory says which node of this deployment is running which session, so a request
-	// only that node can answer is carried to it rather than answered with a 404. Absent
-	// when there is no Redis to keep it in, or no address this node's peers reach it at.
+	// or events socket only that node can answer is carried to it rather than answered with
+	// a 404. Absent when there is no Redis to keep it in, or no address this node's peers
+	// reach it at.
 	Directory *node.Directory
 	// ShardRouting is which shard a hook's work is done in, the same on every router. A hook
 	// meant for another shard than the Directory's is handed to a node there. The zero Map, or
@@ -252,6 +248,8 @@ type Options struct {
 	// where the tenant is a header rather than something anybody proved. Empty means
 	// noauth, matching Auth being absent.
 	AuthMode auth.Mode
+	// Permissions decides what an end user's device may call (ROUTER_PERMISSIONS_MODE).
+	Permissions *permission.Checker
 	// DataRetention is how long a customer moving away has to finish, which is how long
 	// their changes are recorded for.
 	DataRetention time.Duration
@@ -362,7 +360,6 @@ type Server struct {
 	live               *live.Client
 	phone              *phone.Service
 	sessions           *session.Manager
-	relayed            *relayed
 	directory          *node.Directory
 	shards             shardmap.Map
 	shardNames         []string
@@ -402,21 +399,19 @@ type Server struct {
 	manageAuth       auth.ManageAuthenticator
 	authenticator    auth.Authenticator
 	authMode         auth.Mode
+	permissions      *permission.Checker
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
 	exportLineWait   time.Duration
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	forcedDeleteWait time.Duration
 	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
-	// relayRefreshEvery is how often a relayed socket pings its client and refreshes its holder,
-	// and relayQuietWait how long the holder may leave a refresh unanswered before the socket is
-	// closed. Fields so a test need not wait out the real intervals.
-	healthcheckEvery  time.Duration
-	relayRefreshEvery time.Duration
-	relayQuietWait    time.Duration
-	quota             *quota.Limiter
+	// Field so a test need not wait out the real interval.
+	healthcheckEvery time.Duration
+	quota            *quota.Limiter
 	policies          *policy.Enforcer
 	connectors        core.Registry
 	// exporting holds the customers with an export running on this router, one each, and
@@ -432,6 +427,9 @@ type Server struct {
 	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
+	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
+	// give back what a device's check took out, to once a minute per app.
+	restoreLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
@@ -560,6 +558,10 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	for _, option := range with {
 		option(&options)
 	}
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
+	if options.Permissions == nil {
+		return nil, errors.New("api: a permission checker is required")
+	}
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
@@ -660,16 +662,16 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
+		permissions:        options.Permissions,
 		dataRetention:      retention,
 		exportWritesWait:   exportWritesWait,
 		exportLineWait:     exportLineWait,
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		forcedDeleteWait:   forcedDeleteWait,
 		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
-		relayRefreshEvery:  pingEvery,
-		relayQuietWait:     pongWait,
 		exports:            make(chan struct{}, maxExports),
 		imports:            make(chan struct{}, maxImports),
 		scheduledPoll:      2 * time.Second,
@@ -752,17 +754,10 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		server.chatCards = cards
 	}
 
-	// The subscriptions outlive every request, so they are held against the server rather
-	// than against a context a handler brought with it. Close is what ends them.
-	background, stopBackground := context.WithCancel(context.Background())
+	// Background work outlives every request, so it is held against the server rather
+	// than against a context a handler brought with it. Close is what ends it.
+	_, stopBackground := context.WithCancel(context.Background())
 	server.stopBackground = stopBackground
-	if options.Relay != nil {
-		var err error
-		if server.relayed, err = server.newRelayed(background, options.Relay); err != nil {
-			stopBackground()
-			return nil, fmt.Errorf("api: subscribe to the session relay: %w", err)
-		}
-	}
 	if options.Directory != nil {
 		var credential []byte
 		if options.Secrets == nil {
@@ -1341,7 +1336,8 @@ func (s *Server) appAuthMiddleware() *apiauth.AppAuth {
 		RefuseUnauthenticated: func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, errMissingCustomer)
 		},
-		RefuseClientSide: s.refuseClientSide,
+		RefuseClientSide:        s.refuseClientSide,
+		RefuseWithoutPermission: s.refuseWithoutPermission,
 	}
 }
 
@@ -1355,6 +1351,46 @@ func (s *Server) refuseClientSide(w http.ResponseWriter, r *http.Request) bool {
 		"method", r.Method, "path", loggedPath(s.mux, r))
 	writeError(w, errServerSideOnly)
 	return true
+}
+
+// refuseWithoutPermission refuses a device that lacks a permission the operation needs and returns
+// true. In shadow mode it only logs and counts the refusal.
+func (s *Server) refuseWithoutPermission(w http.ResponseWriter, r *http.Request, operation string) bool {
+	refusal, refused := s.requestRefusal(r.Context(), operation)
+	if refused {
+		writeError(w, refusal)
+	}
+	return refused
+}
+
+// requestRefusal is permissionRefusal for the device that sent the request of ctx. A backend is
+// refused nothing.
+func (s *Server) requestRefusal(ctx context.Context, operation string) (APIError, bool) {
+	customer, known := CustomerFrom(ctx)
+	if !known || ServerSideFrom(ctx) {
+		return APIError{}, false
+	}
+	return s.permissionRefusal(ctx, permission.For(KindFrom(ctx), CallerFrom(ctx)), operation, customer)
+}
+
+// permissionRefusal is the refusal of a device of appID with set that lacks a permission
+// operation needs. In shadow mode it only logs and counts the refusal, and refuses nothing.
+func (s *Server) permissionRefusal(ctx context.Context, set permission.Set, operation, appID string) (APIError, bool) {
+	check := s.permissions.Operation(ctx, set, operation, appID)
+	if !check.Refuse {
+		return APIError{}, false
+	}
+	if !check.Listed {
+		return errNoPermissionsListed, true
+	}
+	return permissionDenied((&permission.DeniedError{Kind: set.CallerKind(), Missing: check.Missing}).Error()), true
+}
+
+// errNoPermissionsListed is the refusal for an operation that permission.Operations does not list.
+// A route served by hand is not in the spec, so the operations test cannot check that it names a listed operation.
+var errNoPermissionsListed = APIError{
+	Type: ErrorTypePermission, Code: codePermissionDenied,
+	Message: "this operation is not open to end-user devices. Call it from your server.",
 }
 
 var errServerSideOnly = APIError{
@@ -1437,6 +1473,10 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = context.WithValue(ctx, ownerContextKey{}, owner{
+				organization: store.Organization{ID: principal.OrganizationID, Name: principal.OrganizationName},
+				app:          store.App{ID: principal.AppID, OrganizationID: principal.OrganizationID, Name: principal.AppName},
+			})
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
@@ -1493,7 +1533,12 @@ func (s *Server) guestUser(ctx context.Context, customerID, userID string, kind 
 	if kind != auth.KindAuthenticated {
 		return kind == auth.KindGuest, nil
 	}
-	if s.store == nil || !strings.HasPrefix(userID, guestPrefix) {
+	if s.store == nil {
+		// Without a store no row says which ids this router minted, so an id shaped like a minted one counts as a guest.
+		// If it did not, that guest would get every permission of a signed-in user.
+		return mintedGuestID.MatchString(userID), nil
+	}
+	if !strings.HasPrefix(userID, guestPrefix) {
 		return false, nil
 	}
 	return s.store.Users.Minted(ctx, customerID, userID)
@@ -1664,6 +1709,22 @@ func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFr
 
 // OrganizationFrom returns the organization the request's customer belongs to.
 func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
+
+// ownerContextKey holds the organization and the app a request was made for.
+type ownerContextKey struct{}
+
+// owner is the organization and the app a request was made for.
+type owner struct {
+	organization store.Organization
+	app          store.App
+}
+
+// ownerFrom returns the organization and the app the request was made for. Their names are
+// empty outside proxy mode or when the proxy named none.
+func ownerFrom(ctx context.Context) owner {
+	held, _ := ctx.Value(ownerContextKey{}).(owner)
+	return held
+}
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.
@@ -2499,7 +2560,7 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return notConfigured("this deployment does not route " + string(modality))
+	return notConfigured(string(modality), "this deployment does not route "+string(modality))
 }
 
 // registerServer declares the operations served in server.go.

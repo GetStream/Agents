@@ -334,6 +334,10 @@ type Router[P Provider] struct {
 	// keys are the instances' own keys, read from the variables their api_key_env names when
 	// the router was made.
 	keys map[instance]string
+	// missingKeys are the instances whose api_key_env was unset at start, mapped to that
+	// variable's name so ready marks them unavailable rather than letting their factory fall
+	// back to the vendor's default (US) key variable.
+	missingKeys map[instance]string
 	// customerKeys are the keys customers keep for their own accounts. Nil is none.
 	customerKeys CustomerKeys
 	safetyKey    []byte
@@ -547,7 +551,7 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 	if options.Registry == nil {
 		return nil, errors.New("routing: registry is required")
 	}
-	keys, err := instanceKeys(options.Modality, options.Config, options.Registry)
+	keys, missingKeys, err := instanceKeys(options.Modality, options.Config, options.Registry)
 	if err != nil {
 		return nil, err
 	}
@@ -565,17 +569,18 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 	}
 
 	router := &Router[P]{
-		validate: options.Validate,
-		modality: options.Modality,
-		config:   options.Config,
-		registry: options.Registry,
-		recorder: newRecorder(options.Modality, options.Store, options.Live, options.Gate, options.Writer, pricer, logger),
-		live:     options.Live,
-		voices:   options.Voices,
-		models:   options.Models,
-		gate:     options.Gate,
-		keys:     keys,
-		logger:   logger,
+		validate:    options.Validate,
+		modality:    options.Modality,
+		config:      options.Config,
+		registry:    options.Registry,
+		recorder:    newRecorder(options.Modality, options.Store, options.Live, options.Gate, options.Writer, pricer, logger),
+		live:        options.Live,
+		voices:      options.Voices,
+		models:      options.Models,
+		gate:        options.Gate,
+		keys:        keys,
+		missingKeys: missingKeys,
+		logger:      logger,
 
 		customerKeys: options.Keys,
 		safetyKey:    options.SafetyKey,
@@ -598,32 +603,44 @@ func New[P Provider](options Options[P]) (*Router[P], error) {
 // nor a factory that picks the region's host would send its work to the vendor's default
 // host, which is taken to be in the default region: refusing to start is what keeps a request
 // in the region it asked for. A provider with no factory takes no override at all.
-func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry *Registry[P]) (map[instance]string, error) {
-	keys := map[instance]string{}
+//
+// An instance whose api_key_env is unset is recorded in missing rather than failing startup,
+// so deployments without that region's key still boot and treat the instance as unavailable
+// (matching how unconfigured vendors behave) while never falling back to the vendor's default
+// key variable.
+func instanceKeys[P Provider](modality Modality, config ModalityConfig, registry *Registry[P]) (keys, missing map[instance]string, err error) {
+	keys = map[instance]string{}
+	missing = map[instance]string{}
 	for _, provider := range config.Providers {
+		// A router that has no factory for a provider never builds or calls it (for
+		// example, the batch STT router shares config.STT with realtime-only vendors).
+		if !registry.Has(provider.Provider) {
+			continue
+		}
 		named := instanceOf(provider)
 		if provider.Endpoint != "" && !registry.Honors(provider.Provider, OverrideBaseURL) {
-			return nil, fmt.Errorf("routing: %s: %s sets an endpoint, which the %s factory does not take", modality, named, provider.Provider)
+			return nil, nil, fmt.Errorf("routing: %s: %s sets an endpoint, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		if regionOf(provider) != pricing.DefaultRegion && provider.Endpoint == "" && !registry.Honors(provider.Provider, OverrideRegion) {
-			return nil, fmt.Errorf("routing: %s: %s sets no endpoint, and %s's default host is taken to be in %s: set the instance's regional endpoint",
+			return nil, nil, fmt.Errorf("routing: %s: %s sets no endpoint, and %s's default host is taken to be in %s: set the instance's regional endpoint",
 				modality, named, provider.Provider, pricing.DefaultRegion)
 		}
 		if provider.APIKeyEnv == "" {
 			continue
 		}
 		if !registry.Honors(provider.Provider, OverrideAPIKey) {
-			return nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
+			return nil, nil, fmt.Errorf("routing: %s: %s sets api_key_env, which the %s factory does not take", modality, named, provider.Provider)
 		}
 		// Read as every key variable is, so the keys are known as the router's own: their
 		// refusals are counted as owner "ours" and their rate limits are kept (keypool.Env).
 		key := keypool.Getenv(provider.APIKeyEnv)
 		if key == "" {
-			return nil, fmt.Errorf("routing: %s: %s names its key in %s, which is not set", modality, named, provider.APIKeyEnv)
+			missing[named] = provider.APIKeyEnv
+			continue
 		}
 		keys[named] = key
 	}
-	return keys, nil
+	return keys, missing, nil
 }
 
 // Modality is what this router serves.
@@ -1209,6 +1226,21 @@ func (r *Router[P]) startCandidate(ctx context.Context, request Request, candida
 	spec.Endpoint = candidate.endpoint
 	spec.SafetyIdentifier = r.safetyIdentifier(request, candidate.Config)
 
+	if !candidate.Config.BYOK {
+		if envVar, missing := r.missingKeys[instanceOf(candidate.Config)]; missing {
+			err := fmt.Errorf("%s names its key in %s, which is not set", instanceOf(candidate.Config), envVar)
+			r.recorder.Record(candidate.Config, Stat{
+				Owner:        request.Owner(),
+				Purpose:      request.Purpose,
+				StartedAt:    time.Now().UTC(),
+				Success:      false,
+				ErrorCode:    errcode.BuildFailed,
+				ErrorMessage: err.Error(),
+			})
+			return zero, err
+		}
+	}
+
 	provider, err := r.registry.Build(candidate.Config.Provider, spec)
 	// A setting the model cannot take says nothing about the model, and its health is
 	// every customer's.
@@ -1393,6 +1425,11 @@ func (r *Router[P]) instanceSpec(candidate Candidate) Spec {
 
 // ready is Registry.Ready for one of the deployment's instances, built as its requests are.
 func (r *Router[P]) ready(config ProviderConfig) error {
+	if !config.BYOK {
+		if envVar, missing := r.missingKeys[instanceOf(config)]; missing {
+			return fmt.Errorf("%s names its key in %s, which is not set", instanceOf(config), envVar)
+		}
+	}
 	return r.registry.ReadyAs(config.Provider, r.instanceSpec(Candidate{Config: config}))
 }
 
@@ -1499,7 +1536,7 @@ func serving(candidates []Candidate, terms []options.Term, target string) ([]Can
 	if len(unserved) == 0 {
 		unserved = []string{"that combination of terms"}
 	}
-	if len(candidates) == 1 && candidates[0].Config.Name() == target {
+	if target != "" && !slices.ContainsFunc(candidates, func(c Candidate) bool { return c.Config.Name() != target }) {
 		return nil, Refused(stack.Wrap(fmt.Errorf("routing: %s does not take %s", target, strings.Join(unserved, ", "))))
 	}
 	return nil, Refused(stack.Wrap(fmt.Errorf("routing: no provider can express %s", strings.Join(unserved, ", "))))

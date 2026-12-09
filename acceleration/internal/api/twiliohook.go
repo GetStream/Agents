@@ -54,7 +54,7 @@ var twilioPlans = callPlans{
 func (s *Server) receiveTwilioCall(w http.ResponseWriter, r *http.Request) {
 	if !s.twilioConfigured() {
 		// Without the token anyone could ask this path for a number's trunk credentials.
-		writeError(w, notConfigured("twilio calls are not configured"))
+		writeError(w, notConfigured("twilio", "twilio calls are not configured"))
 		return
 	}
 
