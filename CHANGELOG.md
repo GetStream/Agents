@@ -90,6 +90,10 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 
 ## Bug Fixes
 
+### JavaScript: a reply the agent spoke on a call keeps its UI
+
+A reply the agent spoke on a call, with a card or a form, shows it in the conversation after the call too. The router writes a spoken reply as the user the agent joined the call as, and its UI was dropped. On React Native, where there is no Web Audio, the voice level comes from the call's audio levels (#3224).
+
 ### Router: the router's own checks are named for what they did, not by their model
 
 - **A decision model's guardrail check names the check, not the model.** On the session socket's `turn` frame and in a call's timeline, `guardrail` of `kind` `decision_model` carries `label` ("Guardrail and turn-taking checks") and no longer `model`. The socket reaches end users. An `llm` check keeps its `model`.
