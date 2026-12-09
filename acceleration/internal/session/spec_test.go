@@ -573,10 +573,9 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	s.Empty(checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop())
 }
 
-// A fork's video, memory and chosen connections are its parent's. The backend chose them when it
-// opened the parent, and a device chose them when it did: counted as the backend's, a device's fork
-// would drop what its kind may not have instead of refusing it. Incognito always comes from the
-// fork's request.
+// A fork's video, memory and chosen connections are its parent's. The backend chose them when it opened the parent, and
+// a device chose them when it did. A device's fork is refused what its kind may not have. Counting them as the backend's
+// choice would drop them instead. Incognito always comes from the fork's request.
 func (s *SpecSuite) TestAForkCountsWhatItCopiedAsTheBackendsOnlyWhenTheBackendOpenedItsParent() {
 	parent := Spec{
 		Text: true, SearchTarget: noSearch, Incognito: true, VideoSource: "screen", Memory: MemorySpec{UserID: "u"},
@@ -761,8 +760,8 @@ func (s *SpecSuite) TestDropTakesOutWhatAForkCopiedFromTheBackendsSession() {
 	s.Empty(slices.Concat(asked, configured))
 }
 
-// The video source of the config is the app's, but a different one is what the device asked for:
-// counted as the config's, a guest asking for video would get a session without it, not a refusal.
+// The video source of the config is the app's, but a different one is what the device asked for. Counting it as the
+// config's would give a guest that asks for video a session without it, and no refusal.
 func (s *SpecSuite) TestAVideoSourceIsTheConfigsOnlyWhileItIsTheOneTheConfigGave() {
 	spec := FromConfig(store.AgentConfig{Video: store.AgentVideo{Source: "camera"}})
 	asked, configured := spec.features()
@@ -779,9 +778,8 @@ func (s *SpecSuite) TestAVideoSourceIsTheConfigsOnlyWhileItIsTheOneTheConfigGave
 	s.NotContains(configured, permission.SessionVideo)
 }
 
-// Connector bindings come only from the config, and a chosen connection only from a request:
-// counted the other way round, a guest would be refused the config's connectors, or get the
-// session without the connection it chose instead of a refusal.
+// Connector bindings come only from the config, and a chosen connection only from a request. Swapped, a guest would be
+// refused the config's connectors, or would get a session without the connection it chose and no refusal.
 func (s *SpecSuite) TestBindingsAreTheConfigsAndChosenConnectionsAreAsked() {
 	asked, configured := Spec{ConnectorBindings: []store.ConnectorBinding{{Name: "crm"}}}.features()
 	s.NotContains(asked, permission.SessionConnectors)
@@ -845,8 +843,8 @@ func (s *SpecSuite) TestDroppingApprovalsTakesOutOnlyTheBindingsThatNeedOne() {
 	s.Equal(heldBinding.Name, selections[0].Name, "the parent's selections changed")
 }
 
-// In enforce a guest's carry-on loses the binding that needs approval. In shadow it keeps both and
-// the drop is counted: a shadow that dropped it would answer differently from main.
+// In enforce a guest's carry-on loses the binding that needs approval. In shadow it keeps both bindings and counts the
+// drop, since shadow changes no answer.
 func (s *SpecSuite) TestShadowKeepsTheBindingThatNeedsApprovalAndCountsIt() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest),
 		string(permission.ToolApprove))
@@ -1259,8 +1257,8 @@ func (s *SpecSuite) TestAGuestsVoiceSessionDoesNotCountTheImageModel() {
 	s.Zero(testutil.ToFloat64(counted) - before)
 }
 
-// A deployment that draws no pictures offers no drawing tool. If shadow counted the config's image
-// model, every guest session would show a drawing it never had.
+// A deployment that draws no pictures offers no drawing tool, so there is nothing to take out. Counting the config's
+// image model would show every guest session a drawing it never had.
 func (s *SpecSuite) TestAGuestsImageModelIsNotCountedOnAManagerThatDrawsNone() {
 	manager := &Manager{options: ManagerOptions{Permissions: shadowPermissions}}
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindAnonymous), string(permission.ImageGenerate))

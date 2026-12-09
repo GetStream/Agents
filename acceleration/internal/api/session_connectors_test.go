@@ -319,9 +319,9 @@ func (s *SessionConnectorsSuite) TestABindingWithoutAPolicyHasTheToolStartedOfBe
 	s.ElementsMatch([]string{"type", "tool_call_id", "tool", "turn_id", "started_at"}, slices.Collect(maps.Keys(started)))
 }
 
-// A connector the agent config binds is the app's choice, which a guest cannot change: refused, a
-// guest could open no session of the config at all. Its session opens without the config's
-// connectors, and a signed-in user keeps them.
+// A connector that the agent config binds is the app's choice, and a guest cannot change it. Refusing it would leave the
+// guest with no session of that config, so the session opens without the config's connectors. A signed-in user keeps
+// them.
 func (s *SessionConnectorsSuite) TestAGuestsSessionOpensWithoutTheConfigsConnectors() {
 	connector := s.connector()
 	app, echo := s.connection(nil, connector)
@@ -498,9 +498,8 @@ func (s *SessionConnectorsSuite) TestARunOfATaskTheBackendOrASignedInUserMadeKee
 	s.Contains(users.Tools(), connectorEcho)
 }
 
-// A connection the backend chose for a guest's session is the backend's choice. Refused, the guest
-// could never fork the session once it ended, so the fork, built from the parent's row, opens
-// without it.
+// A connection that the backend chose for a guest's session is the backend's choice. Refusing it would stop the guest
+// from forking the session once it ended, so the fork, which is built from the parent's row, opens without it.
 func (s *SessionConnectorsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsConnection() {
 	connector := s.connector()
 	_, echo := s.connection(nil, connector)

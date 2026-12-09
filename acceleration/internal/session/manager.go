@@ -279,7 +279,7 @@ func (m *Manager) SetSchedulerKick(kick func()) {
 
 // NewManager validates the options and returns a Manager. It starts nothing.
 func NewManager(options ManagerOptions) (*Manager, error) {
-	// Refused here, a missing checker stops the router at start, and not at a device's first request.
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
 	if options.Permissions == nil {
 		return nil, errors.New("session: a permission checker is required")
 	}

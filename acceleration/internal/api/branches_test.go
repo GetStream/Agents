@@ -57,8 +57,7 @@ func (s *ShadowResponseBranchesSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-// In shadow a guest's regenerate is answered as before, and counted as the refusal enforce would
-// make.
+// In shadow the router answers a guest's regenerate and counts the refusal that enforce makes.
 func (s *ShadowResponseBranchesSuite) TestAGuestsRegenerateIsAnsweredAndCounted() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.ReplaceResponse)
 	before := testutil.ToFloat64(counted)
@@ -112,8 +111,8 @@ func (s *ResponseBranchesSuite) TestADeviceEditsAQuestionAndTheQuestionIsHiddenW
 	s.Equal("And on Sunday?", shown[2].text)
 }
 
-// A regenerate or an edit rewrites the conversation, as activateResponse does, so it needs
-// turn.rewrite, which a guest has not. createResponse alone needs only turn.create, which it has.
+// A regenerate or an edit rewrites the conversation, as activateResponse does, so it needs turn.rewrite. A guest does
+// not have turn.rewrite. createResponse alone needs only turn.create, which a guest has.
 func (s *ResponseBranchesSuite) TestAGuestIsRefusedARegenerateAndAnEdit() {
 	opened := s.opens(s.guestClient)
 	second := s.asks(s.guestClient, opened, "Is it raining?")

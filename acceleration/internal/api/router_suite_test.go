@@ -2880,9 +2880,9 @@ func (c *testClient) watch(path string) (*websocket.Conn, int) {
 	return connection, response.StatusCode
 }
 
-// onTheGuestLine says whether the client's token kind, guest or anonymous, puts it on the
-// permission map's guest line, which has no session.voice, session.incognito, session.tools or
-// session.memory. A minted guest's token is of kind authenticated, so it does not count here.
+// onTheGuestLine says whether the client's token kind, guest or anonymous, gets the guest permissions. They lack
+// session.voice, session.incognito, session.tools and session.memory. A minted guest's token is of kind authenticated,
+// so it does not count here.
 func (c *testClient) onTheGuestLine() bool {
 	return c.kind == guest || c.kind == anonymous
 }

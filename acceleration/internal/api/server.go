@@ -564,7 +564,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	for _, option := range with {
 		option(&options)
 	}
-	// Refused here, a missing checker stops the router at start, and not at a device's first request.
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
 	if options.Permissions == nil {
 		return nil, errors.New("api: a permission checker is required")
 	}

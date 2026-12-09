@@ -1066,8 +1066,8 @@ func (s *RouterStartSuite) TestARouterWithASlackChannelChecksCostAnomaliesUntilI
 	s.True(held, "the router kept the lock after it stopped")
 }
 
-// Defect: the router built its permission check from the mode alone, so the apps listed in
-// ROUTER_PERMISSIONS_ENFORCE_APPS ran in shadow like every other app.
+// This test catches the router building its permission check from the mode alone, so that apps in
+// ROUTER_PERMISSIONS_ENFORCE_APPS run in shadow like every other app.
 func (s *RouterStartSuite) TestARouterStartedInShadowRefusesTheGuestsOfTheAppsInEnforce() {
 	listed, other := "customer-"+uuid.NewString(), "customer-"+uuid.NewString()
 	settings := s.settings

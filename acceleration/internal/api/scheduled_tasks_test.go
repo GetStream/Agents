@@ -462,8 +462,8 @@ func TestScheduledTasksSuite(t *testing.T) {
 	})
 }
 
-// ShadowScheduledTasksSuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of
-// ScheduledTasksSuite whose guest or anonymous checks enforce answers with a 403 first.
+// ShadowScheduledTasksSuite reruns the tests of ScheduledTasksSuite that check a guest or an anonymous caller, with
+// ROUTER_PERMISSIONS_MODE=shadow. Enforce answers those with a 403 first.
 type ShadowScheduledTasksSuite struct{ ScheduledTasksSuite }
 
 func TestShadowScheduledTasksSuite(t *testing.T) {

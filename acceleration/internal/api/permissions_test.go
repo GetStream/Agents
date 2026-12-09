@@ -63,8 +63,8 @@ func (s *PermissionsSuite) TestASignedInUserIsRefusedNothing() {
 	s.NotEqual(http.StatusForbidden, s.client.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
 }
 
-// An app that admits anonymous devices gives them the guest's line: refused what a guest is,
-// and still let into what is open to every device.
+// An app that admits anonymous devices gives them the guest permissions: they are refused what a guest is refused, and
+// still let into what is open to every device.
 func (s *PermissionsSuite) TestAnAnonymousDeviceGetsTheGuestsAnswers() {
 	status, code, message := s.refusedWith(s.anonymousClient, http.MethodPost, "/v1/search", SearchRequest{Query: "anything"})
 
@@ -87,8 +87,8 @@ func (s *PermissionsSuite) TestARouterMintedGuestIsAGuest() {
 	s.Equal(errcode.PermissionDenied, code)
 }
 
-// A node without a store has no row saying which guests it minted. A check that looked only for
-// the row would give such a guest every permission of a signed-in user.
+// Without a store, no row says which guests this node minted. A check that looked only for the row gives such a guest
+// every permission of a signed-in user.
 func (s *PermissionsSuite) TestAGuestMintedByANodeWithoutAStoreIsAGuest() {
 	other, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
 	var minted GuestUser
@@ -101,8 +101,8 @@ func (s *PermissionsSuite) TestAGuestMintedByANodeWithoutAStoreIsAGuest() {
 	s.Equal(errcode.PermissionDenied, code)
 }
 
-// The control: a node without a store that took any id holding a minted guest's for a guest
-// would refuse a signed-in user whose id only looks like one.
+// The control: a node without a store must not take every id that looks like a minted guest's for a guest's, since that
+// refuses a signed-in user whose id only looks like one.
 func (s *PermissionsSuite) TestAUserWhoseIdOnlyLooksLikeAGuestsIsRefusedNothingByANodeWithoutAStore() {
 	other, _, _ := s.otherNodeServingFrom(nil, nil, s.sealer, slog.New(slog.DiscardHandler))
 	mintedID := guestPrefix + store.NewID()
@@ -327,9 +327,8 @@ func (s *PermissionsSuite) TestAGuestIsRefusedVoiceAndKeepsText() {
 	s.guestClient.createSession(CreateSessionRequest{})
 }
 
-// A video source the agent config sets is the app's choice, which the guest cannot change: refused,
-// a guest could open no session of the config at all. Its session opens without video, and a
-// signed-in user keeps it.
+// A video source that the agent config sets is the app's choice, and a guest cannot change it. Refusing it would leave
+// the guest with no session of that config, so the session opens without video. A signed-in user keeps it.
 func (s *PermissionsSuite) TestAGuestsSessionOpensWithoutTheConfigsVideo() {
 	configID := s.videoConfig()
 
@@ -433,9 +432,8 @@ func (s *PermissionsSuite) heardNoNote(since time.Time) {
 	s.Equal(opened.Id, s.meteredRows(routing.STT, since, 1)[0].SessionID, "only the signed-in user's note was heard")
 }
 
-// A video source in the guest's own request is what the guest asked for, so it is refused, even
-// on a config with a video of its own: taken out, the guest would get a session without the video
-// it asked for and never learn why.
+// A video source in the guest's own request is refused, even on a config with a video of its own. The guest asked for
+// that video, and a session without it would not tell the guest why.
 func (s *PermissionsSuite) TestAGuestAskingForVideoIsRefused() {
 	configID := s.videoConfig()
 
@@ -462,9 +460,9 @@ func (s *PermissionsSuite) TestAGuestIsRefusedMemory() {
 	s.Contains(message, `"session.memory"`)
 }
 
-// A fork is opened by the device's request as createSession is: unchecked, a guest would get an
-// incognito session by forking its own. Its parent is stopped, so the fork is built from the
-// parent's row, not from a spec that was checked already.
+// A fork is opened by the device's request, as createSession is. Without the check, a guest could get an incognito
+// session by forking its own. The parent is stopped, so the fork is built from the parent's row and not from a spec that
+// was already checked.
 func (s *PermissionsSuite) TestAGuestsForkIsChecked() {
 	opened := s.guestClient.createSession(CreateSessionRequest{})
 	s.guestClient.stopSession(opened.Id)
@@ -477,8 +475,8 @@ func (s *PermissionsSuite) TestAGuestsForkIsChecked() {
 	s.Contains(message, `"session.incognito"`)
 }
 
-// A video source the backend sent is the backend's choice, and a guest's fork copies it. Refused, the
-// guest could never fork the session, so the fork opens without it. The parent keeps it.
+// A video source that the backend sent is the backend's choice, and a guest's fork copies it. Refusing it would stop the
+// guest from ever forking the session, so the fork opens without it. The parent keeps it.
 func (s *PermissionsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsVideo() {
 	guest := s.data.createGuest()
 	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{Video: &SessionVideo{Source: pointerTo("screen")}})
@@ -529,9 +527,9 @@ func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsLetIn() {
 	s.guestClient.forkSession(opened.Id, ForkSessionRequest{})
 }
 
-// A guest's own session that shadow let keep memory is still the guest's: its fork is refused the
-// memory, not stripped of it. Enforce opens no such session for a guest, so the setup is a guest's
-// carry-on of a backend's session: the permissions the session already used are not checked again.
+// A guest's own session that shadow let keep memory is still the guest's, so its fork is refused the memory and not
+// stripped of it. Enforce opens no such session for a guest. The test builds one as a guest's carry-on of a backend's
+// session, where the permissions the session already used are not checked again.
 func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsRefusedWhatItKept() {
 	guest := s.data.createGuest()
 	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
@@ -551,8 +549,8 @@ func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsRefusedWhatItKept() {
 	s.Contains(message, `"session.memory"`)
 }
 
-// A resume carries an ended conversation the device opened on with the tools the device sends:
-// unchecked, a guest would give the model tools it may not declare.
+// A resume carries an ended conversation on, with the tools the device sends. Without the check, a guest could give the
+// model tools it may not declare.
 func (s *PermissionsSuite) TestAGuestsResumeIsChecked() {
 	opened := s.guestClient.createSession(CreateSessionRequest{})
 	s.guestClient.stopSession(opened.Id)
@@ -566,8 +564,8 @@ func (s *PermissionsSuite) TestAGuestsResumeIsChecked() {
 	s.Contains(message, `"session.tools"`)
 }
 
-// The app's backend chose the features of a session it opened for a guest: a carry-on adding
-// nothing keeps the search and scheduling its config turns on. Checked in full, it would lose them.
+// The app's backend chose the features of a session it opened for a guest, so a carry-on that adds nothing keeps the
+// search and scheduling its config turns on. Checking the carry-on in full would take them away.
 func (s *PermissionsSuite) TestAGuestCarryingOnABackendOpenedSessionKeepsItsFeatures() {
 	configID, guest := s.schedulingConfig(), s.data.createGuest()
 	acting := s.serverClient.actingFor(guest)
@@ -582,8 +580,8 @@ func (s *PermissionsSuite) TestAGuestCarryingOnABackendOpenedSessionKeepsItsFeat
 	s.True(carried.Spec().Scheduling.Enabled)
 }
 
-// What a carry-on of a backend's session adds is the guest's own asking: unchecked, a guest would
-// give the model tools by resuming a session its backend opened.
+// What a carry-on of a backend's session adds is what the guest asks for. Without the check, a guest could give the
+// model tools by resuming a session its backend opened.
 func (s *PermissionsSuite) TestAGuestCarryingOnABackendOpenedSessionIsCheckedForWhatItAdds() {
 	configID, guest := s.schedulingConfig(), s.data.createGuest()
 	acting := s.serverClient.actingFor(guest)
@@ -767,7 +765,7 @@ func (s *ShadowPermissionsSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// Shadow never changes an answer, and still counts the refusal enforce would have made.
+// Shadow answers the request as usual, and counts the refusal that enforce makes.
 func (s *ShadowPermissionsSuite) TestAGuestIsRefusedInShadowOnlyInTheLog() {
 	counted := permission.WouldRefuse.WithLabelValues("operation", string(auth.KindGuest), "search")
 	before := testutil.ToFloat64(counted)
@@ -777,8 +775,7 @@ func (s *ShadowPermissionsSuite) TestAGuestIsRefusedInShadowOnlyInTheLog() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
-// In shadow the guest's tool_approval frame is answered as before, and counted as the refusal
-// enforce would make.
+// In shadow the guest's tool_approval frame is applied, and counted as the refusal that enforce makes.
 func (s *ShadowPermissionsSuite) TestAGuestsToolApprovalOnTheEventsSocketIsOnlyCounted() {
 	counted := permission.WouldRefuse.WithLabelValues("operation", string(auth.KindGuest), "answerConversationToolApproval")
 	before := testutil.ToFloat64(counted)
@@ -897,8 +894,8 @@ func (s *ShadowPermissionsSuite) TestAGuestsVoiceSocketOpensInAnAppNotListedForE
 	s.NotEmpty(s.await(connection, "session"))
 }
 
-// A close frame that is refused does not end the socket as the caller's own close. Marked before the
-// check, the access line would say client_closed for a session that is still running.
+// A close frame that is refused does not end the socket as the caller's own close. If the socket were marked closed
+// before the check, the access line would say client_closed for a session that is still running.
 func (s *ShadowPermissionsSuite) TestARefusedCloseFrameIsNotTheCallersClose() {
 	s.enforcingTheApp()
 	userID := s.utils.uuid()
@@ -921,8 +918,8 @@ func (s *ShadowPermissionsSuite) TestARefusedCloseFrameIsNotTheCallersClose() {
 	s.True(held, "the session is still running")
 }
 
-// A guest the router minted holds a token of kind authenticated; counted under that kind it would
-// hide among signed-in users.
+// A guest the router minted holds a token of kind authenticated, so the metric must count it as a guest. Under its
+// token's kind it would hide among signed-in users.
 func (s *ShadowPermissionsSuite) TestARouterMintedGuestIsCountedAsAGuest() {
 	var minted GuestUser
 	s.Require().Equal(http.StatusCreated, s.anonymousClient.do(http.MethodPost, "/v1/agents/guests", nil, &minted))
@@ -969,7 +966,7 @@ func (s *ShadowPermissionsSuite) TestShadowKeepsTheConfigsVideoAndCountsIt() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
-// In shadow a guest's recorded clip goes on as before, and is counted as the refusal enforce would make.
+// In shadow a guest's recorded clip goes on, and is counted as the refusal that enforce makes.
 func (s *ShadowPermissionsSuite) TestAGuestsRecordedClipIsOnlyCounted() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.ResponseVideos)
 	before := testutil.ToFloat64(counted)
@@ -981,7 +978,7 @@ func (s *ShadowPermissionsSuite) TestAGuestsRecordedClipIsOnlyCounted() {
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
-// In shadow a guest's voice note is heard and answered as before, and is counted as the refusal enforce would make.
+// In shadow a guest's voice note is heard and answered, and is counted as the refusal that enforce makes.
 func (s *ShadowPermissionsSuite) TestAGuestsVoiceNoteIsOnlyCounted() {
 	s.useApp(s.data.createApp())
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), permission.ResponseAudio)
@@ -1093,8 +1090,8 @@ func (s *ShadowCountsSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// A guest's carry-on keeps the tools it declared on the carry-on before. If they were checked
-// again, shadow would count the same tools at every carry-on of a backend's session.
+// A guest's carry-on keeps the tools it declared on an earlier carry-on, so they are not checked
+// again. Checking them again would count the same tools at every carry-on of a backend's session.
 func (s *ShadowCountsSuite) TestAGuestsToolsAreCountedOnlyOnTheCarryOnThatDeclaresThem() {
 	guest := s.data.createGuest()
 	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{})
@@ -1113,7 +1110,7 @@ func (s *ShadowCountsSuite) TestAGuestsToolsAreCountedOnlyOnTheCarryOnThatDeclar
 }
 
 // A deployment that routes no search offers a guest no search tool, so there is nothing to take
-// out. If shadow counted it, every guest session would show a search it never had.
+// out. Counting it would show every guest session a search it never had.
 func (s *ShadowCountsSuite) TestAGuestsSessionCountsNoSearch() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SearchRun))
 	schedules := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.TaskManage))
@@ -1202,11 +1199,11 @@ func (s *RouterSuite) applyAsAReader(id string, command watcherCommand) <-chan s
 	return watching
 }
 
-// refusedOnlyToTheSender opens a session that the backend runs for the guest, with one socket for each.
-// The guest sends a tool_approval, which its kind may not send, and the backend then sends a respond.
-// The backend's socket, a second socket of the same guest and a guest that reconnects from before the
-// refusal must read the reply with no error before it. The guest client decides which node holds the
-// guest's socket.
+// refusedOnlyToTheSender opens a session that the backend runs for the guest, with one socket for the backend and one
+// for the guest. The guest sends a tool_approval frame, which its kind may not send, and the backend then sends a
+// respond. The backend's socket, a second socket of the same guest and a guest that reconnects from before the refusal
+// must read the reply with no error before it. The test chooses the node that holds the guest's socket through the guest
+// client it passes in.
 func (s *RouterSuite) refusedOnlyToTheSender(guest *testClient) {
 	opened := s.serverClient.actingFor(s.guestClient).createSession(offTheRecord())
 	backend := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
