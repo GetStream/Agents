@@ -650,6 +650,9 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	if requester := a.requesterLocked(); requester != (Requester{}) {
 		parent = WithRequester(parent, requester)
 	}
+	if !a.sender.IsZero() {
+		parent = WithSender(parent, a.sender)
+	}
 	// A call is the scheduled task's when its reply is known to be (scheduledReply), or when
 	// the last thing is a scheduled turn and the call's reply is not known to be the one that
 	// answered the caller (answerReply).

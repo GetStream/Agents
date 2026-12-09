@@ -368,6 +368,45 @@ func (s *SessionConnectorsSuite) TestTheBackendCarryingOnItsGuestsSessionKeepsTh
 	s.Contains(carried.Tools(), openEcho)
 }
 
+// A guest can send a turn into a session its backend opened for it and that still runs, so the
+// session keeps the binding that needs approval. The guest cannot answer approvals, so the call
+// of its turn is answered at once and never waits.
+func (s *SessionConnectorsSuite) TestAGuestsTurnOnItsBackendsRunningSessionIsAnsweredAtOnce() {
+	guest := s.data.createGuest()
+	opened, events := s.runningWithApproval(guest)
+
+	s.Require().Equal(http.StatusAccepted, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened+"/responses",
+		CreateResponseRequest{Text: "ask the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+
+	statuses, ran := s.stepStatusesOn(events)
+	s.NotContains(statuses, "awaiting_approval")
+	s.Contains(ran["result"], "this user may not allow it")
+}
+
+// The control: the backend's own turn on the same session still waits for the approval.
+func (s *SessionConnectorsSuite) TestTheBackendsTurnOnItsGuestsRunningSessionStillWaits() {
+	guest := s.data.createGuest()
+	opened, events := s.runningWithApproval(guest)
+
+	s.Require().Equal(http.StatusAccepted, s.serverClient.actingFor(guest).do(http.MethodPost,
+		"/v1/agents/sessions/"+opened+"/responses",
+		CreateResponseRequest{Text: "ask the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+
+	s.NotNil(s.awaitingApprovalOn(events))
+}
+
+// runningWithApproval is a session the backend opened for guest, still running, whose config binds
+// crm with approval on echo, and the guest's socket on its events.
+func (s *SessionConnectorsSuite) runningWithApproval(guest *testClient) (string, *websocket.Conn) {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	held := s.binding("crm", connector, "fixed", app, echo)
+	held["require_approval"] = []string{"echo"}
+	config := s.config(held)
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{ConfigId: &config})
+	return opened.Id, guest.opens("/v1/agents/sessions/" + opened.Id + "/events")
+}
+
 // carriedOnWithApproval is a session the backend opened for owner and stopped, then carried on by
 // by, or by the backend for a nil by. Its config binds crm, which needs approval for echo, and open,
 // which needs none.

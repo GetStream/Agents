@@ -21,7 +21,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -42,11 +41,9 @@ import (
 type dispatcher struct {
 	store *store.Store
 	// spec is what the session was opened with: whose it is, its config and its selections.
-	spec Spec
-	// permissions decides whether the session's caller may answer approvals (mayApprove); nil allows it.
-	permissions *permission.Checker
-	routes      map[string]route
-	tools       []harness.Tool
+	spec   Spec
+	routes map[string]route
+	tools  []harness.Tool
 	// leftOut are the offered names of granted tools a binding left out, whose schema the
 	// provider changed since they were approved (unavailableTool), each with why.
 	leftOut map[string]string
@@ -152,8 +149,8 @@ func (d *dispatcher) checkedCall(ctx context.Context, r route, call llm.ToolCall
 		return nil, err
 	}
 	if r.binding.RequiresApproval(r.tool) || current.RequiresApproval(r.tool) {
-		if !d.mayApprove(ctx) {
-			parts, how := d.cannotApprove(call)
+		if !d.approvals.mayApprove(ctx, d.spec, r.binding.RequiresApproval(r.tool)) {
+			parts, how := cannotApprove(call)
 			d.record(ctx, r, call, started, how, nil)
 			return parts, nil
 		}

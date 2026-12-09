@@ -673,3 +673,85 @@ func (s *ScheduleApprovalSuite) TestScheduledCallCannotRewriteRepeatingInstructi
 	s.Require().NoError(err)
 	s.Equal("Remind them to stretch.", stored.Instructions)
 }
+
+// backendsRunner is interactiveRunner on a session the backend opened for the user, with
+// permissions checked in enforce.
+func (s *ScheduleApprovalSuite) backendsRunner() (*scheduleRunner, *approvalHarness, string) {
+	runner, _, h, customer, _ := s.interactiveRunner()
+	runner.spec.CallerKind, runner.spec.Caller.ServerSide = auth.KindServer, true
+	runner.approvals.permissions = testPermissions
+	return runner, h, customer
+}
+
+// A guest can send a turn into a session its backend opened for its user id. The guest cannot
+// answer approvals, so its repeating schedule is answered at once and nothing is saved.
+func (s *ScheduleApprovalSuite) TestAGuestsRepeatingScheduleOnItsBackendsSessionIsAnsweredAtOnce() {
+	runner, h, customer := s.backendsRunner()
+	turn := agent.WithSender(s.ctx, routing.Caller{UserID: runner.user, Verified: true, Guest: true})
+
+	parts, err := runner.Run(turn, llm.ToolCall{
+		ID:        "call-guest",
+		Name:      scheduleTaskTool,
+		Arguments: `{"title":"Daily stretch","instructions":"Stretch.","in":"PT2H","repeat":"FREQ=DAILY"}`,
+	})
+
+	s.Require().NoError(err)
+	s.Require().Len(parts, 1)
+	s.Contains(parts[0].Text, "this user may not allow it")
+	h.mu.Lock()
+	s.Empty(h.asked, "nobody was asked")
+	h.mu.Unlock()
+	tasks, err := s.store.ScheduledTasks.Select(s.ctx, customer, store.ScheduledTaskFilter{Limit: 10})
+	s.Require().NoError(err)
+	s.Empty(tasks)
+}
+
+// The control: the backend's own turn on the same session still asks.
+func (s *ScheduleApprovalSuite) TestTheBackendsRepeatingScheduleOnItsSessionStillAsks() {
+	runner, h, _ := s.backendsRunner()
+	turn := agent.WithSender(s.ctx, routing.Caller{UserID: runner.user, ServerSide: true, Verified: true})
+	ctx, cancel := context.WithCancel(turn)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = runner.Run(ctx, llm.ToolCall{
+			ID:        "call-backend",
+			Name:      scheduleTaskTool,
+			Arguments: `{"title":"Daily stretch","instructions":"Stretch.","in":"PT2H","repeat":"FREQ=DAILY"}`,
+		})
+	}()
+	s.T().Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	s.Equal(`Allow repeating schedule "Daily stretch"?`, s.awaitAsked(h, "call-backend").Title)
+}
+
+// The manager hands its permission checker to the scheduling tools of the sessions it opens, so a
+// guest's turn on its backend's session is answered at once with no test setting the checker.
+func (s *ScheduleApprovalSuite) TestAManagersSchedulingAnswersAGuestsTurnAtOnce() {
+	mgr := s.newApprovalManager(10 * time.Minute)
+	customer, user := "sched-guest-"+uuid.NewString(), "user-"+uuid.NewString()
+	config := store.AgentConfig{CustomerID: customer, Name: "agent-" + uuid.NewString()}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+	created, err := mgr.Create(s.ctx, Spec{
+		CustomerID: customer, ConfigID: config.ID, Text: true, PersistConversation: true, Timezone: "UTC",
+		Caller: routing.Caller{UserID: user, ServerSide: true, Verified: true}, CallerKind: auth.KindServer,
+		LLMTarget: "en-low-latency", Scheduling: store.AgentScheduling{Enabled: true},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+	s.Require().NotNil(created.scheduling)
+	turn := agent.WithSender(s.ctx, routing.Caller{UserID: user, Verified: true, Guest: true})
+
+	parts, err := created.scheduling.Run(turn, llm.ToolCall{
+		ID:        "call-guest",
+		Name:      scheduleTaskTool,
+		Arguments: `{"title":"Daily stretch","instructions":"Stretch.","in":"PT2H","repeat":"FREQ=DAILY"}`,
+	})
+
+	s.Require().NoError(err)
+	s.Require().Len(parts, 1)
+	s.Contains(parts[0].Text, "this user may not allow it")
+}

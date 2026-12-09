@@ -41,6 +41,9 @@ type approvals struct {
 	wait time.Duration
 	// poll is how often a held call checks whether its reply still waits, loginPoll when zero.
 	poll time.Duration
+	// permissions decides whether the person behind a call may answer approvals (mayApprove). Nil
+	// allows everyone.
+	permissions *permission.Checker
 
 	mu   sync.Mutex
 	held map[string]heldCall
@@ -87,21 +90,58 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 	return d.approvals.hold(ctx, d.spec, title, unavailable, call)
 }
 
-// mayApprove reports whether the session's caller may answer approvals. A caller that may not
-// would wait out the whole approvalWait for an answer it cannot give. In shadow it counts what
-// enforce would have refused and says yes, as check 2 does when the session opens.
-func (d *dispatcher) mayApprove(ctx context.Context) bool {
-	if d.permissions == nil || !endUserKind(d.spec) {
+// mayApprove reports whether the person behind call may answer approvals. A person who may not would
+// wait the whole approvalWait for an answer nobody can give, so the call is answered at once
+// (cannotApprove). In shadow it counts the refusal and returns true. checkedAtOpen is true for a call
+// whose binding needed approval when the session opened: that check already decided for the
+// session's caller, and a second count would overstate what enforce takes out.
+func (a *approvals) mayApprove(ctx context.Context, spec Spec, checkedAtOpen bool) bool {
+	if a.permissions == nil {
 		return true
 	}
-	set := permission.For(d.spec.CallerKind, d.spec.Caller)
-	result := d.permissions.Session(ctx, set, nil, permission.Features{permission.ToolApprove}, nil, d.spec.CustomerID, d.spec.ID)
+	set, check := approver(ctx, spec, checkedAtOpen)
+	if !check {
+		return true
+	}
+	// An incognito session's id is never written down, so the log line leaves it out too.
+	sessionID := spec.ID
+	if spec.Incognito {
+		sessionID = ""
+	}
+	result := a.permissions.Session(ctx, set, nil, permission.Features{permission.ToolApprove}, nil, spec.CustomerID, sessionID)
 	return len(result.Drop()) == 0
 }
 
-// cannotApprove is what the model reads, and how the call is recorded, when the caller may not
-// answer approvals.
-func (d *dispatcher) cannotApprove(call llm.ToolCall) ([]llm.ContentPart, failure) {
+// approver returns the permissions of the person who must answer the call's approval, and false
+// when nothing needs checking. A device that typed the turn decides for itself, because a guest
+// can send turns into a session its backend opened. Any other turn is decided by the session's
+// caller, as when the session opened.
+func approver(ctx context.Context, spec Spec, checkedAtOpen bool) (permission.Set, bool) {
+	if sender, ok := agent.SenderFrom(ctx); ok && !sender.ServerSide &&
+		!(DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID) {
+		kind := auth.KindAnonymous
+		if sender.Verified {
+			kind = auth.KindAuthenticated
+		}
+		return permission.For(kind, sender), true
+	}
+	if checkedAtOpen {
+		return permission.Set{}, false
+	}
+	caller := spec.Caller
+	switch {
+	case spec.runForDevice():
+		// A scheduled run acts for its task's device, which must answer the approval itself.
+		caller.ServerSide = false
+	case !endUserKind(spec):
+		return permission.Set{}, false
+	}
+	return permission.For(spec.CallerKind, caller), true
+}
+
+// cannotApprove is what the model reads, and how the call is recorded, when the person behind the
+// call may not answer approvals.
+func cannotApprove(call llm.ToolCall) ([]llm.ContentPart, failure) {
 	return approvalText("unavailable", fmt.Sprintf("%s runs only once the user allows it, and this user may not allow "+
 			"it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat.", call.Name)),
 		failure{kind: store.InvocationDenied, message: "declined: the caller may not approve"}
