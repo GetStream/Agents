@@ -5,14 +5,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // The deployment of the wrong region suites: the suite's node in the US shard, and one EU shard.
@@ -23,6 +24,14 @@ const (
 	euShard     = "europe-west4"
 	asiaGateway = "asia-southeast1"
 	regionURL   = "https://us.router.test"
+)
+
+// A gateway and the SDKs rely on these names. They are literals and not the router's constants,
+// so a rename in the router fails a test.
+const (
+	wireEdgeRegionHeader = "X-Stream-Edge-Region"
+	wireRegionURLHeader  = "Stream-Region-URL"
+	wireWrongRegionCode  = "wrong_region"
 )
 
 var wrongRegionShards = shardmap.Map{Residency: map[string][]string{
@@ -51,7 +60,7 @@ func (s *wrongRegionHarness) start(shards shardmap.Map, url string) {
 // through is the answer to a read of the app's configs by client, made through gateway, none for
 // empty.
 func (s *wrongRegionHarness) through(client *testClient, gateway string) *http.Response {
-	return client.with(edgeRegionHeader, gateway).raw(http.MethodGet, "/v1/agents/configs", nil)
+	return client.with(wireEdgeRegionHeader, gateway).raw(http.MethodGet, "/v1/agents/configs", nil)
 }
 
 // servedThrough asserts that the app's backend reads its configs through gateway.
@@ -65,31 +74,29 @@ func (s *wrongRegionHarness) servedThrough(gateway string) {
 	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&configs))
 	s.Require().Len(configs, 1)
 	s.Equal(config.ID, configs[0].Id)
-	s.Empty(answer.Header.Get(regionURLHeader))
+	s.Empty(answer.Header.Get(wireRegionURLHeader))
 }
 
 // refusedThrough asserts that client is refused through gateway with wrong_region, and sent to
 // the suite's region.
 func (s *wrongRegionHarness) refusedThrough(client *testClient, gateway string) {
-	answer := s.through(client, gateway)
+	s.requireWrongRegion(s.through(client, gateway))
+}
+
+// requireWrongRegion asserts that answer is the 403 wrong_region refusal, with this region's
+// address in its message and in the Stream-Region-URL header.
+func (s *wrongRegionHarness) requireWrongRegion(answer *http.Response) {
 	s.Require().Equal(http.StatusForbidden, answer.StatusCode)
 	var refused ErrorResponse
 	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&refused))
-	s.Equal(codeWrongRegion, refused.Error.Code)
+	s.Equal(wireWrongRegionCode, refused.Error.Code)
 	s.Contains(refused.Error.Message, `"`+regionURL+`"`)
-	s.Equal(regionURL, answer.Header.Get(regionURLHeader))
+	s.Equal(regionURL, answer.Header.Get(wireRegionURLHeader))
 }
 
 // policyUnreadLines are the lines that say the app's policy could not be read.
 func (s *wrongRegionHarness) policyUnreadLines() []string {
-	var lines []string
-	for line := range strings.SplitSeq(s.logged.String(), "\n") {
-		if strings.Contains(line, "could not read the routing policy of a request from a gateway") &&
-			strings.Contains(line, s.customerID()) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
+	return linesWith(s.logged, "could not read the routing policy of a request from a gateway", s.customerID())
 }
 
 // WrongRegionSuite is the node with its region's address set.
@@ -121,6 +128,45 @@ func (s *WrongRegionSuite) TestAnEndUsersRequestThroughAForeignGatewayIsRefusedT
 	s.appPolicy(shardmap.PolicyUSOnly)
 
 	s.refusedThrough(s.client, euShard)
+}
+
+// A new session through a foreign gateway is refused the same way a read is.
+func (s *WrongRegionSuite) TestAUSOnlyAppsNewSessionThroughAnEUGatewayIsRefused() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	answer := s.serverClient.with(wireEdgeRegionHeader, euShard).raw(http.MethodPost, "/v1/agents/sessions", policySession(nil))
+
+	s.requireWrongRegion(answer)
+}
+
+// A socket is refused at the handshake, before the upgrade.
+func (s *WrongRegionSuite) TestAUSOnlyAppsSocketThroughAnEUGatewayIsRefusedAtTheHandshake() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	connection, response, err := s.serverClient.with(wireEdgeRegionHeader, euShard).dial("/v1/agents/socket")
+	if err == nil {
+		_ = connection.Close()
+		s.Require().FailNow("the handshake was accepted")
+	}
+	s.Require().NotNil(response, "dialling the socket: %v", err)
+
+	s.requireWrongRegion(response)
+}
+
+// The refusal gets an access log line with the request id the caller was sent, and a count.
+func (s *WrongRegionSuite) TestTheRefusalOfAForeignGatewayHasItsAccessLine() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+
+	answer := s.through(s.serverClient, euShard)
+
+	s.Require().Equal(http.StatusForbidden, answer.StatusCode)
+	id := answer.Header.Get(RequestIDHeader)
+	s.Require().NotEmpty(id)
+	served := linesWith(s.logged, "request_id="+id, `msg="served a request"`)
+	s.Require().Len(served, 1, "the refusal has no access line of its own")
+	s.Contains(served[0], "status=403")
+	row := s.countedOnce(activity.AreaDashboardReads, store.AuditSourceAPI)
+	s.Equal(int64(1), row.refused)
 }
 
 func (s *WrongRegionSuite) TestAUSOnlyAppsRequestThatNamesNoGatewayIsServed() {
@@ -167,11 +213,9 @@ func (s *WrongRegionSuite) TestARequestThroughAForeignGatewayWhosePolicyCannotBe
 	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&refused))
 	s.Equal(errPolicyUnread.Code, refused.Error.Code)
 	s.Equal(errPolicyUnread.Message, refused.Error.Message)
-	s.Empty(answer.Header.Get(regionURLHeader))
-	s.True(slices.ContainsFunc(strings.Split(s.logged.String(), "\n"), func(line string) bool {
-		return strings.Contains(line, `msg="served a request"`) && strings.Contains(line, "status=503") &&
-			strings.Contains(line, "request_id="+answer.Header.Get(RequestIDHeader))
-	}), "the refusal has its access line")
+	s.Empty(answer.Header.Get(wireRegionURLHeader))
+	s.NotEmpty(linesWith(s.logged, `msg="served a request"`, "status=503", "request_id="+answer.Header.Get(RequestIDHeader)),
+		"the refusal has its access line")
 }
 
 // A store that is down fails every request of the app through a foreign gateway, and says so once.
@@ -211,7 +255,7 @@ func (s *WrongRegionSuite) TestACallerThatHangsUpWhileItsPolicyIsReadIsNotLogged
 	s.appPolicy(shardmap.PolicyUSOnly)
 	ctx, hangUp := context.WithCancel(s.T().Context())
 	s.hangUpOnQuery(`"settings"`, hangUp)
-	through := s.serverClient.with(edgeRegionHeader, euShard)
+	through := s.serverClient.with(wireEdgeRegionHeader, euShard)
 	request := httptest.NewRequestWithContext(ctx, http.MethodGet, through.requestURL("", "/v1/agents/configs"), nil)
 	request.Header = through.header
 	answer := httptest.NewRecorder()
@@ -245,7 +289,7 @@ func (s *WrongRegionSuite) TestAHookThroughAForeignGatewayIsAnswered() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 	body := arrivingMessage("chat-"+s.utils.uuid(), s.agent(""))
 	request := s.request("/v1/chat/hooks/stream", body, sign(body, suiteStreamSecret))
-	request.Header.Set(edgeRegionHeader, euShard)
+	request.Header.Set(wireEdgeRegionHeader, euShard)
 
 	response, err := s.server.Client().Do(request)
 	s.Require().NoError(err)
@@ -313,13 +357,45 @@ func (s *WrongRegionPeerSuite) TestARequestAPeerCarriedHereIsNotCheckedAgain() {
 	opened := s.serverClient.createSession(policySession(nil))
 	s.Require().Equal(s.server.Listener.Addr().String(), s.runningOn(opened.Id))
 
-	status, answer := s.serverClient.on(s.peer).with(edgeRegionHeader, euShard).
+	status, answer := s.serverClient.on(s.peer).with(wireEdgeRegionHeader, euShard).
 		call(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
 
 	s.Require().Equal(http.StatusOK, status, string(answer))
 	var session Session
 	s.Require().NoError(json.Unmarshal(answer, &session))
 	s.Equal(opened.Id, session.Id)
+}
+
+// The node that receives a request first decides on it, so a request about a session running on a peer
+// is refused here and never carried there.
+func (s *WrongRegionPeerSuite) TestARequestAboutAPeersSessionThroughAnEUGatewayIsRefusedHere() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	opened := s.serverClient.on(s.peer).createSession(policySession(nil))
+	s.Require().Equal(s.peer.Listener.Addr().String(), s.runningOn(opened.Id))
+
+	answer := s.serverClient.with(wireEdgeRegionHeader, euShard).raw(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
+
+	s.requireWrongRegion(answer)
+}
+
+// A node with no store cannot read the app's policy, so it serves the request as if no gateway sent it.
+// Without that guard the read panics and the connection drops.
+func (s *WrongRegionPeerSuite) TestANodeWithNoStoreServesARequestThroughAnEUGatewayWithoutPanicking() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	storeless, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler),
+		func(o *Options) {
+			o.Store = nil
+			o.CallbackURL = regionURL
+		})
+	own := s.serverClient.on(storeless).raw(http.MethodGet, "/v1/agents/configs", nil)
+	s.Require().Equal(http.StatusBadRequest, own.StatusCode)
+
+	answer := s.serverClient.on(storeless).with(wireEdgeRegionHeader, euShard).raw(http.MethodGet, "/v1/agents/configs", nil)
+
+	s.Equal(own.StatusCode, answer.StatusCode, "a gateway changed the answer of a node with no store")
+	var failed ErrorResponse
+	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&failed))
+	s.Equal(codeNotConfigured, failed.Error.Code)
 }
 
 // WrongRegionWithoutAddressSuite is a node whose region has no address of its own.

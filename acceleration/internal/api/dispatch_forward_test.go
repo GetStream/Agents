@@ -419,7 +419,12 @@ func (s *ForwardedDispatchSuite) hostsOnTheOtherNode(agent string) *websocket.Co
 
 // host has a worker for the app client acts for host one tool for an agent of that app.
 func (s *RouterSuite) host(worker *websocket.Conn, client *testClient, agent string) {
-	client.agentNamed(agent)
+	s.hostIn(worker, client, agent, "")
+}
+
+// hostIn is host with the agent created in region, for an app that keeps its agents in one region.
+func (s *RouterSuite) hostIn(worker *websocket.Conn, client *testClient, agent, region string) {
+	client.agentNamedIn(agent, region)
 	s.Require().NoError(worker.WriteJSON(frame{
 		"type": "host_tools", "agent_id": agent,
 		"tools": []frame{{"name": "investigate_sdk", "description": "Read SDK source"}},
@@ -591,7 +596,7 @@ func (s *ShardedDispatchSuite) TestASessionOfAnEUOnlyAppReachesAWorkerInTheEU() 
 	agent := "agent-" + s.utils.uuid()
 	worker := s.serverClient.opens("/v1/dispatch")
 	s.await(worker, "ready")
-	s.host(worker, s.serverClient, agent)
+	s.hostIn(worker, s.serverClient, agent, "eu")
 
 	offered, _ := s.euReach.HostedTools(s.customerID(), agent)
 	s.Require().Len(offered, 1)
