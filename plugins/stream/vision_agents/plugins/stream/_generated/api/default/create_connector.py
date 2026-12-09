@@ -96,6 +96,12 @@ def sync_detailed(
     id the app already has stores its next revision, which connections pick up when they reconnect;
     sending the same definition again changes nothing. A built-in cannot be changed this way.
 
+    An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
+    an MCP session with it, with no credential. A server that does not answer as an MCP server is
+    refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
+    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
+    unavailable, and the same request can pass later.
+
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
     Args:
@@ -132,6 +138,12 @@ def sync(
     id the app already has stores its next revision, which connections pick up when they reconnect;
     sending the same definition again changes nothing. A built-in cannot be changed this way.
 
+    An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
+    an MCP session with it, with no credential. A server that does not answer as an MCP server is
+    refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
+    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
+    unavailable, and the same request can pass later.
+
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
     Args:
@@ -162,6 +174,12 @@ async def asyncio_detailed(
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
     id the app already has stores its next revision, which connections pick up when they reconnect;
     sending the same definition again changes nothing. A built-in cannot be changed this way.
+
+    An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
+    an MCP session with it, with no credential. A server that does not answer as an MCP server is
+    refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
+    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
+    unavailable, and the same request can pass later.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -196,6 +214,12 @@ async def asyncio(
      Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an
     id the app already has stores its next revision, which connections pick up when they reconnect;
     sending the same definition again changes nothing. A built-in cannot be changed this way.
+
+    An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens
+    an MCP session with it, with no credential. A server that does not answer as an MCP server is
+    refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does
+    not answer in time, closes the connection, or answers 429 or a 5xx is refused with a 503
+    unavailable, and the same request can pass later.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 

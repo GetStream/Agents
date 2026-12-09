@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -68,6 +69,22 @@ func (s *ConnectorEndpointSuite) SetupSuite() {
 				"protocolVersion": call.Params.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
 				"serverInfo": map[string]any{"name": "crm", "version": "1"},
 			}})
+		case "/busy":
+			http.Error(w, "busy", http.StatusServiceUnavailable)
+		case "/throttled":
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+		case "/hangs-up":
+			// Closes the connection before any answer, as a server that restarts does.
+			connection, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				_ = connection.Close()
+			}
+		case "/never-answers":
+			// Holds the request until the client gives up on it.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(time.Minute):
+			}
 		case "/needs-key":
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(http.StatusUnauthorized)
@@ -172,6 +189,68 @@ func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointAnswersInitialize
 	id := s.connector("https://8.8.8.8/lists-nothing")
 
 	s.Equal(1, s.revision(id))
+}
+
+// TestANewConnectorWhoseEndpointAnswers503IsToldToTryAgain: a server that answers 5xx may
+// answer as an MCP server later, so the refusal says to retry rather than to check the URL, and
+// nothing is stored.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointAnswers503IsToldToTryAgain() {
+	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+
+	status, answered := s.refused(s.body(id, "https://8.8.8.8/busy"))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal("unavailable", answered.Code)
+	s.Equal(`endpoint "https://8.8.8.8/busy" answered 503, so `+id+` was not created: try again`, answered.Message)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil))
+}
+
+// TestAMovedEndpointThatAnswers429IsToldToTryAgain: the update path gives the same answer.
+func (s *ConnectorEndpointSuite) TestAMovedEndpointThatAnswers429IsToldToTryAgain() {
+	id := s.connector("https://8.8.8.8/mcp")
+
+	status, answered := s.refused(s.body(id, "https://8.8.8.8/throttled"))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal("unavailable", answered.Code)
+	s.Equal(`endpoint "https://8.8.8.8/throttled" answered 429, so `+id+` was not changed: try again`, answered.Message)
+	s.Equal(1, s.revision(id))
+}
+
+// TestANewConnectorWhoseEndpointHangsUpIsToldToTryAgain: a connection closed before any answer
+// is a server that may be restarting.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointHangsUpIsToldToTryAgain() {
+	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+
+	status, answered := s.refused(s.body(id, "https://8.8.8.8/hangs-up"))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal("unavailable", answered.Code)
+	s.Equal(`endpoint "https://8.8.8.8/hangs-up" closed the connection before it answered, so `+id+` was not created: try again`,
+		answered.Message)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil))
+}
+
+// TestANewConnectorWhoseEndpointNeverAnswersIsToldToTryAgain: the source's startup timeout (10 s)
+// cuts the try, which says the server did not answer in time. It waits for that timeout.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointNeverAnswersIsToldToTryAgain() {
+	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+
+	status, answered := s.refused(s.body(id, "https://8.8.8.8/never-answers"))
+
+	s.Equal(http.StatusServiceUnavailable, status)
+	s.Equal("unavailable", answered.Code)
+	s.Equal(`endpoint "https://8.8.8.8/never-answers" did not answer in time, so `+id+` was not created: try again`,
+		answered.Message)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil))
+}
+
+// refused posts body and reads the error it is answered with.
+func (s *ConnectorEndpointSuite) refused(body map[string]any) (int, ErrorDetail) {
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", body)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	return status, answered.Error
 }
 
 // connector stores a custom MCP connector of the test's app at endpoint, as revision 1.
