@@ -89,6 +89,8 @@ internal class ChatEngine(
     val unsent: () -> PendingAttempt? = { null },
     /** Whether a page of older messages is on its way. */
     val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Whether a question was sent and no reply to it has started or failed yet. */
+    val isSending: StateFlow<Boolean> = MutableStateFlow(false),
 )
 
 internal data class PendingAttempt(
@@ -584,12 +586,13 @@ internal suspend fun connectChatEngine(
         declineToolAuthorization = ::doDeclineToolAuthorization,
         unsent = { lastAttempt?.takeIf { sendErrorFlow.value != null } },
         isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
+        isSending = inFlightFlow.asStateFlow(),
     )
 }
 
 /** [PendingAttempt] as the person's message, shown while it waits to be sent. */
-internal fun PendingAttempt.asPendingMessage(): AIMessage = AIMessage(
-    id = PENDING_MESSAGE_ID,
+internal fun PendingAttempt.asPendingMessage(id: String = PENDING_MESSAGE_ID): AIMessage = AIMessage(
+    id = id,
     role = MessageRole.User,
     text = text,
     attachments = attachments.map { MessageAttachment.image(it) },

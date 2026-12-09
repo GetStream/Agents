@@ -8,6 +8,7 @@ import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.Conversation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -295,8 +297,12 @@ private class LiveSessionController(
     /** The engine's messages, as last shown, before [unsent] is added. */
     private var engineMessages: List<AIMessage> = emptyList()
 
-    /** A question asked while no session was ready: shown at once, and sent once one is. */
-    private var unsent: PendingAttempt? = null
+    /**
+     * Questions asked while no session was ready, oldest first, each with the id it is shown
+     * under: shown at once, and sent in order once one is.
+     */
+    private val unsent = ArrayDeque<Pair<String, PendingAttempt>>()
+    private var unsentCount = 0
 
     /** Tool approvals answered while no session was ready, sent once one is. */
     private val unsentDecisions = LinkedHashMap<String, Boolean>()
@@ -391,7 +397,7 @@ private class LiveSessionController(
                     }
                 }
                 connection.value = SessionConnectionState.Ready
-                sendUnsent(engine)
+                sendUnsent(engine, childScope)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -446,44 +452,70 @@ private class LiveSessionController(
 
     fun send(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
         val engine = engineFlow.value
-        if (engine != null) {
-            engine.send(text, attachments, uiAction)
+        if (closed && engine == null) return
+        // Shown at once, and asked once the session is open; one that could not be is opened again.
+        // Behind questions still waiting their turn, a new one waits too.
+        val queued = synchronized(unsent) {
+            if (engine != null && unsent.isEmpty()) {
+                false
+            } else {
+                enqueueUnsent(PendingAttempt(text = text, attachments = attachments, uiAction = uiAction))
+                true
+            }
+        }
+        if (!queued) {
+            engine?.send(text, attachments, uiAction)
             return
         }
-        if (closed) return
-        // Shown at once, and asked once the session is open; one that could not be is opened again.
-        unsent = PendingAttempt(text = text, attachments = attachments, uiAction = uiAction)
         publishMessages()
         if (connection.value is SessionConnectionState.Failed) start()
     }
 
+    private fun enqueueUnsent(attempt: PendingAttempt, first: Boolean = false) = synchronized(unsent) {
+        // Apart from the engine's own, which shows the question it is sending.
+        val id = "$PENDING_MESSAGE_ID-${unsentCount++}"
+        if (first) unsent.addFirst(id to attempt) else unsent.addLast(id to attempt)
+    }
+
     /** Sends what was asked or answered while no session was ready through [engine]. */
-    private fun sendUnsent(engine: ChatEngine) {
-        unsent?.let { attempt ->
-            unsent = null
-            publishMessages()
-            engine.send(attempt.text, attempt.attachments, attempt.uiAction)
+    private fun sendUnsent(engine: ChatEngine, engineScope: CoroutineScope) {
+        if (synchronized(unsent) { unsent.isNotEmpty() }) {
+            // The first is asked at once, before the tool approvals, as it was asked first.
+            engineScope.launch(start = CoroutineStart.UNDISPATCHED) { sendUnsentInOrder(engine) }
         }
         val decisions = unsentDecisions.toList()
         unsentDecisions.clear()
         decisions.forEach { (toolCallId, allowed) -> engine.decideTool(toolCallId, allowed) }
     }
 
-    /** Takes over the question [engine] failed to send, so the next session asks it. */
+    /** Asks each unsent question in turn, the next once the reply to the last has ended. */
+    private suspend fun sendUnsentInOrder(engine: ChatEngine) {
+        while (true) {
+            val (_, attempt) = synchronized(unsent) { unsent.removeFirstOrNull() } ?: return
+            publishMessages()
+            engine.send(attempt.text, attempt.attachments, attempt.uiAction)
+            if (synchronized(unsent) { unsent.isEmpty() }) return
+            // A question the engine failed to send stays with it, and retry() asks it again; the
+            // rest wait until it is answered or dismissed.
+            do {
+                engine.isSending.first { !it }
+                engine.status.first { !it.isBusy && it !is ThinkingStatus.Error }
+            } while (engine.isSending.value)
+        }
+    }
+
+    /** Takes over the question [engine] failed to send, so the next session asks it before the rest. */
     private fun keepUnsent(engine: ChatEngine?) {
         engine?.unsent?.invoke()?.let {
-            unsent = it
+            enqueueUnsent(it, first = true)
+            engineMessages = engineMessages.filter { message -> message.id != PENDING_MESSAGE_ID }
             publishMessages()
         }
     }
 
     private fun publishMessages() {
-        val attempt = unsent
-        val msgs = if (attempt == null) {
-            engineMessages
-        } else {
-            engineMessages.filter { it.id != PENDING_MESSAGE_ID } + attempt.asPendingMessage()
-        }
+        val queued = synchronized(unsent) { unsent.map { (id, attempt) -> attempt.asPendingMessage(id) } }
+        val msgs = if (queued.isEmpty()) engineMessages else engineMessages + queued
         messagesFlow.value = msgs
         hasMessagesFlow.value = msgs.isNotEmpty()
     }
