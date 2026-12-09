@@ -218,6 +218,39 @@ func (s *SocketRegionSuite) TestADispatchWorkerReconnectsStraightToTheRegionItWa
 	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen()[:3])
 }
 
+func (s *SocketRegionSuite) TestADispatchWorkerSentToAnotherRegionKeepsItsQueryAndCredentials() {
+	s.serve(homeHost, wrongRegion(otherURL))
+	worker := newPool(s.T(), func(connection *websocket.Conn) {
+		_ = connection.WriteJSON(Frame{"type": "message", "work_id": "work-1", "channel_id": "c", "text": "hello"})
+	})
+	headers := make(chan http.Header, 1)
+	s.serve(otherHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case headers <- r.Header.Clone():
+		default:
+		}
+		worker.Config.Handler.ServeHTTP(w, r)
+	}))
+	dispatch, err := NewDispatch(DispatchOptions{Backend: s.backend(), Capacity: 9, Logger: discarded()})
+	s.Require().NoError(err)
+	dispatch.OnMessage(func(context.Context, InboundMessage) error { return nil })
+
+	ctx, stop := context.WithCancel(s.T().Context())
+	defer stop()
+	stopped := run(s.T(), ctx, dispatch)
+	worker.told(s.T(), "done")
+	stop()
+	_ = stopped()
+
+	worker.mu.Lock()
+	query := worker.query
+	worker.mu.Unlock()
+	s.Equal("active=0&capacity=9&handles=message", query)
+	sent := <-headers
+	s.Equal(s.app, sent.Get(APIKeyHeader))
+	s.NotEmpty(sent.Get(AuthorizationHeader))
+}
+
 func (s *SocketRegionSuite) TestATranscriptionSocketSentToAnotherRegionOpensThere() {
 	s.serve(homeHost, wrongRegion(otherURL))
 	opened := make(chan Frame, 1)
@@ -328,6 +361,15 @@ func (s *SocketRegionSuite) TestARegionThatCannotBeReachedIsNotKept() {
 
 	s.ErrorContains(err, "connection refused")
 	s.Equal("wss://"+homeHost+"/x", s.socketURL())
+}
+
+func (s *SocketRegionSuite) TestARegionThatCannotBeReachedIsNamedInTheError() {
+	s.serve(homeHost, wrongRegion(otherURL))
+	s.unreachable = otherHost
+
+	err := s.transcribe(s.backend())
+
+	s.ErrorContains(err, "dialling wss://"+otherHost+"/")
 }
 
 func (s *SocketRegionSuite) TestADefaultURLThatCannotBeReachedIsTheErrorReturned() {
