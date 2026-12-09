@@ -2209,7 +2209,7 @@ func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 	return schema
 }
 
-// ToolDefinition is what the model is told about one function of a tool group.
+// ToolDefinition holds the description and arguments of one function of a tool group.
 type ToolDefinition struct {
 	Name         string               `json:"name" doc:"The name of the function, as the group's tools names it."`
 	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"A text that says what the function does."`

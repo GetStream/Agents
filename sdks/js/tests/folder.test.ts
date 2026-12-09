@@ -372,7 +372,7 @@ describe("loadFolder", () => {
           "  - name: device",
           "    tools: [get_location, list_events, add_reminder]",
           "    definitions:",
-          "      # Each function the app runs, as the model is told about it.",
+          "      # The description and arguments of each function the app runs.",
           "      - name: get_location",
           "        description: Where the person is, as a city.",
           "        display_title: Checking your location",

@@ -165,8 +165,8 @@ type ToolGroup struct {
 	Definitions []ToolGroupDefinition `json:"definitions,omitempty"`
 }
 
-// ToolGroupDefinition is what the model is told about one function of a tool group, plus the
-// approval a person gives before a call runs.
+// ToolGroupDefinition holds the description, arguments and title of one function of a tool
+// group, plus the approval a person gives before a call runs.
 type ToolGroupDefinition struct {
 	Name         string              `json:"name"`
 	Description  string              `json:"description"`

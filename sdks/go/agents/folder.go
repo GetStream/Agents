@@ -255,7 +255,7 @@ type ToolGroupSettings struct {
 	Definitions []ToolDefinitionSettings `yaml:"definitions"`
 }
 
-// ToolDefinitionSettings is what the model is told about one function of a group.
+// ToolDefinitionSettings holds the description, arguments and title of one function of a group.
 type ToolDefinitionSettings struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
