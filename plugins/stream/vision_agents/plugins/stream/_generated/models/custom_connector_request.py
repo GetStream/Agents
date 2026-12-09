@@ -63,7 +63,8 @@ class CustomConnectorRequest:
             connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
         sensitive (bool | Unset): If true, the connector's tools read private data. An agent config that binds it cannot
             also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before
-            is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
+            you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is
+            not sensitive.
     """
 
     id: str

@@ -7420,7 +7420,7 @@ export type components = {
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for, each an RFC 6749 scope token. */
             readonly scopes?: readonly string[] | null;
-            /** @description If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive. */
+            /** @description If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive. */
             readonly sensitive?: boolean;
             /** @description The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one. */
             readonly sync_hash?: string;

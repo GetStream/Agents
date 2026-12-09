@@ -7406,7 +7406,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<string>? Scopes { get; set; } = default!;
 
         /// <summary>
-        /// If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
+        /// If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("sensitive")]
         public bool? Sensitive { get; set; } = default!;
