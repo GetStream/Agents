@@ -374,6 +374,13 @@ final class AgentSessionController extends ChangeNotifier {
       }
       return;
     }
+    final problem = action.problem;
+    if (problem != null) {
+      // The router would refuse it, and the person's message with it: nothing is sent.
+      _actionError = ConfigurationException(problem);
+      _syncDerivedState();
+      return;
+    }
     try {
       final session = await open();
       if (_closed || _disposed) return;

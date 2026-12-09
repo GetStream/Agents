@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 import 'package:stream_agents_core/stream_agents_core.dart';
 import 'package:stream_chat/stream_chat.dart' as stream;
@@ -265,6 +267,9 @@ final class AIUIAction {
   /// Custom data key for UI actions.
   static const customDataKey = 'ai_ui_action';
 
+  /// The most a `ui_action` may take as JSON: the agents router refuses a larger one.
+  static const maxBytes = 8 * 1024;
+
   /// Identifier of the reply whose UI produced this action.
   final String messageId;
 
@@ -288,6 +293,24 @@ final class AIUIAction {
     'name': name,
     'payload': deepCopyJson(payload),
   };
+
+  /// Why the router would refuse this action, or `null` when it would take it.
+  ///
+  /// The router's refusal would lose the person's message with it.
+  String? get problem {
+    if (messageId.isEmpty) return 'an action names the reply it came from';
+    if (format.isEmpty) return 'an action names the format of its UI';
+    if (name.isEmpty) return 'an action names what happened';
+    final int bytes;
+    try {
+      bytes = utf8.encode(jsonEncode(toJson())).length;
+    } on JsonUnsupportedObjectError {
+      return 'an action carries only JSON';
+    }
+    return bytes > maxBytes
+        ? 'an action takes at most $maxBytes bytes as JSON, and this one takes $bytes'
+        : null;
+  }
 
   @override
   bool operator ==(Object other) =>
