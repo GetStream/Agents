@@ -12,7 +12,7 @@ mkdir -p "$out"
 (cd performance_benchmark && go build -tags webrtc -o "$out/perfbench" ./cmd/perfbench)
 set -a; source .env; set +a
 export ROUTER_ADDR=:8081 ROUTER_PUBLIC_URL=http://localhost:8081 ROUTER_MOCK_PROVIDERS=true \
-  ROUTER_PPROF_ADDR=localhost:6060 ROUTER_LOG_LEVEL=info ROUTER_AUTH_MODE=noauth \
+  ROUTER_PPROF_ADDR=localhost:6060 ROUTER_LOG_LEVEL=info ROUTER_AUTH_MODE=noauth DEVELOPMENT=true \
   ROUTER_POSTGRES_DSN="$ROUTER_POSTGRES_DSN&application_name=perfloop"
 "$out/router" > "$out/router.log" 2>&1 &
 router=$!

@@ -1167,6 +1167,7 @@ func resentRead(req getstream.MessageRequest) (Message, bool) {
 	m.Files = filesFromAttachments(req.Attachments)
 	m.ConnectorAuthorizations = connectorAuthorizationsFromAttachments(req.Attachments)
 	m.Refused = req.Custom[RefusedField] == true
+	m.Blocked = blockedFrom(req.Custom)
 	m.authorID = *req.UserID
 	return m, true
 }

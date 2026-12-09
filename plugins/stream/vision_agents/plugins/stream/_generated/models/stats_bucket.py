@@ -32,6 +32,8 @@ class StatsBucket:
         latency_p50_ms (float | None | Unset):
         latency_p95_ms (float | None | Unset):
         uptime (float | None | Unset): Successes over total requests in the bucket.
+        label (str | Unset): The name to show in place of provider and model, for a model that the router selects for
+            its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
     """
 
     audio_ms_total: int
@@ -49,6 +51,7 @@ class StatsBucket:
     latency_p50_ms: float | None | Unset = UNSET
     latency_p95_ms: float | None | Unset = UNSET
     uptime: float | None | Unset = UNSET
+    label: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -94,6 +97,8 @@ class StatsBucket:
         else:
             uptime = self.uptime
 
+        label = self.label
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -118,6 +123,8 @@ class StatsBucket:
             field_dict["latency_p95_ms"] = latency_p95_ms
         if uptime is not UNSET:
             field_dict["uptime"] = uptime
+        if label is not UNSET:
+            field_dict["label"] = label
 
         return field_dict
 
@@ -175,6 +182,8 @@ class StatsBucket:
 
         uptime = _parse_uptime(d.pop("uptime", UNSET))
 
+        label = d.pop("label", UNSET)
+
         stats_bucket = cls(
             audio_ms_total=audio_ms_total,
             bucket=bucket,
@@ -191,6 +200,7 @@ class StatsBucket:
             latency_p50_ms=latency_p50_ms,
             latency_p95_ms=latency_p95_ms,
             uptime=uptime,
+            label=label,
         )
 
         stats_bucket.additional_properties = d

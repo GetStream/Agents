@@ -177,6 +177,23 @@ describe("sessions", () => {
     await held.close();
   });
 
+  it("carries a conversation on under resume too, the name the phones give it", async () => {
+    router.serve("GET", "/v1/agents/sessions/session-4", {
+      body: session({ id: "session-4", conversation_id: "agent:support-4", state: "ended" }),
+    });
+    const resuming = api.agent("docs").sessions.resume("session-4");
+    const connection = await router.socket();
+    const held = await resuming;
+
+    assert.deepEqual([held.id, connection.path], ["session-4", "/v1/agents/sessions/session-4/events"]);
+    assert.equal(
+      router.received.some((one) => one.method === "POST" && one.path === "/v1/agents/sessions"),
+      false,
+      "carrying a conversation on creates no session",
+    );
+    await held.close();
+  });
+
   describe("attached with start: false", () => {
     beforeEach(() => {
       router.serve("GET", "/v1/agents/sessions/session-4", {
@@ -844,7 +861,7 @@ describe("sessions", () => {
   });
 
   it("says the router does not know a session whose tokens, timeline or decisions were asked for", async () => {
-    const noSession = { error: { message: "no such session", type: "not_found", code: "session_not_found" } };
+    const noSession = { error: { message: "no such session", type: "not_found", code: "not_found" } };
     router.serve("GET", "/v1/agents/sessions/someone-elses/tokens", { status: 404, body: noSession });
     // The router lists none of another customer's calls, so the session has none to read.
     router.serve("GET", "/v1/agents/calls", { body: [] });
@@ -852,7 +869,7 @@ describe("sessions", () => {
 
     await assert.rejects(
       sessions.tokens("someone-elses"),
-      (error: unknown) => error instanceof RouterError && error.code === "session_not_found",
+      (error: unknown) => error instanceof RouterError && error.status === 404 && error.code === "not_found",
     );
     await assert.rejects(sessions.timeline("someone-elses"), NoCallError);
     await assert.rejects(sessions.decisions("someone-elses"), NoCallError);
@@ -896,28 +913,28 @@ describe("sessions", () => {
     await forked.close();
   });
 
-  it("remembers for the user a page signed in as, whoever the page names", async () => {
+  it("leaves the user out of a page's memory, since the router uses the page's own user", async () => {
     const page = new Client({ url: router.url, apiKey: "key" });
     await page.setUser("jlahey", "user-token");
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
 
     const held = await page.agent("docs").sessions.create({
       watch: false,
-      memory: { user_id: "someone-else", app_id: "assistant" },
+      memory: { enabled: true, user_id: "someone-else", app_id: "assistant" },
     });
 
     const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
-    assert.deepEqual(body["memory"], { user_id: "jlahey", app_id: "assistant" });
+    assert.deepEqual(body["memory"], { enabled: true, app_id: "assistant" });
     await held.close();
   });
 
   it("lets a backend remember for the user it names, or the one it acts for", async () => {
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
 
-    const held = await api.agent("docs").sessions.create({ watch: false, memory: { user_id: "ana" } });
+    const held = await api.agent("docs").sessions.create({ watch: false, memory: { enabled: true, user_id: "ana" } });
 
     const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
-    assert.deepEqual(body["memory"], { user_id: "ana" });
+    assert.deepEqual(body["memory"], { enabled: true, user_id: "ana" });
     await held.close();
   });
 
@@ -925,10 +942,10 @@ describe("sessions", () => {
     const acting = new Client(api.backend.actingFor("ana"));
     router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
 
-    const held = await acting.agent("docs").sessions.create({ watch: false, memory: {} });
+    const held = await acting.agent("docs").sessions.create({ watch: false, memory: { enabled: true } });
 
     const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
-    assert.deepEqual(body["memory"], { user_id: "ana" });
+    assert.deepEqual(body["memory"], { enabled: true, user_id: "ana" });
     await held.close();
   });
 
@@ -943,8 +960,18 @@ describe("sessions", () => {
     await held.close();
   });
 
+  it("asks a backend for no user when memory is off", async () => {
+    router.serve("POST", "/v1/agents/sessions", { status: 201, body: session() });
+
+    const held = await api.agent("docs").sessions.create({ watch: false, memory: { enabled: false } });
+
+    const body = router.requestsTo("POST", "/v1/agents/sessions")[0]?.body as Record<string, unknown>;
+    assert.deepEqual(body["memory"], { enabled: false });
+    await held.close();
+  });
+
   it("refuses memory for nobody before asking the router", async () => {
-    await assert.rejects(api.agent("docs").sessions.create({ memory: {} }), ConfigurationError);
+    await assert.rejects(api.agent("docs").sessions.create({ memory: { enabled: true } }), ConfigurationError);
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions").length, 0);
   });
 });
@@ -1131,6 +1158,53 @@ describe("responses", () => {
       /^[A-Za-z0-9_-]{1,128}$/,
       "a session keeping no conversation is named a request too, since the router ignores it there",
     );
+  });
+
+  /** The request ids two questions went out under, asked while the runtime has only `crypto` and `random`. */
+  async function idsAskedUnder(crypto: Record<string, unknown>, random: () => number = Math.random): Promise<string[]> {
+    router.serve("POST", "/v1/agents/sessions/session-1/responses", {
+      status: 202,
+      body: { id: "response-1", session_id: "session-1", status: "running", created_at: new Date().toISOString() },
+    });
+    const native = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+    assert.ok(native);
+    const nativeRandom = Math.random;
+    Object.defineProperty(globalThis, "crypto", { configurable: true, value: crypto });
+    Math.random = random;
+    try {
+      await held.responses.create("How tall is it?");
+      await held.responses.create("Where is it?");
+    } finally {
+      Object.defineProperty(globalThis, "crypto", native);
+      Math.random = nativeRandom;
+    }
+    const ids = router
+      .requestsTo("POST", "/v1/agents/sessions/session-1/responses")
+      .map(({ body }) => String((body as Record<string, unknown>)["request_id"]));
+    assert.equal(ids.length, 2);
+    for (const id of ids) {
+      assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    }
+    return ids;
+  }
+
+  it("asks where the runtime has no crypto.randomUUID, as React Native's Hermes, each question under its own id", async () => {
+    const { subtle } = globalThis.crypto;
+
+    const [first, second] = await idsAskedUnder({ subtle });
+
+    assert.notEqual(first, second, "a second question is not a retry of the first");
+  });
+
+  it("makes the ids from the runtime's random bytes where it has them but no randomUUID, as a page served over http", async () => {
+    const native = globalThis.crypto;
+
+    const [first, second] = await idsAskedUnder(
+      { subtle: native.subtle, getRandomValues: (bytes: Uint8Array) => native.getRandomValues(bytes) },
+      () => 0.5,
+    );
+
+    assert.notEqual(first, second, "not from Math.random, which this runtime gives the same number every time");
   });
 
   describe("a question whose answer was lost", () => {
@@ -1580,8 +1654,9 @@ describe("guest users", () => {
     const guest = await page.guestUser({}, memory());
 
     assert.equal(guest.id, "guest-1");
-    assert.equal(router.last.headers["stream-auth-type"], "anonymous");
-    assert.equal(router.last.headers["x-api-key"], "vak_live_x");
+    assert.equal(router.last.query.get("api_key"), "vak_live_x");
+    assert.equal(router.last.headers["stream-auth-type"], undefined);
+    assert.equal(router.last.headers["x-api-key"], undefined);
     assert.equal(router.last.headers["authorization"], undefined);
   });
 

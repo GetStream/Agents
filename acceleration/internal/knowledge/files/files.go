@@ -14,6 +14,8 @@ package files
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files/tasks"
@@ -36,6 +39,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
@@ -242,7 +246,10 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 	}
 
 	key := objectKey(upload.CustomerID, upload.Source)
-	written, err := s.bucket.Write(ctx, key, upload.ContentType, body)
+	// The digest is taken as the file is kept, so a sync can tell the file in its folder from
+	// another one of the same name without the file being sent again.
+	digest := sha256.New()
+	written, err := s.bucket.Write(ctx, key, upload.ContentType, io.TeeReader(body, digest))
 	if err != nil {
 		return store.KnowledgeDocument{}, err
 	}
@@ -252,6 +259,7 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 		Source:      upload.Source,
 		ContentType: upload.ContentType,
 		Bytes:       written,
+		Sha256:      hex.EncodeToString(digest.Sum(nil)),
 		ObjectKey:   key,
 	}
 	if err := s.store.KnowledgeDocuments.Pend(ctx, &document); err != nil {
@@ -259,7 +267,7 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 	}
 	if err := s.enqueue(ctx, document); err != nil {
 		_, failErr := s.store.KnowledgeDocuments.Fail(context.WithoutCancel(ctx), document.CustomerID, document.ID, key,
-			"The file could not be queued to be read. Upload it again.", true)
+			"The file could not be queued to be read. Upload it again.", errcode.InternalError, true)
 		return store.KnowledgeDocument{}, errors.Join(err, failErr, s.bucket.Delete(context.WithoutCancel(ctx), key))
 	}
 	return document, nil
@@ -314,8 +322,8 @@ func (s *Service) enqueue(ctx context.Context, document store.KnowledgeDocument)
 // again, while it waited or was read.
 var errOvertaken = errors.New("files: the document no longer waits for this file")
 
-// unreadable is a file no attempt will read, with what its sender is told.
-type unreadable struct{ reason string }
+// unreadable is a file that no attempt can read. It has the reason for its sender and the code.
+type unreadable struct{ reason, code string }
 
 func (u *unreadable) Error() string { return u.reason }
 
@@ -379,20 +387,22 @@ func (s *Service) ProcessRead(ctx context.Context, payload filestasks.ReadFile) 
 	last := errors.As(err, &cannot) || retried >= limit
 	// Only the reasons that are the customer's own are written for them: the rest, a
 	// bucket path or a vendor's answer, stay in the log.
-	reason := "The file could not be read yet, and is tried again."
+	reason, code := "The file could not be read yet, and is tried again.", errcode.Unavailable
 	switch {
 	case cannot != nil:
-		reason = cannot.reason
+		reason, code = cannot.reason, cannot.code
 	case errors.As(err, &refused) && last:
 		reason = "The file was not read, as nothing can be spent now: " + refused.why() + ". Upload it again once it can."
+		code = policy.Code(refused.err)
 	case refused != nil:
 		reason = "The file is not read yet, as nothing can be spent now: " + refused.why() + ". It is tried again."
+		code = policy.Code(refused.err)
 	case last:
-		reason = "The file could not be read. Upload it again."
+		reason, code = "The file could not be read. Upload it again.", session.FailureCode(err)
 	}
 	s.logger.Warn("could not read a file into a knowledge base",
 		"source", document.Source, "namespace", document.Namespace, "attempt", retried+1, "last", last, "error", err)
-	if _, failErr := s.store.KnowledgeDocuments.Fail(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, reason, last); failErr != nil {
+	if _, failErr := s.store.KnowledgeDocuments.Fail(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, reason, code, last); failErr != nil {
 		return errors.Join(err, failErr)
 	}
 	if !last {
@@ -436,7 +446,11 @@ func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payloa
 	read, err := s.extractor.Extract(ctx, document.Source, data)
 	if err != nil {
 		if reason, ok := extract.ReasonOf(err); ok {
-			return &unreadable{reason: refusal(reason, err)}
+			code := errcode.DocumentUnreadable
+			if reason == extract.TooLarge {
+				code = errcode.DocumentTooLarge
+			}
+			return &unreadable{reason: refusal(reason, err), code: code}
 		}
 		return err
 	}
@@ -447,7 +461,7 @@ func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payloa
 	markdown := read.Markdown()
 	passages := ingest.Split(document.Source, markdown, s.chunkSize, s.limits)
 	if len(passages) == 0 {
-		return &unreadable{reason: "The file has no text in it."}
+		return &unreadable{reason: "The file has no text in it.", code: errcode.DocumentUnreadable}
 	}
 
 	document.Text = markdown
@@ -562,7 +576,8 @@ func (s *Service) readPictures(ctx context.Context, payload filestasks.ReadFile,
 	if s.ocr == nil {
 		if len(scanned) > 0 && len(scanned) == len(read.Pages) {
 			return &unreadable{reason: "The file has no text in it: its pages are scanned pictures, " +
-				"and reading text from pictures is not available here. Upload a copy with a text layer."}
+				"and reading text from pictures is not available here. Upload a copy with a text layer.",
+				code: errcode.DocumentUnreadable}
 		}
 		return nil
 	}
@@ -576,7 +591,8 @@ func (s *Service) readPictures(ctx context.Context, payload filestasks.ReadFile,
 	switch {
 	case errors.As(err, &tooMany):
 		return &unreadable{reason: fmt.Sprintf("The file has %d scanned pages, more than the %d read from their "+
-			"pictures. Split it, or upload a copy with a text layer.", tooMany.Scanned, tooMany.Limit)}
+			"pictures. Split it, or upload a copy with a text layer.", tooMany.Scanned, tooMany.Limit),
+			code: errcode.DocumentUnreadable}
 	case refusedSpend(err):
 		return &unpaid{err: spentOf(err)}
 	}

@@ -27,6 +27,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
@@ -424,6 +425,9 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 	// Checked again at each read: a name public when the page was added can resolve to a
 	// private address since, and a row stored before the check existed never passed it.
 	err = s.publicURL(ctx, page.URL)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errUnreachable, err)
+	}
 	if err == nil {
 		err = owned.Admit(ctx)
 	}
@@ -443,7 +447,7 @@ func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) 
 		last = retried >= limit
 		s.logger.Warn("could not read a page into a knowledge base",
 			"url", page.URL, "namespace", page.Namespace, "attempt", retried+1, "error", err)
-		page.Error = reason(err)
+		page.Error, page.ErrorCode = reason(err)
 		if last {
 			page.State = store.KnowledgeURLFailed
 		}
@@ -502,7 +506,7 @@ func (s *Service) write(ctx context.Context, writer knowledge.Writer, page *stor
 	indexed := time.Now().UTC()
 	page.Title = read.Title
 	page.State = store.KnowledgeURLIndexed
-	page.Error = ""
+	page.Error, page.ErrorCode = "", ""
 	page.Passages = len(passages)
 	page.LastIndexedAt = &indexed
 	return nil
@@ -525,24 +529,34 @@ func (r refused) Unwrap() []error { return []error{r.err, ErrRefused} }
 // errEmpty is a page read whole with no text on it.
 var errEmpty = errors.New("urls: there is nothing to read at the page")
 
+// errUnreachable is a page whose URL the check refused when the router read it. The text does
+// not tell the address or the reason, because these tell what a name resolves to in the router.
+var errUnreachable = errors.New("urls: could not reach the page")
+
 // spendRefusals are the refusals of an admission that are the customer's own to read and to
 // fix. A spend check that could not be made is the router's, and reads as any other error.
 var spendRefusals = []error{
 	policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit,
 }
 
-// reason is why a read failed, as the row tells the caller. A crawler's or a store's answer
-// names hosts and bodies, so only the reasons this package or a spend refusal wrote are kept.
-func reason(err error) string {
+// reason returns the text and the code of a failed read for the row. An answer of a crawler or
+// a store contains hosts and bodies, so reason returns only the texts that this package or a
+// spend refusal wrote. After any other failure, the router tries again. After the last try, it
+// reads the page again at the next refresh. When refresh_hours is 0, it does not read the page
+// again.
+func reason(err error) (text, code string) {
 	if errors.Is(err, errEmpty) {
-		return errEmpty.Error()
+		return errEmpty.Error(), errcode.DocumentUnreadable
+	}
+	if errors.Is(err, errUnreachable) {
+		return errUnreachable.Error(), errcode.InvalidRequest
 	}
 	for _, refusal := range spendRefusals {
 		if errors.Is(err, refusal) {
-			return refusal.Error()
+			return refusal.Error(), policy.Code(refusal)
 		}
 	}
-	return "urls: the page could not be read"
+	return "urls: the page could not be read", errcode.Unavailable
 }
 
 // kept is errRemoved once the page is no longer subscribed to.

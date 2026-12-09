@@ -19,8 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -218,7 +216,7 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 	body := `{"text":"hello ` + s.utils.uuid() + `"}`
 
 	status, answer := s.send(s.serverClient.actingFor(s.data.createUser()), http.MethodPatch,
-		proxy(id, "v1/items/a%20b")+"?limit=5&api_key=router-key&token=router-token&cursor=c%20d&user_id=u",
+		proxy(id, "v1/items/a%20b")+"?limit=5&api_key="+s.app.key+"&token=router-token&cursor=c%20d&user_id=u",
 		body, http.Header{"X-Custom": {"kept"}, "Connection": {"X-Hop"}, "X-Hop": {"dropped"},
 			"X-Forwarded-For": {"192.0.2.1"}, "Proxy-Authorization": {"Basic cm91dGVyOmhvcA=="}})
 
@@ -230,7 +228,7 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 	s.Equal(body, got.Body)
 	s.True(got.Header.Get("X-Provider-Key") == key, "the provider got the connection's key")
 	s.Equal("kept", got.Header.Get("X-Custom"))
-	for _, name := range []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.UserHeader, "X-Hop", "X-Forwarded-For", "Proxy-Authorization"} {
+	for _, name := range []string{"Authorization", "X-Hop", "X-Forwarded-For", "Proxy-Authorization"} {
 		s.Empty(got.Header.Values(name), name)
 	}
 }
@@ -240,16 +238,28 @@ func (s *ConnectionProxySuite) TestTheProviderGetsTheRequestAsItCameWithTheConne
 // escaped on the wire as well, since the router reads names unescaped.
 func (s *ConnectionProxySuite) TestNoneOfTheRoutersCredentialsOrCallerNamesReachTheProvider() {
 	id := s.connected(s.connector(""), bearer.Name)
-	router := []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.OrganizationHeader,
-		auth.AppHeader, auth.CustomerHeader, auth.UserHeader, auth.EmailHeader, auth.ServerTokenHeader, auth.ServerTokenKeyHeader,
-		auth.HookAppHeader, edgeRegionHeader}
+	router := []string{
+		"Authorization",
+		auth.HookAppHeader,
+		"X-Stream-Server-Token",
+		"X-Stream-Server-Token-Key",
+		"X-Api-Key",
+		"Stream-Auth-Type",
+		"X-Stream-User-Id",
+		"X-Stream-User-Email",
+		"X-Customer-Id",
+		"X-Stream-Organization-Id",
+		"X-Stream-App-Id",
+		"Sec-WebSocket-Protocol",
+		edgeRegionHeader,
+	}
 	extra := http.Header{}
-	for _, name := range router[3:] {
+	for _, name := range router[1:] {
 		extra.Set(name, "router-"+name)
 	}
 
 	status, answer := s.send(s.serverClient, http.MethodGet,
-		proxy(id, "q")+"?keep=1&api%5Fkey=router-key&%74oken=router-token&customer_id=c&customer%5Fid=c&user%5Fid=u", "", extra)
+		proxy(id, "q")+"?keep=1&api%5Fkey="+s.app.key+"&%74oken=router-token&customer_id=c&customer%5Fid=c&user%5Fid=u", "", extra)
 
 	s.Require().Equal(http.StatusOK, status, string(answer))
 	got := s.echoed(answer)
@@ -339,10 +349,10 @@ func (s *ConnectionProxySuite) TestAnErrorAnswerToACallWithOnlyPlainHeadersIsLog
 
 	response, answer := s.sendRaw(s.serverClient, http.MethodGet, proxy(id, echoNotFoundPath), "",
 		http.Header{"Accept": {"application/json"}, "Accept-Language": {"en"},
-			"User-Agent": {"probe/1 +https://docs.example/bot?q=1"}, auth.ServerTokenHeader: {serverToken}})
+			"User-Agent": {"probe/1 +https://docs.example/bot?q=1"}, auth.HookAppHeader: {serverToken}})
 
 	s.Equal(http.StatusNotFound, response.StatusCode)
-	s.Empty(s.echoed(answer).Header.Values(auth.ServerTokenHeader), "the provider did not get the router's server token")
+	s.Empty(s.echoed(answer).Header.Values(auth.HookAppHeader), "the provider did not get the router's hook header")
 	line := s.logged.line(s.T(), "a direct call's provider answered with an error", id)
 	s.Contains(line, `provider_body="{\"method\":\"GET\",\"path\":\"[redacted]\",\"query\":\"\",`)
 	s.Contains(line, `\"Accept-Language\":[\"en\"],\"Authorization\":\"[redacted]\",\"User-Agent\":[\"probe/1`)
@@ -359,7 +369,7 @@ func (s *ConnectionProxySuite) TestAnErrorAnswerToACallWithOnlyPlainHeadersIsLog
 func (s *ConnectionProxySuite) TestAnErrorAnswerToACallThatSentABodyIsLoggedWithoutItsStart() {
 	id := s.connected(s.connector(""), bearer.Name)
 	body := "brew-" + s.utils.uuid()
-	request, err := http.NewRequest(http.MethodPost, s.server.URL+proxy(id, echoNotFoundPath),
+	request, err := http.NewRequest(http.MethodPost, s.serverClient.requestURL(s.server.URL, proxy(id, echoNotFoundPath)),
 		io.NopCloser(strings.NewReader(body)))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
@@ -430,7 +440,7 @@ func (s *ConnectionProxySuite) TestAnErrorAnswerToACallWhoseQueryHeldOnlyTheRout
 	id := s.connected(s.connector(""), bearer.Name)
 
 	response, answer := s.sendRaw(s.serverClient, http.MethodGet,
-		proxy(id, echoNotFoundPath+"?api_key=router-key&token=router-token"), "", nil)
+		proxy(id, echoNotFoundPath+"?api_key="+s.app.key+"&token=router-token"), "", nil)
 
 	s.Equal(http.StatusNotFound, response.StatusCode)
 	s.Empty(s.echoed(answer).Query, "the provider got no query")
@@ -448,7 +458,7 @@ func (s *ConnectionProxySuite) TestAStalled5xxReachesTheCallerAsItComes() {
 	key, release := s.utils.uuid(), make(chan struct{})
 	s.stalls.Store(key, release)
 	defer s.stalls.Delete(key)
-	request, err := http.NewRequest(http.MethodGet, s.server.URL+proxy(id, "stall"), nil)
+	request, err := http.NewRequest(http.MethodGet, s.serverClient.requestURL(s.server.URL, proxy(id, "stall")), nil)
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.Header.Set(echoStallHeader, key)
@@ -649,7 +659,7 @@ func (s *ConnectionProxySuite) TestALinearConnectionMadeByDCRStillTakesNoDirectC
 		DefinitionRevision: definition.Revision, OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
 	s.Require().NoError(s.store.ConnectorConnections.Insert(ctx, s.connectors, &connection))
 	connection.Status, connection.Revision = store.ConnectionConnected, 2
-	s.Require().NoError(s.store.ConnectorConnections.SaveAtRevision(ctx, &connection, 1))
+	s.Require().NoError(s.store.ConnectorConnections.UpdateAtRevision(ctx, &connection, 1))
 	before := s.hits.Load()
 
 	status, message := s.serverClient.failure(http.MethodPost, proxy(connection.ID, "graphql"),
@@ -855,7 +865,7 @@ func (s *ConnectionProxySuite) send(as *testClient, method, path, body string, e
 }
 
 func (s *ConnectionProxySuite) sendRaw(as *testClient, method, path, body string, extra http.Header) (*http.Response, []byte) {
-	request, err := http.NewRequest(method, s.server.URL+path, bytes.NewReader([]byte(body)))
+	request, err := http.NewRequest(method, as.requestURL(s.server.URL, path), bytes.NewReader([]byte(body)))
 	s.Require().NoError(err)
 	request.Header = as.header.Clone()
 	for name, values := range extra {
@@ -1037,7 +1047,7 @@ func (s *ConnectionProxySuite) connectedInAnotherApp(id string) (*testClient, st
 	mine := s.app
 	defer func() { s.app = mine }()
 	s.app = s.data.createApp()
-	backend := s.signedIn(jwt.MapClaims{"server": true}, auth.AuthTypeServer, server, "")
+	backend := s.signedIn(auth.KindServer, "", server)
 	s.storeConnectorAs(id, "endpoints:\n  api_base: "+s.echo.URL+"/base\nschemes: [bearer]\n")
 	var created Connection
 	s.Require().Equal(http.StatusCreated, backend.do(http.MethodPost, "/v1/agents/connections",
@@ -1070,10 +1080,10 @@ func (s *ConnectionProxyOffSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// TestTheConnectionEndpointsAnswerAsOnBase: the answers base ad3fffd0 gave with connectors off
-// (probe, <scratchpad>/pr-w3d-t44/probe-base.txt): a missing connection is connection_not_found
-// and a list without owner_type a validation failure, which since AI-1293 lists the app's own
-// as owner_type=app does.
+// TestTheConnectionEndpointsAnswerAsOnBase: with connectors off, the connection endpoints
+// answer as at commit ad3fffd0. Only the code for a missing resource is different. A missing
+// connection is a 404 not_found. A list without owner_type shows the connections of the app. A
+// list with owner_type=app shows the same connections.
 func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 	// An app of its own with one connection: the fixture's app is shared, and a connection
 	// another suite made there was validated between the two lists below, so they differed.
@@ -1092,7 +1102,7 @@ func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 
 	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connections/x", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"connection_not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#connection_not_found"}}`, withoutDuration(body))
+	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`, withoutDuration(body))
 
 	status, body = s.serverClient.call(http.MethodGet, "/v1/agents/connections", nil)
 	appStatus, apps := s.serverClient.call(http.MethodGet, "/v1/agents/connections?owner_type=app", nil)

@@ -1,0 +1,47 @@
+name: structured-dictation-pauses
+description: "Structured phone-number and booking-code dictation with realistic 700-800ms human grouping pauses. Agent must hold the floor without premature audio cut-ins and capture every digit group in a single turn."
+agent:
+  instructions: "You are a helpful reservations assistant. When a caller gives you a phone number or booking code, repeat it back accurately in one short sentence to confirm."
+  greeting: "Hi! Ready when you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: phone_number_three_groups
+    segments:
+      - speak: "My phone number is"
+        pause_after_ms: 550
+      - speak: "four one five"
+        pause_after_ms: 750
+      - speak: "eight six seven"
+        pause_after_ms: 750
+      - speak: "five three zero nine."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_any_of: ["5309", "five three zero nine", "five three oh nine"]
+      responded: true
+      response_any_of: ["5309", "five three zero nine", "5-3-0-9"]
+      floor_active: true
+
+  - id: alphanumeric_booking_code
+    delay_ms: 600
+    segments:
+      - speak: "And my booking reference is"
+        pause_after_ms: 500
+      - speak: "Alpha Bravo"
+        pause_after_ms: 500
+      - speak: "seven four nine."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      no_premature_audio: true
+      max_heard_turns: 1
+      heard_any_of: ["749", "seven four nine"]
+      responded: true
+      response_any_of: ["749", "seven four nine"]
+      floor_active: true

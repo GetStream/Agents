@@ -2,9 +2,10 @@ import { StateStore } from "@stream-io/state-store";
 
 import type { Agent } from "./agent.js";
 import { speakingFor } from "./backend.js";
-import { Client, type ClientOptions, type Logger } from "./client.js";
+import { Client, type ClientOptions } from "./client.js";
 import { ConfigurationError, HostingRefusedError, SocketClosedError } from "./errors/index.js";
 import { callOf, messageOf, type InboundCall, type InboundMessage } from "./inbound.js";
+import { agentsLoggerSystem } from "./logger.js";
 import { type ConnectionState, reconnectDelay, wait } from "./reconnect.js";
 import { publishChanged } from "./publish.js";
 import { createResponse, type AgentResponse } from "./responses.js";
@@ -14,6 +15,8 @@ import { Socket, number as numberOf, text, type Frame } from "./socket.js";
 import type { DispatchState } from "./state-types.js";
 import { Holds, socketLine, toolCallContextOf } from "./tool_line.js";
 import { anySignal, type Tools } from "./tools.js";
+
+const logger = agentsLoggerSystem.getLogger("agents:dispatch");
 
 /** How many calls a worker takes at once when it does not say. */
 const DEFAULT_CAPACITY = 4;
@@ -333,7 +336,7 @@ export class Dispatch {
     const reporting = setInterval(() => void this.report(), this.reportEveryMs);
     const hostedNames = this.hosted.flatMap((offer) => offer.tools.declared().map((tool) => tool.name));
     if (hostedNames.length > 0) {
-      this.log("info", `running tool dispatch for tools: [${hostedNames.join(", ")}]`);
+      logger.info(`running tool dispatch for tools: [${hostedNames.join(", ")}]`);
     }
     const summing = hostedNames.length > 0 ? setInterval(() => this.logToolCalls(), this.logEveryMs) : undefined;
     let ended: Extract<ConnectionState, { kind: "disconnected" }> = { kind: "disconnected", reason: "closed" };
@@ -632,7 +635,7 @@ export class Dispatch {
     const offer = this.hosted.find((one) => one.tools.has(name));
     // id is tool_call_id under the name a router from before it reads.
     if (!offer) {
-      this.log("warn", `the router sent a call of ${name}, which this worker does not run`);
+      logger.warn(`the router sent a call of ${name}, which this worker does not run`);
       this.tell({ type: "tool_result", tool_call_id: id, id, error: `this worker does not run ${name}` });
       return;
     }
@@ -657,7 +660,7 @@ export class Dispatch {
           // What the model is told is the tools' own choice (`onError`), since it may repeat it.
           result["error"] = offer.tools.failure(name, id, cause);
           if (!cancel.signal.aborted) {
-            this.log("warn", `tool ${name} failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+            logger.warn(`tool ${name} failed: ${cause instanceof Error ? cause.message : String(cause)}`, cause);
           }
         } finally {
           this.holds.forget(id);
@@ -749,20 +752,11 @@ export class Dispatch {
     await Promise.all([...this.running]);
   }
 
-  /** Writes one line to the client's log, read each time so turning it off takes effect at once. */
-  private log(level: keyof Logger, line: string): void {
-    const { logging } = this.client;
-    if (logging === false) {
-      return;
-    }
-    (logging === true ? console : logging)[level](`[stream-agents] ${line}`);
-  }
-
   /** Sums up the hosted calls handled so far, unless none arrived since the last summary. */
   private logToolCalls(): void {
     const summary = this.toolCalls.summary();
     if (summary) {
-      this.log("info", summary);
+      logger.info(summary);
     }
   }
 }

@@ -22,7 +22,8 @@ import {
 } from "../src/index.js";
 import { Responses } from "../src/responses.js";
 import { Folded } from "./folded.js";
-import { TestRouter, type Connection } from "./router.js";
+import { captureLogs, messages, quiet } from "./logs.js";
+import { TestRouter, claimsOf, wsTokenOf, type Connection } from "./router.js";
 import { registerChat, registerVideo, type VideoConstructor } from "../src/stream.js";
 import { EVENT_PATH, QUERY_PATH, arrive, channelPage, chatClient, chatMessage, heldIds, rewind, until, watch } from "./stream-chat.js";
 
@@ -221,7 +222,7 @@ describe("Session", () => {
 
     assert.equal(session.id, "sess_1");
     assert.equal(connection.path, "/v1/agents/sessions/sess_1/events");
-    assert.equal(connection.query.get("customer_id"), "local");
+    assert.equal(claimsOf(wsTokenOf(connection.headers) ?? "")["app_id"], "local");
     await session.close();
   });
 
@@ -951,6 +952,7 @@ describe("Session", () => {
 
   it("reports a handler that throws without ending the process or the handlers after it", async () => {
     const [session, connection] = await opened();
+    const logged = captureLogs();
     const reported: unknown[] = [];
     const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
     const before = global.reportError;
@@ -967,6 +969,7 @@ describe("Session", () => {
         if (event.kind === "say") break;
       }
     } finally {
+      quiet();
       if (before) {
         global.reportError = before;
       } else {
@@ -976,6 +979,46 @@ describe("Session", () => {
 
     assert.deepEqual(heard, ["heard"]);
     assert.match(String(reported[0]), /the page's mistake/);
+    const errors = logged.filter(({ level }) => level === "error");
+    assert.deepEqual(messages(errors), [`[agents:session](${session.id}): a handler of heard events threw, and goes on hearing them`]);
+    assert.equal(errors[0]?.data[0], reported[0], "the sink is handed what the handler threw");
+    assert.equal(isLive(session.state.getLatestValue()), true);
+    await session.close();
+  });
+
+  it("logs and prints a handler that throws where there is no reportError, as in Node, without throwing it again", async () => {
+    const [session, connection] = await opened();
+    const logged = captureLogs();
+    const global = globalThis as { reportError?: ((error: unknown) => void) | undefined };
+    const before = global.reportError;
+    delete global.reportError;
+    const printed: unknown[] = [];
+    const consoleError = console.error;
+    console.error = (...data: unknown[]) => printed.push(...data);
+    const heard: string[] = [];
+    session.on("heard", () => {
+      throw new Error("the page's mistake");
+    });
+    session.on("heard", (event) => heard.push(event.kind));
+    try {
+      connection.send({ type: "heard", text: "hello" });
+      connection.send({ type: "say", text: "marker" });
+      for await (const event of session.events()) {
+        if (event.kind === "say") break;
+      }
+    } finally {
+      quiet();
+      console.error = consoleError;
+      if (before) {
+        global.reportError = before;
+      }
+    }
+
+    assert.deepEqual(heard, ["heard"]);
+    assert.match(String(printed[0]), /the page's mistake/, "printed even when the sink is quiet");
+    const errors = logged.filter(({ level }) => level === "error");
+    assert.equal(errors.length, 1);
+    assert.match(String(errors[0]?.data[0]), /the page's mistake/);
     assert.equal(isLive(session.state.getLatestValue()), true);
     await session.close();
   });
@@ -1585,7 +1628,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own());
       let held = true;
       router.serve("POST", TOOLS, () => (held ? refusal(409, "conflict") : ((held = true), { status: 204 })));
-      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "tool_not_found")));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, () => (held ? ((held = false), { status: 204 }) : refusal(404, "not_found")));
 
       await session.addTools(reserving("Reserved"));
 
@@ -1610,7 +1653,7 @@ describe("Session", () => {
       });
       for (const name of ["reserve_table", "calendar"]) {
         router.serve("DELETE", `${TOOLS}/${name}`, () =>
-          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "tool_not_found"),
+          callers.delete(name) && offered.delete(name) ? { status: 204 } : refusal(404, "not_found"),
         );
       }
       const batch = reserving("Reserved").register({ name: "calendar", description: "Read the calendar", run: () => "free" });
@@ -1627,7 +1670,7 @@ describe("Session", () => {
     it("still refuses a name the session offers from elsewhere, which the caller cannot withdraw", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, refusal(409, "conflict"));
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
         cause instanceof RouterError && cause.status === 409,
@@ -1641,7 +1684,7 @@ describe("Session", () => {
     it("keeps running a function whose adding got no answer, and withdraws it with a 404 as good", async () => {
       const [session, connection] = await opened(own());
       router.serve("POST", TOOLS, { drop: true });
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await assert.rejects(session.addTools(reserving("Reserved")), (cause: unknown) =>
         cause instanceof RouterError && cause.status === 0,
@@ -1661,7 +1704,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own().register(reserveTable("Held")));
       // The router withdraws it and the answer is lost: asked again, it has no tool by the name.
       router.serve("DELETE", `${TOOLS}/reserve_table`, (_, calls) =>
-        calls === 0 ? { drop: true } : refusal(404, "tool_not_found"),
+        calls === 0 ? { drop: true } : refusal(404, "not_found"),
       );
 
       await assert.rejects(session.removeTool("reserve_table"), (cause: unknown) =>
@@ -1703,7 +1746,7 @@ describe("Session", () => {
       const [session, connection] = await opened(own().register(reserveTable("Held")));
       // The router withdrew it, and the gateway in front of it answered with an error of its own.
       router.serve("DELETE", `${TOOLS}/reserve_table`, (_, calls) =>
-        calls === 0 ? { status: 502, text: "Bad Gateway" } : refusal(404, "tool_not_found"),
+        calls === 0 ? { status: 502, text: "Bad Gateway" } : refusal(404, "not_found"),
       );
 
       await assert.rejects(session.removeTool("reserve_table"), (cause: unknown) =>
@@ -1723,7 +1766,7 @@ describe("Session", () => {
       router.serve("DELETE", `${TOOLS}/reserve_table`, { drop: true });
       await assert.rejects(session.removeTool("reserve_table"));
       // The router did withdraw it, so it takes the name again rather than refusing it.
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await session.addTools(reserving("Booked"));
 
@@ -1740,7 +1783,7 @@ describe("Session", () => {
       router.serve("POST", TOOLS, { drop: true });
       await assert.rejects(session.addTools(reserving("Reserved")));
       router.serve("POST", TOOLS, { status: 204 });
-      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${TOOLS}/reserve_table`, refusal(404, "not_found"));
 
       await session.addTools(reserving("Booked"));
 
@@ -1861,7 +1904,7 @@ describe("Session", () => {
       // The router never added it, so the fork has no tool by the name either.
       router.serve("POST", TOOLS, { drop: true });
       router.serve("POST", FORK, forked);
-      router.serve("DELETE", `${FORKED_TOOLS}/reserve_table`, refusal(404, "tool_not_found"));
+      router.serve("DELETE", `${FORKED_TOOLS}/reserve_table`, refusal(404, "not_found"));
       router.serve("POST", FORKED_TOOLS, { status: 204 });
       await assert.rejects(session.addTools(reserving("Reserved")));
       const forking = session.fork();
@@ -2936,7 +2979,7 @@ describe("Regenerate, edit and branches", () => {
 
   /**
    * The session with its channel open and holding `messages`, read by a real stream-chat client
-   * (9, or 10 in the stream-chat 10 pass of CI's sdks job) from the test router: what is under test
+   * (10, or 9 in the stream-chat 9 pass of CI's sdks job) from the test router: what is under test
    * is what its channel state holds, and that 9's query merges rather than replaces.
    */
   async function loaded(messages: Record<string, unknown>[]) {

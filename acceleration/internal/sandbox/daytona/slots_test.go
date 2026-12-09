@@ -3,6 +3,7 @@
 package daytona
 
 import (
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 // most most of its sandboxes at once, as its own sandbox limits say.
 func (s *LifecycleSuite) slotsFor(most int) sandbox.Slots {
 	_, sharing := policytest.SharedHolds(s.T())
-	money := policytest.Start(s.T(), "daytona_slots", sharing)
+	money := policytest.Start(s.T(), fmt.Sprintf("daytona_slots_%d", s.workerID), sharing)
 	owner := money.Owner(s.T(), 1_000_000)
 	money.Usage.SetLimits(s.T(), owner.Attribution.OrganizationID, usage.Limits{Sandbox: &usage.SandboxLimits{MaxConcurrent: &most}})
 	var slots sandbox.Slots

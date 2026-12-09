@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -198,11 +199,9 @@ func reviewsRead(calls []store.Call) string {
 }
 
 // registerReviews declares the operations served in reviews.go.
-func (s *Server) registerReviews(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerReviews(route *apirouting.Router) {
+	route.Post("/agents/calls/reviews/analysis", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "analyzeReviews",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/calls/reviews/analysis",
 		Summary:     "What caused the calls the agents handled badly",
 		Description: "Reads the latest " + strconv.Itoa(analysedCalls) + " calls in the window whose review " +
 			"scored them " + strconv.Itoa(notGoodScore) + " or lower, and asks a model to group them " +
@@ -213,7 +212,7 @@ func (s *Server) registerReviews(api huma.API) {
 			"200": {Description: "The causes, the one behind the most calls first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable},
-	}, s.analyzeReviews)
+	}, s.analyzeReviews))
 }
 
 type analyzeReviewsRequest struct {

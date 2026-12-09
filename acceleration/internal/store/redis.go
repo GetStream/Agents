@@ -67,10 +67,21 @@ type Redis struct {
 	Address  string
 	Username string
 	Password string
+	// KeyPrefix namespaces every Redis key the store reads and writes, keeping parallel test
+	// suites isolated on database 0 (compatible with Redis Cluster too). Empty in production.
+	KeyPrefix string
 }
 
 func (r Redis) option() rueidis.ClientOption {
 	return rueidis.ClientOption{InitAddress: []string{r.Address}, Username: r.Username, Password: r.Password}
+}
+
+// redisKey namespaces name under the store's KeyPrefix, if any, without double-prefixing.
+func (s *Store) redisKey(name string) string {
+	if s.keyPrefix == "" || strings.HasPrefix(name, s.keyPrefix) {
+		return name
+	}
+	return s.keyPrefix + name
 }
 
 // openRedis connects the store to its Redis servers: the shared one, where rows read on every
@@ -79,6 +90,7 @@ func (s *Store) openRedis(options Options) error {
 	if options.Redis.Address == "" {
 		return nil
 	}
+	s.keyPrefix = options.Redis.KeyPrefix
 	build := func(option rueidis.ClientOption) (rueidis.Client, error) {
 		client, err := rueidis.NewClient(option)
 		if err != nil || options.redisHook == nil {
@@ -167,7 +179,7 @@ func cachedFor[T any](ctx context.Context, s *Store, name string, ttl time.Durat
 	var refused error
 	var loaded T
 	var hasLoaded bool
-	encoded, err := s.cache.Get(context.WithValue(ctx, cacheReadKey{}, true), ttl, name, func(ctx context.Context, _ string) (string, error) {
+	encoded, err := s.cache.Get(context.WithValue(ctx, cacheReadKey{}, true), ttl, s.redisKey(name), func(ctx context.Context, _ string) (string, error) {
 		var err error
 		if loaded, err = load(ctx); err != nil {
 			refused = err
@@ -316,7 +328,8 @@ func (s *Store) forget(ctx context.Context, names ...string) bool {
 	// is the one the TTL covers.
 	commands := make(rueidis.Commands, 0, 2*len(names))
 	for _, name := range names {
-		commands = append(commands, client.B().Del().Key(name).Build(), client.B().Exists().Key(name).Build())
+		key := s.redisKey(name)
+		commands = append(commands, client.B().Del().Key(key).Build(), client.B().Exists().Key(key).Build())
 	}
 	replies := client.DoMulti(ctx, commands...)
 	var missed []string
@@ -349,9 +362,9 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 	defer s.retryMu.Unlock()
 	if s.closed {
 		if commit != 0 {
-			slog.Default().Error("lost a commit's answer as the store closed, so the rows it changed can stay cached until they expire", "keys", len(names), "error", err)
+			s.log().Error("lost a commit's answer as the store closed, so the rows it changed can stay cached until they expire", "keys", len(names), "error", err)
 		} else {
-			slog.Default().Error("could not drop cached rows, and the store is closing", "keys", len(names), "error", err)
+			s.log().Error("could not drop cached rows, and the store is closing", "keys", len(names), "error", err)
 		}
 		return
 	}
@@ -363,14 +376,16 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 	case slots <- struct{}{}:
 	default:
 		if commit != 0 {
-			slog.Default().Error("lost a commit's answer with no retry free to wait for it, so the rows it changed can stay cached until they expire", "keys", len(names), "error", err)
+			s.log().Error("lost a commit's answer with no retry free to wait for it, so the rows it changed can stay cached until they expire", "keys", len(names), "error", err)
 		} else {
-			slog.Default().Error("could not drop cached rows, and no retry is free", "keys", len(names), "error", err)
+			s.log().Error("could not drop cached rows, and no retry is free", "keys", len(names), "error", err)
 		}
 		return
 	}
 	s.retrying.Add(1)
+	s.activeRetries.Add(1)
 	go func() {
+		defer s.activeRetries.Add(-1)
 		defer s.retrying.Done()
 		defer func() { <-slots }()
 		lost := err
@@ -380,7 +395,7 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 		del := func(names []string) (missed []string) {
 			commands := make(rueidis.Commands, 0, len(names))
 			for _, name := range names {
-				commands = append(commands, client.B().Del().Key(name).Build())
+				commands = append(commands, client.B().Del().Key(s.redisKey(name)).Build())
 			}
 			attempt, cancel := context.WithTimeout(s.closing, forgetWait)
 			defer cancel()
@@ -399,9 +414,9 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 			case <-s.closing.Done():
 				timer.Stop()
 				if commit != 0 {
-					slog.Default().Error("the store closed before a commit whose answer was lost had ended, so the rows it changed can stay cached until they expire", "keys", len(names), "error", lost)
+					s.log().Error("the store closed before a commit whose answer was lost had ended, so the rows it changed can stay cached until they expire", "keys", len(names), "error", lost)
 				} else {
-					slog.Default().Error("could not drop cached rows before the store closed", "keys", len(names), "error", err)
+					s.log().Error("could not drop cached rows before the store closed", "keys", len(names), "error", err)
 				}
 				return
 			case <-timer.C:
@@ -416,7 +431,7 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 		}
 		if commit != 0 {
 			if !s.settled(commit) {
-				slog.Default().Error("a commit whose answer was lost had not ended when the store stopped waiting, so the rows it changed can stay cached until they expire", "keys", len(names), "error", lost)
+				s.log().Error("a commit whose answer was lost had not ended when the store stopped waiting, so the rows it changed can stay cached until they expire", "keys", len(names), "error", lost)
 				if s.closing.Err() != nil {
 					return
 				}
@@ -433,14 +448,14 @@ func (s *Store) forgetLater(names []string, err error, commit int64) {
 				select {
 				case <-bound.Done():
 					timer.Stop()
-					slog.Default().Error("gave up dropping a lost commit's cached rows", "keys", len(names), "error", err)
+					s.log().Error("gave up dropping a lost commit's cached rows", "keys", len(names), "error", err)
 					return
 				case <-timer.C:
 				}
 			}
 		}
 		if len(missed) > 0 {
-			slog.Default().Error("gave up dropping cached rows", "keys", len(missed), "attempts", forgetAttempts, "error", err)
+			s.log().Error("gave up dropping cached rows", "keys", len(missed), "attempts", forgetAttempts, "error", err)
 		}
 	}()
 }

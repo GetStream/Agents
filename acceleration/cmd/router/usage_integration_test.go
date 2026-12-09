@@ -22,7 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing/pricingtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	usageservice "github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
@@ -46,15 +46,10 @@ func (s *UsageCommandsSuite) SetupTest() {
 	if dsn == "" {
 		s.T().Skipf("%s not set", dsnEnvVar)
 	}
-	own := testenv.Database(dsn, "usagecli")
+	own, err := storetest.FreshDatabase(s.ctx, dsn, "usagecli")
+	s.Require().NoError(err)
 	empty, err := store.Open(own)
 	s.Require().NoError(err)
-	var database string
-	s.Require().NoError(empty.GlobalDB().QueryRowContext(s.ctx, "SELECT current_database()").Scan(&database))
-	s.Require().True(strings.HasSuffix(database, "_test"), "refusing to drop the schema of %s, which is not a test database", database)
-	_, err = empty.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
-	s.Require().NoError(err)
-	s.Require().NoError(empty.Migrate(s.ctx))
 	s.store = empty
 	s.T().Cleanup(func() { empty.Close() })
 

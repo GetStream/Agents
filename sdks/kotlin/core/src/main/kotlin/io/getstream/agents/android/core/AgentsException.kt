@@ -16,8 +16,8 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
      * The router refused the request, or the socket's handshake. [reason] is what it said.
      *
      * [type] is the kind of failure, which decides the status (`invalid_request`, `permission`,
-     * `not_found`, `rate_limited`, ...), and [code] is what to branch on (`validation_failed`,
-     * `session_not_found`, ...); both are strings, because the router adds values. [docUrl]
+     * `not_found`, `rate_limited`, ...). [code] is what to branch on (`validation_failed`,
+     * `not_found`, ...). Both are strings, because the router adds values. [docUrl]
      * explains the code. All three are null when the body was not the router's, such as a
      * proxy's page, and [reason] is then that body, cut short, or the status phrase.
      *
@@ -105,19 +105,20 @@ public sealed class AgentsException(message: String, cause: Throwable? = null) :
 
     /**
      * A 403 whose code is `server_side_only`: what a device gets for a path or a field only a
-     * backend may send. The router also answers 403 for a suspended account, a tier limit and an
-     * app that admits no guests, which a backend would not get past either, so those are not this.
+     * backend may send. The router also answers 403 for a suspended account and an app that
+     * admits no guests, which a backend would not get past either, so those are not this.
      */
     public val isServerSideOnly: Boolean
         get() = this is Http && status == 403 && code == "server_side_only"
 
-    internal companion object {
+    @InternalAgentsApi
+    public companion object {
         /**
          * What to report [error] as: nothing for none or a cancellation, which is a leave or a
          * screen going away rather than a failure; itself when it is one of these; and otherwise
          * a failure to get through, which keeps it.
          */
-        fun reporting(error: Throwable?): AgentsException? = when (error) {
+        public fun reporting(error: Throwable?): AgentsException? = when (error) {
             null, is CancellationException -> null
             is AgentsException -> error
             else -> Transport(error)

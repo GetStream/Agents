@@ -9,7 +9,7 @@ import Foundation
 /// the same connection.
 enum Gmail {
     /// Sends a plain-text email from the person's Gmail, through the backend.
-    static func send(to: String, subject: String, body: String) async throws -> String {
+    static func send(to: String, subject: String, body: String) async throws {
         var request = URLRequest(url: Assistant.backendURL.appending(path: "gmail/send"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -20,10 +20,5 @@ enum Gmail {
             let said = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw ToolFailure(said.isEmpty ? "The backend could not reach Gmail." : said)
         }
-        return try JSONDecoder().decode(Sent.self, from: data).id
-    }
-
-    private struct Sent: Decodable {
-        let id: String
     }
 }

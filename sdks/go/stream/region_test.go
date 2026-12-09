@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -106,11 +107,12 @@ func (s *SocketRegionSuite) backend() Backend {
 	return Backend{APIKey: s.app, APISecret: "test-secret", HTTPClient: s.httpClient}
 }
 
-// socketURL is where the next socket of the app opens.
+// socketURL is where the next socket of the app opens, without the ?api_key= it carries.
 func (s *SocketRegionSuite) socketURL() string {
 	resolved, err := s.backend().Resolve()
 	s.Require().NoError(err)
-	return resolved.SocketURL("/x")
+	address, _, _ := strings.Cut(resolved.SocketURL("/x"), "?")
+	return address
 }
 
 // refuse answers a handshake with an error of the given status and code, naming where the app
@@ -223,10 +225,10 @@ func (s *SocketRegionSuite) TestADispatchWorkerSentToAnotherRegionKeepsItsQueryA
 	worker := newPool(s.T(), func(connection *websocket.Conn) {
 		_ = connection.WriteJSON(Frame{"type": "message", "work_id": "work-1", "channel_id": "c", "text": "hello"})
 	})
-	headers := make(chan http.Header, 1)
+	dials := make(chan *http.Request, 1)
 	s.serve(otherHost, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case headers <- r.Header.Clone():
+		case dials <- r.Clone(context.WithoutCancel(r.Context())):
 		default:
 		}
 		worker.Config.Handler.ServeHTTP(w, r)
@@ -245,10 +247,9 @@ func (s *SocketRegionSuite) TestADispatchWorkerSentToAnotherRegionKeepsItsQueryA
 	worker.mu.Lock()
 	query := worker.query
 	worker.mu.Unlock()
-	s.Equal("active=0&capacity=9&handles=message", query)
-	sent := <-headers
-	s.Equal(s.app, sent.Get(APIKeyHeader))
-	s.NotEmpty(sent.Get(AuthorizationHeader))
+	s.Equal(url.Values{"active": {"0"}, APIKeyParam: {s.app}, "capacity": {"9"}, "handles": {"message"}}.Encode(), query)
+	sent := <-dials
+	s.NotEmpty(sent.Header.Get(AuthorizationHeader))
 }
 
 func (s *SocketRegionSuite) TestATranscriptionSocketSentToAnotherRegionOpensThere() {

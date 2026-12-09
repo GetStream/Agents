@@ -7,6 +7,7 @@ import io.getstream.agents.android.core.generated.SessionMemory
 import io.getstream.agents.android.core.generated.SessionSort as SortSchema
 import io.getstream.agents.android.core.generated.SessionSortField as SortFieldSchema
 import java.util.TimeZone
+import kotlin.time.Duration
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -84,6 +85,12 @@ public data class SessionOptions(
      * leaves them in. Reopening or forking the session keeps it.
      */
     val ui: Boolean? = null,
+    /**
+     * How long the model waits for the result of a tool, one of [tools] or a worker's. Null or
+     * zero is 30 seconds. A tool's own [AgentTool.timeout] replaces it for that tool. In a written
+     * conversation a call that asks first waits for the person's answer within it too.
+     */
+    val toolTimeout: Duration? = null,
 ) {
     /**
      * What a session remembers about the user [Backend.setUser] named. It is always theirs: a
@@ -103,9 +110,9 @@ public data class SessionOptions(
          */
         val appId: String? = null,
     ) {
-        /** The router remembers only for a user id, and a device only ever means its own user. */
-        internal fun schema(userId: String?): SessionMemory =
-            SessionMemory(appId = appId?.ifEmpty { null }, filter = filter.ifEmpty { null }, userId = userId)
+        /** The router keeps a device's memories under the user in its token, so a device sends no user id. */
+        internal fun schema(): SessionMemory =
+            SessionMemory(appId = appId?.ifEmpty { null }, enabled = true, filter = filter.ifEmpty { null })
     }
 }
 

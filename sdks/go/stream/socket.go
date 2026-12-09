@@ -96,6 +96,13 @@ func NewSocket(url string, headers http.Header, client *http.Client, logger *slo
 			dialer.TLSClientConfig = socketTLS(transport)
 		}
 	}
+	if headers != nil {
+		if authHeader := strings.TrimSpace(headers.Get(AuthorizationHeader)); authHeader != "" {
+			if tok, ok := strings.CutPrefix(authHeader, "Bearer "); ok && strings.TrimSpace(tok) != "" {
+				dialer.Subprotocols = []string{WSProtocol, WSAuthProtocolPrefix + strings.TrimSpace(tok)}
+			}
+		}
+	}
 	if logger == nil {
 		logger = slog.Default()
 	}

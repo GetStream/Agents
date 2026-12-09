@@ -93,8 +93,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+      # No sync: the smoke builds its own project, and `uv sync --frozen` with UV_NO_SOURCES
+      # is refused by uv, which failed this job at setup.
       - uses: ./.github/actions/python-uv-setup
+        with:
+          sync: "false"
 
-      - name: Install core PyPI using uv
-        run: |
-          uv pip install vision-agents==${{ needs.build-core.outputs.version }}
+      # The quickstart's install, `vision-agents[stream]` into an empty project, and its worker.
+      # It replaces a core-only install, which stayed green while the quickstart failed (AI-4911).
+      - name: The Python quickstart installs from PyPI and its worker loads
+        run: .github/scripts/quickstart-smoke.sh "${{ needs.build-core.outputs.version }}"

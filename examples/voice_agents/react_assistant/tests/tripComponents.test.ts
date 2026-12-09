@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseAIUIComponentDefinition } from "stream-chat-react/ai-components";
+import { parseAIUIComponentDefinition } from "@stream-io/stream-agents-react";
 
 import described from "../../swift_assistant/app/SwiftAssistant/UIComponents.json";
 import { applyBrandProfile, BRAND_PROFILES } from "../src/brandTheme";
@@ -40,7 +40,8 @@ describe("the trip and hospitality booking components", () => {
     });
     applyBrandProfile("ember");
     const ember = BRAND_PROFILES.find((p) => p.id === "ember")!;
-    expect(props.get("--str-chat__ai-accent")).toBe(ember.accent);
+    expect(props.get("--str-agents__accent-primary")).toBe(ember.accent);
+    expect(props.get("--str-agents__button-primary-bg")).toBe(ember.accent);
     expect(props.get("--brand-radius")).toBe(`${ember.radiusPx}px`);
   });
 });

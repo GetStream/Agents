@@ -61,11 +61,6 @@ def _parse_response(
 
         return response_403
 
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
-
-        return response_404
-
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -101,9 +96,10 @@ def sync_detailed(
 ) -> Response[CreditPage | ErrorResponse]:
     """List the organization's credit entries
 
-     Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an
-    app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all
-    the same.
+     The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -139,9 +135,10 @@ def sync(
 ) -> CreditPage | ErrorResponse | None:
     """List the organization's credit entries
 
-     Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an
-    app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all
-    the same.
+     The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -172,9 +169,10 @@ async def asyncio_detailed(
 ) -> Response[CreditPage | ErrorResponse]:
     """List the organization's credit entries
 
-     Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an
-    app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all
-    the same.
+     The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 
@@ -208,9 +206,10 @@ async def asyncio(
 ) -> CreditPage | ErrorResponse | None:
     """List the organization's credit entries
 
-     Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an
-    app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all
-    the same.
+     The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+
+    If the deployment has no usage service, the router answers 400 not_configured. It gives the same
+    answer for an app in no organization. A suspended organization can also use this operation.
 
     Server-side only: a request that is not server-side answers 403 server_side_only.
 

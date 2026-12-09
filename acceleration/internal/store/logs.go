@@ -595,7 +595,8 @@ func redactOperatorText(key, text string) string {
 // and query string and its transaction's name through RedactLogText: they are an error's text,
 // which can echo the key a provider was sent, as a usage alert's context does
 // (internal/alerts). Phone numbers and caller ids in them are masked with logMasks
-// (logmask.go) too.
+// (logmask.go) too. It also drops the request's Sec-WebSocket-Protocol header, which carries a
+// socket's JWT as "stream-auth.<jwt>" and which Sentry's own header filter does not know.
 func RedactSentryEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	event.Message = redactOperatorText("", event.Message)
 	for i := range event.Exception {
@@ -612,6 +613,11 @@ func RedactSentryEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 		event.Request.URL = redactOperatorText("", event.Request.URL)
 		// queryCredential needs the separator that precedes a parameter.
 		event.Request.QueryString = strings.TrimPrefix(redactOperatorText("", "?"+event.Request.QueryString), "?")
+		for header := range event.Request.Headers {
+			if strings.EqualFold(header, "Sec-WebSocket-Protocol") {
+				delete(event.Request.Headers, header)
+			}
+		}
 	}
 	walk := &contextWalk{budget: maxContextNodes}
 	for name, context := range event.Contexts {
@@ -700,7 +706,8 @@ func safeLogDetails(details map[string]any) map[string]any {
 	out := map[string]any{}
 	// Explicitly allow metadata; arbitrary tool arguments/results and request headers never enter storage.
 	for _, key := range []string{"turn_id", "tool_call_id", "tool", "provider", "model", "duration_ms", "context", "kind", "error_message", "error_code", "probability", "held_ms", "sfu_edge", "sfu_host", "stream_sip_host", "vendor", "vendor_call_id", "sfus_used", "stream_session_id", "customer_trunk_host",
-		"agent_current_sfu", "agent_location", "agent_distance_to_sfu_km", "caller_current_sfu", "caller_location", "caller_distance_to_sfu_km", "stream_media_addr", "customer_media_addr"} {
+		"agent_current_sfu", "agent_location", "agent_distance_to_sfu_km", "caller_current_sfu", "caller_location", "caller_distance_to_sfu_km", "stream_media_addr", "customer_media_addr",
+		"egress_refused", "reachable_hosts", "hint"} {
 		if value, ok := details[key]; ok {
 			out[key] = SafeLogText(fmt.Sprint(value))
 		}

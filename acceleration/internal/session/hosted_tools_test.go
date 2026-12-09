@@ -3,12 +3,18 @@ package session
 import (
 	"context"
 	"log/slog"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -29,7 +35,7 @@ func (f *fakeHosts) HostedTools(customerID, agentID string) ([]dispatch.Tool, ti
 		return nil, 0
 	}
 	return []dispatch.Tool{
-		{Name: "investigate_sdk", Description: "Read SDK source"},
+		{Name: "investigate_sdk", Description: "Read SDK source", DisplayTitle: "Reading the SDK source"},
 		{Name: "search_docs", Description: "The worker's search"},
 	}, time.Minute
 }
@@ -55,7 +61,7 @@ func TestASessionNamingAHostedAgentIsOfferedTheWorkersTools(t *testing.T) {
 
 	// The shape a browser opens: an agent id, no stored config, and its own search.
 	spec := Spec{CustomerID: "acme", AgentID: "stream-support"}
-	tools, runner := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, declared, caller)
+	tools, runner, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, declared, caller)
 
 	if len(tools) != 2 || tools[0].Description != "The browser's search" || tools[1].Name != "investigate_sdk" {
 		t.Fatalf("offered %+v", tools)
@@ -83,7 +89,7 @@ func TestASessionOpenedByAgentNameIsOfferedTheWorkersTools(t *testing.T) {
 		CustomerID: "acme", AgentID: "01JC-generated", ConfigID: "cfg-1", AgentName: "stream-support",
 		ToolGroups: []store.ToolGroup{{Name: "support", Tools: []string{"investigate_sdk", "search_docs"}}},
 	}
-	tools, runner := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+	tools, runner, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
 
 	if len(tools) != 2 || tools[0].Name != "investigate_sdk" {
 		t.Fatalf("offered %+v", tools)
@@ -101,15 +107,58 @@ func TestASessionNamingAnotherAgentIsOfferedNothingHosted(t *testing.T) {
 	caller := &callerTools{}
 
 	sales := Spec{CustomerID: "acme", AgentID: "sales"}
-	tools, runner := m.hostedTools(sales, newToolLoading(sales), "s", nil, nil, caller)
+	tools, runner, _ := m.hostedTools(sales, newToolLoading(sales), "s", nil, nil, caller)
 	if len(tools) != 0 || runner != caller {
 		t.Fatalf("offered %+v", tools)
 	}
 	byConfig := Spec{CustomerID: "acme", ConfigID: "stream-support"}
-	tools, _ = m.hostedTools(byConfig, newToolLoading(byConfig), "s", nil, nil, caller)
+	tools, _, _ = m.hostedTools(byConfig, newToolLoading(byConfig), "s", nil, nil, caller)
 	if len(tools) != 0 {
 		t.Fatalf("a session naming the agent only as a config was offered %+v", tools)
 	}
+}
+
+// Defect: the step of a call to a worker's tool was kept in the conversation with no title,
+// though its worker titled the tool and the live events showed it, since the conversation was
+// told only the caller's tools. An app reading the channel named the step from the tool.
+func (s *SessionSuite) TestAWorkersToolIsKeptInTheConversationWithTheTitleItsWorkerGaveIt() {
+	chat := chattest.NewServer(s.T())
+	service := persistent.NewForChat(chat.Client)
+	s.T().Cleanup(service.Close)
+	s.conversations = service
+	s.manages()
+	s.manager.HostTools(&fakeHosts{})
+	s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "investigate_sdk", Arguments: `{}`}}
+	running, err := s.manager.Create(s.ctx, Spec{
+		CustomerID:          "acme",
+		AgentID:             "stream-support",
+		Text:                true,
+		PersistConversation: true,
+		LLMTarget:           "en-low-latency",
+		Caller:              routing.Caller{UserID: "employee-1"},
+		VisibleTools:        []string{"investigate_sdk"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = running.Close() })
+
+	_, _, err = running.RespondCommand(s.ctx, "command-a", "Why does the SDK crash?", "", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	channel := strings.TrimPrefix(running.Spec().ConversationID, "agent:")
+	var step map[string]any
+	s.eventually(func() bool {
+		for _, message := range chat.Stored(channel) {
+			attachments, _ := message["attachments"].([]any)
+			for _, attachment := range attachments {
+				if part, _ := attachment.(map[string]any); part["name"] == "investigate_sdk" && part["status"] == "completed" {
+					step = part
+					return true
+				}
+			}
+		}
+		return false
+	}, "the call to the worker's tool was never kept as a step")
+	s.Equal("Reading the SDK source", step["display_title"])
 }
 
 // hostedConversation is a session as the worker running one of its calls reaches it.
@@ -121,7 +170,7 @@ func TestAHostedCallCarriesTheConversationItWasMadeIn(t *testing.T) {
 	conversation := hostedConversation{}
 
 	spec := Spec{CustomerID: "acme", AgentID: "stream-support"}
-	_, runner := m.hostedTools(spec, newToolLoading(spec), "session-1", conversation, nil, nil)
+	_, runner, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", conversation, nil, nil)
 	if _, err := runner.Run(context.Background(), llm.ToolCall{ID: "1", Name: "investigate_sdk"}); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +187,7 @@ func TestAWorkersToolNoGroupNamesIsNotOffered(t *testing.T) {
 		ToolGroups: []store.ToolGroup{{Name: "docs", Tools: []string{"search_docs"}}},
 	}
 
-	tools, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+	tools, _, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
 
 	if len(tools) != 1 || tools[0].Name != "search_docs" {
 		t.Fatalf("offered %+v", tools)
@@ -156,7 +205,7 @@ func TestAToolHostedForEveryAgentIsOfferedWhereAToolGroupNamesIt(t *testing.T) {
 		CustomerID: "acme", AgentID: "01JC-generated", ConfigID: "cfg-1", AgentName: "concierge",
 		ToolGroups: []store.ToolGroup{{Name: "outside", Tools: []string{"weather_lookup"}}},
 	}
-	tools, runner := m.hostedTools(weather, newToolLoading(weather), "session-1", nil, nil, &callerTools{})
+	tools, runner, _ := m.hostedTools(weather, newToolLoading(weather), "session-1", nil, nil, &callerTools{})
 	if len(tools) != 1 || tools[0].Name != "weather_lookup" {
 		t.Fatalf("offered %+v", tools)
 	}
@@ -168,7 +217,7 @@ func TestAToolHostedForEveryAgentIsOfferedWhereAToolGroupNamesIt(t *testing.T) {
 	}
 
 	unconfigured := Spec{CustomerID: "acme", AgentID: "browser-agent"}
-	if tools, _ := m.hostedTools(unconfigured, newToolLoading(unconfigured), "s", nil, nil, &callerTools{}); len(tools) != 0 {
+	if tools, _, _ := m.hostedTools(unconfigured, newToolLoading(unconfigured), "s", nil, nil, &callerTools{}); len(tools) != 0 {
 		t.Errorf("a session with no config to enable them was offered %+v", tools)
 	}
 }
@@ -181,7 +230,7 @@ func TestAnAgentsOwnHostedToolWinsOverOneHostedForEveryAgent(t *testing.T) {
 		ToolGroups: []store.ToolGroup{{Name: "docs", Tools: []string{"search_docs"}}},
 	}
 
-	tools, runner := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+	tools, runner, _ := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
 	if len(tools) != 1 || tools[0].Description != "The worker's search" {
 		t.Fatalf("offered %+v", tools)
 	}
@@ -190,5 +239,63 @@ func TestAnAgentsOwnHostedToolWinsOverOneHostedForEveryAgent(t *testing.T) {
 	}
 	if len(hosts.agents) != 1 || hosts.agents[0] != "stream-support" {
 		t.Errorf("the call went to the workers hosting %q", hosts.agents)
+	}
+}
+
+func TestAWorkersToolNoGroupNamesIsListedAsLeftOut(t *testing.T) {
+	m := &Manager{logger: slog.Default(), hosts: &fakeHosts{}}
+	spec := Spec{
+		CustomerID: "acme", AgentID: "01JC-generated", ConfigID: "cfg-1", AgentName: "stream-support",
+		ToolGroups: []store.ToolGroup{{Name: "docs", Tools: []string{"search_docs"}}},
+	}
+
+	_, _, leftOut := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+
+	if !slices.Equal(leftOut, []string{"investigate_sdk"}) {
+		t.Fatalf("left out %q", leftOut)
+	}
+}
+
+func TestAToolHostedForEveryAgentThatNoGroupNamesIsListedAsLeftOut(t *testing.T) {
+	hosts := &fakeHosts{everyAgent: []dispatch.Tool{
+		{Name: "weather_lookup", Description: "The app's weather"},
+		{Name: "refund_order", Description: "The app's refunds"},
+		{Name: "investigate_sdk", Description: "The app's own investigation"},
+	}}
+	m := &Manager{logger: slog.Default(), hosts: hosts}
+	spec := Spec{
+		CustomerID: "acme", AgentID: "01JC-generated", ConfigID: "cfg-1", AgentName: "stream-support",
+		ToolGroups: []store.ToolGroup{{Name: "outside", Tools: []string{"weather_lookup"}}},
+	}
+
+	_, _, leftOut := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+
+	// investigate_sdk is hosted for the agent and for every agent, and is listed once.
+	if !slices.Equal(leftOut, []string{"investigate_sdk", "refund_order", "search_docs"}) {
+		t.Fatalf("left out %q", leftOut)
+	}
+}
+
+func TestAnAgentWithNoToolGroupListsEveryHostedToolAsLeftOut(t *testing.T) {
+	hosts := &fakeHosts{everyAgent: []dispatch.Tool{{Name: "weather_lookup", Description: "The app's weather"}}}
+	m := &Manager{logger: slog.Default(), hosts: hosts}
+	spec := Spec{CustomerID: "acme", AgentID: "01JC-generated", ConfigID: "cfg-1", AgentName: "concierge"}
+
+	tools, _, leftOut := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+
+	if len(tools) != 0 || !slices.Equal(leftOut, []string{"weather_lookup"}) {
+		t.Fatalf("offered %+v, left out %q", tools, leftOut)
+	}
+}
+
+func TestASessionWithoutAConfigLeavesNoHostedToolOut(t *testing.T) {
+	hosts := &fakeHosts{everyAgent: []dispatch.Tool{{Name: "weather_lookup", Description: "The app's weather"}}}
+	m := &Manager{logger: slog.Default(), hosts: hosts}
+	spec := Spec{CustomerID: "acme", AgentID: "stream-support"}
+
+	tools, _, leftOut := m.hostedTools(spec, newToolLoading(spec), "session-1", nil, nil, &callerTools{})
+
+	if len(tools) != 2 || len(leftOut) != 0 {
+		t.Fatalf("offered %+v, left out %q", tools, leftOut)
 	}
 }

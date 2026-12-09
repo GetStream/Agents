@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -19,13 +20,6 @@ import (
 
 // errNoDLC is what the 10DLC paths say on a deployment with nowhere to keep a registration.
 var errNoDLC = notConfigured("10DLC registration is not available: no database configured")
-
-// opsKeyHeader carries the key Stream's own staff tools review use cases with.
-const opsKeyHeader = "X-Ops-Key"
-
-// opsSecurity marks an operation as Stream staff's, reached with the ops key and no
-// customer at all.
-var opsSecurity = []map[string][]string{{"OpsKey": {}}}
 
 // maxReportBytes caps a registrar's report, which is a few hundred bytes of JSON.
 const maxReportBytes = 64 << 10
@@ -73,7 +67,7 @@ func (s *Server) saveBusinessProfile(ctx context.Context, request *saveBusinessP
 	if err != nil {
 		return nil, err
 	}
-	profile := profileOf(customerID, request.Body)
+	profile := toStoreBusinessProfile(customerID, request.Body)
 	if err := s.store.BusinessProfiles.Upsert(ctx, &profile); err != nil {
 		return nil, err
 	}
@@ -508,7 +502,7 @@ func writeUseCase(useCase *store.UseCase, body UseCaseRequest) {
 	}
 }
 
-func profileOf(customerID string, body BusinessProfileRequest) store.BusinessProfile {
+func toStoreBusinessProfile(customerID string, body BusinessProfileRequest) store.BusinessProfile {
 	profile := store.BusinessProfile{
 		CustomerID:            customerID,
 		LegalBusinessName:     body.LegalBusinessName,
@@ -938,184 +932,152 @@ type reviewUseCaseRequest struct {
 
 // registerDLC declares the 10DLC operations: an app's profile, use cases, opt-outs and
 // sandbox, which are server-side only, and Stream staff's review, which takes the ops key.
-func (s *Server) registerDLC(api huma.API) {
+func (s *Server) registerDLC(route *apirouting.Router) {
 	customerErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	withNotFound := append(slices.Clone(customerErrors), http.StatusNotFound)
 	withConflict := append(slices.Clone(withNotFound), http.StatusConflict)
 
-	register(api, huma.Operation{
+	route.Get("/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getBusinessProfile",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/business-profile",
 		Summary:     "Get the business profile",
 		Description: "Who the app said it is, and the brand a vendor registered it as.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The profile"}},
 		Errors:      withNotFound,
-	}, s.getBusinessProfile)
-	register(api, huma.Operation{
+	}, s.getBusinessProfile))
+	route.Put("/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saveBusinessProfile",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/business-profile",
 		Summary:     "Save the business profile",
 		Description: "Replaces who the app says it is. Every use case is registered under it, so " +
 			"submitting one checks it is complete.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The profile as saved"}},
 		Errors:    customerErrors,
-	}, s.saveBusinessProfile)
-	register(api, huma.Operation{
+	}, s.saveBusinessProfile))
+	route.Get("/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCases",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/use-cases",
 		Summary:     "List 10DLC use cases",
 		Description: "The app's use cases, newest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:      customerErrors,
-	}, s.listUseCases)
-	register(api, huma.Operation{
+	}, s.listUseCases))
+	route.Post("/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createUseCase",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/use-cases",
 		Summary:     "Create a 10DLC use case",
 		Description: "Saves a draft use case. Nothing is checked beyond its shape until it is " +
 			"submitted.\n\nServer-side only.",
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The draft"}},
 		Errors:        customerErrors,
-	}, s.createUseCase)
-	register(api, huma.Operation{
+	}, s.createUseCase))
+	route.Get("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUseCase",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/use-cases/{id}",
 		Summary:     "Get a 10DLC use case",
 		Description: "Server-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      withNotFound,
-	}, s.getUseCase)
-	register(api, huma.Operation{
+	}, s.getUseCase))
+	route.Put("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUseCase",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/use-cases/{id}",
 		Summary:     "Update a 10DLC use case",
 		Description: "Replaces what the app wrote. Only a draft, or one handed back by Stream or " +
 			"the vendor, can be edited.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:    withConflict,
-	}, s.updateUseCase)
-	register(api, huma.Operation{
+	}, s.updateUseCase))
+	route.Delete("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUseCase",
-		Method:        http.MethodDelete,
-		Path:          "/v1/phone/use-cases/{id}",
 		Summary:       "Delete a 10DLC use case",
 		Description:   "Refused once the vendor holds it.\n\nServer-side only.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "Deleted"}},
 		Errors:        withConflict,
-	}, s.deleteUseCase)
-	register(api, huma.Operation{
+	}, s.deleteUseCase))
+	route.Post("/phone/use-cases/{id}/submit", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "submitUseCase",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/use-cases/{id}/submit",
 		Summary:     "Submit a 10DLC use case for review",
 		Description: "Sends a use case to Stream's review, once it and the business profile have " +
 			"everything the registry asks for; a 400 says what is missing. Stream approving it " +
 			"registers it with the vendor.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The submitted use case"}},
 		Errors:    withConflict,
-	}, s.submitUseCase)
-	register(api, huma.Operation{
+	}, s.submitUseCase))
+	route.Get("/phone/use-cases/{id}/reviews", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCaseReviews",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/use-cases/{id}/reviews",
 		Summary:     "List a use case's review history",
 		Description: "Every move the use case made and who made it, oldest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of moves"}},
 		Errors:      withNotFound,
-	}, s.listUseCaseReviews)
-	register(api, huma.Operation{
+	}, s.listUseCaseReviews))
+	route.Get("/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listOptOuts",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/opt-outs",
 		Summary:     "List opt-outs",
 		Description: "The people who asked not to be reached, newest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of opt-outs"}},
 		Errors:      customerErrors,
-	}, s.listOptOuts)
-	register(api, huma.Operation{
+	}, s.listOptOuts))
+	route.Post("/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createOptOut",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/opt-outs",
 		Summary:     "Record an opt-out",
 		Description: "Stops every text and call to a recipient on a channel, or on all of them. " +
 			"Somebody texting STOP is recorded without this.\n\nServer-side only.",
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The opt-out, or the one already recorded"}},
 		Errors:        customerErrors,
-	}, s.createOptOut)
-	register(api, huma.Operation{
+	}, s.createOptOut))
+	route.Delete("/phone/opt-outs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "revokeOptOut",
-		Method:        http.MethodDelete,
-		Path:          "/v1/phone/opt-outs/{id}",
 		Summary:       "Revoke an opt-out",
 		Description:   "Lifts an opt-out. The record of it is kept.\n\nServer-side only.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "Revoked"}},
 		Errors:        withNotFound,
-	}, s.revokeOptOut)
-	register(api, huma.Operation{
+	}, s.revokeOptOut))
+	route.Get("/phone/sandbox", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPhoneSandbox",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/sandbox",
 		Summary:     "Get the sandbox",
 		Description: "What the app may text and call before a use case is approved, and how much " +
 			"of today's allowance it used.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:    customerErrors,
-	}, s.getPhoneSandbox)
-	register(api, huma.Operation{
+	}, s.getPhoneSandbox))
+	route.Put("/phone/sandbox/recipients", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setSandboxRecipients",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/sandbox/recipients",
 		Summary:     "Set the sandbox recipients",
 		Description: "Replaces the numbers a sandboxed app may text and call.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:      customerErrors,
-	}, s.setSandboxRecipients)
+	}, s.setSandboxRecipients))
+}
 
-	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
-	register(api, huma.Operation{
+func (s *Server) registerManageDLC(route *apirouting.Router) {
+	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
+	route.Get("/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCasesForReview",
-		Method:      http.MethodGet,
-		Path:        "/v1/ops/use-cases",
 		Summary:     "List use cases waiting on Stream",
 		Description: "Every app's use cases in one status, longest waiting first, with the profile " +
-			"each was submitted on.\n\nStream staff only: it needs the ops key.",
+			"each was submitted on.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:    staffErrors,
-	}, s.listUseCasesForReview)
-	register(api, huma.Operation{
+	}, s.listUseCasesForReview))
+	route.Get("/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUseCaseForReview",
-		Method:      http.MethodGet,
-		Path:        "/v1/ops/use-cases/{id}",
 		Summary:     "Get a use case to review",
-		Description: "A use case with its app, profile and history.\n\nStream staff only: it needs the ops key.",
+		Description: "A use case with its app, profile and history.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:        []string{staffTag},
-		Security:    opsSecurity,
+		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      staffErrors,
-	}, s.getUseCaseForReview)
-	register(api, huma.Operation{
+	}, s.getUseCaseForReview))
+	route.Post("/use-cases/{id}/review", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "reviewUseCase",
-		Method:      http.MethodPost,
-		Path:        "/v1/ops/use-cases/{id}/review",
 		Summary:     "Review a submitted use case",
 		Description: "Approves, rejects or hands back a submitted use case. Approving registers the " +
 			"brand and the campaign with the vendor, which approves it in turn.\n\nStream staff " +
-			"only: it needs the ops key.",
+			"only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The use case as reviewed"}},
 		Errors:    staffErrors,
-	}, s.reviewUseCase)
+	}, s.reviewUseCase))
 }

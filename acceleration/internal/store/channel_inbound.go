@@ -413,10 +413,10 @@ func (r *ChannelInbounds) Retry(ctx context.Context, claimed ChannelInbound, nex
 		Set("next_attempt_at = ?", next.UTC()))
 }
 
-// SaveMedia records media as a claimed message's, such as with the photos an
+// SetMedia records media as a claimed message's, such as with the photos an
 // attempt uploaded (core.Media.Uploaded), so the next attempt reads them. changed is false
 // when the claim no longer holds the row: the worker that took it since writes its own.
-func (r *ChannelInbounds) SaveMedia(ctx context.Context, claimed ChannelInbound, media ChannelInboundMedia) (changed bool, err error) {
+func (r *ChannelInbounds) SetMedia(ctx context.Context, claimed ChannelInbound, media ChannelInboundMedia) (changed bool, err error) {
 	return updateClaimedChannelInbound(ctx, claimed, r.store.global.NewUpdate().Model((*ChannelInbound)(nil)).
 		Set("media = ?", media))
 }
@@ -438,7 +438,7 @@ func updateClaimedChannelInbound(ctx context.Context, claimed ChannelInbound, up
 // Prune deletes the rows of written messages finished a day before now, and of
 // given-up ones 30 days before, and returns how many it deleted.
 func (r *ChannelInbounds) Prune(ctx context.Context, now time.Time) (int, error) {
-	pruned, err := deleteInBatches(ctx, r.store.global, "channel_thread_inbound", "(state = ? AND finished_at < ?) OR (state = ? AND finished_at < ?)",
+	pruned, err := r.store.deleteInBatches(ctx, r.store.global, "channel_thread_inbound", "(state = ? AND finished_at < ?) OR (state = ? AND finished_at < ?)",
 		ChannelInboundDone, now.Add(-channelInboundDoneKeep).UTC(), ChannelInboundFailed, now.Add(-channelInboundFailedKeep).UTC())
 	if err != nil {
 		return int(pruned), stack.Wrap(fmt.Errorf("store: prune channel inbound: %w", err))

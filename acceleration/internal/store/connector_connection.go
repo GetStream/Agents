@@ -640,9 +640,9 @@ type ConnectorConnectionClient struct {
 	UpdatedAt    time.Time                     `bun:"updated_at,nullzero"`
 }
 
-// PutClient records the client a consent of the connection used, replacing
+// SetClient records the client a consent of the connection used, replacing
 // the one an earlier consent recorded.
-func (r *ConnectorConnections) PutClient(ctx context.Context, customerID, connectionID string, client ConnectorConnectionClient) error {
+func (r *ConnectorConnections) SetClient(ctx context.Context, customerID, connectionID string, client ConnectorConnectionClient) error {
 	if customerID == "" || connectionID == "" || client.ClientID == "" {
 		return stack.Wrap(errors.New("store: a connection client needs a customer, a connection and a client id"))
 	}
@@ -695,11 +695,11 @@ type ConnectorConnectionValidation struct {
 	CheckedAt time.Time `bun:"checked_at,nullzero"`
 }
 
-// PutValidation records a validate of the connection, replacing the one an
+// SetValidation records a validate of the connection, replacing the one an
 // earlier validate recorded. Of two validates at once, the one of the later revision stays,
 // and of two of the same revision the one that ran later, whichever writes last: a validate
 // of credentials replaced while it ran never covers one of the new credentials.
-func (r *ConnectorConnections) PutValidation(ctx context.Context, customerID, connectionID string, validation ConnectorConnectionValidation) error {
+func (r *ConnectorConnections) SetValidation(ctx context.Context, customerID, connectionID string, validation ConnectorConnectionValidation) error {
 	if customerID == "" || connectionID == "" || validation.Status == "" || validation.CheckedAt.IsZero() {
 		return stack.Wrap(errors.New("store: a connection validation needs a customer, a connection, a status and a time"))
 	}
@@ -736,14 +736,14 @@ var credentialColumns = []string{
 	"expires_at", "last_error", "account_id", "granted_scopes", "metadata", "connected_at", "definition_revision", "updated_at",
 }
 
-// SaveAtRevision saves new stored credentials, already sealed for
+// UpdateAtRevision writes new stored credentials, already sealed for
 // expectedRevision + 1, onto a connection that is live and still at expectedRevision, under
 // the same lock WithLocked holds, so it never lands in the middle of a
 // refresh. It always advances the revision by one. A locked callback can commit a status
 // without advancing it (needs_reauthorization before a refresh), so a save at the same
 // revision from a snapshot read before that would pass the compare-and-swap and put back the
 // credentials the callback retired; a save of new credentials replaces them instead.
-func (r *ConnectorConnections) SaveAtRevision(ctx context.Context, connection *ConnectorConnection, expectedRevision int) error {
+func (r *ConnectorConnections) UpdateAtRevision(ctx context.Context, connection *ConnectorConnection, expectedRevision int) error {
 	if connection.CustomerID == "" || connection.ID == "" {
 		return errors.New("store: a customer and a connection id are required")
 	}

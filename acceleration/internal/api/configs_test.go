@@ -27,7 +27,8 @@ type ConfigsSuite struct {
 }
 
 func TestConfigsSuite(t *testing.T) {
-	runSuite(t, new(ConfigsSuite))
+	// A database of its own: one of its tests puts a trigger on agent_configs.
+	runSuite(t, &ConfigsSuite{RouterSuite: RouterSuite{database: "configs"}})
 }
 
 // SetupSuite registers the scheme the built-ins name, so the app can define a custom

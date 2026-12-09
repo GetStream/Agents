@@ -8,10 +8,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// SessionOf renders a session for the wire. Its instructions go only to a backend: they are
+// RenderSession renders a session for the wire. Its instructions go only to a backend: they are
 // the backend's to set, and a brief the person using the agent is not meant to see would be
 // read straight off their own session.
-func SessionOf(serverSide bool, found *session.Session) payload.Session {
+func RenderSession(serverSide bool, found *session.Session) payload.Session {
 	spec := found.Spec()
 	stt, model, voice, think := found.Resolved()
 	instructions := spec.Instructions
@@ -23,7 +23,7 @@ func SessionOf(serverSide bool, found *session.Session) payload.Session {
 		CallType:  spec.CallType,
 		UserId:    spec.UserID,
 		AgentId:   spec.AgentID,
-		State:     sessionStateOf(found.State()),
+		State:     toSessionState(found.State()),
 		Modality:  payload.SessionModality(found.Modality()),
 		CreatedAt: found.CreatedAt(),
 	}
@@ -59,8 +59,8 @@ func SessionOf(serverSide bool, found *session.Session) payload.Session {
 	return rendered
 }
 
-// sessionStateOf maps internal session lifecycle states onto the two-value API enum.
-func sessionStateOf(state session.State) payload.SessionState {
+// toSessionState maps internal session lifecycle states onto the two-value API enum.
+func toSessionState(state session.State) payload.SessionState {
 	if state == session.Ended {
 		return payload.Ended
 	}
@@ -99,12 +99,12 @@ func describe(rendered *payload.Session, spec session.Spec) {
 		rendered.ForkedFrom = &spec.ForkedFrom
 	}
 	if !spec.ModelOverwrites.Empty() {
-		rendered.ModelOverwrites = ModelOverwritesFor(spec.ModelOverwrites)
+		rendered.ModelOverwrites = RenderModelOverwrites(spec.ModelOverwrites)
 	}
 }
 
-// ModelOverwritesFor renders the held model overwrites back, so a caller reads what they asked for.
-func ModelOverwritesFor(held store.ModelOverwrites) *schema.ModelOverwrites {
+// RenderModelOverwrites renders the held model overwrites back, so a caller reads what they asked for.
+func RenderModelOverwrites(held store.ModelOverwrites) *schema.ModelOverwrites {
 	rendered := &schema.ModelOverwrites{
 		Temperature: held.Temperature, MaxOutputTokens: held.MaxOutputTokens,
 	}

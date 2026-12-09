@@ -1,31 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { LocalMessage } from "stream-chat";
-import type { AgentChat, AgentChatState } from "@stream-io/stream-agents/chat";
+import type { AgentSessionStateValue, ToolPart } from "@stream-io/stream-agents/chat";
 import { useStateStore } from "@stream-io/stream-agents/react";
 import {
-  AIClientIdentity,
-  AIConversation,
-  AIMessageComposer,
-  AISuggestions,
-  AITypingIndicator,
-  createPopupAuthorizer,
-  isAIConversationAnswering,
-  useAIConversationState,
-  useAttachments,
-  type AIChatOption,
-  type AIConversationControllerState,
-  type AIToolApprover,
+  AIReplyActionsView,
   AIUIHost,
   aiUIActionJSON,
-} from "stream-chat-react/ai-components";
-import { createA2UIRenderer } from "stream-chat-react/a2ui";
-import { createOpenUIRenderer } from "stream-chat-react/openui";
+  AssistantMessageItem,
+  isAnswering,
+  MessageComposer,
+  MessageComposerState,
+  MessageList,
+  SuggestionsView,
+  type AgentSessionComponentFactory,
+  type AssistantMessageParams,
+  type ChatOption,
+  type MessageComposerFactory,
+  type MessageListActions,
+} from "@stream-io/stream-agents-react";
+import { createA2UIRenderer } from "@stream-io/stream-agents-react/a2ui";
+import { createOpenUIRenderer } from "@stream-io/stream-agents-react/openui";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { Assistant } from "./assistant";
-import { THINK_HARDER_ID, type ChatScreen } from "./chatScreen";
+import type { ChatScreen } from "./chatScreen";
 import { messageOf } from "./errors";
 import { useStore } from "./store";
-import { tripComponents } from "./tripComponents";
+import { ChatScreenContext, tripComponents } from "./tripComponents";
 
 const STARTERS = [
   "What's on my calendar today?",
@@ -34,38 +33,38 @@ const STARTERS = [
   "What should I cook tonight?",
 ];
 
-const THINK_HARDER: AIChatOption = {
-  id: THINK_HARDER_ID,
+/** The composer's way to ask with more time to reason. */
+export const THINK_HARDER: ChatOption = {
+  id: "think_harder",
   title: "Think harder",
   description: "More time to reason before answering",
   shortTitle: "Think",
+  reasoningEffort: "high",
 };
 
-const conversationSelector = ({ activity, error, messages, pendingMessage, status }: AIConversationControllerState) => ({
-  activity,
-  error,
-  isEmpty: messages.length === 0 && !pendingMessage,
-  status,
-});
+const CHAT_OPTIONS: readonly ChatOption[] = [THINK_HARDER];
 
-const chatSelector = ({ failure, isLoaded }: AgentChatState<LocalMessage>) => ({ failure, isLoaded });
+/** Regenerating and editing, which the state offers only where there are versions to keep. */
+const ACTIONS: MessageListActions = ["regenerate", "rate", "edit"];
+
+const shown = ({ connection, hasMessages, status }: AgentSessionStateValue) => ({ connection, hasMessages, status });
 
 /**
  * One conversation: the messages, the composer floating over the bottom of them, and the way into
  * voice mode.
  *
- * Everything about the conversation is the controller's (`screen.conversation`): the question on
- * its way, whether the agent thinks or writes, an error with a way to try again, the reply
- * actions and the Send button turning into Stop. The SDK's `AgentChat` is its transport.
+ * Everything about the conversation is the SDK's `AgentSessionState` (`screen.state`): the
+ * question on its way, whether the agent thinks or writes, an error with a way to try again, the
+ * reply actions and the Send button turning into Stop. Stream's views show it.
  */
-export function ChatView({ screen, incognito = false }: { screen: ChatScreen; incognito?: boolean }) {
-  const { conversation, chat } = screen;
-  const { failure: openFailure } = useStore(screen);
-  const { activity, error, isEmpty, status } = useAIConversationState(conversation, conversationSelector);
-  const { failure: readFailure, isLoaded } = useStateStore(chat.state, chatSelector);
+export function ChatView({ screen }: { screen: ChatScreen }) {
+  const { state } = screen;
+  const { failure: screenFailure } = useStore(screen);
+  const { connection, hasMessages, status } = useStateStore(state.state, shown);
   const [barHeight, setBarHeight] = useState(0);
   const bar = useRef<HTMLDivElement>(null);
-  const { ui, unsent } = useGeneratedUI(screen, status);
+  const { ui, unsent } = useGeneratedUI(screen);
+  const [composer] = useState(() => new MessageComposerState());
 
   useEffect(() => {
     const element = bar.current;
@@ -75,54 +74,34 @@ export function ChatView({ screen, incognito = false }: { screen: ChatScreen; in
     return () => observer.disconnect();
   }, []);
 
-  const isWelcoming = isEmpty && isLoaded;
-  const failure = openFailure ?? (readFailure ? messageOf(readFailure) : undefined) ?? unsent;
-  // Skills running, said in words; thinking is shown by the conversation itself.
-  const working = status !== "ready" && activity?.state === "AI_STATE_EXTERNAL_SOURCES" ? activity.text : undefined;
+  // A new conversation opens its session while its first question is written.
+  useEffect(() => composer.subscribe(() => screen.draftChanged(composer.getSnapshot().text)), [composer, screen]);
+
+  const isWelcoming = !hasMessages && (!screen.carriesOn || connection.kind === "ready");
+  // A question that failed says why itself, with Try again, under the conversation.
+  const openFailure = connection.kind === "failed" && status.kind !== "error" ? connection.message : undefined;
 
   return (
-    <div className="chat">
-      <AIConversation
-        bottomInset={barHeight}
-        conversation={conversation}
-        emptyContent={isLoaded ? incognito ? <IncognitoWelcome /> : <Welcome /> : <LoadingConversation />}
-        footer={
-          error ? (
-            <p className="failure-pill">
-              {error.name === "AIAgentError" && !("agentMessage" in error && error.agentMessage) ? "Juno couldn't answer." : messageOf(error)}{" "}
-              <button className="link-button" onClick={() => conversation.retry()} type="button">
-                Try again
-              </button>
-            </p>
-          ) : working ? (
-            <AITypingIndicator text={working} />
-          ) : undefined
-        }
-        ui={ui}
-      />
+    <div className="chat str-agents">
+      <MessageList actions={ACTIONS} bottomInset={barHeight} componentFactory={COMPONENTS} state={state} ui={ui} />
       {/* The conversation fades away under the composer, rather than stopping at a hairline. */}
       <div className="composer-bar" ref={bar}>
-        {isWelcoming && <AISuggestions onSelect={(text) => conversation.send({ text })} suggestions={STARTERS} />}
-        {failure && <p className="failure-pill">{failure}</p>}
-        <AIMessageComposer
-          conversation={conversation}
-          onChange={(event) => {
-            const input = event.target as unknown as HTMLInputElement;
-            if (input.name === "message") screen.draftChanged(input.value);
-          }}
-        >
-          <PickedPhotos />
-          <div className="composer-row">
-            <AIMessageComposer.FileInput accept="image/*" multiple name="attachments" />
-            <AIMessageComposer.ChatOptions icon={<OptionsIcon />} options={[THINK_HARDER]} />
-            <AIMessageComposer.TextInput name="message" placeholder="Ask Juno" />
-            {/* Turns into the Stop button while Juno answers. */}
-            <AIMessageComposer.SubmitButton />
-            <button aria-label="Talk to Juno" className="round-button talk" onClick={() => void screen.talk()} type="button">
-              <WaveformIcon />
+        {isWelcoming && <SuggestionsView onSuggestionTap={(text) => state.createResponse(text)} suggestions={STARTERS} />}
+        {(screenFailure ?? unsent) && <p className="failure-pill">{screenFailure ?? unsent}</p>}
+        {!screenFailure && !unsent && openFailure && (
+          <p className="failure-pill">
+            {openFailure}{" "}
+            <button className="link-button" onClick={() => state.retry()} type="button">
+              Try again
             </button>
-          </div>
-        </AIMessageComposer>
+          </p>
+        )}
+        <MessageComposer
+          chatOptions={CHAT_OPTIONS}
+          composerFactory={COMPOSER}
+          composerState={composer}
+          state={state}
+        />
       </div>
     </div>
   );
@@ -135,7 +114,7 @@ export function ChatView({ screen, incognito = false }: { screen: ChatScreen; in
  * can't send yet, while the agent still answers, fails, and says why where a failed question
  * does, rather than doing nothing.
  */
-function useGeneratedUI(screen: ChatScreen, status: string): { ui: AIUIHost; unsent: string | undefined } {
+function useGeneratedUI(screen: ChatScreen): { ui: AIUIHost; unsent: string | undefined } {
   const [unsent, setUnsent] = useState<string>();
   const ui = useMemo(
     () =>
@@ -145,73 +124,78 @@ function useGeneratedUI(screen: ChatScreen, status: string): { ui: AIUIHost; uns
         onError: (error) => setUnsent(messageOf(error)),
         send: async (action) => {
           setUnsent(undefined);
-          const { conversation } = screen;
-          if (isAIConversationAnswering(conversation.state.getLatestValue().status)) {
+          const { state } = screen;
+          if (isAnswering(state.state.getLatestValue().status)) {
             throw new Error(`"${action.label}" wasn't sent: Juno is still answering. Try again once it's done.`);
           }
-          // What the person did travels as `custom.uiAction`, which the SDK's transport hands to the router.
-          conversation.send({ text: action.label, custom: { uiAction: aiUIActionJSON(action) } });
+          state.createResponse(action.label, { uiAction: aiUIActionJSON(action) });
         },
       }),
     [screen],
   );
   // It no longer applies once the agent has answered.
-  const answering = isAIConversationAnswering(status as never);
+  const answering = useStateStore(screen.state.state, answeringOf).answering;
   useEffect(() => {
     if (!answering) setUnsent(undefined);
   }, [answering]);
   return { ui, unsent };
 }
 
-/** The photos picked for the next question, each with a way to take it back. */
-function PickedPhotos() {
-  const { attachments, removeAttachment } = useAttachments();
-  if (attachments.length === 0) return null;
+const answeringOf = ({ status }: AgentSessionStateValue) => ({ answering: isAnswering(status) });
+
+/**
+ * A reply, whose tools that ask first are answered as the person signed in here. The router
+ * addresses a question to the person whose message the call answers, and the state shows it only
+ * to them; the answer goes back over the session's socket, which is also what runs the tool once
+ * it is allowed. A connector's sign-in opens in a popup, which the router sends back to this
+ * page's origin once the account is connected (`popupSignIn`).
+ */
+function JunoReply(props: AssistantMessageParams) {
+  const { parts, state } = props;
   return (
-    <AIMessageComposer.AttachmentPreview>
-      {attachments.map((each) => (
-        <AIMessageComposer.AttachmentPreview.Item
-          file={each.file}
-          key={each.id}
-          onDelete={() => removeAttachment(each.id)}
-        />
-      ))}
-    </AIMessageComposer.AttachmentPreview>
+    <AssistantMessageItem
+      {...props}
+      onDecideTool={(toolCallId, allowed) => {
+        const call = parts.find((part): part is ToolPart => part.type === "tool" && part.call.id === toolCallId)?.call;
+        // A reminder alerts with a notification, which a browser lets a page ask for only in a
+        // click: this is that click.
+        if (allowed && call?.name === "add_reminder" && "Notification" in window && Notification.permission === "default") {
+          void Notification.requestPermission();
+        }
+        state?.decideTool(toolCallId, allowed);
+      }}
+    />
   );
 }
 
-/**
- * Answers the questions of the tools that ask first, as the person signed in here, and signs them
- * in when a connector's call waits for their account.
- *
- * The router addresses a question to the person whose message the call answers, and Stream's
- * components show it only to them. The answer goes back over the session's socket, which is also
- * what runs the tool once it is allowed. Connect opens the sign-in page in a popup, which the
- * router sends back to this page's origin once the account is connected, and the call carries on
- * at the router. Not now ends the call there.
- */
-export function approverFor(chat: AgentChat<LocalMessage>): AIToolApprover {
-  return {
-    userId: Assistant.user.id,
-    clientId: AIClientIdentity.installId(),
-    authorizer: createPopupAuthorizer({
-      returnUrl: Assistant.returnUrl,
-      decline: async (call) => (await chat.session()).declineLogin(call.id),
-    }),
-    decide: async (call, allowed) => {
-      // A reminder alerts with a notification, which a browser lets a page ask for only in a
-      // click: this is that click.
-      if (allowed && call.name === "add_reminder" && "Notification" in window && Notification.permission === "default") {
-        void Notification.requestPermission();
-      }
-      // Read from the loaded messages, so a call asked before this page opened the session, after
-      // a reload or on another device, is answered too.
-      await chat.decide(call.id, { allowed });
-    },
-  };
+/** What a conversation shows before anything is said, or while a listed one opens. */
+function Empty() {
+  const screen = useContext(ChatScreenContext);
+  const { connection } = useStateStore(screen!.state.state, connectionOf);
+  if (screen?.carriesOn && (connection.kind === "idle" || connection.kind === "connecting")) return <LoadingConversation />;
+  return screen?.incognito ? <IncognitoWelcome /> : <Welcome />;
 }
 
-/** What a new conversation shows before anything is said. */
+const connectionOf = ({ connection }: AgentSessionStateValue) => ({ connection });
+
+/** The way into voice mode, after the text. */
+function TalkButton() {
+  const screen = useContext(ChatScreenContext);
+  return (
+    <button aria-label="Talk to Juno" className="round-button talk" onClick={() => void screen?.talk()} type="button">
+      <WaveformIcon />
+    </button>
+  );
+}
+
+const COMPONENTS: Partial<AgentSessionComponentFactory> = {
+  AssistantMessage: JunoReply,
+  EmptyView: Empty,
+  ReplyActions: AIReplyActionsView,
+};
+
+const COMPOSER: Partial<MessageComposerFactory> = { TrailingComposerView: TalkButton };
+
 /** Where a conversation's messages will be, while it opens: the shape of a question and its answer. */
 function LoadingConversation() {
   return (
@@ -253,21 +237,6 @@ function IncognitoWelcome() {
       <h2>Incognito chat</h2>
       <p>This chat won't be saved or listed, and Juno won't remember anything from it.</p>
     </div>
-  );
-}
-
-/** The way into the composer's options, such as Think harder. */
-function OptionsIcon() {
-  return (
-    <svg aria-hidden height="20" viewBox="0 0 24 24" width="20">
-      <path
-        d="M4 7h10M18 7h2M4 17h4M12 17h8M16 5v4M10 15v4"
-        fill="none"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeWidth="2"
-      />
-    </svg>
   );
 }
 

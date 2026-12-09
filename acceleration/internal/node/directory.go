@@ -86,7 +86,9 @@ type DirectoryOptions struct {
 	// (NodeInShard / inshard:<shard>). Non-serving processes such as `router async-worker`
 	// set this so they can query peer locations without receiving forwarded HTTP/gRPC traffic.
 	DoNotAdvertise bool
-	Logger         *slog.Logger
+	// RenewEvery overrides how often claims are renewed in Redis. Zero uses the 10s default.
+	RenewEvery time.Duration
+	Logger     *slog.Logger
 }
 
 // Directory is who is running what, as far as Redis knows.
@@ -117,6 +119,7 @@ type Directory struct {
 	inShard     string
 	handouts    string
 	logger      *slog.Logger
+	renewEvery  time.Duration
 	cancel      context.CancelFunc
 	// within is the shards a customer's work may reach a worker in (KeepWithin), nil for any.
 	within func(ctx context.Context, customerID string) ([]string, error)
@@ -178,6 +181,11 @@ func NewDirectory(options DirectoryOptions) (*Directory, error) {
 		logger = slog.Default()
 	}
 
+	renewInterval := options.RenewEvery
+	if renewInterval <= 0 {
+		renewInterval = renewEvery
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	directory := &Directory{
 		redis:          options.Redis,
@@ -197,6 +205,7 @@ func NewDirectory(options DirectoryOptions) (*Directory, error) {
 		inShard:        prefix + ":inshard:",
 		handouts:       prefix + ":handout:",
 		logger:         logger,
+		renewEvery:     renewInterval,
 		cancel:         cancel,
 		held:           map[heldSession]claim{},
 		onCalls:        map[heldCall]func(){},
@@ -974,7 +983,7 @@ func (d *Directory) requestsFor(address string) string {
 
 // renew keeps every claim this node holds alive until the process stops.
 func (d *Directory) renew(ctx context.Context) {
-	ticker := time.NewTicker(renewEvery)
+	ticker := time.NewTicker(d.renewEvery)
 	defer ticker.Stop()
 	for {
 		select {

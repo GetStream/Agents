@@ -105,7 +105,9 @@ func (s *TenancyGuardSuite) TestPerAppRouterNeverWritesAnotherCustomerIntoTheDep
 }
 
 func (s *TenancyGuardSuite) TestACustomerWithNoAppIsWrittenNowhereWhenTheFallbackIsOff() {
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 	before := len(s.chat.Requests(suiteStreamKey))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", textSession(nil))
@@ -141,7 +143,9 @@ func (s *TenancyGuardSuite) TestTheDeploymentAppsHooksStartNothingForACustomerOn
 }
 
 func (s *TenancyGuardSuite) TestAVoiceSessionForACustomerWithNoAppIsRefusedToo() {
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
 		CreateSessionRequest{StartVoice: pointerTo(true)})

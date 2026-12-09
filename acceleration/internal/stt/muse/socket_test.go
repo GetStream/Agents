@@ -445,3 +445,38 @@ func (s *MuseSocketSuite) finalText(provider *STT) string {
 	}
 	return settled
 }
+
+func (s *MuseSocketSuite) TestFatalServerErrorStopsReadLoopAndWakesClose() {
+	fake := newFakeSTT()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{FlushTimeout: 10 * time.Second})
+	s.setup(conn)
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"error","message":"bad token"}`)))
+	_ = conn.Close()
+
+	var errs []stt.Error
+	deadline := time.After(2 * time.Second)
+	for len(errs) == 0 {
+		select {
+		case ev := <-provider.Events():
+			if e, ok := ev.(stt.Error); ok {
+				errs = append(errs, e)
+			}
+		case <-deadline:
+			s.FailNow("timed out waiting for fatal server error")
+		}
+	}
+	closing := time.Now()
+	s.Require().NoError(provider.Close())
+	s.Less(time.Since(closing), 2*time.Second, "Close must not hang after fatal server error")
+
+	for ev := range provider.Events() {
+		if e, ok := ev.(stt.Error); ok {
+			errs = append(errs, e)
+		}
+	}
+	s.Require().Len(errs, 1, "fatal server error must stop readLoop without emitting a trailing read error")
+	s.Equal("server", errs[0].Context)
+	s.True(errs[0].Fatal)
+}

@@ -618,7 +618,7 @@ func (r *CallLegs) MarkRefused(ctx context.Context, customer string, app int64, 
 		return nil
 	}
 	client := r.store.cache.Client()
-	command := client.B().Set().Key(refusedKey(customer, app, callType, callID, session)).Value("1").Ex(ttl).Build()
+	command := client.B().Set().Key(r.store.redisKey(refusedKey(customer, app, callType, callID, session))).Value("1").Ex(ttl).Build()
 	if err := client.Do(ctx, command).Error(); err != nil {
 		return stack.Wrap(fmt.Errorf("store: mark a refused call: %w", err))
 	}
@@ -632,7 +632,7 @@ func (r *CallLegs) Refused(ctx context.Context, leg CallLeg) (bool, error) {
 		return false, nil
 	}
 	client := r.store.cache.Client()
-	command := client.B().Exists().Key(refusedKey(leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID, leg.StreamSessionID)).Build()
+	command := client.B().Exists().Key(r.store.redisKey(refusedKey(leg.CustomerID, leg.StreamAppPK, leg.CallType, leg.CallID, leg.StreamSessionID))).Build()
 	found, err := client.Do(ctx, command).AsInt64()
 	if err != nil {
 		return false, stack.Wrap(fmt.Errorf("store: read a refused call: %w", err))
@@ -1135,8 +1135,9 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 	db := r.store.shard
 	var renamed int64
 	for {
+		limit := r.store.currentWriteBatch()
 		batch := db.NewSelect().Model((*CallLeg)(nil)).Column("id").
-			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(writeBatch)
+			Where("customer_id = ? AND user_id = ?", appID, userID).Limit(limit)
 		result, err := db.NewUpdate().Model((*CallLeg)(nil)).Set("user_id = ?", replacement).Where("id IN (?)", batch).Exec(ctx)
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
@@ -1146,7 +1147,7 @@ func (r *CallLegs) RenameUser(ctx context.Context, appID, userID, replacement st
 		if err != nil {
 			return renamed, stack.Wrap(fmt.Errorf("store: rename user call legs: %w", err))
 		}
-		if n < int64(writeBatch) {
+		if n < int64(limit) {
 			return renamed, nil
 		}
 	}

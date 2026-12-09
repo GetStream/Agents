@@ -310,7 +310,7 @@ func here[T any](ctx context.Context, s *Store, jobID string) (T, error) {
 
 // Prune deletes the jobs every shard ran that were queued over shardJobKeep before now.
 func (r *ShardJobs) Prune(ctx context.Context, now time.Time) (int64, error) {
-	pruned, err := deleteInBatches(ctx, r.store.global, "shard_jobs",
+	pruned, err := r.store.deleteInBatches(ctx, r.store.global, "shard_jobs",
 		"created_at < ? AND NOT EXISTS (SELECT 1 FROM shard_job_runs AS sjr WHERE sjr.job_id = shard_jobs.id AND sjr.state = ?)",
 		now.Add(-shardJobKeep).UTC(), shardJobQueued)
 	if err != nil {

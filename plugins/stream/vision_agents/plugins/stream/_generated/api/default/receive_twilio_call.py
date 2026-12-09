@@ -30,10 +30,6 @@ def _parse_response(
         response_401 = cast(Any, None)
         return response_401
 
-    if response.status_code == 404:
-        response_404 = cast(Any, None)
-        return response_404
-
     if response.status_code == 413:
         response_413 = cast(Any, None)
         return response_413
@@ -66,12 +62,15 @@ def sync_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Twilio call
 
-     Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated
-    because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the
-    account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The
-    call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and
-    no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public
-    URL answers 404, so the path never hands out trunk credentials unsigned.
+     Twilio sends each call to a Twilio number of this router to this path. The operation has no
+    authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call.
+    Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this
+    path. The call must name TWILIO_ACCOUNT_SID.
+
+    Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML
+    dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio
+    webhook token or a public URL, the router answers 400. The router never sends trunk credentials to
+    an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -96,12 +95,15 @@ def sync(
 ) -> Any | ErrorResponse | None:
     """Receive a Twilio call
 
-     Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated
-    because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the
-    account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The
-    call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and
-    no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public
-    URL answers 404, so the path never hands out trunk credentials unsigned.
+     Twilio sends each call to a Twilio number of this router to this path. The operation has no
+    authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call.
+    Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this
+    path. The call must name TWILIO_ACCOUNT_SID.
+
+    Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML
+    dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio
+    webhook token or a public URL, the router answers 400. The router never sends trunk credentials to
+    an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -122,12 +124,15 @@ async def asyncio_detailed(
 ) -> Response[Any | ErrorResponse]:
     """Receive a Twilio call
 
-     Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated
-    because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the
-    account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The
-    call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and
-    no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public
-    URL answers 404, so the path never hands out trunk credentials unsigned.
+     Twilio sends each call to a Twilio number of this router to this path. The operation has no
+    authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call.
+    Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this
+    path. The call must name TWILIO_ACCOUNT_SID.
+
+    Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML
+    dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio
+    webhook token or a public URL, the router answers 400. The router never sends trunk credentials to
+    an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -150,12 +155,15 @@ async def asyncio(
 ) -> Any | ErrorResponse | None:
     """Receive a Twilio call
 
-     Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated
-    because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the
-    account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The
-    call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and
-    no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public
-    URL answers 404, so the path never hands out trunk credentials unsigned.
+     Twilio sends each call to a Twilio number of this router to this path. The operation has no
+    authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call.
+    Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this
+    path. The call must name TWILIO_ACCOUNT_SID.
+
+    Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML
+    dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio
+    webhook token or a public URL, the router answers 400. The router never sends trunk credentials to
+    an unsigned request.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

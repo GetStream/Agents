@@ -414,8 +414,8 @@ func (r *AgentConfigs) Update(ctx context.Context, config *AgentConfig) error {
 	return r.save(ctx, config, time.Time{}, time.Time{})
 }
 
-// Save is Update for a change made to a copy of the config, the one stored at read: it is
-// written only over that config. When another save has replaced it since, nothing is written
+// UpdateIfUnchanged is Update for a change made to a copy of the config, the one stored at
+// read: it is written only over that config. When another save has replaced it since, nothing is written
 // and ErrStaleAgentConfig says so, so a change checked against one config is never written
 // over another one nobody checked it against. The caller reads the config again and makes its
 // change on that. With unmodifiedSince set, the config must also be the one saved then, or the
@@ -423,11 +423,11 @@ func (r *AgentConfigs) Update(ctx context.Context, config *AgentConfig) error {
 //
 // Both are compared with the row's updated_at for equality, at the column's microseconds. A
 // later-than comparison would let through a save whose replica's clock is behind.
-func (r *AgentConfigs) Save(ctx context.Context, config *AgentConfig, read, unmodifiedSince time.Time) error {
+func (r *AgentConfigs) UpdateIfUnchanged(ctx context.Context, config *AgentConfig, read, unmodifiedSince time.Time) error {
 	return r.save(ctx, config, read, unmodifiedSince)
 }
 
-// save is Update when read is zero and Save otherwise. The row is locked first and what it binds
+// save is Update when read is zero and UpdateIfUnchanged otherwise. The row is locked first and what it binds
 // after, the order every write of a stored config takes them in, so no two writes wait on each
 // other in a cycle: neither a connection delete nor Insert locks a stored config's row.
 func (r *AgentConfigs) save(ctx context.Context, config *AgentConfig, read, unmodifiedSince time.Time) error {

@@ -211,8 +211,9 @@ func (s *WrongRegionSuite) TestACallerThatHangsUpWhileItsPolicyIsReadIsNotLogged
 	s.appPolicy(shardmap.PolicyUSOnly)
 	ctx, hangUp := context.WithCancel(s.T().Context())
 	s.hangUpOnQuery(`"settings"`, hangUp)
-	request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/agents/configs", nil)
-	request.Header = s.serverClient.with(edgeRegionHeader, euShard).header
+	through := s.serverClient.with(edgeRegionHeader, euShard)
+	request := httptest.NewRequestWithContext(ctx, http.MethodGet, through.requestURL("", "/v1/agents/configs"), nil)
+	request.Header = through.header
 	answer := httptest.NewRecorder()
 
 	s.server.Config.Handler.ServeHTTP(answer, request)

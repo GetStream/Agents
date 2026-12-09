@@ -84,10 +84,10 @@ func (s *AuthorizationsSuite) TestARevokeTheProviderRefusesStillDeletesTheUsersC
 // the refresh token.
 func (s *AuthorizationsSuite) TestARefusedFirstConsentEndsTheTokensItGotAtTheProvider() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"+optInRevoke), alice, "alice@fake.example")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"+optInRevoke), alice)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
@@ -99,10 +99,10 @@ func (s *AuthorizationsSuite) TestARefusedFirstConsentEndsTheTokensItGotAtThePro
 // (2c083b25b, probed there), the refused tokens are dropped and left to expire.
 func (s *AuthorizationsSuite) TestARefusedFirstConsentWithoutTheOptInRevokesNothing() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, "alice@fake.example")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.assertNothingStored(id)
@@ -113,11 +113,11 @@ func (s *AuthorizationsSuite) TestARefusedFirstConsentWithoutTheOptInRevokesNoth
 func (s *AuthorizationsSuite) TestARefusedConsentReadsTheOptInFromTheRevisionItRanOn() {
 	alice := s.data.createUser()
 	connector := s.ownerChecked("owner_email: true\n")
-	id := s.ownersConnection(connector, alice, "alice@fake.example")
+	id := s.ownersConnection(connector, alice)
 	s.revise(connector, func(m *core.Manifest) { m.RevokeOnDelete = true })
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
@@ -267,7 +267,7 @@ func (s *AuthorizationsSuite) TestARevokeTheProviderRefusesStillRemovesTheClient
 // usersConnection is owner's connected connection to a connector at the fake with its revoke
 // endpoint at revoke; extra is more manifest YAML.
 func (s *AuthorizationsSuite) usersConnection(owner *testClient, revoke, extra string) string {
-	id := s.ownersConnection(s.withFakeClient(s.revokingConnector("customer", revoke, extra)), owner, "")
+	id := s.ownersConnection(s.withFakeClient(s.revokingConnector("customer", revoke, extra)), owner)
 	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(owner, id))
 	return id
 }
@@ -276,7 +276,7 @@ func (s *AuthorizationsSuite) usersConnection(owner *testClient, revoke, extra s
 // client clientConnection put.
 func (s *AuthorizationsSuite) clientUsersConnection(connector string) string {
 	bob := s.data.createUser()
-	id := s.ownersConnection(connector, bob, "")
+	id := s.ownersConnection(connector, bob)
 	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(bob, id))
 	return id
 }

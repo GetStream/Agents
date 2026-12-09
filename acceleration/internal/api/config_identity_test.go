@@ -189,20 +189,43 @@ func (s *SessionOwnershipSuite) TestGuestsOfAConfigsAgentReachNothingOfEachOther
 func (s *SessionOwnershipSuite) TestADeviceNamingTheAgentsIdentityIsRefusedWhenTheConfigSetsOne() {
 	name, _ := s.identifiedConfig()
 	guest := s.data.createGuest()
-	for asked, refusal := range map[string]APIError{
-		"agent_id": errDeviceAgentID, "user_id": errDeviceAgentUser, "user_name": errDeviceAgentUserName,
-	} {
+	for _, asked := range []string{"agent_id", "user_id", "user_name"} {
 		status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions",
 			map[string]any{"agent": name, asked: "someone-" + s.utils.uuid()})
 
 		s.Equal(http.StatusForbidden, status, asked)
-		s.Equal(refusal.Code, code, asked)
-		s.Equal(refusal.Message, message, asked)
+		s.Equal(deviceRefusal(asked).Code, code, asked)
+		s.Equal(deviceRefusal(asked).Message, message, asked)
 	}
 }
 
-// The config decides only what the request leaves to it: a backend's own identity wins, and so
-// does a signed-in device's own user id. The defaults a generated client sends name nobody.
+// The Swift SDK v0.7.1 sends the default user_id and user_name on every new session. A device that sends them is
+// refused, as for any other value, and does not get the config's identity in their place.
+func (s *SessionOwnershipSuite) TestADeviceSendingTheDefaultAgentIdentityIsRefusedWhenTheConfigSetsOne() {
+	name, _ := s.identifiedConfig()
+	for _, device := range []*testClient{s.data.createUser(), s.data.createGuest(), s.data.createAnonymous()} {
+		for asked, sent := range map[string]string{"user_id": session.DefaultUserID, "user_name": session.DefaultUserName} {
+			status, code, message := s.refusedWith(device, http.MethodPost, "/v1/agents/sessions",
+				map[string]any{"agent": name, asked: sent})
+
+			s.Equal(http.StatusForbidden, status, "%s %s", device.kind, asked)
+			s.Equal(deviceRefusal(asked).Code, code, "%s %s", device.kind, asked)
+			s.Equal(deviceRefusal(asked).Message, message, "%s %s", device.kind, asked)
+		}
+	}
+}
+
+// A backend may send the default user_id and user_name, and the agent then joins as the default user.
+func (s *SessionOwnershipSuite) TestABackendSendingTheDefaultAgentIdentityOpensASession() {
+	opened := s.serverClient.createSession(CreateSessionRequest{
+		UserId: pointerTo(session.DefaultUserID), UserName: pointerTo(session.DefaultUserName)})
+
+	s.Equal("vision-agent", opened.UserId)
+	s.Equal("Vision Agent", s.agentNameOf(opened))
+}
+
+// The config decides only what the request leaves to it: a backend's own identity wins. The
+// defaults name nobody, so a backend that sends them gets the config's identity.
 func (s *SessionOwnershipSuite) TestWhatASessionRequestNamesWinsOverTheConfigsIdentity() {
 	name, identity := s.identifiedConfig()
 
@@ -212,10 +235,7 @@ func (s *SessionOwnershipSuite) TestWhatASessionRequestNamesWinsOverTheConfigsId
 	s.Equal("own-bot", own.UserId)
 	s.Equal("Own", s.agentNameOf(own))
 
-	alice := s.data.createUser()
-	s.Equal(alice.userID, alice.createSession(CreateSessionRequest{Agent: &name, UserId: &alice.userID}).UserId)
-
-	defaulted := s.data.createGuest().createSession(CreateSessionRequest{Agent: &name,
+	defaulted := s.serverClient.createSession(CreateSessionRequest{Agent: &name,
 		UserId: pointerTo(session.DefaultUserID), UserName: pointerTo(session.DefaultUserName), AgentId: pointerTo("")})
 	s.Equal(identity.AgentId, defaulted.AgentId)
 	s.Equal(identity.UserId, defaulted.UserId)

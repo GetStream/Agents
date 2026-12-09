@@ -50,7 +50,10 @@ final class Tools
      *     timeout; only a tool that waits on Amp, as with `delay()` or Amp's HTTP client, can be
      *     timed out while it runs
      * @param ?string $approval a question a person answers before each call runs, where each
-     *     `{name}` is one of the parameters
+     *     `{name}` is one of the parameters; on a voice call the agent asks it out loud and
+     *     waits 15 seconds for a yes, but in writing a tool hosted through dispatch runs
+     *     without asking, so declare a tool that must never run unasked there on the session,
+     *     from the app, with an approval
      */
     public function register(
         string $name,

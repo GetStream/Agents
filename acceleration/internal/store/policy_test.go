@@ -36,7 +36,7 @@ func (s *StoreSuite) TestAnOrganizationsPolicyIsSavedWithinTheWriteTimeoutWhileI
 	holder, err := s.store.global.BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = holder.Rollback() })
-	_, err = holder.ExecContext(s.ctx, "LOCK TABLE app_organizations IN ACCESS EXCLUSIVE MODE")
+	_, err = holder.ExecContext(s.ctx, "LOCK TABLE apps IN ACCESS EXCLUSIVE MODE")
 	s.Require().NoError(err)
 
 	yes := true
@@ -251,7 +251,7 @@ func (s *StoreSuite) TestAnAppsPoliciesAreItsOwnAndThoseOfTheOrganizationItWasLa
 	s.Require().NoError(s.store.Policies.Upsert(s.ctx, &Policy{Scope: ScopeApp, ScopeID: "app-1", Document: PolicyDocument{PromptInjection: &yes}}))
 	s.Require().NoError(s.store.Policies.Upsert(s.ctx, &Policy{Scope: ScopeOrganization, ScopeID: "org-1", Document: PolicyDocument{PromptInjection: &no}}))
 	s.Require().NoError(s.store.Policies.Upsert(s.ctx, &Policy{Scope: ScopeOrganization, ScopeID: "org-2", Document: PolicyDocument{Tags: map[string]string{"org": "2"}}}))
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: "app-1", OrganizationID: "org-2"}))
+	s.member("app-1", "org-2")
 
 	read, err := s.store.Policies.OfApp(s.ctx, "app-1")
 
@@ -279,7 +279,7 @@ func (s *StoreSuite) TestAnOrganizationsPolicySavedOnOneReplicaIsReadForEachOfIt
 	org := "org-" + uuid.NewString()
 	apps := []string{"app-" + uuid.NewString(), "app-" + uuid.NewString(), "app-" + uuid.NewString()}
 	for _, app := range apps {
-		s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: org}))
+		s.member(app, org)
 		read, err := replica.Policies.OfApp(s.ctx, app)
 		s.Require().NoError(err)
 		s.Nil(read.Organization.Tags)
@@ -300,12 +300,12 @@ func (s *StoreSuite) TestAnAppsPoliciesFollowItsOwnPolicyAndItsMoveToAnotherOrga
 	replica := s.replica()
 	app := "app-" + uuid.NewString()
 	s.Require().NoError(s.store.Policies.Upsert(s.ctx, &Policy{Scope: ScopeOrganization, ScopeID: app + "-second", Document: PolicyDocument{Tags: map[string]string{"org": "second"}}}))
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: app + "-first"}))
+	s.member(app, app+"-first")
 	read, err := replica.Policies.OfApp(s.ctx, app)
 	s.Require().NoError(err)
 	s.Equal(app+"-first", read.OrganizationID)
 
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: app + "-second"}))
+	s.member(app, app+"-second")
 	s.appPoliciesOn(replica, app, func(read AppPolicies) bool {
 		return read.OrganizationID == app+"-second" && read.Organization.Tags["org"] == "second"
 	}, "the other replica still decides the app under its old organization")
@@ -355,7 +355,7 @@ func (s *StoreSuite) TestAppPoliciesQueryBudgets() {
 	apps := []string{"app-" + uuid.NewString(), "app-" + uuid.NewString(), "app-" + uuid.NewString()}
 	yes := true
 	for _, app := range apps {
-		s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &AppOrganization{AppID: app, OrganizationID: org}))
+		s.member(app, org)
 		s.Require().NoError(s.store.Policies.Upsert(s.ctx, &Policy{Scope: ScopeApp, ScopeID: app, Document: PolicyDocument{PromptInjection: &yes}}))
 	}
 	organization := Policy{Scope: ScopeOrganization, ScopeID: org, Document: PolicyDocument{Tags: map[string]string{"team": "a"}}}

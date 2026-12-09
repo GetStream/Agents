@@ -383,8 +383,14 @@ async fn a_worker_answers_calls_and_tells_the_router_how_each_went() {
     };
     let mut socket = server.accept().await;
     assert_eq!(socket.path, "/v1/dispatch");
-    assert_eq!(socket.query, "capacity=2&active=0&handles=call");
-    assert_eq!(socket.header("stream-auth-type"), "server");
+    assert_eq!(socket.query, "capacity=2&active=0&handles=call&api_key=key");
+    assert_eq!(socket.header("stream-auth-type"), "");
+    assert_eq!(claims(socket.header("authorization"))["kind"], "server");
+    assert!(
+        socket
+            .header("sec-websocket-protocol")
+            .starts_with("stream-agents.v1, stream-auth.")
+    );
 
     socket
         .send(json!({"type": "ready", "worker_id": "w-1"}))
@@ -598,7 +604,10 @@ async fn a_message_left_to_dispatch_is_answered_on_its_session_for_whoever_wrote
         tokio::spawn(async move { dispatch.run().await })
     };
     let mut socket = server.accept().await;
-    assert_eq!(socket.query, "capacity=4&active=0&handles=message");
+    assert_eq!(
+        socket.query,
+        "capacity=4&active=0&handles=message&api_key=key"
+    );
     socket
         .send(json!({"type": "message", "work_id": "work-1", "session_id": "s1", "request_id": "req-1",
                      "agent_id": "support", "user_id": "ada", "text": "where is my order?"}))
@@ -618,9 +627,11 @@ async fn a_message_left_to_dispatch_is_answered_on_its_session_for_whoever_wrote
         sent.body,
         json!({"text": "where is my order?", "request_id": "req-1"})
     );
-    assert_eq!(sent.header("x-stream-user-id"), "ada");
-    assert_eq!(sent.header("stream-auth-type"), "server");
-    assert_eq!(claims(sent.header("authorization"))["server"], true);
+    assert_eq!(sent.header("x-stream-user-id"), "");
+    assert_eq!(sent.header("stream-auth-type"), "");
+    let c = claims(sent.header("authorization"));
+    assert_eq!(c["kind"], "server");
+    assert_eq!(c["user_id"], "ada");
 
     dispatch.stop();
     running.await.unwrap().unwrap();
