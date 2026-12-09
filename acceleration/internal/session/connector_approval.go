@@ -113,12 +113,11 @@ func (a *approvals) mayApprove(ctx context.Context, spec Spec, checkedAtOpen boo
 }
 
 // approver returns the permissions of the person who must answer the call's approval, and false
-// when nothing needs checking. A device that typed the turn decides for itself, because a guest
-// can send turns into a session its backend opened. Any other turn is decided by the session's
-// caller, as when the session opened.
+// when nothing needs checking. Whoever sent a typed turn decides, because a guest can send turns
+// into a session its backend opened. A turn that was heard, or sent by the session's own device,
+// is decided by the session's caller, as when the session opened.
 func approver(ctx context.Context, spec Spec, checkedAtOpen bool) (permission.Set, bool) {
-	if sender, ok := agent.SenderFrom(ctx); ok && !sender.ServerSide &&
-		!(DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID) {
+	if sender, ok := agent.SenderFrom(ctx); ok && !(DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID) {
 		kind := auth.KindAnonymous
 		if sender.Verified {
 			kind = auth.KindAuthenticated

@@ -370,16 +370,22 @@ func (s *ConnectorApprovalSuite) backendsSession(checker *permission.Checker) *d
 // answer approvals, so a call of that turn is answered at once, though the session's caller could
 // answer.
 func (s *ConnectorApprovalSuite) TestAGuestsTurnOnItsBackendsSessionIsAnsweredAtOnce() {
-	d := s.backendsSession(testPermissions)
-	d.approvals.wait = time.Minute
-	turn := agent.WithSender(s.ctx, routing.Caller{UserID: "alice", Verified: true, Guest: true})
+	for name, sender := range map[string]routing.Caller{
+		"guest":     {UserID: "alice", Verified: true, Guest: true},
+		"anonymous": {UserID: "alice"},
+	} {
+		s.Run(name, func() {
+			d := s.backendsSession(testPermissions)
+			d.approvals.wait = time.Minute
 
-	parts, err := d.Run(turn, llm.ToolCall{ID: "call-1", Name: "crm__whoami", Arguments: "{}"})
+			parts, err := d.Run(agent.WithSender(s.ctx, sender), llm.ToolCall{ID: "call-" + name, Name: "crm__whoami", Arguments: "{}"})
 
-	s.Require().NoError(err)
-	s.Contains(llm.TextOf(parts), "this user may not allow it")
-	s.Empty(s.questionOfAny(), "nobody was asked")
-	s.Zero(s.provider.calls("primary"))
+			s.Require().NoError(err)
+			s.Contains(llm.TextOf(parts), "this user may not allow it")
+			s.Empty(s.questionOfAny(), "nobody was asked")
+			s.Zero(s.provider.calls("primary"))
+		})
+	}
 }
 
 // The control: on the same session the backend's own turn, a scheduled turn and a signed-in
@@ -422,6 +428,24 @@ func (s *ConnectorApprovalSuite) TestShadowDoesNotCountABindingCheckedWhenTheSes
 	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
 	s.Equal("primary", s.answerOf(answer).said)
 	s.Empty(logged.String())
+}
+
+// An incognito session's id is never written down, so the shadow log line about its call leaves
+// the id out.
+func (s *ConnectorApprovalSuite) TestShadowLogsNoIdForAnIncognitoSession() {
+	var logged bytes.Buffer
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+	d, _ := s.approvalAddedAfterOpen(auth.KindGuest, checker)
+	d.spec.ID, d.spec.Incognito = "incognito-session", true
+	logged.Reset()
+
+	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.Contains(logged.String(), "would take a feature out of a device's session")
+	s.NotContains(logged.String(), "incognito-session")
 }
 
 // The manager hands its permission checker to the dispatchers it opens, so a guest's session
