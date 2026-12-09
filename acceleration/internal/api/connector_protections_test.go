@@ -383,6 +383,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatWaitsForAGrantPastItsBoundCha
 	for line := range strings.Lines(s.logged.String()) {
 		if strings.Contains(line, "a forced connector delete gave up reading the connector's grants") {
 			cause++
+			s.Contains(line, "level=WARN")
 			s.Contains(line, "connector="+connector)
 			s.NotContains(line, "stack")
 		}
