@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { useStableCallback } from "@stream-io/stream-agents/react";
 
 import { IconMicrophoneSolid } from "../icons.js";
-import { cx, useStableCallback } from "../internal/utils.js";
+import { cx } from "../internal/utils.js";
 import { useAgentStrings } from "../strings.js";
 import { type SpeechToTextError, useSpeechToText } from "./useSpeechToText.js";
 

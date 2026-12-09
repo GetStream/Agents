@@ -18,9 +18,10 @@ import {
 } from "react";
 import type { ReactA2uiComponentProps } from "@a2ui/react";
 import type { ComponentContext } from "@a2ui/web_core";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import { useAIUIEntrance } from "../generative-ui/AIUIEntrance.js";
-import { aiUILinkOpener, isRecord } from "../generative-ui/AIUIHelpers.js";
+import { aiUILinkOpener } from "../generative-ui/AIUIHelpers.js";
 import { aiUIMediaSource } from "../generative-ui/AIUIMedia.js";
 import {
   IconCamera,

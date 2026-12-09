@@ -24,7 +24,6 @@ export {
   type MessageListActions,
   type MessageListProps,
 } from "./session/MessageList.js";
-export { isAnswering } from "./session/entries.js";
 export {
   DefaultSessionConnectingState,
   DefaultSessionEmptyState,
@@ -121,3 +120,11 @@ export * from "./generative-ui/index.js";
 
 export { type AgentStrings, AgentStringsProvider, type AgentStringsProviderProps, defaultAgentStrings, useAgentStrings } from "./strings.js";
 export * from "./icons.js";
+
+// What this package hands on from the views' shared core, one file per area.
+export * from "./shared/session.js";
+export * from "./shared/reasoning.js";
+export * from "./shared/message.js";
+export * from "./shared/tools.js";
+export * from "./shared/generative-ui.js";
+export * from "./shared/composer.js";

@@ -1,10 +1,7 @@
 // What the generated UI layer and its renderers share. Free of React and of any renderer's
 // packages, so what writes an agent's instructions on a server reads it too.
+import { isRecord } from "@stream-io/stream-agents/react";
 import type { AIUIHost } from "./AIUIHost.js";
-
-/** Whether `value` is a JSON object, rather than an array, `null` or a scalar. */
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * The type an app's component is placed by in a format's UI, such as `PlaceCard` for

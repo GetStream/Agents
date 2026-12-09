@@ -1,8 +1,9 @@
 import type { ReasoningPart } from "@stream-io/stream-agents/chat";
 import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { formatMinutesAndSeconds, useNow } from "@stream-io/stream-agents/react";
 
 import { IconAIReasoning, IconChevronRight } from "../icons.js";
-import { cx, formatMinutesAndSeconds, useNow } from "../internal/utils.js";
+import { cx } from "../internal/utils.js";
 import { AIMarkdown } from "../markdown/AIMarkdown.js";
 import { useAgentStrings } from "../strings.js";
 import { FINISHED_REASONING_SHOWN_MS, useAIThinkingTurn } from "./thinkingClock.js";

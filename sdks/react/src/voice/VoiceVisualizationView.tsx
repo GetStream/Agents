@@ -1,5 +1,6 @@
 import { type PointerEvent, useEffect, useRef } from "react";
-import { cx, useReducedMotion, useStableCallback } from "../internal/utils.js";
+import { useStableCallback } from "@stream-io/stream-agents/react";
+import { cx, useReducedMotion } from "../internal/utils.js";
 
 import { type VoiceDriverInput, VoiceVisualizationDriver } from "./driver.js";
 import { audioLevelInput, expressivityInput } from "./math.js";

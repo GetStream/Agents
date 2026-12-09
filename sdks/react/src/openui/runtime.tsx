@@ -27,6 +27,7 @@ import {
   openuiChatPromptOptions,
 } from "@openuidev/react-ui/genui-lib";
 import { z } from "zod/v4";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import {
   type AIUIComponent,
@@ -42,7 +43,6 @@ import {
   aiUISentence,
   aiUITypeName,
   aiUIWords,
-  isRecord,
   withoutSecretValues,
 } from "../generative-ui/AIUIHelpers.js";
 import {

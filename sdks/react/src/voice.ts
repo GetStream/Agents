@@ -22,3 +22,6 @@ export type { VoiceAgentState, VoiceGlowRendering, VoiceVisualizationProps } fro
 export { useAudioLevel } from "./voice/useAudioLevel.js";
 export { phaseLabel, troubleText, visualizationState } from "./voice/presence.js";
 export { CallAudio } from "./voice/CallAudio.js";
+
+// What this package hands on from the views' shared core.
+export * from "./shared/voice.js";

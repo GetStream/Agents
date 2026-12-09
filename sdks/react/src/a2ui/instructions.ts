@@ -9,10 +9,10 @@ import {
   RELAXED_VALIDATION,
 } from "@a2ui/web_core";
 import { basicCatalog } from "@a2ui/web_core/catalogs/basic/v1";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import type { AIUIComponent } from "../generative-ui/AIUIComponent.js";
 import type { AIUIComponentDefinition } from "../generative-ui/AIUIComponentDefinition.js";
-import { isRecord } from "../generative-ui/AIUIHelpers.js";
 import {
   A2UI_PROTOCOL_OVERVIEW,
   type A2UIInstructionsConfig,

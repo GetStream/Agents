@@ -1,12 +1,12 @@
 import type { AgentSessionState, AgentSessionStateValue, AIMessage } from "@stream-io/stream-agents/chat";
-import { useStateStore } from "@stream-io/stream-agents/react";
+import { isAnswering, useIsomorphicLayoutEffect, useStateStore } from "@stream-io/stream-agents/react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { aiUIDocumentOf } from "../generative-ui/AIUIDocument.js";
 import type { AIUIHost } from "../generative-ui/AIUIHost.js";
 import { AIUIGenerated, useAIUIHostRefresh } from "../generative-ui/AIUIView.js";
 import { IconArrowDown, IconLoading } from "../icons.js";
-import { cx, prefersReducedMotion, useIsomorphicLayoutEffect } from "../internal/utils.js";
+import { cx, prefersReducedMotion } from "../internal/utils.js";
 import { AIThinkingView } from "../reasoning/StreamingReasoningView.js";
 import { AIThinkingClock, AIThinkingTurnContext } from "../reasoning/thinkingClock.js";
 import { useAgentStrings } from "../strings.js";
@@ -17,7 +17,13 @@ import {
   ComponentFactoryProvider,
   useComponentFactory,
 } from "./AgentSessionComponentFactory.js";
-import { AIPendingMessageTracker, isAnswering, type MessageListEntry, type MessageListTurn, turnsOf, uiPartOf } from "./entries.js";
+import {
+  AIPendingMessageTracker,
+  type MessageListEntry,
+  type MessageListTurn,
+  turnsOf,
+  uiPartOf,
+} from "./entries.js";
 
 /**
  * What a `MessageList` offers the person to do with its messages, besides copying and sharing

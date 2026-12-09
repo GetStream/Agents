@@ -1,5 +1,5 @@
 import type { AgentSessionState, AgentSessionStateValue } from "@stream-io/stream-agents/chat";
-import { useStateStore } from "@stream-io/stream-agents/react";
+import { isAnswering, useIsomorphicLayoutEffect, useStateStore } from "@stream-io/stream-agents/react";
 import {
   type ComponentType,
   type CSSProperties,
@@ -13,8 +13,7 @@ import {
 } from "react";
 
 import { IconPlus, IconSend, IconStopFill } from "../icons.js";
-import { cx, useIsomorphicLayoutEffect } from "../internal/utils.js";
-import { isAnswering } from "../session/entries.js";
+import { cx } from "../internal/utils.js";
 import { useAgentStrings } from "../strings.js";
 import {
   type ComposerPickerParams,

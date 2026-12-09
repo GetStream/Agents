@@ -1,4 +1,4 @@
-import type { AIMessage, MessageAttachment, ThinkingStatus, UIPart } from "@stream-io/stream-agents/chat";
+import type { AIMessage, MessageAttachment, UIPart } from "@stream-io/stream-agents/chat";
 
 /** The person's question on its way, shown until the conversation has its copy. */
 export type AIPendingMessage = {
@@ -204,5 +204,3 @@ export class AIPendingMessageTracker {
   }
 }
 
-/** Whether the agent is answering: thinking about the latest question, or writing its reply. */
-export const isAnswering = (status: ThinkingStatus): boolean => status.kind === "thinking" || status.kind === "streaming";

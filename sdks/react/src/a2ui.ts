@@ -17,3 +17,6 @@ export {
   a2uiInstructions,
   a2uiProblems,
 } from "./a2ui/A2UIInstructions.js";
+
+// What this package hands on from the views' shared core.
+export * from "./shared/a2ui.js";

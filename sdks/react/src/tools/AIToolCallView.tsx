@@ -1,4 +1,5 @@
 import type { AIToolCall } from "@stream-io/stream-agents/chat";
+import { formatCallDuration, isToolCallFinished, isToolCallWaiting, useNow } from "@stream-io/stream-agents/react";
 
 import {
   IconAIHandRaised,
@@ -8,15 +9,8 @@ import {
   IconLoading,
   IconMinusCircle,
 } from "../icons.js";
-import { cx, formatCallDuration, useNow } from "../internal/utils.js";
+import { cx } from "../internal/utils.js";
 import { type AgentStrings, useAgentStrings } from "../strings.js";
-
-/** Whether a tool call is over, one way or another. */
-export const isToolCallFinished = (call: AIToolCall): boolean =>
-  call.status === "completed" || call.status === "failed" || call.status === "cancelled";
-
-const isWaiting = (call: AIToolCall) =>
-  call.status === "awaiting_approval" || call.status === "awaiting_authorization";
 
 /** What a tool call's row says under its title: its own detail, else its status in words. */
 export const toolCallDetail = (call: AIToolCall, strings: AgentStrings): string | undefined => {
@@ -67,7 +61,7 @@ export type AIToolCallViewProps = {
 export const AIToolCallView = ({ className, part }: AIToolCallViewProps) => {
   const strings = useAgentStrings();
   const finished = isToolCallFinished(part);
-  const waiting = isWaiting(part);
+  const waiting = isToolCallWaiting(part);
   const running = !finished && !waiting;
   const now = useNow(running && part.startedAt !== undefined);
   const detail = toolCallDetail(part, strings);

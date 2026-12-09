@@ -1,9 +1,9 @@
 import type { MessagePart, SourcePart } from "@stream-io/stream-agents/chat";
 import type { ReactNode } from "react";
+import { isToolCallFinished } from "@stream-io/stream-agents/react";
 
 import { cx } from "../internal/utils.js";
 import { type AssistantMessageParams, useComponentFactory } from "../session/AgentSessionComponentFactory.js";
-import { isToolCallFinished } from "../tools/AIToolCallView.js";
 import { AIMessagePartView, toolCallActions } from "./AIMessagePartView.js";
 import { SourcesRow } from "./SourcesRow.js";
 import { StreamingMessageView } from "./StreamingMessageView.js";

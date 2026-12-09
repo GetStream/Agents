@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { useStableCallback } from "@stream-io/stream-agents/react";
 
-import { useStableCallback } from "../internal/utils.js";
 
 // The Web Speech API, which TypeScript's DOM types leave out. Kept here rather than added to the
 // global `Window`, which would reach every app's types through this package's declarations.

@@ -33,17 +33,14 @@ import {
   createBasicCatalogFunctions,
   OpenUrlApi,
 } from "@a2ui/web_core/catalogs/basic/v1";
+import { isRecord } from "@stream-io/stream-agents/react";
 
 import {
   type AIUIComponent,
   AIUIComponentView,
 } from "../generative-ui/AIUIComponent.js";
 import { type AIUIDocument, aiUIDocumentText } from "../generative-ui/AIUIDocument.js";
-import {
-  aiUIWords,
-  isRecord,
-  withoutSecretValues,
-} from "../generative-ui/AIUIHelpers.js";
+import { aiUIWords, withoutSecretValues } from "../generative-ui/AIUIHelpers.js";
 import { A2UIPlaceholder } from "./A2UIPlaceholder.js";
 import type { A2UIEngine, A2UIError } from "./A2UIRenderer.js";
 import { A2UIEngineContext, STREAM_BASIC_COMPONENTS } from "./basicComponents.js";
