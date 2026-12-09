@@ -13,6 +13,11 @@ dependencies:
     sdk: flutter
   stream_agents_voice:
     path: ../stream_agents_voice
+  # The real A2UI and OpenUI cards the generative-UI use cases show.
+  stream_agents_a2ui:
+    path: ../stream_agents_a2ui
+  stream_agents_openui:
+    path: ../stream_agents_openui
   widgetbook: ^3.25.0
 
 dependency_overrides:
