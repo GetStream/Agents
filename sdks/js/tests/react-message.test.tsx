@@ -215,6 +215,22 @@ describe("useStreamingMessage", () => {
     await view.unmount();
   });
 
+  it("shows a whole text as written, three backticks within a line and all", async () => {
+    const text = "Write ``` on a line of its own to start code.";
+    // As a reply opened from the history shows: all of it at once.
+    const opened = streamed({ text });
+    tick(16);
+    assert.equal(opened.current.streamedMessageText, text);
+    await opened.unmount();
+
+    // And once typing catches up with it.
+    const typed = streamed({ text: "" });
+    typed.rerender({ text });
+    tick(1000);
+    assert.equal(typed.current.streamedMessageText, text);
+    await typed.unmount();
+  });
+
   it("closes a fence right after a line break without another one", async () => {
     const view = streamed({ letterInterval: 10, renderingLetterCount: 6, text: "" });
     view.rerender({ letterInterval: 10, renderingLetterCount: 6, text: "```js\ncode" });
@@ -331,8 +347,10 @@ describe("links", () => {
         "HTTP://WWW.Example.com",
         "javascript:alert(1)",
         "/relative/path",
+        "https://[2001:db8::1]/docs",
+        "http://user@[::1]:8080",
       ].map(hostOf),
-      ["stream.io", "example.com", "Example.com", "javascript:alert(1)", "/relative/path"],
+      ["stream.io", "example.com", "Example.com", "javascript:alert(1)", "/relative/path", "[2001:db8::1]", "[::1]"],
     );
   });
 

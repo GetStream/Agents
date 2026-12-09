@@ -9,9 +9,11 @@ import type { AIUIHost } from "../generative-ui/host.js";
 import type { AIUIEngine, AIUIRenderer } from "../generative-ui/renderer.js";
 import type { AIUIClientToolDefinition } from "../generative-ui/tools.js";
 import { A2UI_DEFAULT_CATALOG_ID, a2uiTypeName } from "./app-catalog.js";
-import { type A2UICatalogsOptions, a2uiCatalogsOf } from "./catalogs.js";
-import { a2uiInstructions } from "./instructions.js";
-import { type A2UIError, A2UIReplyState, reportA2UIError } from "./reply-state.js";
+import type { A2UICatalogsOptions } from "./catalogs.js";
+import { type A2UIError, reportA2UIError } from "./errors.js";
+import type { a2uiInstructions } from "./instructions-text.js";
+import type { A2UIEngineKit } from "./kit.js";
+import type { A2UIReplyState } from "./reply-state.js";
 import { A2UI_VERSION, supportsA2UIVersion } from "./stream.js";
 
 /** What an A2UI engine is made with, whatever draws its surfaces. */
@@ -56,9 +58,16 @@ export abstract class A2UIEngine implements AIUIEngine {
   /** The view of a reply's surfaces, or `null` to show its text. */
   abstract view(document: AIUIDocument, messageId: string): ReactNode | null;
 
+  /**
+   * The A2UI core the engine makes catalogs and replies' states with: `a2uiEngineKit`, from
+   * `./kit.js`, imported where the platform loads it. Asked for only as a reply's surfaces are
+   * made, so a platform that loads the core late gives it once loaded.
+   */
+  protected abstract engineKit(): A2UIEngineKit;
+
   /** The catalogs a reply's surfaces are made with, made once. */
   catalogs(): Catalog<ComponentApi>[] {
-    this.made ??= a2uiCatalogsOf({
+    this.made ??= this.engineKit().a2uiCatalogsOf({
       ...this.catalogViews(),
       catalogId: this.catalogId,
       components: this.host.components,
@@ -100,7 +109,7 @@ export abstract class A2UIEngine implements AIUIEngine {
   replyOf(document: AIUIDocument, messageId: string) {
     let reply = this.replies.get(messageId);
     if (!reply) {
-      reply = new A2UIReplyState(this, messageId);
+      reply = new (this.engineKit().A2UIReplyState)(this, messageId);
       this.replies.set(messageId, reply);
       reply.update(aiUIDocumentText(document), document.isStreaming);
     }
@@ -137,7 +146,9 @@ export type A2UIRendererCoreOptions = A2UIEngineOptions & {
 
 /**
  * The renderer of [A2UI](https://a2ui.org) 1.0 for `AIUIHost`, with each conversation's engine
- * made by `createEngine`, which draws its surfaces the platform's way. It tells the agent's
+ * made by `createEngine`, which draws its surfaces the platform's way, and its instructions
+ * written by `writeInstructions`: `a2uiInstructions`, or, for a platform that loads the A2UI core
+ * late, a function that loads it then calls that. It tells the agent's
  * backend the fence, the catalog and the instructions for both, with the app's own instructions
  * first, so its model writes UI this renderer shows: without the instructions, when they can't
  * be written, the rest still goes.
@@ -145,6 +156,7 @@ export type A2UIRendererCoreOptions = A2UIEngineOptions & {
 export const createA2UIRendererCore = (
   options: A2UIRendererCoreOptions,
   createEngine: (host: AIUIHost) => AIUIEngine,
+  writeInstructions: typeof a2uiInstructions,
 ): AIUIRenderer => {
   const catalogId = options.catalogId ?? A2UI_DEFAULT_CATALOG_ID;
   return {
@@ -152,7 +164,7 @@ export const createA2UIRendererCore = (
       const fence = `ui:a2ui@${A2UI_VERSION}`;
       let instructions: string | undefined;
       try {
-        instructions = await a2uiInstructions({
+        instructions = await writeInstructions({
           catalogId,
           components,
           fence,

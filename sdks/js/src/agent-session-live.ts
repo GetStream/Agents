@@ -132,7 +132,8 @@ export class LiveDriver implements Driver {
   private switching: { readonly controller: AbortController; readonly message: AIMessage } | undefined;
   private failedSwitch: { readonly failure: Failure; readonly message: AIMessage; readonly to: "previous" | "next" } | undefined;
   private failedLoad: Failure | undefined;
-  private loadingOlder = false;
+  /** The load of older messages under way, which another ask waits for. */
+  private loadingOlder: Promise<boolean> | undefined;
 
   /** The answers to tool calls on their way, or that failed, by the call's id. */
   private decisions = new Map<string, Decision>();
@@ -352,22 +353,29 @@ export class LiveDriver implements Driver {
     this.refresh();
   }
 
-  loadOlderMessages(): void {
-    if (this.closed || !this.hasOlderMessages || this.loadingOlder) {
-      return;
+  loadOlderMessages(): Promise<boolean> {
+    if (this.loadingOlder) {
+      return this.loadingOlder;
     }
-    this.loadingOlder = true;
-    this.transport
+    if (this.closed || !this.hasOlderMessages) {
+      return Promise.resolve(true);
+    }
+    this.loadingOlder = this.transport
       .loadOlderMessages()
-      .catch((error: unknown) => {
-        if (!this.closed) {
-          this.failedLoad = failureOf(error);
-        }
-      })
+      .then(
+        () => true,
+        (error: unknown) => {
+          if (!this.closed) {
+            this.failedLoad = failureOf(error);
+          }
+          return false;
+        },
+      )
       .finally(() => {
-        this.loadingOlder = false;
+        this.loadingOlder = undefined;
         this.refresh();
       });
+    return this.loadingOlder;
   }
 
   decideTool(toolCallId: string, allowed: boolean): void {

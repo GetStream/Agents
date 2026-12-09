@@ -7,7 +7,8 @@
  * `https://www.stream.io/docs`. Anything else shows as it is.
  */
 export function hostOf(url: string): string {
-  return /^[a-z][a-z\d+.-]*:\/\/(?:[^/?#@]*@)?([^/?#:]+)/i.exec(url)?.[1]?.replace(/^www\./i, "") ?? url;
+  // An IPv6 address keeps its brackets and the colons within them, as a browser's `hostname` does.
+  return /^[a-z][a-z\d+.-]*:\/\/(?:[^/?#@]*@)?(\[[^\]/?#]*\]|[^/?#:]+)/i.exec(url)?.[1]?.replace(/^www\./i, "") ?? url;
 }
 
 /**

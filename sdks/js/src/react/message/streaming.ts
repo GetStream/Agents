@@ -67,9 +67,9 @@ export function useStreamingMessage({ letterInterval, renderingLetterCount, text
         const newCursorValue = textCursor.current + step;
         const newText = text.substring(0, newCursorValue);
         textCursor.current += newText.length - textCursor.current;
-        // A fence opened and not yet closed is closed on a line of its own, which is where every
-        // Markdown reads a closing fence.
-        const fences = (newText.match(/```/g) || []).length;
+        // While part of it shows, a fence opened and not yet closed is closed on a line of its own,
+        // which is where every Markdown reads a closing fence. All of it shows as written.
+        const fences = newText.length < textLength ? (newText.match(/```/g) || []).length : 0;
         const closed = fences % 2 > 0 ? `${newText}${newText.endsWith("\n") ? "" : "\n"}\`\`\`` : newText;
         setStreamedMessageText(closed);
         setTypedLength(textCursor.current);

@@ -745,7 +745,10 @@ describe("AgentSessionState", () => {
       await router.socket();
       await until(() => value().messages.length === 2 && value().hasOlderMessages, "the first page never loaded");
 
-      conversation.loadOlderMessages();
+      // Settles with how the load went, and never rejects. A second ask waits for the same load.
+      const asked = conversation.loadOlderMessages();
+      assert.equal(conversation.loadOlderMessages(), asked);
+      assert.equal(await asked, false);
       await until(() => value().status.kind === "error", "the failed load never showed");
       const status = value().status;
       assert.equal(status.kind === "error" && status.canRetry, true);

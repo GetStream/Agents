@@ -38,35 +38,65 @@ const dynamic = (schema: AIUIJSONSchema) => ({
   ],
 });
 
+// A reference to a definition of the schema it is in, such as `#/$defs/Address`.
+const LOCAL_DEFINITION = /^#\/(?:\$defs|definitions)\//;
+
+/**
+ * A tool's input schema as it can sit in the catalog document: its definitions (`$defs`, or the
+ * older `definitions`) move to the document's own `$defs`, under the tool's name, so they don't
+ * meet another tool's, and its references to them name them there. Every other keyword it has,
+ * such as `oneOf`, stays as the app wrote it.
+ */
+const toolSchemaOf = (tool: AIUIClientToolDefinition) => {
+  const { $defs, definitions, ...schema } = (tool.inputSchema ?? { additionalProperties: true }) as Record<
+    string,
+    unknown
+  >;
+  const renamed = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(renamed);
+    if (typeof node !== "object" || node === null) return node;
+    return Object.fromEntries(
+      Object.entries(node).map(([key, value]) => [
+        key,
+        key === "$ref" && typeof value === "string" && LOCAL_DEFINITION.test(value)
+          ? value.replace(LOCAL_DEFINITION, `#/$defs/${tool.name}.`)
+          : renamed(value),
+      ]),
+    );
+  };
+  const own = { ...(definitions as object | undefined), ...($defs as object | undefined) };
+  return {
+    definitions: Object.fromEntries(
+      Object.entries(own).map(([name, definition]) => [`${tool.name}.${name}`, renamed(definition)]),
+    ),
+    schema: renamed(schema) as Record<string, unknown>,
+  };
+};
+
 /**
  * One of the app's tools as a function of the catalog, which the agent can call from the UI it
- * writes, such as to fill a list with what the tool answers. Its arguments are its input's
- * properties, each, with `bindings`, also bound to the data model or worked out by a function.
- * A tool that declares no input takes any arguments.
+ * writes, such as to fill a list with what the tool answers. Its arguments are its whole input
+ * schema, its properties each, with `bindings`, also bound to the data model or worked out by a
+ * function. A tool that declares no input takes any arguments.
  */
 const toolFunctionOf = (tool: AIUIClientToolDefinition, bindings: boolean) => {
-  const schema = tool.inputSchema ?? { additionalProperties: true };
+  const { properties: declared, required, ...rest } = toolSchemaOf(tool).schema;
   const properties =
-    typeof schema.properties === "object" && schema.properties !== null
-      ? (schema.properties as Record<string, AIUIJSONSchema>)
-      : {};
-  const required = Array.isArray(schema.required) ? schema.required : [];
+    typeof declared === "object" && declared !== null ? (declared as Record<string, AIUIJSONSchema>) : {};
   return {
     ...(tool.description ? { description: aiUISentence(tool.description) } : {}),
     properties: {
       "@call": { const: tool.name },
       args: {
+        ...rest,
         properties: Object.fromEntries(
           Object.entries(properties).map(([name, property]) => [
             name,
             bindings ? dynamic(property) : property,
           ]),
         ),
-        required,
+        required: Array.isArray(required) ? required : [],
         type: "object",
-        ...(typeof schema.additionalProperties === "boolean"
-          ? { additionalProperties: schema.additionalProperties }
-          : {}),
       },
     },
     required: ["@call"],
@@ -134,5 +164,10 @@ export const a2uiAppCatalogDocument = (
         ),
       }
     : {}),
+  // The tools' own definitions, which their arguments refer to.
+  ...(() => {
+    const definitions = Object.assign({}, ...tools.map((tool) => toolSchemaOf(tool).definitions));
+    return Object.keys(definitions).length ? { $defs: definitions } : {};
+  })(),
   protocolVersion: A2UI_VERSION,
 });

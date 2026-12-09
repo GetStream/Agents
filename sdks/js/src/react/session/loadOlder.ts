@@ -7,8 +7,12 @@ const LOAD_OLDER_DELAY_MS = 300;
 const LOAD_OLDER_RETRY_MS = 3000;
 
 export type LoadOlderSchedulerOptions = {
-  /** Loads the messages before the first one. `undefined` once there are none left. */
-  readonly load: (() => Promise<void> | void) | undefined;
+  /**
+   * Loads the messages before the first one, settling once the load is over, as
+   * `AgentSessionState.loadOlderMessages()` does: it failed when it resolves to `false` or rejects.
+   * `undefined` once there are none left.
+   */
+  readonly load: (() => Promise<boolean | void> | void) | undefined;
   /**
    * Whether a load may start now: the spinner above the turns is in view, and the list is at rest.
    * Read when a load is due, not when it is asked for.
@@ -52,7 +56,7 @@ export const useLoadOlderScheduler = ({ canLoadNow, load }: LoadOlderSchedulerOp
       loading.current = true;
       let failed = false;
       try {
-        await load();
+        failed = (await load()) === false;
       } catch {
         failed = true;
       }

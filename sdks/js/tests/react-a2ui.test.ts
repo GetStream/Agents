@@ -25,6 +25,7 @@ import {
   a2uiBasicCatalogDocument,
   a2uiCatalogsOf,
   A2UIEngine,
+  a2uiEngineKit,
   a2uiInstructions,
   A2UIInstructionsError,
   a2uiMessagesIn,
@@ -174,13 +175,17 @@ class TestEngine extends A2UIEngine {
   view() {
     return null;
   }
+
+  protected engineKit() {
+    return a2uiEngineKit;
+  }
 }
 
 /** A conversation's host and engine, with what the person did and what went wrong. */
 const conversation = (options: { components?: AIUIComponent[]; remove?: string[] } = {}) => {
   const sent: AIUIAction[] = [];
   const errors: string[] = [];
-  const renderer: AIUIRenderer = createA2UIRendererCore({}, (host) => new TestEngine(host, {}));
+  const renderer: AIUIRenderer = createA2UIRendererCore({}, (host) => new TestEngine(host, {}), a2uiInstructions);
   const host = new AIUIHost(
     {
       components: options.components ?? [],
@@ -395,7 +400,7 @@ describe("the A2UI versions and catalog it reads", () => {
   // Regression: the web announced `stream-app-catalog`, which the agents router's own check of
   // an example rejects, so an agent configured from the web's instructions wrote UI it refused.
   it("announces the catalog id the agents router's check of an example accepts", async () => {
-    const renderer = createA2UIRendererCore({}, (host) => new TestEngine(host, {}));
+    const renderer = createA2UIRendererCore({}, (host) => new TestEngine(host, {}), a2uiInstructions);
     const { catalog_id: catalogId } = await renderer.capabilities!([], []);
     const written = [
       line({ createSurface: { catalogId, surfaceId: "s" } }),
@@ -819,6 +824,60 @@ describe("a2uiCatalogsOf", () => {
     const context = { isUserActivated: true, surface: undefined } as unknown as DataContext;
     assert.equal(await weather.execute({ city: "Ohrid" }, context), "Sunny");
     assert.deepEqual(ran, [{ args: { city: "Ohrid" }, name: "weather", options: { userInitiated: true } }]);
+  });
+
+  it("checks a tool's arguments against its whole input schema, its own definitions included", () => {
+    const { catalogs, errors } = catalogsWith({
+      runTool: async () => "Booked",
+      tools: [
+        {
+          inputSchema: {
+            $defs: { Address: { properties: { city: { type: "string" } }, required: ["city"], type: "object" } },
+            properties: { to: { $ref: "#/$defs/Address" } },
+            required: ["to"],
+            type: "object",
+          },
+          name: "book",
+        },
+        {
+          // Another tool's definition of the same name stays its own.
+          inputSchema: {
+            $defs: { Address: { type: "string" } },
+            properties: { from: { $ref: "#/$defs/Address" } },
+            type: "object",
+          },
+          name: "route",
+        },
+      ],
+    });
+    assert.deepEqual(errors, []);
+    const book = catalogs[0]!.functions.get("book") as FunctionImplementation;
+    assert.equal(book.schema.safeParse({ to: { city: "Ohrid" } }).success, true);
+    assert.equal(book.schema.safeParse({ to: { town: "Ohrid" } }).success, false);
+    assert.equal(book.schema.safeParse({}).success, false);
+    const route = catalogs[0]!.functions.get("route") as FunctionImplementation;
+    assert.equal(route.schema.safeParse({ from: "Ohrid" }).success, true);
+  });
+
+  it("tells the agent a tool's whole input schema, with its definitions and its alternatives", () => {
+    const document = a2uiAppCatalogDocument("app", [], {
+      bindings: false,
+      tools: [
+        {
+          inputSchema: {
+            $defs: { Id: { type: "string" } },
+            oneOf: [{ required: ["id"] }, { required: ["name"] }],
+            properties: { id: { $ref: "#/$defs/Id" }, name: { type: "string" } },
+            type: "object",
+          },
+          name: "find",
+        },
+      ],
+    }) as { $defs?: unknown; functions?: Record<string, { properties: { args: Record<string, unknown> } }> };
+    const args = document.functions!.find!.properties.args;
+    assert.deepEqual(args.oneOf, [{ required: ["id"] }, { required: ["name"] }]);
+    assert.deepEqual(args.properties, { id: { $ref: "#/$defs/find.Id" }, name: { type: "string" } });
+    assert.deepEqual(document.$defs, { "find.Id": { type: "string" } });
   });
 
   it("gives up on a tool that doesn't answer in time", async () => {

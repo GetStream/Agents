@@ -18,13 +18,9 @@ export {
   createA2UIRendererCore,
 } from "./engine.js";
 export { useReplyState, useSignalValue } from "./hooks.js";
-export {
-  A2UI_PROTOCOL_OVERVIEW,
-  type A2UIInstructionsConfig,
-  A2UIInstructionsError,
-  a2uiInstructions,
-  a2uiProblems,
-} from "./instructions.js";
+export { type A2UIEngineKit, a2uiEngineKit } from "./kit.js";
+export { A2UI_PROTOCOL_OVERVIEW, type A2UIInstructionsConfig, A2UIInstructionsError } from "./instructions.js";
+export { a2uiInstructions, a2uiProblems } from "./instructions-text.js";
 export {
   type A2UIAccessibility,
   a2uiAccessibilityOf,
@@ -36,12 +32,7 @@ export {
   isBorderlessButton,
   textOf,
 } from "./parts.js";
-export {
-  type A2UIError,
-  A2UIReplyState,
-  errorOf,
-  type RendererError,
-  reportA2UIError,
-} from "./reply-state.js";
+export { type A2UIError, errorOf, type RendererError, reportA2UIError } from "./errors.js";
+export { A2UIReplyState } from "./reply-state.js";
 export { keepSecretPath, secretPathsOf, secretValuesOf, withoutPaths } from "./secrets.js";
 export { A2UI_VERSION, a2uiMessagesIn, normalizeA2UIMessage, supportsA2UIVersion } from "./stream.js";

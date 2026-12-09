@@ -29,6 +29,26 @@ function importing(entry: string, name: string): string[] {
   return [...reached(entry)].filter((file) => pattern.test(read(file)));
 }
 
+/** A static import of `name` that loads it: any but `import type`. */
+const VALUE_IMPORT = (name: string) =>
+  new RegExp(`(?:^|\\n)(?:import|export)\\s+(?!type\\s)[^;]*?from "${name.replace(/[/.]/g, "\\$&")}(/[^"]*)?"`);
+
+/** The source files loading `entry` loads: its static imports and exports but types, followed. */
+function loaded(entry: string): Set<string> {
+  const seen = new Set<string>();
+  const queue = [entry];
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    for (const [, path] of read(file).matchAll(/(?:^|\n)(?:import|export)\s+(?!type\s)[^;]*?from "(\.{1,2}\/[^"]+)\.js"/g)) {
+      const base = join(dirname(file), path!);
+      queue.push(existsSync(join(source, `${base}.ts`)) ? `${base}.ts` : `${base}.tsx`);
+    }
+  }
+  return seen;
+}
+
 const REACT_ENTRIES = ["react.ts", "react/a2ui.ts"];
 
 describe("the modules each entry reaches", () => {
@@ -56,6 +76,15 @@ describe("the modules each entry reaches", () => {
       }
       const sideEffects = [...reached(entry)].filter((file) => file === "chat.ts" || file === "video.ts");
       assert.deepEqual(sideEffects, [], `${entry} reaches ${sideEffects.join(", ")}`);
+    }
+  });
+
+  it("let a view load the A2UI core late: the engine and the instructions reach it only by a dynamic import or a type", () => {
+    // What a web renderer imports before a reply shows A2UI. The core comes with `./kit.js` and
+    // `./instructions-text.js`, which the view loads later.
+    for (const entry of ["react/a2ui/engine.ts", "react/a2ui/instructions.ts", "react/a2ui/errors.ts"]) {
+      const offending = [...loaded(entry)].filter((file) => VALUE_IMPORT("@a2ui/web_core").test(read(file)));
+      assert.deepEqual(offending, [], `${entry} loads it through ${offending.join(", ")}`);
     }
   });
 

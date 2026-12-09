@@ -395,15 +395,12 @@ const formatString = (template: string, context: DataContext) => {
   );
 };
 
-// The links `openUrl` may open, as the specification lists them. The host may refuse more.
-const OPEN_URL_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
-
 type Args = Record<string, unknown>;
 type Execute = (args: Args, context: DataContext) => unknown;
 
 /**
  * The basic catalog's functions, for the function definitions `apis` of its document, with
- * `openUrl` run by `openUrl`. Formatting follows `locale`, or the device's.
+ * `openUrl` run by `openUrl`, which decides which links open. Formatting follows `locale`, or the device's.
  */
 export const basicFunctionsOf = (
   apis: Map<string, FunctionApi>,
@@ -437,14 +434,10 @@ export const basicFunctionsOf = (
     not: ({ value }) => !isTruthyOrValid(value),
     numeric: ({ max, min, value }) =>
       validateNumeric(value, optionalNumber(min), optionalNumber(max)),
+    // The host decides which links open: by default web and email links, and with the app's own
+    // `open`, whatever the app opens, such as its own deep links.
     openUrl: ({ url }) => {
-      if (typeof url !== "string") return;
-      // The schemes the specification allows, as the A2UI core's own openUrl reports others.
-      const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url.trim())?.[1]?.toLowerCase();
-      if (!scheme || !OPEN_URL_SCHEMES.has(scheme)) {
-        throw new A2uiExpressionError(`Unsupported URL scheme: ${scheme ?? url}`, "openUrl");
-      }
-      openUrl(url);
+      if (typeof url === "string") openUrl(url);
     },
     or: ({ values }) => atLeastTwo(values, "or").some(isTruthyOrValid),
     pluralize: (args) => pluralize(number(args.value), args, resolved),

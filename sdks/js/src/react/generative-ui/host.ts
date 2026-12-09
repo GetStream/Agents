@@ -315,8 +315,12 @@ export class AIUIHost {
     return output;
   }
 
-  /** Opens a link from a reply's UI, as the host's `open` allows. */
-  open(url: string) {
+  /**
+   * Opens a link from a reply's UI, as the host's `open` allows: its text, or a `URL` (anything
+   * with an `href`), as a web app has.
+   */
+  open(link: string | { readonly href: string }) {
+    const url = typeof link === "string" ? link : link.href;
     if (aiUILinkScheme(url) === undefined) {
       console.warn(`A reply's UI asked to open ${url}, which isn't a link`);
       return;
