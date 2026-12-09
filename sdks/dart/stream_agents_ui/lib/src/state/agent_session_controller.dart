@@ -867,9 +867,11 @@ final class AgentSessionController extends ChangeNotifier {
 
   void _syncToolCalls(Conversation conversation, {List<ToolApprovalRequest>? approvals}) {
     if (_disposed || _isPreview) return;
-    final turns = conversation.turns;
-    var startTimesAdded = false;
-    for (final turn in turns) {
+    final known = _startTimesByCallId.length;
+    // The answer's calls are timed on this device's clock; earlier ones by when the router says.
+    final answer = AIToolCallPart.latestAnswer(conversation, startedAt: _startTimesByCallId);
+    var startTimesAdded = _startTimesByCallId.length != known;
+    for (final turn in conversation.turns) {
       for (final step in turn.steps) {
         if (step is ToolCallStep && !_startTimesByCallId.containsKey(step.id)) {
           _startTimesByCallId[step.id] = step.call.startedAt ?? step.at;
@@ -878,11 +880,16 @@ final class AgentSessionController extends ChangeNotifier {
       }
     }
 
-    final nextCalls = AIToolCallPart.latestAnswer(
-      conversation,
-      startedAt: _startTimesByCallId,
-      approvals: approvals ?? _session?.approvals.value ?? _pendingApprovals.value,
-    );
+    final activeApprovals = approvals ?? _session?.approvals.value ?? _pendingApprovals.value;
+    final waiting = {for (final request in activeApprovals) request.id};
+    final nextCalls = waiting.isEmpty
+        ? answer
+        : List<AIToolCallPart>.unmodifiable([
+            for (final call in answer)
+              waiting.contains(call.id) && call.isRunning
+                  ? call.copyWith(status: AIToolCallStatus.awaitingApproval)
+                  : call,
+          ]);
 
     _batchUpdate(() {
       var changed = false;

@@ -2,14 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:stream_agents_core/stream_agents_core.dart'
-    show
-        Conversation,
-        Responding,
-        ToolApprovalRequest,
-        ToolCallState,
-        ToolCallStatus,
-        ToolCallStep,
-        Working;
+    show Conversation, Responding, ToolCallState, ToolCallStatus, ToolCallStep, Working;
 
 /// What kind of step an [MessagePart] is, such as `ai_reasoning` or `ai_tool_call`.
 extension type const MessagePartKind(String _) implements String {
@@ -646,15 +639,13 @@ final class AIToolCallPart {
   /// [shown] keeps, and none once the answer is done. What the chat's live rows and the voice
   /// screen show.
   ///
-  /// The turns in [excluding] are left out, such as those said before a call. A call whose id is
-  /// in [approvals] shows as awaiting approval. A call first seen here is taken to have begun as
-  /// long ago as it has run, on this device's clock, which is kept in [startedAt]: pass the same
-  /// map each time.
+  /// The turns in [excluding] are left out, such as those said before a call. A call first seen
+  /// here is taken to have begun as long ago as it has run, on this device's clock, which is kept
+  /// in [startedAt]: pass the same map each time.
   static List<AIToolCallPart> latestAnswer(
     Conversation conversation, {
     required Map<String, DateTime> startedAt,
     Set<String> excluding = const {},
-    List<ToolApprovalRequest> approvals = const [],
     DateTime? now,
   }) {
     final turns = [
@@ -679,22 +670,16 @@ final class AIToolCallPart {
     final state = conversation.state;
     final isActive = state is Responding || state is Working || answer.any((turn) => !turn.isDone);
     if (!isActive || steps.isEmpty) return const [];
-    final waiting = {for (final request in approvals) request.id};
     final calls = shown([
-      for (final step in steps)
-        _live(
-          step.call,
-          startedAt: startedAt[step.id],
-          awaitingApproval: waiting.contains(step.id),
-        ),
+      for (final step in steps) _live(step.call, startedAt: startedAt[step.id]),
     ], saying: answer.map((turn) => turn.text).join());
     return calls.isEmpty ? const [] : List<AIToolCallPart>.unmodifiable(calls);
   }
 
   /// The calls in [calls] that still show once the agent has said [saying]: all of them while it
-  /// has said nothing, then only those running or waiting on the person, and sign-ins they can
-  /// retry, and with [keepingFailures] those that failed, which say what went wrong. The agent has
-  /// moved on from the rest once it talks.
+  /// has said nothing, then only those running or waiting on the person (or in a status this SDK
+  /// does not know), and sign-ins they can retry, and with [keepingFailures] those that failed,
+  /// which say what went wrong. The agent has moved on from the rest once it talks.
   static List<AIToolCallPart> shown(
     List<AIToolCallPart> calls, {
     required String saying,
@@ -703,33 +688,33 @@ final class AIToolCallPart {
     if (saying.trim().isEmpty) return calls;
     return [
       for (final call in calls)
-        if (call.isRunning ||
+        if (!_finished.contains(call.status) ||
             (call.authorization?.canRetry ?? false) ||
             (keepingFailures && call.status == AIToolCallStatus.failed))
           call,
     ];
   }
 
+  static const _finished = {
+    AIToolCallStatus.completed,
+    AIToolCallStatus.failed,
+    AIToolCallStatus.cancelled,
+  };
+
   /// A call as the session's socket last reported it, while the agent works on an answer.
-  static AIToolCallPart _live(
-    ToolCallState call, {
-    required DateTime? startedAt,
-    required bool awaitingApproval,
-  }) {
-    final status = !call.status.isFinished && awaitingApproval
-        ? AIToolCallStatus.awaitingApproval
-        : switch (call.status) {
-            ToolCallStatus.inProgress => AIToolCallStatus.running,
-            ToolCallStatus.waiting => AIToolCallStatus.awaitingApproval,
-            ToolCallStatus.success => AIToolCallStatus.completed,
-            ToolCallStatus.failed => AIToolCallStatus.failed,
-            ToolCallStatus.cancelled => AIToolCallStatus.cancelled,
-            final raw when raw == 'awaiting_approval' => AIToolCallStatus.awaitingApproval,
-            final raw when raw == 'awaiting_authorization' || raw == 'awaiting_auth' =>
-              AIToolCallStatus.awaitingAuthorization,
-            final raw when raw == 'awaiting_client' => AIToolCallStatus.awaitingClient,
-            _ => AIToolCallStatus.running,
-          };
+  static AIToolCallPart _live(ToolCallState call, {required DateTime? startedAt}) {
+    final status = switch (call.status) {
+      ToolCallStatus.inProgress => AIToolCallStatus.running,
+      ToolCallStatus.waiting => AIToolCallStatus.awaitingApproval,
+      ToolCallStatus.success => AIToolCallStatus.completed,
+      ToolCallStatus.failed => AIToolCallStatus.failed,
+      ToolCallStatus.cancelled => AIToolCallStatus.cancelled,
+      final raw when raw == 'awaiting_approval' => AIToolCallStatus.awaitingApproval,
+      final raw when raw == 'awaiting_authorization' || raw == 'awaiting_auth' =>
+        AIToolCallStatus.awaitingAuthorization,
+      final raw when raw == 'awaiting_client' => AIToolCallStatus.awaitingClient,
+      _ => AIToolCallStatus.running,
+    };
     final detail = !call.status.isFinished && call.progress.isNotEmpty
         ? call.progress
         : (call.status == ToolCallStatus.failed || call.status == ToolCallStatus.cancelled) &&

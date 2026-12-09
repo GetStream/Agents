@@ -13,6 +13,7 @@ import 'package:stream_agents_voice/src/state/state.dart';
 import 'voice_camera_preview.dart';
 import 'voice_captions.dart';
 import 'voice_tool_approval_card.dart';
+import 'voice_tool_calls.dart';
 import 'voice_builder.dart';
 import 'voice_theme.dart';
 import 'voice_visualizations.dart';
@@ -31,7 +32,7 @@ enum VoiceVisual {
 /// Displays an optional top bar, local camera preview, an animated audio-reactive voice visualizer
 /// ([VoiceIndicator] in [VoiceVisual.glow] or [VoiceVisual.wave]) with live status label,
 /// closed captions ([VoiceCaptions]), optional live generative UI card ([uiBuilder]), the tool
-/// calls of the agent's answer ([ToolCallsPanel], or [toolCallsBuilder]), pending tool approval
+/// calls of the agent's answer ([VoiceToolCalls], or [toolCallsBuilder]), pending tool approval
 /// cards ([VoiceToolApprovalCard]), permission and error banners with retry, and a
 /// voice call control bar ([VoiceControls]).
 ///
@@ -108,9 +109,8 @@ class VoiceView extends StatefulWidget {
   /// Optional replacement for the default [VoiceCameraPreview].
   final Widget Function(BuildContext context, VoiceSnapshot snapshot)? cameraPreviewBuilder;
 
-  /// Optional replacement for the default [ToolCallsPanel] showing [VoiceController.toolCalls]:
-  /// each call's status, title, detail and a timer that ticks while it runs. Called only while
-  /// there are calls.
+  /// Optional replacement for the default [VoiceToolCalls] showing [VoiceController.toolCalls].
+  /// Called only while there are calls.
   final Widget Function(BuildContext context, List<AIToolCallPart> toolCalls)? toolCallsBuilder;
 
   /// Optional replacement for the default [ToolApprovalCard].
@@ -288,16 +288,8 @@ class _VoiceViewState extends State<VoiceView> {
               valueListenable: voice.toolCalls,
               builder: (context, toolCalls, _) {
                 if (toolCalls.isEmpty) return const SizedBox.shrink();
-                if (widget.toolCallsBuilder case final buildToolCalls?) {
-                  return buildToolCalls(context, toolCalls);
-                }
-                // A few rows show at once and more scroll, so the indicator and captions stay put.
-                return ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 132),
-                  child: SingleChildScrollView(
-                    child: ToolCallsPanel(toolCalls: toolCalls, padding: EdgeInsets.zero),
-                  ),
-                );
+                return widget.toolCallsBuilder?.call(context, toolCalls) ??
+                    VoiceToolCalls(toolCalls: toolCalls);
               },
             ),
             if (widget.showApprovalBanner)

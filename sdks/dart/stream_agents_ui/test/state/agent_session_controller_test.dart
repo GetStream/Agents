@@ -517,6 +517,7 @@ void main() {
       // Live AgentSessionController tracks activeToolCalls & preserves toolCallStartTimes.
       final live = AgentSessionController(agents: agents);
       await live.open();
+      final beforeStart = DateTime.now();
       router.latestSocket
         ..send({'type': 'responding', 'turn_id': 't-live'})
         ..send({
@@ -533,8 +534,9 @@ void main() {
       expect(startedCall.id, 'tc-live-1');
       expect(startedCall.displayName, 'Get weather');
       expect(startedCall.status, AIToolCallStatus.running);
-      final firstSeenStart = live.toolCallStartTimes.value['tc-live-1'];
-      expect(firstSeenStart, DateTime.utc(2026, 1, 1, 12));
+      // On this device's clock, not the router's started_at, as Kotlin and Swift time it.
+      final firstSeenStart = live.toolCallStartTimes.value['tc-live-1']!;
+      expect(firstSeenStart.isBefore(beforeStart), isFalse);
 
       router.latestSocket.send({
         'type': 'tool_call.progress',

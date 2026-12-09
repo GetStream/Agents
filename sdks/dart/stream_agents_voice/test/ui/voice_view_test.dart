@@ -196,6 +196,7 @@ void main() {
         ),
       );
       await tester.pump();
+      expect(find.byType(VoiceToolCalls), findsOneWidget);
       expect(find.text('Get weather'), findsOneWidget);
 
       await tester.pumpWidget(

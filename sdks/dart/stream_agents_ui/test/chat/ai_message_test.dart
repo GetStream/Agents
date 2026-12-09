@@ -56,6 +56,8 @@ void main() {
         const AIToolCallPart(id: 'done', name: 'weather', status: AIToolCallStatus.completed),
         const AIToolCallPart(id: 'broke', name: 'stocks', status: AIToolCallStatus.failed),
         const AIToolCallPart(id: 'asking', name: 'mail', status: AIToolCallStatus.awaitingApproval),
+        // A status this SDK does not know reads as not over, as in Kotlin and Swift.
+        const AIToolCallPart(id: 'queued', name: 'fax', status: AIToolCallStatus('queued')),
         AIToolCallPart.fromJson(const {
           'id': 'expired',
           'name': 'gmail',
@@ -73,12 +75,14 @@ void main() {
         'done',
         'broke',
         'asking',
+        'queued',
         'expired',
       ]);
-      expect(ids(AIToolCallPart.shown(reply, saying: 'Here.')), ['asking', 'expired']);
+      expect(ids(AIToolCallPart.shown(reply, saying: 'Here.')), ['asking', 'queued', 'expired']);
       expect(ids(AIToolCallPart.shown(reply, saying: 'Here.', keepingFailures: true)), [
         'broke',
         'asking',
+        'queued',
         'expired',
       ]);
     });
