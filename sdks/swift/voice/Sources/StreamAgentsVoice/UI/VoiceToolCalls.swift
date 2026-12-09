@@ -29,9 +29,13 @@ public struct VoiceToolCalls: View {
                         VoiceToolCallRow(call: call)
                     }
                 }
+                // Room for the rows' shadow, which the scroll view clips, taken back outside it
+                // so the rows keep their place.
+                .padding(layout.spacingXxs)
             }
             .frame(maxHeight: 132)
             .fixedSize(horizontal: false, vertical: true)
+            .padding(-layout.spacingXxs)
         }
     }
 }
