@@ -667,6 +667,18 @@ describe("withoutSecretValues and withoutPaths", () => {
       { list: [1, 3], nested: { keep: true } },
     );
   });
+
+  it("remove the items each path named from one list, whatever else goes from it", () => {
+    assert.deepEqual(withoutPaths({ codes: ["c0", "c1", "c2", "c3"] }, ["/codes/0", "/codes/2"]), {
+      codes: ["c1", "c3"],
+    });
+    assert.deepEqual(withoutPaths({ codes: ["c0", "c1", "c2"] }, ["/codes/2", "/codes/0", "/codes/0"]), {
+      codes: ["c1"],
+    });
+    assert.deepEqual(withoutPaths({ rows: [{ pin: 1, name: "a" }, { pin: 2 }] }, ["/rows/0/pin", "/rows/1"]), {
+      rows: [{ name: "a" }],
+    });
+  });
 });
 
 describe("what the person does in a reply's UI", () => {

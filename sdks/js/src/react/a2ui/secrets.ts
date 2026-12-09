@@ -118,8 +118,13 @@ export const secretContextKeysOf = (
 // A JSON Pointer's segment as written: `~1` is a slash and `~0` a tilde.
 const unescape = (segment: string) => segment.replace(/~1/g, "/").replace(/~0/g, "~");
 
-/** `value` without what is at each of `paths`, JSON Pointers such as `/account/password`. */
+/**
+ * `value` without what is at each of `paths`, JSON Pointers such as `/account/password`. A list's
+ * items are marked first and left out together at the end, so each path names the item it did
+ * whatever else is taken out of the same list.
+ */
 export const withoutPaths = (value: unknown, paths: Iterable<string>): unknown => {
+  const REMOVED = Symbol("removed");
   let result = value;
   for (const path of paths) {
     const segments = path.split("/").slice(1).map(unescape);
@@ -129,10 +134,8 @@ export const withoutPaths = (value: unknown, paths: Iterable<string>): unknown =
       const last = index === segments.length - 1;
       if (Array.isArray(node)) {
         const at = Number(key);
-        if (!Number.isInteger(at) || at < 0 || at >= node.length) return node;
-        return last
-          ? node.filter((_, position) => position !== at)
-          : node.map((item, position) => (position === at ? remove(item, index + 1) : item));
+        if (!Number.isInteger(at) || at < 0 || at >= node.length || node[at] === REMOVED) return node;
+        return node.map((item, position) => (position !== at ? item : last ? REMOVED : remove(item, index + 1)));
       }
       if (!isRecord(node) || !(key in node)) return node;
       if (last) {
@@ -143,5 +146,11 @@ export const withoutPaths = (value: unknown, paths: Iterable<string>): unknown =
     };
     result = remove(result, 0);
   }
-  return result;
+  // The marked items of each list left out, now that every path has found its own.
+  const strip = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.filter((item) => item !== REMOVED).map(strip);
+    if (isRecord(node)) return Object.fromEntries(Object.entries(node).map(([key, item]) => [key, strip(item)]));
+    return node;
+  };
+  return strip(result);
 };

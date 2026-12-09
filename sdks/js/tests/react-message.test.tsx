@@ -226,7 +226,8 @@ describe("useStreamingMessage", () => {
 
 describe("attachments", () => {
   it("writes a size to three significant digits in the largest unit of 1024 that fits, as the Chat SDK does", () => {
-    assert.equal(formatFileSize(0), "0.00 B");
+    assert.equal(formatFileSize(0), "0 B");
+    assert.equal(formatFileSize(5), "5 B");
     assert.equal(formatFileSize(512), "512 B");
     assert.equal(formatFileSize(2_453_000), "2.34 MB");
     assert.equal(formatFileSize(5 * 1024 ** 3), "5.00 GB");
@@ -242,6 +243,8 @@ describe("attachments", () => {
     // In units of 1000 this was "2.34 MB".
     assert.equal(attachmentDetails(attachment({ kind: "file", name: "itinerary.pdf", size: 2_340_000 })), "PDF · 2.23 MB");
     assert.equal(attachmentDetails(attachment({ kind: "file", name: "notes.txt", size: 1536 })), "TXT · 1.50 kB");
+    assert.equal(attachmentDetails(attachment({ kind: "file", name: "notes.txt", size: 5 })), "TXT · 5 B");
+    assert.equal(attachmentDetails(attachment({ kind: "file", name: "notes.txt", size: 12 })), "TXT · 12 B");
   });
 
   it("takes the type from the name or URL, then the media type, never from a data URL", () => {

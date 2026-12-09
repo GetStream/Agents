@@ -52,7 +52,9 @@ export function formatFileSize(bytes: number): string {
     bytes <= 0 ? 0 : Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), FILE_SIZE_UNITS.length - 1);
   const mantissa = bytes / 1024 ** exponent;
   // `toPrecision` turns exponential past three integer digits (1000–1023 of a unit).
-  const formatted = mantissa >= 1000 ? Math.round(mantissa).toString() : mantissa.toPrecision(3);
+  // Bytes are whole: "5 B", not "5.00 B".
+  const formatted =
+    exponent === 0 || mantissa >= 1000 ? Math.round(mantissa).toString() : mantissa.toPrecision(3);
   return `${formatted} ${FILE_SIZE_UNITS[exponent]}`;
 }
 

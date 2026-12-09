@@ -175,6 +175,8 @@ describe("readConnectorSignInResult", () => {
     });
     assert.equal(readConnectorSignInResult("myapp://x?status=maybe&connection_id=conn-1"), null);
     assert.equal(readConnectorSignInResult("myapp://x?status=connected&connection_id=a/b"), null);
+    // A value runs to the end of its pair: this id is `abc=def`, which the router never sends.
+    assert.equal(readConnectorSignInResult("myapp://x?status=connected&connection_id=abc=def"), null);
     assert.equal(readConnectorSignInResult("myapp://x?status=connected"), null);
     assert.equal(readConnectorSignInResult("myapp://x"), null);
   });

@@ -48,7 +48,10 @@ export const readConnectorSignInResult = (returned: string): ConnectorSignInResu
   const query = start === -1 ? address : address.slice(start + 1);
   const params: Record<string, string> = {};
   for (const pair of query.split("&")) {
-    const [name, value = ""] = pair.split("=");
+    // A value is what follows the first `=`, whatever it holds.
+    const split = pair.indexOf("=");
+    const name = split === -1 ? pair : pair.slice(0, split);
+    const value = split === -1 ? "" : pair.slice(split + 1);
     if (!name) continue;
     try {
       params[decodeURIComponent(name)] = decodeURIComponent(value.replace(/\+/g, " "));
