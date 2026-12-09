@@ -449,6 +449,15 @@ func (s *ChatGuestSuite) TestAChatUserWhoseMessageLeavesTheRoleOutIsTheRoleChatH
 	s.lacksWhatAGuestMayNotUse(offered)
 }
 
+// The control: a message that leaves the role out of a signed-in user's does not make them a guest.
+func (s *ChatGuestSuite) TestAChatUserWhoseMessageLeavesTheRoleOutAndIsSignedInInChatKeepsTheConfigsFeatures() {
+	offered, _ := s.answered(s.rota(), map[string]any{"id": "anya-" + s.utils.uuid(), "role": "user"}, "")
+
+	s.Contains(offered, "search")
+	s.Contains(offered, "run_code")
+	s.Contains(offered, "crm__echo")
+}
+
 // Chat holds no role either: the router cannot say who writes, so it gives no more than a guest gets.
 func (s *ChatGuestSuite) TestAChatUserWithNoRoleAnywhereIsAGuest() {
 	offered, _ := s.answered(s.rota(), map[string]any{"id": "nobody-" + s.utils.uuid(), "role": ""}, "")
