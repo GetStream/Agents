@@ -3120,8 +3120,8 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
 	spec.checkedSkills = nil
-	// A scheduled run for a device's task and the router's own session for a person act for that
-	// person, so they lose what the person may not use and are never refused: no device waits.
+	// No device waits for these sessions, so the router drops what the person may not use and
+	// refuses nothing.
 	caller, run := spec.Caller, spec.runForDevice() || spec.routerForPerson()
 	if run {
 		caller.ServerSide = false
@@ -3157,7 +3157,7 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 }
 
 // errNoOrigin refuses a spec that does not say who opens the session.
-var errNoOrigin = errors.New("session: the spec names no origin: say who opens the session")
+var errNoOrigin = errors.New("session: spec.Origin is empty: set it to OriginDevice, OriginBackend, OriginRouter or OriginScheduledRun")
 
 // endUserKind reports whether the caller is an end user's device and not the customer's backend or
 // a scheduled task run.
@@ -3176,8 +3176,8 @@ func (s Spec) routerForPerson() bool {
 	return s.Origin == OriginRouter && DeviceKind(s.CallerKind)
 }
 
-// OriginOf is the origin of a session that a request's caller opens or carries on: a device, the
-// backend, or a scheduled run, which alone acts server-side with a device's kind.
+// OriginOf returns the origin for a request's caller. A caller that is not a device is the backend.
+// A device that acts server-side is a scheduled run. Any other device is a device.
 func OriginOf(serverSide bool, kind auth.Kind) Origin {
 	switch {
 	case !DeviceKind(kind):

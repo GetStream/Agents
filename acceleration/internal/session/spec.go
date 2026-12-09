@@ -1244,9 +1244,8 @@ const (
 	OriginDevice Origin = "device"
 	// OriginBackend is the app's backend. Nothing is checked.
 	OriginBackend Origin = "backend"
-	// OriginRouter is the router itself, such as for a message in a Chat channel. With a person's
-	// caller kind, the features that person may not use are taken out and nothing is refused, since
-	// no device waits for the answer. Without one, nothing is checked: the app chose the agent.
+	// OriginRouter is the router itself, for example for a message in a Chat channel. When the session
+	// has a person's caller kind, the router drops what that person may not use. Otherwise it checks nothing.
 	OriginRouter Origin = "router"
 	// OriginScheduledRun is a scheduled task's run. A device's task loses what that device may not use.
 	OriginScheduledRun Origin = "scheduled_run"

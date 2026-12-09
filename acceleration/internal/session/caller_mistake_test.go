@@ -87,8 +87,7 @@ func (s *SessionSuite) TestACreateRefusedForACallersMistakeIsCountedAsARefusedCr
 	s.endedOnce(before, EndCreateConfigRefused)
 }
 
-// A path that forgets to say who opens the session would be taken for the backend and get every
-// feature, as a guest's Chat message once did.
+// A spec with no origin is refused, so a new path cannot be taken for the backend and get every feature.
 func (s *SessionSuite) TestASessionWithNoOriginIsRefused() {
 	s.manages()
 

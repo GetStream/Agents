@@ -417,7 +417,7 @@ func (s *ChatGuestSuite) SetupSuite() {
 	s.AppHooksSuite.SetupSuite()
 }
 
-// BeforeTest runs this suite's own tests alone: the rest are AppHooksSuite's, run there.
+// BeforeTest skips every test that is not one of this suite's own; AppHooksSuite runs the others.
 func (s *ChatGuestSuite) BeforeTest(suiteName, testName string) {
 	if !strings.HasPrefix(testName, "TestAChat") && !strings.HasPrefix(testName, "TestAnAnonymousChat") &&
 		!strings.HasPrefix(testName, "TestASignedInChat") && !strings.HasPrefix(testName, "TestAGuestTheRouterMinted") {
@@ -426,9 +426,8 @@ func (s *ChatGuestSuite) BeforeTest(suiteName, testName string) {
 	s.AppHooksSuite.BeforeTest(suiteName, testName)
 }
 
-// A guest that Chat made (POST /guest) has the role guest. The router opens the session for it, so
-// nobody waits for a 403: the guest is answered, and the model is offered no search, no sandbox and
-// none of the config's connectors.
+// A guest made by Chat (POST /guest) has the role guest. The router still answers it, with no
+// search, no sandbox and none of the config's connectors.
 func (s *ChatGuestSuite) TestAChatGuestThatWritesInAChannelLosesWhatAGuestMayNotUse() {
 	offered, kind := s.answered(s.rota(), map[string]any{"id": "guest-" + s.utils.uuid(), "role": "guest"}, "guest")
 
@@ -464,8 +463,8 @@ func (s *ChatGuestSuite) TestAChatUserWithNoRoleAnywhereIsAGuest() {
 // The role cannot be read: a guest must not pass as a signed-in user because Chat did not answer.
 func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
 	channelType := s.rota()
-	// The router reads the agent's own user from Chat once per app, with the same call that fails
-	// below, so a first answer reads it.
+	// The router reads the agent's own user from Chat once per app, with the call that fails below.
+	// This first answer makes that read, so the next answer fails only on the writer's role.
 	s.answered(channelType, map[string]any{"id": "anya-" + s.utils.uuid(), "role": "user"}, "user")
 	s.chat.Fail(http.MethodGet, "/users")
 	s.T().Cleanup(func() { s.chat.Heal(http.MethodGet, "/users") })
@@ -520,9 +519,9 @@ func (s *ChatGuestSuite) rota() string {
 	return channelType
 }
 
-// answered is the tools the model was offered to answer a message that writer (as Chat holds them)
-// wrote in a new channel of channelType, with role as the message.new gives it, and the caller
-// kind recorded for the session that answered.
+// answered has writer (as Chat holds them) write in a new channel of channelType, with role as the
+// message.new gives it. It returns the tools the model was offered and the caller kind recorded for
+// the session.
 func (s *ChatGuestSuite) answered(channelType string, writer map[string]any, role string) ([]string, auth.Kind) {
 	s.chat.PutUser(writer)
 	id := writer["id"].(string)

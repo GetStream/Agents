@@ -214,10 +214,9 @@ func (s *AppHooksSuite) writes(channelType, channel, user, text string, mentione
 	return id
 }
 
-// delivers the message.new of the message id the user wrote in channelType:channel, with
-// mentioned_users as given (raw JSON, none when empty). The user is named as the app holds
-// them, or after their id when it holds no name for them, as Stream names them. The role is the
-// one the app holds for them, or user when it holds none, as Chat gives every user it makes.
+// delivers sends the message.new webhook for a message that user wrote in channelType:channel. The
+// role is the one the app holds for the user, or user when it holds none. mentioned is raw JSON for
+// mentioned_users, left out when empty.
 func (s *AppHooksSuite) delivers(channelType, channel, id, user, text, mentioned string) {
 	role := "user"
 	if held, ok := s.chat.User(user); ok && held["role"] != nil {

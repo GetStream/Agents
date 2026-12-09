@@ -205,10 +205,8 @@ func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, c
 		})
 }
 
-// chatWriterKind is the caller kind of the person whose message the router answers in a channel,
-// so the session gives them what their kind may use. A guest this router minted is a guest. Anyone
-// else is their role in Chat (chatRoleKind). Chat sends the role with the message. When it is
-// empty, the role is read from Chat once.
+// chatWriterKind returns the caller kind of the person who wrote the message: guest for a guest the
+// router minted, else the kind of their Chat role. An empty role is read from Chat.
 func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *getstream.Stream, event messageEvent) (auth.Kind, error) {
 	writer := event.Message.User
 	minted, err := s.guestUser(ctx, customerID, writer.ID, auth.KindAuthenticated)
