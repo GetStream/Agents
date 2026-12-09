@@ -432,6 +432,72 @@
               "30d"
             ],
             "description": "How long a session keeps what the tools were given and gave back: none, or a duration such as 12h or 30d. Omitted, as long as the session."
+          },
+          "definitions": {
+            "type": "array",
+            "description": "The definitions of the functions in tools, at most one for each name.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "description"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The name of the function, as tools names it."
+                },
+                "description": {
+                  "type": "string",
+                  "description": "What the model is told the function does."
+                },
+                "parameters": {
+                  "type": "object",
+                  "description": "A JSON Schema object that describes the arguments. Leave it out for a function that takes no arguments."
+                },
+                "display_title": {
+                  "type": "string",
+                  "maxLength": 80,
+                  "description": "What a call is doing, in words for the people in the conversation, such as Checking live weather."
+                },
+                "approval": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "title"
+                  ],
+                  "description": "The question a person answers before each call runs.",
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "maxLength": 80,
+                      "description": "The question, such as Share your location?"
+                    },
+                    "message": {
+                      "type": "string",
+                      "maxLength": 240,
+                      "description": "What allowing it shares or does."
+                    },
+                    "reason_argument": {
+                      "type": "string",
+                      "maxLength": 64,
+                      "description": "The argument in which the model says why it wants the call."
+                    },
+                    "allow_title": {
+                      "type": "string",
+                      "maxLength": 40,
+                      "description": "The label of the button that allows the call."
+                    },
+                    "decline_title": {
+                      "type": "string",
+                      "maxLength": 40,
+                      "description": "The label of the button that declines it."
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
