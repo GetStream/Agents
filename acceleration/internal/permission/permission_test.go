@@ -105,7 +105,7 @@ func (s *PermissionSuite) TestEveryOperationNeedsOnlyKnownPermissions() {
 			s.True(s.contains(All, name), "%s needs unknown %s", id, name)
 		}
 	}
-	require.Len(s.T(), Operations, 32)
+	require.Len(s.T(), Operations, 34)
 	for id, need := range Variants {
 		for _, name := range need {
 			s.True(s.contains(All, name), "%s needs unknown %s", id, name)
@@ -127,6 +127,7 @@ func (s *PermissionSuite) TestEachOperationNeedsTheDesignsPermissions() {
 		"activateResponse": {TurnRewrite}, "rewindSession": {TurnRewrite},
 		"listResponses": {SessionRead}, "getResponseBranch": {SessionRead},
 		"listResponseSiblings": {SessionRead}, "listResponseItems": {SessionRead},
+		"listUserMemories": {SessionMemory}, "listSessionMemories": {SessionMemory},
 		"listScheduledTasks": {TaskRead}, "getScheduledTask": {TaskRead}, "listScheduledTaskRuns": {TaskRead},
 		"updateScheduledTask": {TaskManage}, "deleteScheduledTask": {TaskManage},
 		"pauseScheduledTask": {TaskManage}, "resumeScheduledTask": {TaskManage},
