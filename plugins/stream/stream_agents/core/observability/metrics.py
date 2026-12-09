@@ -25,7 +25,7 @@ For applications using this library:
     agent = Agent(llm=OpenAILLM(), stt=DeepgramSTT(), ...)
 
     # Opt-in to metrics collection
-    from vision_agents.core.observability import MetricsCollector
+    from stream_agents.core.observability import MetricsCollector
     collector = MetricsCollector(agent)
     ```
 
@@ -37,7 +37,7 @@ from opentelemetry import metrics
 # Get meter using the library name
 # Will use whatever provider the application has configured
 # If no provider is configured, metrics will be no-ops
-meter = metrics.get_meter("vision_agents.core")
+meter = metrics.get_meter("stream_agents.core")
 
 call_join_ms = meter.create_histogram(
     "call.join.ms", unit="ms", description="Time to join a call"

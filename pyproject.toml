@@ -18,7 +18,6 @@ vision-agents-plugins-openrouter = { workspace = true }
 vision-agents-plugins-pocket = { workspace = true }
 vision-agents-plugins-qwen = { workspace = true }
 vision-agents-plugins-xai = { workspace = true }
-vision-agents-plugins-getstream = { workspace = true }
 vision-agents-plugins-huggingface = { workspace = true }
 vision-agents-plugins-ultralytics = { workspace = true }
 vision-agents-plugins-smart-turn = { workspace = true }
@@ -75,7 +74,6 @@ members = [
     "plugins/pocket",
     "plugins/qwen",
     "plugins/xai",
-    "plugins/getstream",
     "plugins/huggingface",
     "plugins/ultralytics",
     "plugins/smart_turn",
@@ -148,7 +146,10 @@ dev = [
 python_version = "3.12"
 # plugins/stream is a base of its own: stream_agents is a top-level package there, and it ships
 # py.typed, so without this mypy sees it both as plugins.stream.stream_agents and stream_agents.
-mypy_path = ["sdks/python", "plugins/stream"]
+# sdks/python (vision-agents, the compatibility package) is not a base: its
+# vision_agents/plugins/getstream would make mypy take vision_agents.plugins from there alone
+# and miss the legacy plugins under plugins/*/vision_agents/plugins.
+mypy_path = ["plugins/stream"]
 # Gradual typing → can tighten over time
 ignore_missing_imports = true
 check_untyped_defs = true
@@ -166,6 +167,11 @@ ignore_errors = true
 # regeneration.
 [[tool.mypy.overrides]]
 module = ["stream_agents._generated.*", "*.stream_agents._generated.*"]
+ignore_errors = true
+
+# Generated from the SFU protobuf definitions by plugins/stream/_generate_sfu_events.py.
+[[tool.mypy.overrides]]
+module = ["stream_agents.getstream.sfu_events", "*.stream_agents.getstream.sfu_events"]
 ignore_errors = true
 
 [tool.hatch.version]

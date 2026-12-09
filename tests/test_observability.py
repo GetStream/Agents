@@ -4,9 +4,9 @@ import dataclasses
 from unittest.mock import patch
 
 import pytest
-from vision_agents.core.observability.agent import AgentMetrics
-from vision_agents.core.observability.collector import MetricsCollector
-from vision_agents.core.observability.metrics import (
+from stream_agents.core.observability.agent import AgentMetrics
+from stream_agents.core.observability.collector import MetricsCollector
+from stream_agents.core.observability.metrics import (
     llm_errors,
     llm_input_tokens,
     llm_latency_ms,

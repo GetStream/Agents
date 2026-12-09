@@ -1,13 +1,13 @@
 import logging
 
 import pytest
-from vision_agents.core.utils.logging import configure_sdk_logger
+from stream_agents.core.utils.logging import MAIN_LOGGER, configure_sdk_logger
 
 
 @pytest.fixture
 def fresh_loggers():
     """Give each test unconfigured SDK loggers, and put the originals back after."""
-    names = ("vision_agents", "stream_agents")
+    names = ("stream_agents", "vision_agents")
     saved = {}
     for name in names:
         log = logging.getLogger(name)
@@ -24,7 +24,7 @@ def fresh_loggers():
 
 
 class TestConfigureSdkLogger:
-    def test_configures_stream_agents_like_vision_agents(self, fresh_loggers):
+    def test_configures_stream_agents_and_vision_agents(self, fresh_loggers):
         configure_sdk_logger(logging.DEBUG)
 
         for log in fresh_loggers:
@@ -39,8 +39,19 @@ class TestConfigureSdkLogger:
         assert child.hasHandlers()
         assert child.getEffectiveLevel() == logging.INFO
 
+    def test_legacy_plugin_loggers_inherit_the_handler(self, fresh_loggers):
+        # The vision-agents-plugins-* packages, frozen at 0.6.9, log under vision_agents.plugins.
+        configure_sdk_logger(logging.INFO)
+
+        child = logging.getLogger("vision_agents.plugins.openai.openai_llm")
+        assert child.hasHandlers()
+        assert child.getEffectiveLevel() == logging.INFO
+
+    def test_main_logger_is_stream_agents(self):
+        assert MAIN_LOGGER is logging.getLogger("stream_agents")
+
     def test_keeps_an_app_configured_logger(self, fresh_loggers):
-        stream_agents = fresh_loggers[1]
+        stream_agents = fresh_loggers[0]
         own = logging.NullHandler()
         stream_agents.addHandler(own)
         stream_agents.setLevel(logging.WARNING)

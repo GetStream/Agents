@@ -6,7 +6,7 @@ from getstream.models import MessageRequest
 from getstream.chat.async_channel import Channel
 from getstream.base import StreamAPIException
 
-from vision_agents.core.agents.conversation import (
+from stream_agents.core.agents.conversation import (
     Conversation,
     Message,
     MessageState,

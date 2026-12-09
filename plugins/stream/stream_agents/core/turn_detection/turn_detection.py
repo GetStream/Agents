@@ -4,15 +4,15 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Optional
 
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.events.manager import EventManager
-from vision_agents.core.observability import MetricsCollector
+from stream_agents.core.events.manager import EventManager
+from stream_agents.core.observability import MetricsCollector
 
 from ..edge.types import Participant
 from ..base import Component
 from ..utils.stream import Stream
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents.conversation import Conversation
+    from stream_agents.core.agents.conversation import Conversation
 
 
 @dataclass

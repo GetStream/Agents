@@ -4,10 +4,10 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLM, LLMResponseEvent
-from vision_agents.core.llm.tool_call import ToolCallContext
-from vision_agents.testing import TestSession
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLM, LLMResponseEvent
+from stream_agents.core.llm.tool_call import ToolCallContext
+from stream_agents.testing import TestSession
 
 
 class _FakeLLM(LLM):

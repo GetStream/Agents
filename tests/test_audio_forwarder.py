@@ -3,7 +3,7 @@ import asyncio
 import numpy as np
 
 from getstream.video.rtc.track_util import PcmData, AudioFormat
-from vision_agents.core.utils.audio_forwarder import AudioForwarder
+from stream_agents.core.utils.audio_forwarder import AudioForwarder
 from tests.base_test import BaseTest
 
 

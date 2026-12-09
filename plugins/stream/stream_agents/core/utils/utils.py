@@ -28,7 +28,7 @@ _VISION_AGENTS_VERSION: str | None = None
 def _load_version() -> str:
     """Load version once at module import time."""
     try:
-        return importlib.metadata.version("vision-agents")
+        return importlib.metadata.version("stream-agents")
     except importlib.metadata.PackageNotFoundError:
         return "unknown"
 
@@ -38,7 +38,7 @@ _VISION_AGENTS_VERSION = _load_version()
 
 def get_vision_agents_version() -> Optional[str]:
     """
-    Get the installed vision-agents package version.
+    Get the installed stream-agents package version.
 
     Returns:
         Version string, or "unknown" if not available.

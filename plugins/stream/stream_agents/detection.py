@@ -16,11 +16,11 @@ import av
 import httpx
 import numpy as np
 from PIL import Image, ImageDraw
-from vision_agents.core.events import EventManager, PluginBaseEvent
-from vision_agents.core.processors.base_processor import VideoProcessorPublisher
-from vision_agents.core.processors.observations import ObservationBuffer
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.events import EventManager, PluginBaseEvent
+from stream_agents.core.processors.base_processor import VideoProcessorPublisher
+from stream_agents.core.processors.observations import ObservationBuffer
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_track import QueuedVideoTrack
 
 from ._backend import Backend
 from ._errors import RouterError
@@ -36,7 +36,7 @@ from ._generated.models import (
 from ._generated.types import Unset
 
 if TYPE_CHECKING:
-    from vision_agents.core import Agent
+    from stream_agents.core import Agent
 
 logger = logging.getLogger(__name__)
 

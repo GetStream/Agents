@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
-from vision_agents.testing import (
+from stream_agents.testing import (
     ChatMessageEvent,
     FunctionCallEvent,
     FunctionCallOutputEvent,

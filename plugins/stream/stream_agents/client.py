@@ -5,7 +5,7 @@ import warnings
 from dataclasses import dataclass, replace
 from typing import Any, Optional, Sequence, Union
 
-from vision_agents.core.llm.function_registry import FunctionRegistry
+from stream_agents.core.llm.function_registry import FunctionRegistry
 
 from ._backend import TOKEN_VALIDITY_SECONDS, Backend, acting_for
 from ._generated.api.default import (

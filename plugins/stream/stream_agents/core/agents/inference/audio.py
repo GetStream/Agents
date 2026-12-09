@@ -1,8 +1,8 @@
 from dataclasses import dataclass
 
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.utils.stream import Stream
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.utils.stream import Stream
 
 __all__ = [
     "AudioInputStream",

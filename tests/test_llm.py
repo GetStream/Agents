@@ -1,6 +1,6 @@
 import pytest
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.types import Participant
 
 from tests.test_agents.test_inference.stubs import LLMStub
 

@@ -3,14 +3,14 @@ from collections.abc import AsyncIterator
 
 import numpy as np
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.realtime import Realtime
-from vision_agents.core.utils.audio_input_pacer import (
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.realtime import Realtime
+from stream_agents.core.utils.audio_input_pacer import (
     AudioInputPacer,
     AudioInputPacingConfig,
 )
-from vision_agents.core.utils.audio_queue import AudioQueue
+from stream_agents.core.utils.audio_queue import AudioQueue
 
 from tests.base_test import BaseTest
 

@@ -6,8 +6,8 @@ The `_generate_sfu_events.py` script automatically generates Python dataclass wr
 
 ## Location
 
-- **Generator Script**: `plugins/getstream/_generate_sfu_events.py`
-- **Generated Output**: `plugins/getstream/vision_agents/plugins/getstream/sfu_events.py`
+- **Generator Script**: `plugins/stream/_generate_sfu_events.py`
+- **Generated Output**: `plugins/stream/stream_agents/getstream/sfu_events.py`
 
 ## Key Features
 
@@ -91,7 +91,7 @@ Each generated class provides:
 ### Regenerating Events
 
 ```bash
-cd plugins/getstream
+cd plugins/stream
 uv run python _generate_sfu_events.py
 ```
 
@@ -113,7 +113,7 @@ uv run python _generate_sfu_events.py --verify-types --verify
 ### Example Usage
 
 ```python
-from vision_agents.plugins.getstream.sfu_events import (
+from stream_agents.getstream.sfu_events import (
     AudioLevelEvent,
     TrackUnpublishedEvent,
     Participant  # Now properly typed!
@@ -229,8 +229,8 @@ The sfu_events module is part of the GetStream plugin and should be imported fro
 
 ```python
 # Import sfu_events from the getstream plugin
-from vision_agents.plugins.getstream import sfu_events
-from vision_agents.plugins.getstream.sfu_events import AudioLevelEvent
+from stream_agents.getstream import sfu_events
+from stream_agents.getstream.sfu_events import AudioLevelEvent
 ```
 
 ## Event Manager Integration
@@ -241,8 +241,8 @@ The EventManager has been updated to seamlessly handle the new protobuf events:
 
 1. **Register protobuf event classes** like any other event:
    ```python
-   from vision_agents.core.events.manager import EventManager
-   from vision_agents.plugins.getstream.sfu_events import AudioLevelEvent
+   from stream_agents.core.events.manager import EventManager
+   from stream_agents.getstream.sfu_events import AudioLevelEvent
 
    manager = EventManager()
    manager.register(AudioLevelEvent)

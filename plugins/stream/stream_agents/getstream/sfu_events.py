@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional
 from dataclasses_json import DataClassJsonMixin
 from google.protobuf.json_format import MessageToDict
 from getstream.video.rtc.pb.stream.video.sfu.event import events_pb2
-from vision_agents.core.events.base import BaseEvent
+from stream_agents.core.events.base import BaseEvent
 
 # Note: For enum fields typed as 'int', use the corresponding enum from:
 # getstream.video.rtc.pb.stream.video.sfu.models.models_pb2

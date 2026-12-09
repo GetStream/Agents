@@ -4,8 +4,8 @@ import logging
 import types
 
 import pytest
-from vision_agents.core.events import BaseEvent
-from vision_agents.core.events.manager import EventManager, ExceptionEvent
+from stream_agents.core.events import BaseEvent
+from stream_agents.core.events.manager import EventManager, ExceptionEvent
 
 
 @dataclasses.dataclass

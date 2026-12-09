@@ -7,7 +7,7 @@ from types import FunctionType
 from typing import Any, Optional
 
 from dataclasses_json import DataClassJsonMixin
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.edge.types import Participant
 
 
 class AudioFormat(Enum):

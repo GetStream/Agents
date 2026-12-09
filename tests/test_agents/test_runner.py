@@ -7,12 +7,12 @@ import pytest
 from asgi_lifespan import LifespanManager
 from fastapi import FastAPI, HTTPException, Response
 from httpx import ASGITransport, AsyncClient
-from vision_agents.core import Agent, AgentLauncher, Runner, ServeOptions, User
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm import LLM
-from vision_agents.core.llm.llm import LLMResponseEvent
-from vision_agents.core.tts import TTS
-from vision_agents.core.warmup import Warmable
+from stream_agents.core import Agent, AgentLauncher, Runner, ServeOptions, User
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm import LLM
+from stream_agents.core.llm.llm import LLMResponseEvent
+from stream_agents.core.tts import TTS
+from stream_agents.core.warmup import Warmable
 
 
 class DummyTTS(TTS):

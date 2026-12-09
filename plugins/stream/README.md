@@ -29,8 +29,8 @@ Unset, the hosted router in the nearest healthy region is used. To pin one regio
 ## The whole pipeline, remotely
 
 ```python
-from vision_agents.core import Agent
-from vision_agents.plugins import getstream
+from stream_agents.core import Agent
+from stream_agents import getstream
 import stream_agents as stream
 
 agent = Agent(
@@ -95,7 +95,7 @@ A function can say how the backend treats its calls, and take the call it is run
 its first argument, annotated `ToolCallContext`. The model is not told about that argument:
 
 ```python
-from vision_agents.core.llm import ToolCallContext
+from stream_agents.core.llm import ToolCallContext
 
 
 @agent.llm.register_function(
@@ -154,7 +154,7 @@ run code it writes, and needs `DAYTONA_API_KEY` on the backend. Only a voice age
 them on the backend; joining a call never does, so sync before the agent takes calls:
 
 ```python
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 agent = Agent(config="customer_support")
 await agent.sync()
@@ -227,8 +227,8 @@ the same skills handed to the same slower model, and the same knowledge base loo
 mid-answer.
 
 ```python
-from vision_agents.core import Agent
-from vision_agents.core.harness import Skill
+from stream_agents.core import Agent
+from stream_agents.core.harness import Skill
 import stream_agents as stream
 
 config = await stream.define_agent(
@@ -330,7 +330,7 @@ run = await api.simulations.runs.get(run.id)
 A running session can be given more tools and have them taken back, for that session alone:
 
 ```python
-from vision_agents.core.llm import FunctionRegistry
+from stream_agents.core.llm import FunctionRegistry
 
 more = FunctionRegistry()
 
@@ -616,7 +616,7 @@ continue. `stream.define_agent` also accepts `video_source` and `video_max_frame
 Explicit attachments go to the same skill in an accelerated agent:
 
 ```python
-from vision_agents.core.llm import ImageContent
+from stream_agents.core.llm import ImageContent
 
 await agent.responses.create(
     "Compare these pictures.",

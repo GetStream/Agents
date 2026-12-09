@@ -11,10 +11,10 @@ import click
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from vision_agents.core import Agent, AgentLauncher
-from vision_agents.core.llm import RemotePipeline
-from vision_agents.core.utils import get_vision_agents_version
-from vision_agents.core.utils.logging import (
+from stream_agents.core import Agent, AgentLauncher
+from stream_agents.core.llm import RemotePipeline
+from stream_agents.core.utils import get_vision_agents_version
+from stream_agents.core.utils.logging import (
     configure_fastapi_loggers,
     configure_sdk_logger,
 )
@@ -144,7 +144,7 @@ class Runner:
     Examples:
         ```python
         # agent.py
-        from vision_agents.core import Runner, ServeOptions
+        from stream_agents.core import Runner, ServeOptions
 
         launcher = AgentLauncher(...)
         runner = Runner(launcher=launcher, serve_options=ServeOptions())

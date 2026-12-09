@@ -1,6 +1,6 @@
 import abc
 
-from vision_agents.core.utils.text import sanitize_text
+from stream_agents.core.utils.text import sanitize_text
 
 
 class Tokenizer(abc.ABC):

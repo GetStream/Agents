@@ -12,11 +12,11 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Union
 from urllib.parse import urlencode
 
 import aiohttp
-from vision_agents.core.agents import Agent
-from vision_agents.core.llm import FunctionRegistry, ImageContent
-from vision_agents.core.messaging import InboundMessage
-from vision_agents.core.telephony import InboundCall
-from vision_agents.core.utils.utils import await_or_run
+from stream_agents.core.agents import Agent
+from stream_agents.core.llm import FunctionRegistry, ImageContent
+from stream_agents.core.messaging import InboundMessage
+from stream_agents.core.telephony import InboundCall
+from stream_agents.core.utils.utils import await_or_run
 
 from ._backend import Backend
 from ._socket import Socket

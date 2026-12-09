@@ -3,7 +3,7 @@ import logging
 
 import pytest
 
-from vision_agents.core.utils.exceptions import log_exceptions
+from stream_agents.core.utils.exceptions import log_exceptions
 
 
 logger = logging.getLogger(__name__)

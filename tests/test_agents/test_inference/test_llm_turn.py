@@ -1,12 +1,12 @@
 import asyncio
 
 import pytest
-from vision_agents.core.agents.inference.llm_turn import LLMTurn, TurnState
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm.events import LLMResponseFinalEvent
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.stream import Stream
+from stream_agents.core.agents.inference.llm_turn import LLMTurn, TurnState
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm.events import LLMResponseFinalEvent
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.stream import Stream
 
 from .stubs import LLMStub
 

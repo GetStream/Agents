@@ -8,7 +8,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Iterable, Mapping, Optional, Sequence, Union
 
-from vision_agents.core.llm.function_registry import FunctionRegistry, ToolPolicy
+from stream_agents.core.llm.function_registry import FunctionRegistry, ToolPolicy
 
 from ._backend import API_KEY_ENV, API_SECRET_ENV, Backend, check_team
 from ._errors import RouterError

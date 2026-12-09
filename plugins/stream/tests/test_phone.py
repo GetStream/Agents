@@ -4,7 +4,7 @@ from typing import Any, AsyncIterator, Optional
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from vision_agents.core.telephony import OutboundCall
+from stream_agents.core.telephony import OutboundCall
 import stream_agents as stream
 
 

@@ -6,7 +6,7 @@ import numpy as np
 import onnxruntime as ort
 from getstream.video.rtc import PcmData
 from typing_extensions import Self
-from vision_agents.core.utils.utils import ensure_model
+from stream_agents.core.utils.utils import ensure_model
 
 __all__ = ("SileroVADSession", "SileroVADSessionPool", "SILERO_CHUNK")
 

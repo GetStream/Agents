@@ -13,10 +13,10 @@ from typing import (
 )
 
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events.manager import EventManager
-from vision_agents.core.observability import MetricsCollector
-from vision_agents.core.base import Component
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events.manager import EventManager
+from stream_agents.core.observability import MetricsCollector
+from stream_agents.core.base import Component
 
 from . import events
 from .events import (

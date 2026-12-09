@@ -1,7 +1,7 @@
 from typing import Any
 
 import pytest
-from vision_agents.core.llm import (
+from stream_agents.core.llm import (
     CallNotHeld,
     FunctionRegistry,
     ToolCallContext,

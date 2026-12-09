@@ -1,11 +1,11 @@
-from vision_agents.core.llm.tool_call import (
+from stream_agents.core.llm.tool_call import (
     CallNotHeld,
     ToolCallContext,
     ToolConversation,
     ToolUser,
 )
-from vision_agents.core.messaging import InboundMessage, MessageContext
-from vision_agents.core.telephony import CallContext, InboundCall
+from stream_agents.core.messaging import InboundMessage, MessageContext
+from stream_agents.core.telephony import CallContext, InboundCall
 
 from ._backend import Backend
 from ._generated.models import (

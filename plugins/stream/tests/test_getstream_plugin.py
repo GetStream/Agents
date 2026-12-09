@@ -1,6 +1,6 @@
-from vision_agents.core.edge.events import TrackAddedEvent, TrackRemovedEvent
-from vision_agents.core.edge.types import TrackType
-from vision_agents.core.events.manager import EventManager
+from stream_agents.core.edge.events import TrackAddedEvent, TrackRemovedEvent
+from stream_agents.core.edge.types import TrackType
+from stream_agents.core.events.manager import EventManager
 
 
 class TestTrackRepublishing:

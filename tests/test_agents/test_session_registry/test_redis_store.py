@@ -3,7 +3,7 @@ import asyncio
 import pytest
 import redis.asyncio as redis
 from testcontainers.redis import RedisContainer
-from vision_agents.core.agents.session_registry.redis_store import RedisSessionKVStore
+from stream_agents.core.agents.session_registry.redis_store import RedisSessionKVStore
 
 
 @pytest.fixture(scope="module")

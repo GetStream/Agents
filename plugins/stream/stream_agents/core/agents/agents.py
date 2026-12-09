@@ -2266,13 +2266,9 @@ def _accelerated_defaults(
     phone: Optional[Telephony],
 ) -> tuple[EdgeTransport, LLM | AudioLLM | VideoLLM, User, Optional[Telephony]]:
     """Fill in the acceleration plugins when an agent is built from a stored config."""
-    try:
-        from vision_agents.plugins import getstream
-        import stream_agents as stream
-    except ImportError as exc:
-        raise ValueError(
-            "Agent(config=) needs stream-agents and vision-agents-plugins-getstream"
-        ) from exc
+    # Imported here: stream_agents imports this module, so a top-level import would be circular.
+    import stream_agents as stream
+    from stream_agents import getstream
 
     if edge is None:
         edge = getstream.Edge()

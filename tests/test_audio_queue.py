@@ -4,7 +4,7 @@ import logging
 import numpy as np
 import pytest
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.utils.audio_queue import AudioQueue
+from stream_agents.core.utils.audio_queue import AudioQueue
 
 
 class TestAudioQueue:

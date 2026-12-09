@@ -4,8 +4,8 @@ from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock
 
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.llm.llm import LLM
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.llm.llm import LLM
 
 from ._events import (
     ChatMessageEvent,

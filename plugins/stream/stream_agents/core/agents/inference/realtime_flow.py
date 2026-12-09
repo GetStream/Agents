@@ -37,7 +37,7 @@ from .audio import (
 from .base import InferenceFlow
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents import Conversation
+    from stream_agents.core.agents import Conversation
 
 logger = logging.getLogger(__name__)
 tracer: Tracer = trace.get_tracer("agents")

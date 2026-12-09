@@ -4,17 +4,17 @@ import time
 import uuid
 from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, Union
 
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import llm
-from vision_agents.core.llm.llm import ImageContent, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import llm
+from stream_agents.core.llm.llm import ImageContent, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.utils import cancel_and_wait
 
 from ._backend import Backend
 from ._routerconfig import ensure_router
 from ._socket import Socket
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents import Conversation
+    from stream_agents.core.agents import Conversation
 
 logger = logging.getLogger(__name__)
 

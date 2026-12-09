@@ -23,7 +23,7 @@ def test_importing_vision_agents_core_is_silent_when_redis_missing() -> None:
         "import warnings\n"
         "with warnings.catch_warnings(record=True) as w:\n"
         "    warnings.simplefilter('always')\n"
-        "    import vision_agents.core  # noqa: F401\n"
+        "    import stream_agents.core  # noqa: F401\n"
         "print(len(w))\n"
         "for entry in w:\n"
         "    print(repr(entry.message))\n"
@@ -31,14 +31,14 @@ def test_importing_vision_agents_core_is_silent_when_redis_missing() -> None:
     assert result.returncode == 0, result.stderr
     first_line = result.stdout.splitlines()[0]
     assert first_line == "0", (
-        f"expected zero warnings from `import vision_agents.core`, got:\n{result.stdout}"
+        f"expected zero warnings from `import stream_agents.core`, got:\n{result.stdout}"
     )
 
 
 def test_direct_redis_store_import_raises_actionable_error() -> None:
     result = _run_with_redis_blocked(
         "try:\n"
-        "    import vision_agents.core.agents.session_registry.redis_store  # noqa: F401\n"
+        "    import stream_agents.core.agents.session_registry.redis_store  # noqa: F401\n"
         "except ModuleNotFoundError as exc:\n"
         "    print(exc.name)\n"
         "    print(exc)\n"
@@ -49,4 +49,4 @@ def test_direct_redis_store_import_raises_actionable_error() -> None:
     lines = result.stdout.splitlines()
     assert lines[0] == "redis"
     message = "\n".join(lines[1:])
-    assert "vision-agents[redis]" in message
+    assert "stream-agents[redis]" in message

@@ -6,11 +6,11 @@ from typing import Any, AsyncIterator, Optional
 
 import numpy as np
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.instructions import Instructions
-from vision_agents.core.llm import realtime
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.instructions import Instructions
+from stream_agents.core.llm import realtime
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.utils import cancel_and_wait
 
 from ._backend import Backend
 from ._routerconfig import ensure_router

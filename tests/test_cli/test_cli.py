@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
-from vision_agents.cli.agent import agent_cmd
-from vision_agents.cli.init import init_cmd
+from stream_agents.cli.agent import agent_cmd
+from stream_agents.cli.init import init_cmd
 
 
 class TestInitCommand:
@@ -46,7 +46,7 @@ class TestInitCommand:
         result = runner.invoke(init_cmd, [])
         assert result.exit_code != 0
         assert "agent name is required" in result.output
-        assert "vision-agents init my-agent" in result.output
+        assert "stream-agents init my-agent" in result.output
 
 
 class TestAgentCommand:
@@ -162,7 +162,7 @@ class TestAgentCommand:
         pkg.mkdir()
         (pkg / "__init__.py").write_text("")
         (pkg / "api.py").write_text(
-            "from vision_agents.core import Runner\n"
+            "from stream_agents.core import Runner\n"
             "class _Runner(Runner):\n"
             "    def __init__(self): pass\n"
             "    def cli(self, args=None):\n"
@@ -182,7 +182,7 @@ class TestAgentCommand:
             '[tool.vision-agents.agent]\nentrypoint = "stub_runner:runner"\n'
         )
         (tmp_path / "stub_runner.py").write_text(
-            "from vision_agents.core import Runner\n"
+            "from stream_agents.core import Runner\n"
             "class _Runner(Runner):\n"
             "    def __init__(self): pass\n"
             "    def cli(self, args=None):\n"
@@ -218,7 +218,7 @@ class TestAgentCommand:
         )
         (tmp_path / "override_mod.py").write_text(
             "import sys\n"
-            "from vision_agents.core import Runner\n"
+            "from stream_agents.core import Runner\n"
             "class _Runner(Runner):\n"
             "    def __init__(self): pass\n"
             "    def cli(self, args=None):\n"
@@ -235,7 +235,7 @@ class TestAgentCommand:
     ):
         log_file = tmp_path / "called.txt"
         (tmp_path / "noconfig_mod.py").write_text(
-            "from vision_agents.core import Runner\n"
+            "from stream_agents.core import Runner\n"
             "class _Runner(Runner):\n"
             "    def __init__(self): pass\n"
             "    def cli(self, args=None):\n"

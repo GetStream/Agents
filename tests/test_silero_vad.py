@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 from getstream.video.rtc import AudioFormat, PcmData
-from vision_agents.core.vad.silero import SILERO_CHUNK, SileroVADSessionPool
+from stream_agents.core.vad.silero import SILERO_CHUNK, SileroVADSessionPool
 
 
 @pytest.mark.integration

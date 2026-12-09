@@ -3,8 +3,8 @@
 import asyncio
 from typing import Any, Awaitable, Callable, Optional
 
-from vision_agents.core.llm.function_registry import FunctionRegistry
-from vision_agents.core.llm.tool_call import (
+from stream_agents.core.llm.function_registry import FunctionRegistry
+from stream_agents.core.llm.tool_call import (
     ToolCallContext,
     ToolConversation,
     ToolUser,

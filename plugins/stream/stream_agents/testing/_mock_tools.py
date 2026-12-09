@@ -15,8 +15,8 @@ from contextlib import contextmanager
 from typing import Any
 from unittest.mock import AsyncMock
 
-from vision_agents.core.llm.llm import LLM
-from vision_agents.core.llm.tool_call import context_parameter
+from stream_agents.core.llm.llm import LLM
+from stream_agents.core.llm.tool_call import context_parameter
 
 
 @contextmanager

@@ -4,7 +4,7 @@ from typing import AsyncIterator
 
 import httpx
 import pytest
-from vision_agents.core.telephony import InboundCall, OutboundCall
+from stream_agents.core.telephony import InboundCall, OutboundCall
 import stream_agents as stream
 
 URL_ENV = "STREAM_ACCELERATION_URL"

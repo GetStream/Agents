@@ -1,7 +1,7 @@
 """Tests for TranscriptBuffer."""
 
 import pytest
-from vision_agents.core.agents.transcript import TranscriptBuffer
+from stream_agents.core.agents.transcript import TranscriptBuffer
 
 
 @pytest.fixture

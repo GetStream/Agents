@@ -4,13 +4,13 @@ import json
 import pytest
 import redis.asyncio as redis
 from testcontainers.redis import RedisContainer
-from vision_agents.core.agents.session_registry import SessionKVStore, SessionRegistry
-from vision_agents.core.agents.session_registry.in_memory_store import (
+from stream_agents.core.agents.session_registry import SessionKVStore, SessionRegistry
+from stream_agents.core.agents.session_registry.in_memory_store import (
     InMemorySessionKVStore,
 )
-from vision_agents.core.agents.session_registry.redis_store import RedisSessionKVStore
-from vision_agents.core.agents.session_registry.types import SessionInfo
-from vision_agents.core.observability.agent import AgentMetrics
+from stream_agents.core.agents.session_registry.redis_store import RedisSessionKVStore
+from stream_agents.core.agents.session_registry.types import SessionInfo
+from stream_agents.core.observability.agent import AgentMetrics
 
 
 @pytest.fixture(scope="module")

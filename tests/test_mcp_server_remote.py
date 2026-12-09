@@ -18,8 +18,8 @@ from typing import Any, Optional
 from unittest.mock import AsyncMock
 
 
-from vision_agents.core.mcp import mcp_server_remote
-from vision_agents.core.mcp.mcp_server_remote import MCPServerRemote
+from stream_agents.core.mcp import mcp_server_remote
+from stream_agents.core.mcp.mcp_server_remote import MCPServerRemote
 
 
 class _TaskTrackingAsyncCM:

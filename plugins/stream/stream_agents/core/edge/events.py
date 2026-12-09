@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.events import PluginBaseEvent
+from stream_agents.core.events import PluginBaseEvent
 
 from .call import Call
 from .types import Participant, TrackType

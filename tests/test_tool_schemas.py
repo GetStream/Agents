@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Optional
 
 import pytest
 from pydantic import BaseModel, Field
-from vision_agents.core.llm import FunctionRegistry, ToolArgumentsError
+from stream_agents.core.llm import FunctionRegistry, ToolArgumentsError
 
 
 def _parameters(registry: FunctionRegistry) -> dict:

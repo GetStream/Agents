@@ -7,12 +7,12 @@ import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import SEVERAL_SPEAKERS, ImageContent
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import SEVERAL_SPEAKERS, ImageContent
 import stream_agents as stream
 from stream_agents._backend import CUSTOMER_ENV, URL_ENV
-from vision_agents.testing import answer
+from stream_agents.testing import answer
 
 STT_TARGET = os.getenv("STREAM_ACCELERATION_STT", "en-low-latency")
 TTS_TARGET = os.getenv("STREAM_ACCELERATION_TTS", "en-low-latency")

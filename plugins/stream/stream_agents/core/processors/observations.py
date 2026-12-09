@@ -7,8 +7,8 @@ from dataclasses import dataclass
 
 import av
 
-from vision_agents.core.llm import ImageContent
-from vision_agents.core.llm.llm import jpeg_bytes
+from stream_agents.core.llm import ImageContent
+from stream_agents.core.llm.llm import jpeg_bytes
 
 
 @dataclass(frozen=True)

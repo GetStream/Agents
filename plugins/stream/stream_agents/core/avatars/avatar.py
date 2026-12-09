@@ -2,10 +2,10 @@ import abc
 import logging
 
 import aiortc
-from vision_agents.core.agents.inference import AudioOutputStream
-from vision_agents.core.events import EventManager
-from vision_agents.core.observability import MetricsCollector
-from vision_agents.core.base import Component
+from stream_agents.core.agents.inference import AudioOutputStream
+from stream_agents.core.events import EventManager
+from stream_agents.core.observability import MetricsCollector
+from stream_agents.core.base import Component
 
 logger = logging.getLogger(__name__)
 

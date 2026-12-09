@@ -2,8 +2,8 @@ import av
 import pytest
 from PIL import Image
 
-from vision_agents.core.llm import ImageContent
-from vision_agents.core.processors.observations import ObservationBuffer
+from stream_agents.core.llm import ImageContent
+from stream_agents.core.processors.observations import ObservationBuffer
 
 
 @pytest.fixture

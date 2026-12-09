@@ -1,5 +1,5 @@
 import pytest
-from vision_agents.core.utils.tokenizer import TTSSentenceTokenizer
+from stream_agents.core.utils.tokenizer import TTSSentenceTokenizer
 
 
 @pytest.fixture

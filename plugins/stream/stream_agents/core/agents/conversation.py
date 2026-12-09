@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.edge.types import Participant
 
 logger = logging.getLogger(__name__)
 

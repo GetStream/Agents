@@ -1,13 +1,13 @@
-"""``vision-agents init`` — scaffold a new agent project."""
+"""``stream-agents init`` — scaffold a new agent project."""
 
 from pathlib import Path
 
 import click
 from jinja2 import TemplateError
 
-from vision_agents.cli.errors import CliError
-from vision_agents.cli.init.scaffold import create_project
-from vision_agents.cli.init.uv import install_dependencies
+from stream_agents.cli.errors import CliError
+from stream_agents.cli.init.scaffold import create_project
+from stream_agents.cli.init.uv import install_dependencies
 
 
 @click.command(
@@ -29,7 +29,7 @@ from vision_agents.cli.init.uv import install_dependencies
 def init_cmd(name: str | None, no_install: bool) -> None:
     if not name:
         raise CliError(
-            "agent name is required.\n\nExample: vision-agents init my-agent"
+            "agent name is required.\n\nExample: stream-agents init my-agent"
         )
     install = not no_install
     target = Path(name).resolve()

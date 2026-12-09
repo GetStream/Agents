@@ -1,4 +1,4 @@
-from vision_agents.core.utils.text import mask_phone_number
+from stream_agents.core.utils.text import mask_phone_number
 
 
 class TestMaskPhoneNumber:

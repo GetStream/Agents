@@ -9,9 +9,9 @@ import logging
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
-from vision_agents.core.llm.llm import LLM
-from vision_agents.testing import ChatMessageEvent
-from vision_agents.testing._utils import collect_simple_response
+from stream_agents.core.llm.llm import LLM
+from stream_agents.testing import ChatMessageEvent
+from stream_agents.testing._utils import collect_simple_response
 
 logger = logging.getLogger(__name__)
 

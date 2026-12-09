@@ -6,7 +6,7 @@ Tests the markdown-aware chunking algorithm and chunk management.
 
 import pytest
 from unittest.mock import Mock, AsyncMock
-from vision_agents.plugins.getstream.stream_conversation import StreamConversation
+from stream_agents.getstream.stream_conversation import StreamConversation
 
 
 class TestMessageChunking:

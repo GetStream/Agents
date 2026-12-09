@@ -8,7 +8,7 @@ except ImportError as err:
     if err.name and err.name.startswith("redis"):
         raise ModuleNotFoundError(
             "Redis support requires the `redis` extra. "
-            "Install it with: pip install 'vision-agents[redis]'",
+            "Install it with: pip install 'stream-agents[redis]'",
             name="redis",
         ) from err
     raise

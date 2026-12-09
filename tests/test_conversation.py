@@ -1,12 +1,12 @@
 import datetime
 import pytest
 
-from vision_agents.core.agents.conversation import (
+from stream_agents.core.agents.conversation import (
     Conversation,
     Message,
     InMemoryConversation,
 )
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.edge.types import Participant
 
 ALICE = Participant(original=None, user_id="alice", id="alice-1", name="Alice")
 BOB = Participant(original=None, user_id="bob", id="bob-1", name="Bob")

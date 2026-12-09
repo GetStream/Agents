@@ -7,23 +7,23 @@ from uuid import uuid4
 
 import aiortc
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.agents.agents import DEFAULT_INSTRUCTIONS
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.function_registry import FunctionRegistry
-from vision_agents.core.llm.llm import (
+from stream_agents.core.agents.agents import DEFAULT_INSTRUCTIONS
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.function_registry import FunctionRegistry
+from stream_agents.core.llm.llm import (
     LLMResponseDelta,
     LLMResponseFinal,
     OmniLLM,
     ImageContent,
 )
-from vision_agents.core.llm.remote import (
+from stream_agents.core.llm.remote import (
     RemoteCall,
     RemoteEvent,
     RemoteFile,
     RemotePipelineError,
 )
-from vision_agents.core.utils.utils import cancel_and_wait
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 from ._backend import Backend
 from ._errors import RouterError

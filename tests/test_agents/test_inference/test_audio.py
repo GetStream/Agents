@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from getstream.video.rtc import PcmData
 from getstream.video.rtc.track_util import AudioFormat
-from vision_agents.core.agents.inference.audio import (
+from stream_agents.core.agents.inference.audio import (
     AudioOutputChunk,
     AudioOutputFlush,
     AudioOutputStream,

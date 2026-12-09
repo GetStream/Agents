@@ -1,7 +1,7 @@
 import logging
 
-from vision_agents.core.agents import events
-from vision_agents.core.events import EventManager
+from stream_agents.core.agents import events
+from stream_agents.core.events import EventManager
 
 logger = logging.getLogger(__name__)
 

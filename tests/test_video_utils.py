@@ -4,7 +4,7 @@ import av
 import numpy as np
 from fractions import Fraction
 
-from vision_agents.core.utils.video_utils import ensure_even_dimensions, resize_frame
+from stream_agents.core.utils.video_utils import ensure_even_dimensions, resize_frame
 
 
 class TestEnsureEvenDimensions:

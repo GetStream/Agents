@@ -3,10 +3,10 @@ import logging
 from typing import Any, Optional
 
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseEvent
-from vision_agents.core.llm.realtime import Realtime
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseEvent
+from stream_agents.core.llm.realtime import Realtime
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 import aiortc
 
@@ -59,7 +59,7 @@ class TestRealtimeRunToolInBackground:
         async def failing_tool():
             raise ValueError("tool failed")
 
-        with caplog.at_level(logging.ERROR, logger="vision_agents.core.llm.realtime"):
+        with caplog.at_level(logging.ERROR, logger="stream_agents.core.llm.realtime"):
             rt._run_tool_in_background(failing_tool())
             await asyncio.sleep(0)  # let tool raise
             await asyncio.sleep(0)  # let done_callback fire

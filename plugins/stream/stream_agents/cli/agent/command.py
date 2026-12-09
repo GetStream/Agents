@@ -1,11 +1,11 @@
-"""``vision-agents agent`` — resolve the entrypoint, then dispatch in-process."""
+"""``stream-agents agent`` — resolve the entrypoint, then dispatch in-process."""
 
 from pathlib import Path
 
 import click
 
-from vision_agents.cli.agent.config import resolve_entrypoint
-from vision_agents.cli.agent.dispatch import dispatch_target
+from stream_agents.cli.agent.config import resolve_entrypoint
+from stream_agents.cli.agent.dispatch import dispatch_target
 
 
 @click.command(

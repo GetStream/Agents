@@ -1,7 +1,7 @@
 import pytest
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.utils.audio_filter import FirstSpeakerWinsFilter
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.utils.audio_filter import FirstSpeakerWinsFilter
 
 
 def _participant(user_id: str, id: str = "") -> Participant:

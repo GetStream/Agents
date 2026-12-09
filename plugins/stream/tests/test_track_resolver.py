@@ -4,7 +4,7 @@ import pytest
 from getstream.video.rtc.pb.stream.video.sfu.models.models_pb2 import (
     TrackType as StreamTrackType,
 )
-from vision_agents.plugins.getstream._track_resolver import TrackResolver
+from stream_agents.getstream._track_resolver import TrackResolver
 
 
 @pytest.fixture

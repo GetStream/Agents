@@ -5,19 +5,19 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.agents.transcript import TranscriptMode
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events.manager import EventManager
-from vision_agents.core.observability import MetricsCollector
-from vision_agents.core.stt import events
-from vision_agents.core.stt.events import (
+from stream_agents.core.agents.transcript import TranscriptMode
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events.manager import EventManager
+from stream_agents.core.observability import MetricsCollector
+from stream_agents.core.stt import events
+from stream_agents.core.stt.events import (
     STTConnectedEvent,
     STTDisconnectedEvent,
     STTErrorEvent,
 )
-from vision_agents.core.turn_detection import TurnEnded, TurnStarted
-from vision_agents.core.base import Component
-from vision_agents.core.utils.stream import Stream
+from stream_agents.core.turn_detection import TurnEnded, TurnStarted
+from stream_agents.core.base import Component
+from stream_agents.core.utils.stream import Stream
 
 logger = logging.getLogger(__name__)
 

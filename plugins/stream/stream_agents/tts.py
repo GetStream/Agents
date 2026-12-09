@@ -6,8 +6,8 @@ from typing import Any, AsyncIterator, Optional, Union
 
 import numpy as np
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core import tts
+from stream_agents.core.utils.utils import cancel_and_wait
 
 from ._backend import Backend
 from ._routerconfig import ensure_router

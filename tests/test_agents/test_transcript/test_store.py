@@ -2,7 +2,7 @@
 
 import pytest
 
-from vision_agents.core.agents.transcript import TranscriptStore
+from stream_agents.core.agents.transcript import TranscriptStore
 
 
 class TestTranscriptStore:

@@ -13,8 +13,8 @@ from getstream.models import (
     MessagePaginationParams,
     MessageRequest,
 )
-from vision_agents.core.agents.conversation import Message
-from vision_agents.plugins.getstream.stream_conversation import StreamConversation
+from stream_agents.core.agents.conversation import Message
+from stream_agents.getstream.stream_conversation import StreamConversation
 
 logger = logging.getLogger(__name__)
 

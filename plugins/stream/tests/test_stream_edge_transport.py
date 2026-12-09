@@ -7,8 +7,8 @@ import pytest
 from getstream.models import QueryUsersPayload, UserRequest
 from getstream.video.rtc import ConnectionManager
 from getstream.video.rtc.pb.stream.video.sfu.models.models_pb2 import Participant
-from vision_agents.core.edge.types import User
-from vision_agents.plugins.getstream.stream_edge_transport import (
+from stream_agents.core.edge.types import User
+from stream_agents.getstream.stream_edge_transport import (
     StreamConnection,
     StreamEdge,
     _to_core_participant,

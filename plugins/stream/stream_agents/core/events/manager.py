@@ -62,13 +62,13 @@ class EventManager:
 
     Example:
         ```python
-        from vision_agents.core.events.manager import EventManager
-        from vision_agents.core.agents.events import (
+        from stream_agents.core.events.manager import EventManager
+        from stream_agents.core.agents.events import (
             AgentTurnEndedEvent,
             AgentTurnStartedEvent,
             UserTranscriptEvent,
         )
-        from vision_agents.core.llm.events import LLMResponseFinalEvent
+        from stream_agents.core.llm.events import LLMResponseFinalEvent
 
         # Create event manager
         manager = EventManager()
@@ -144,8 +144,8 @@ class EventManager:
 
         Example:
             ```python
-            from vision_agents.core.agents.events import UserTranscriptEvent
-            from vision_agents.core.llm.events import LLMResponseFinalEvent
+            from stream_agents.core.agents.events import UserTranscriptEvent
+            from stream_agents.core.llm.events import LLMResponseFinalEvent
 
             manager = EventManager()
             manager.register(UserTranscriptEvent, LLMResponseFinalEvent)
@@ -204,11 +204,11 @@ class EventManager:
         Example:
             ```python
             # Register all TTS events from the core module
-            from vision_agents.core.tts import events as tts_events
+            from stream_agents.core.tts import events as tts_events
             manager.register_events_from_module(tts_events, prefix="plugin.tts")
 
             # Register all LLM events from the core module
-            from vision_agents.core.llm import events as llm_events
+            from stream_agents.core.llm import events as llm_events
             manager.register_events_from_module(llm_events, prefix="plugin.")
             ```
 

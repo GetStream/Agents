@@ -3,8 +3,8 @@
 import tomllib
 from pathlib import Path
 
-from vision_agents.cli.agent.models import ResolvedEntrypoint
-from vision_agents.cli.errors import CliError
+from stream_agents.cli.agent.models import ResolvedEntrypoint
+from stream_agents.cli.errors import CliError
 
 CONFIG_FILENAME = "pyproject.toml"
 CONFIG_KEY = "tool.vision-agents.agent.entrypoint"

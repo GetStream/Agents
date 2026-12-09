@@ -9,24 +9,24 @@ import time
 
 import av
 from PIL import Image
-from vision_agents.core import Agent, User
-from vision_agents.core.agents.agents import DEFAULT_INSTRUCTIONS
-from vision_agents.core.harness import Daytona, DefaultHarness
-from vision_agents.core.llm import FunctionRegistry
-from vision_agents.core.llm.llm import ImageContent
-from vision_agents.core.llm.tool_call import (
+from stream_agents.core import Agent, User
+from stream_agents.core.agents.agents import DEFAULT_INSTRUCTIONS
+from stream_agents.core.harness import Daytona, DefaultHarness
+from stream_agents.core.llm import FunctionRegistry
+from stream_agents.core.llm.llm import ImageContent
+from stream_agents.core.llm.tool_call import (
     ToolCallContext,
     ToolConversation,
     ToolUser,
 )
-from vision_agents.core.llm.remote import (
+from stream_agents.core.llm.remote import (
     RemoteCall,
     RemotePhone,
     RemoteEvent,
     RemoteFile,
     RemotePipelineError,
 )
-from vision_agents.plugins import getstream
+from stream_agents import getstream
 import stream_agents as stream
 
 SETTLE = 2.0

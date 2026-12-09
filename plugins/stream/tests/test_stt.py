@@ -9,9 +9,9 @@ import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import Transcript
-from vision_agents.core.stt.events import (
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import Transcript
+from stream_agents.core.stt.events import (
     STTConnectedEvent,
     STTDisconnectedEvent,
     STTErrorEvent,

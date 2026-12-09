@@ -5,27 +5,27 @@ import numpy as np
 import pytest
 from getstream.video.rtc import PcmData
 from getstream.video.rtc.track_util import AudioFormat
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.agents.events import (
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.agents.events import (
     AgentTurnEndedEvent,
     AgentTurnStartedEvent,
     UserTurnEndedEvent,
     UserTurnStartedEvent,
 )
-from vision_agents.core.agents.inference.audio import (
+from stream_agents.core.agents.inference.audio import (
     AudioInputChunk,
     AudioInputStream,
     AudioOutputChunk,
     AudioOutputFlush,
     AudioOutputStream,
 )
-from vision_agents.core.agents.inference.realtime_flow import (
+from stream_agents.core.agents.inference.realtime_flow import (
     RealtimeInferenceFlow,
 )
-from vision_agents.core.agents.transcript import TranscriptStore
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm.realtime import (
+from stream_agents.core.agents.transcript import TranscriptStore
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm.realtime import (
     Realtime,
     RealtimeAgentSpeechEnded,
     RealtimeAgentSpeechStarted,
@@ -36,7 +36,7 @@ from vision_agents.core.llm.realtime import (
     RealtimeUserSpeechStarted,
     RealtimeUserTranscript,
 )
-from vision_agents.core.utils.stream import Stream
+from stream_agents.core.utils.stream import Stream
 
 from .stubs import RealtimeStub
 

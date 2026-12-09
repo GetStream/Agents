@@ -6,41 +6,41 @@ from uuid import uuid4
 from opentelemetry import trace
 from opentelemetry.context import Context
 from opentelemetry.trace import Tracer
-from vision_agents.core.agents.events import (
+from stream_agents.core.agents.events import (
     AgentTurnEndedEvent,
     AgentTurnStartedEvent,
     UserTranscriptEvent,
     UserTurnEndedEvent,
     UserTurnStartedEvent,
 )
-from vision_agents.core.agents.transcript import TranscriptStore
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm import LLM, Realtime
-from vision_agents.core.llm.events import LLMResponseFinalEvent
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.stt import STT
-from vision_agents.core.stt.stt import Transcript
-from vision_agents.core.tts import TTS
-from vision_agents.core.tts.tts import (
+from stream_agents.core.agents.transcript import TranscriptStore
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm import LLM, Realtime
+from stream_agents.core.llm.events import LLMResponseFinalEvent
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.stt import STT
+from stream_agents.core.stt.stt import Transcript
+from stream_agents.core.tts import TTS
+from stream_agents.core.tts.tts import (
     TTSInput,
     TTSInputEnd,
     TTSOutputChunk,
     TTSOutputEnd,
 )
-from vision_agents.core.turn_detection import TurnDetector, TurnEnded, TurnStarted
-from vision_agents.core.utils.exceptions import log_exceptions
-from vision_agents.core.utils.stream import Stream
-from vision_agents.core.utils.text import sanitize_text
-from vision_agents.core.utils.tokenizer import TTSSentenceTokenizer
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.turn_detection import TurnDetector, TurnEnded, TurnStarted
+from stream_agents.core.utils.exceptions import log_exceptions
+from stream_agents.core.utils.stream import Stream
+from stream_agents.core.utils.text import sanitize_text
+from stream_agents.core.utils.tokenizer import TTSSentenceTokenizer
+from stream_agents.core.utils.utils import cancel_and_wait
 
 from .audio import AudioInputStream, AudioOutputChunk, AudioOutputStream
 from .base import InferenceFlow
 from .llm_turn import LLMTurn, TurnState
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents import Conversation
+    from stream_agents.core.agents import Conversation
 
 logger = logging.getLogger(__name__)
 tracer: Tracer = trace.get_tracer("agents")

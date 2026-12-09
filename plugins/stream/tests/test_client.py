@@ -9,7 +9,7 @@ import httpx
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from vision_agents.core.llm import FunctionRegistry
+from stream_agents.core.llm import FunctionRegistry
 import stream_agents as stream
 
 WHEN = "2026-01-01T00:00:00Z"

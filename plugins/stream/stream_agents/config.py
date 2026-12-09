@@ -2,7 +2,7 @@ import asyncio
 import logging
 from typing import Optional, TypeVar, Union
 
-from vision_agents.core.harness import Sandbox, Skill
+from stream_agents.core.harness import Sandbox, Skill
 
 from ._backend import Backend
 from ._generated import AuthenticatedClient

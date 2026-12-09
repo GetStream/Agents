@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TypeVar, cast
 
-from vision_agents.cli.errors import CliError
+from stream_agents.cli.errors import CliError
 
 F = TypeVar("F", bound=Callable[..., object])
 

@@ -13,14 +13,14 @@ from typing import Optional
 from unittest.mock import Mock
 
 import aiortc
-from vision_agents.core.agents.agents import Agent
-from vision_agents.core.edge.types import Participant, TrackType, User
-from vision_agents.core.llm.llm import LLM, VideoLLM
-from vision_agents.core.observability import MetricsCollector
-from vision_agents.core.processors.base_processor import (
+from stream_agents.core.agents.agents import Agent
+from stream_agents.core.edge.types import Participant, TrackType, User
+from stream_agents.core.llm.llm import LLM, VideoLLM
+from stream_agents.core.observability import MetricsCollector
+from stream_agents.core.processors.base_processor import (
     VideoProcessor,
 )
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 
 class MockVideoTrack:
@@ -108,7 +108,7 @@ class MockEdge:
     """Mock edge transport for testing"""
 
     def __init__(self):
-        from vision_agents.core.events.manager import EventManager
+        from stream_agents.core.events.manager import EventManager
 
         self.events = EventManager()
         self.add_track_subscriber_calls = []
@@ -377,7 +377,7 @@ class TestAgentTrackHandling:
 
         # Create agent with no processors but with TTS to satisfy validation
         # (VideoLLM alone doesn't count as a processing capability)
-        from vision_agents.core.events.manager import EventManager
+        from stream_agents.core.events.manager import EventManager
 
         mock_tts = Mock()
         mock_tts.events = EventManager()  # TTS needs an events manager

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
-from vision_agents.core.llm import ImageContent
+from stream_agents.core.llm import ImageContent
 
 
 @dataclass

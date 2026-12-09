@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from vision_agents.testing import (
+from stream_agents.testing import (
     ChatMessageEvent,
     FunctionCallEvent,
     FunctionCallOutputEvent,

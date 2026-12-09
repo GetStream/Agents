@@ -3,11 +3,12 @@ import os
 
 import pytest
 from dotenv import load_dotenv
-from vision_agents.core.agents import Agent
-from vision_agents.core.edge.types import User
-from vision_agents.core.mcp.mcp_server_local import MCPServerLocal
-from vision_agents.core.mcp.mcp_server_remote import MCPServerRemote
-from vision_agents.plugins import deepgram, elevenlabs, getstream
+from stream_agents.core.agents import Agent
+from stream_agents.core.edge.types import User
+from stream_agents.core.mcp.mcp_server_local import MCPServerLocal
+from stream_agents.core.mcp.mcp_server_remote import MCPServerRemote
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs
 from vision_agents.plugins.openai.openai_llm import OpenAILLM
 
 load_dotenv()

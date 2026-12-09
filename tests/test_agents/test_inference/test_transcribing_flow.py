@@ -4,44 +4,44 @@ import numpy as np
 import pytest
 from getstream.video.rtc import PcmData
 from getstream.video.rtc.track_util import AudioFormat
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.agents.events import (
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.agents.events import (
     AgentTurnEndedEvent,
     AgentTurnStartedEvent,
     UserTranscriptEvent,
     UserTurnEndedEvent,
     UserTurnStartedEvent,
 )
-from vision_agents.core.agents.inference.audio import (
+from stream_agents.core.agents.inference.audio import (
     AudioInputChunk,
     AudioInputStream,
     AudioOutputChunk,
     AudioOutputFlush,
     AudioOutputStream,
 )
-from vision_agents.core.agents.inference.transcribing_flow import (
+from stream_agents.core.agents.inference.transcribing_flow import (
     TranscribingInferenceFlow,
 )
-from vision_agents.core.agents.transcript import TranscriptStore
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm import LLM
-from vision_agents.core.llm.llm import (
+from stream_agents.core.agents.transcript import TranscriptStore
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm import LLM
+from stream_agents.core.llm.llm import (
     SEVERAL_SPEAKERS,
     LLMResponseDelta,
     LLMResponseFinal,
 )
-from vision_agents.core.stt import STT
-from vision_agents.core.stt.stt import Transcript, TranscriptResponse
-from vision_agents.core.tts import TTS
-from vision_agents.core.tts.tts import (
+from stream_agents.core.stt import STT
+from stream_agents.core.stt.stt import Transcript, TranscriptResponse
+from stream_agents.core.tts import TTS
+from stream_agents.core.tts.tts import (
     TTSInput,
     TTSInputEnd,
     TTSOutputChunk,
     TTSOutputEnd,
 )
-from vision_agents.core.turn_detection import TurnDetector, TurnEnded, TurnStarted
-from vision_agents.core.utils.stream import Stream
+from stream_agents.core.turn_detection import TurnDetector, TurnEnded, TurnStarted
+from stream_agents.core.utils.stream import Stream
 
 from .stubs import LLMStub, RealtimeStub, STTStub, TTSStub, TurnDetectorStub
 

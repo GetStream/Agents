@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from mcp import types
-from vision_agents.core.mcp import MCPConnectionState, MCPServerLocal
+from stream_agents.core.mcp import MCPConnectionState, MCPServerLocal
 
 ECHO_SERVER = Path(__file__).with_name("echo_mcp_server.py")
 

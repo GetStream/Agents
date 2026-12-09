@@ -1,8 +1,8 @@
 import asyncio
 
 import pytest
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_queue import VideoLatestNQueue
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_queue import VideoLatestNQueue
 
 
 class TestLatestNQueue:

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from vision_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.utils.video_track import QueuedVideoTrack
 from tests.base_test import BaseTest
 
 

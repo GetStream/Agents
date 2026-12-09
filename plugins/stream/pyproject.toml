@@ -2,26 +2,60 @@
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
+# The one Python distribution: the Stream Agents SDK (stream_agents), the agent runtime it
+# drives (stream_agents.core, .cli, .testing) and the Stream edge (stream_agents.getstream).
+# vision-agents is a compatibility package built from sdks/python that depends on this one.
 [project]
 name = "stream-agents"
 dynamic = ["version"]
-description = "Python SDK for Stream Agents: run tools for your agents, manage sessions, and call the Stream Agents API"
+description = "Python SDK for Stream Agents: build voice and video agents, run tools for them, manage sessions and call the Stream Agents API"
 readme = "README.md"
-keywords = ["stream", "acceleration", "routing", "LLM", "STT", "TTS", "AI", "voice agents", "agents"]
+keywords = ["stream", "acceleration", "routing", "LLM", "STT", "TTS", "AI", "video AI", "voice AI", "voice agents", "video agents", "agents"]
 requires-python = ">=3.11"
 license = "MIT"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Operating System :: OS Independent",
+]
 dependencies = [
-    "vision-agents>=0.9.0",
+    "getstream[webrtc,telemetry]>=4.1.0,<5",
+    "aiortc>=1.14.0,<1.15.0",
+    "av>=14.2.0, <17",
+    "python-dotenv>=1.1.1",
+    "pillow>=10.4.0",
+    "numpy>=1.24.0", # capped at <2.0 via workspace override in root pyproject.toml
+    "mcp>=1.23.3,<2",
+    "colorlog>=6.10.1",
+    "fastapi>=0.135.1",
+    "uvicorn>=0.38.0",
+    "urllib3>=2.6.3",
+    "onnxruntime>=1.16.1,<2",
+    "click>=8.1",
+    "jinja2>=3.1",
+    "pydantic>=2.7",
     "aiohttp>=3.10",
     "httpx>=0.27",
     "attrs>=23.2",
     "pyyaml>=6.0",
 ]
 
+[project.optional-dependencies]
+redis = ["redis[hiredis]>=5.0.0"]
+
 [project.urls]
 Documentation = "https://getstream.io/agents/docs/"
 Website = "https://getstream.io/agents/"
 Source = "https://github.com/GetStream/Agents"
+
+# vision-agents stays as a second name for the same command, for scripts written against it.
+[project.scripts]
+stream-agents = "stream_agents.cli.main:main"
+vision-agents = "stream_agents.cli.main:main"
 
 [tool.hatch.version]
 source = "vcs"
@@ -32,9 +66,6 @@ packages = ["stream_agents"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/stream_agents"]
-
-[tool.uv.sources]
-vision-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

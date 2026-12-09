@@ -5,8 +5,8 @@ import numpy as np
 import pytest
 from getstream.video.rtc.track_util import AudioFormat, PcmData
 from PIL import Image
-from vision_agents.core.avatars import AVSynchronizer
-from vision_agents.core.utils.video_track import VideoTrackClosedError
+from stream_agents.core.avatars import AVSynchronizer
+from stream_agents.core.utils.video_track import VideoTrackClosedError
 
 
 def _make_frame(width: int, height: int, color: str = "red") -> av.VideoFrame:

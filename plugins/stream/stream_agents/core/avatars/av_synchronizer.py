@@ -8,12 +8,12 @@ import av
 import av.frame
 from aiortc.mediastreams import MediaStreamError
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.agents.inference import AudioOutputChunk, AudioOutputStream
-from vision_agents.core.utils.video_track import (
+from stream_agents.core.agents.inference import AudioOutputChunk, AudioOutputStream
+from stream_agents.core.utils.video_track import (
     QueuedVideoTrack,
     VideoTrackClosedError,
 )
-from vision_agents.core.utils.video_utils import ensure_even_dimensions, resize_frame
+from stream_agents.core.utils.video_utils import ensure_even_dimensions, resize_frame
 
 __all__ = ["AVSynchronizer"]
 

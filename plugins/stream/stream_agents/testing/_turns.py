@@ -1,9 +1,9 @@
-from vision_agents.core.agents.conversation import Conversation
-from vision_agents.core.agents.inference.llm_turn import LLMTurn
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm.events import LLMResponseFinalEvent
-from vision_agents.core.llm.llm import LLM
+from stream_agents.core.agents.conversation import Conversation
+from stream_agents.core.agents.inference.llm_turn import LLMTurn
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm.events import LLMResponseFinalEvent
+from stream_agents.core.llm.llm import LLM
 
 
 async def answer(

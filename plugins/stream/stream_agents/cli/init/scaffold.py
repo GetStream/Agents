@@ -1,4 +1,4 @@
-"""Jinja template rendering for ``vision-agents init``."""
+"""Jinja template rendering for ``stream-agents init``."""
 
 import tempfile
 from pathlib import Path
@@ -19,7 +19,7 @@ TEMPLATE_FILES: dict[str, str] = {
 
 def jinja_env() -> Environment:
     return Environment(
-        loader=PackageLoader("vision_agents.cli.init", "templates"),
+        loader=PackageLoader("stream_agents.cli.init", "templates"),
         autoescape=select_autoescape(default=False),
         undefined=StrictUndefined,
         keep_trailing_newline=True,

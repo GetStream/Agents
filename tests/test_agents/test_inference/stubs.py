@@ -3,21 +3,21 @@ from typing import AsyncIterator, Callable, Iterable, Optional, Self
 
 import aiortc
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import LLM, Realtime
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.realtime import (
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import LLM, Realtime
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.realtime import (
     RealtimeAgentTranscript,
     RealtimeAudioOutput,
     RealtimeAudioOutputDone,
     RealtimeUserTranscript,
 )
-from vision_agents.core.stt import STT
-from vision_agents.core.stt.stt import Transcript
-from vision_agents.core.tts import TTS
-from vision_agents.core.tts.tts import TTSOutputChunk
-from vision_agents.core.turn_detection import TurnDetector, TurnEnded, TurnStarted
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.stt import STT
+from stream_agents.core.stt.stt import Transcript
+from stream_agents.core.tts import TTS
+from stream_agents.core.tts.tts import TTSOutputChunk
+from stream_agents.core.turn_detection import TurnDetector, TurnEnded, TurnStarted
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 __all__ = (
     "STTStub",

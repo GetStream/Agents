@@ -6,25 +6,25 @@ from unittest.mock import MagicMock, patch, AsyncMock
 import pytest
 import redis.asyncio as redis
 from testcontainers.redis import RedisContainer
-from vision_agents.core import Agent, AgentLauncher, User
-from vision_agents.core.agents.exceptions import (
+from stream_agents.core import Agent, AgentLauncher, User
+from stream_agents.core.agents.exceptions import (
     MaxConcurrentSessionsExceeded,
     MaxSessionsPerCallExceeded,
 )
-from vision_agents.core.agents.session_registry import SessionRegistry
-from vision_agents.core.agents.session_registry.in_memory_store import (
+from stream_agents.core.agents.session_registry import SessionRegistry
+from stream_agents.core.agents.session_registry.in_memory_store import (
     InMemorySessionKVStore,
 )
-from vision_agents.core.agents.session_registry.redis_store import (
+from stream_agents.core.agents.session_registry.redis_store import (
     RedisSessionKVStore,
 )
-from vision_agents.core.agents.session_registry.store import SessionKVStore
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm import LLM
-from vision_agents.core.llm.llm import LLMResponseEvent
-from vision_agents.core.tts import TTS
-from vision_agents.core.utils.utils import cancel_and_wait
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.agents.session_registry.store import SessionKVStore
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm import LLM
+from stream_agents.core.llm.llm import LLMResponseEvent
+from stream_agents.core.tts import TTS
+from stream_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.warmup import Warmable
 
 
 class DummyTTS(TTS):

@@ -6,12 +6,12 @@ from typing import Optional
 import aiortc
 import av
 from getstream.video.rtc import AudioStreamTrack, PcmData
-from vision_agents.core.observability import MetricsCollector
-from vision_agents.core.base import Component
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.observability import MetricsCollector
+from stream_agents.core.base import Component
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 if typing.TYPE_CHECKING:
-    from vision_agents.core import Agent
+    from stream_agents.core import Agent
 
 from .observations import ObservationBuffer
 

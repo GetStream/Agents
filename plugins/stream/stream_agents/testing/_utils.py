@@ -1,6 +1,6 @@
 from typing import AsyncIterator
 
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
 
 
 async def collect_simple_response(

@@ -14,10 +14,10 @@ _ORIGINAL_FACTORY = logging.getLogRecordFactory()
 _CALL_ID_ENABLED = True
 
 
-MAIN_LOGGER = logging.getLogger("vision_agents")
-# The stream-agents package logs under its own top-level name. It was
-# vision_agents.plugins.stream, a child of MAIN_LOGGER, so it gets the same setup.
-STREAM_AGENTS_LOGGER = logging.getLogger("stream_agents")
+MAIN_LOGGER = logging.getLogger("stream_agents")
+# The vision-agents-plugins-* packages (frozen at 0.6.9) log under vision_agents.plugins.*,
+# so the old top-level name gets the same setup.
+VISION_AGENTS_LOGGER = logging.getLogger("vision_agents")
 
 
 def _get_colored_formatter(
@@ -38,8 +38,8 @@ def _get_colored_formatter(
 
 def configure_sdk_logger(level: int) -> None:
     """
-    Sets the default configuration for "vision_agents" logger to have a nice formatting
-    if it's not already configured.
+    Sets the default configuration for the "stream_agents" and "vision_agents" loggers to
+    have a nice formatting if they are not already configured.
     """
 
     default_handler = logging.StreamHandler(sys.stderr)
@@ -49,7 +49,7 @@ def configure_sdk_logger(level: int) -> None:
     )
     default_handler.setFormatter(formatter)
 
-    for _logger in [MAIN_LOGGER, STREAM_AGENTS_LOGGER]:
+    for _logger in [MAIN_LOGGER, VISION_AGENTS_LOGGER]:
         # Set the default handler only if it's not already configured
         if not _logger.handlers:
             _logger.handlers = [default_handler]

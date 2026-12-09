@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-Development CLI tool for sdks/python
+Development CLI tool for the Python packages (stream-agents in plugins/stream, the
+vision-agents compatibility package in sdks/python, and the legacy plugins)
 Essential dev commands for testing, linting, and type checking
 """
 
@@ -21,8 +22,12 @@ from packaging.utils import canonicalize_name
 from packaging.version import Version
 
 CORE_EXTRAS_DEV_SECTION = "dev"
+# The vision-agents compatibility package: it keeps one extra per legacy plugin.
 CORE_PACKAGE_NAME = "sdks/python"
 PLUGINS_DIR = "plugins"
+# Directories under plugins/ that are not legacy plugins and need no extra: plugins/stream is
+# stream-agents itself, which vision-agents depends on.
+NOT_PLUGINS = {"stream"}
 
 
 def run(
@@ -52,7 +57,7 @@ def run(
 @click.group(invoke_without_command=True)
 @click.pass_context
 def cli(ctx):
-    """Development CLI tool for sdks/python."""
+    """Development CLI tool for the Python packages."""
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help())
 
@@ -95,8 +100,12 @@ def lint():
 @cli.command()
 def mypy():
     """Run mypy type checks on main package."""
-    click.echo("Running mypy on vision_agents...")
-    run("uv run mypy --install-types --non-interactive -p vision_agents")
+    click.echo("Running mypy on stream_agents...")
+    run("uv run mypy --install-types --non-interactive -p stream_agents")
+    # The compatibility package ships no py.typed (its stub modules only alias stream_agents),
+    # so -p refuses it; the one module with code is checked by path.
+    click.echo("Running mypy on the vision_agents compatibility aliases...")
+    run("uv run mypy sdks/python/vision_agents/_compat.py")
 
 
 @cli.command()
@@ -104,7 +113,7 @@ def mypy_plugins():
     """Run mypy type checks on all plugins."""
     click.echo("Running mypy on plugins...")
     run(
-        "uv run mypy --install-types --non-interactive --exclude 'plugins/[^/]+/tests/' --exclude 'plugins/getstream/.*/sfu_events\\.py' --exclude 'plugins/getstream/_generate_sfu_events\\.py' plugins",
+        "uv run mypy --install-types --non-interactive --exclude 'plugins/[^/]+/tests/' --exclude 'plugins/stream/stream_agents/getstream/sfu_events\\.py' --exclude 'plugins/stream/_generate_sfu_events\\.py' plugins",
     )
 
 
@@ -161,7 +170,7 @@ def validate_extra_dependencies():
 
     # Get all namespace packages in plugins/
     plugins = setuptools.find_namespace_packages(PLUGINS_DIR)
-    plugins_roots = {p.split(".")[0] for p in plugins}
+    plugins_roots = {p.split(".")[0] for p in plugins} - NOT_PLUGINS
     plugins_packages = [_get_plugin_package_name(plugin) for plugin in plugins_roots]
 
     # Get optional dependencies for "sdks/python" package.

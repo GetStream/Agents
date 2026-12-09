@@ -1,5 +1,5 @@
-"""``vision-agents agent`` subcommand."""
+"""``stream-agents agent`` subcommand."""
 
-from vision_agents.cli.agent.command import agent_cmd
+from stream_agents.cli.agent.command import agent_cmd
 
 __all__ = ["agent_cmd"]

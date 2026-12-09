@@ -1,9 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Optional
 
-from vision_agents.core.edge.call import Call
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import BaseEvent
+from stream_agents.core.edge.call import Call
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import BaseEvent
 
 
 @dataclass

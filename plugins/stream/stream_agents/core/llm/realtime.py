@@ -7,21 +7,21 @@ from dataclasses import dataclass
 from typing import Any
 
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.agents.transcript import TranscriptMode
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import OmniLLM
-from vision_agents.core.llm.events import (
+from stream_agents.core.agents.transcript import TranscriptMode
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import OmniLLM
+from stream_agents.core.llm.events import (
     LLMErrorEvent,
     RealtimeConnectedEvent,
     RealtimeDisconnectedEvent,
 )
-from vision_agents.core.utils.audio_input_pacer import (
+from stream_agents.core.utils.audio_input_pacer import (
     AudioInputPacer,
     AudioInputPacingConfig,
 )
-from vision_agents.core.utils.audio_input_processor import AudioInputProcessor
-from vision_agents.core.utils.audio_input_direct import AudioInputDirect
-from vision_agents.core.utils.stream import Stream
+from stream_agents.core.utils.audio_input_processor import AudioInputProcessor
+from stream_agents.core.utils.audio_input_direct import AudioInputDirect
+from stream_agents.core.utils.stream import Stream
 
 logger = logging.getLogger(__name__)
 

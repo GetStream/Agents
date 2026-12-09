@@ -4,7 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Callable
 
-from vision_agents.core.utils.logging import logger
+from stream_agents.core.utils.logging import logger
 
 
 @contextmanager

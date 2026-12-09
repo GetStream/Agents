@@ -1,7 +1,7 @@
 import logging
 from typing import Optional
 
-from vision_agents.core.telephony import OutboundCall, PlacedCall
+from stream_agents.core.telephony import OutboundCall, PlacedCall
 
 from ._backend import Backend
 from ._generated.api.default import (

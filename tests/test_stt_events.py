@@ -1,8 +1,8 @@
 from getstream.video.rtc.track_util import PcmData
 
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import STT
-from vision_agents.core.stt.events import (
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import STT
+from stream_agents.core.stt.events import (
     STTConnectedEvent,
     STTDisconnectedEvent,
     STTErrorEvent,

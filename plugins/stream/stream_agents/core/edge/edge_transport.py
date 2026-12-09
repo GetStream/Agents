@@ -3,9 +3,9 @@ from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar
 
 import aiortc
 from getstream.video.rtc import AudioStreamTrack
-from vision_agents.core.events.manager import EventManager
-from vision_agents.core.observability import MetricsCollector
-from vision_agents.core.base import Component
+from stream_agents.core.events.manager import EventManager
+from stream_agents.core.observability import MetricsCollector
+from stream_agents.core.base import Component
 
 from .call import Call
 from .events import (
@@ -19,7 +19,7 @@ from .events import (
 from .types import Connection, User
 
 if TYPE_CHECKING:
-    from vision_agents.core import Agent
+    from stream_agents.core import Agent
 
 T_Call = TypeVar("T_Call", bound=Call)
 

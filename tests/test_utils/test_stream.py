@@ -1,7 +1,7 @@
 import asyncio
 
 import pytest
-from vision_agents.core.utils.stream import (
+from stream_agents.core.utils.stream import (
     Stream,
     StreamClosed,
     StreamEmpty,

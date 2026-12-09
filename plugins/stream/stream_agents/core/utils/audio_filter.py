@@ -3,9 +3,9 @@ import logging
 from typing import Optional
 
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
+from stream_agents.core.warmup import Warmable
 
 logger = logging.getLogger(__name__)
 

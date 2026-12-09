@@ -1,4 +1,4 @@
-from vision_agents.core.events import PluginBaseEvent
+from stream_agents.core.events import PluginBaseEvent
 from dataclasses import dataclass, field
 from typing import Optional
 

@@ -23,18 +23,18 @@ from typing import (
 )
 
 import aiortc
-from vision_agents.core.instructions import Instructions
-from vision_agents.core.llm import events
-from vision_agents.core.llm.events import LLMErrorEvent, ToolEndEvent, ToolStartEvent
-from vision_agents.core.observability import MetricsCollector
+from stream_agents.core.instructions import Instructions
+from stream_agents.core.llm import events
+from stream_agents.core.llm.events import LLMErrorEvent, ToolEndEvent, ToolStartEvent
+from stream_agents.core.observability import MetricsCollector
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents import Agent
-    from vision_agents.core.agents.conversation import Conversation
+    from stream_agents.core.agents import Agent
+    from stream_agents.core.agents.conversation import Conversation
 
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events.manager import EventManager
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events.manager import EventManager
 
 from ..base import Component
 from ..utils.video_forwarder import VideoForwarder

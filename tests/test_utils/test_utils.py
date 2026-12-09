@@ -6,8 +6,8 @@ from pathlib import Path
 from typing import Iterator
 
 import pytest
-from vision_agents.core.utils.examples import get_weather_by_location, recorded_call
-from vision_agents.core.utils.utils import cancel_and_wait, ensure_model
+from stream_agents.core.utils.examples import get_weather_by_location, recorded_call
+from stream_agents.core.utils.utils import cancel_and_wait, ensure_model
 
 from tests.base_test import BaseTest
 

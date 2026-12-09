@@ -2,7 +2,7 @@ from typing import AsyncIterator, Iterator
 
 import pytest
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.tts.tts import TTS, TTSOutputChunk
+from stream_agents.core.tts.tts import TTS, TTSOutputChunk
 
 
 class DummyTTSPcm(TTS):

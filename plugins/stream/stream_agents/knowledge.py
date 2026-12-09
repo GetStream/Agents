@@ -2,7 +2,7 @@ import asyncio
 import logging
 import time
 
-from vision_agents.core.llm.remote import KnowledgePage
+from stream_agents.core.llm.remote import KnowledgePage
 
 from ._backend import Backend
 from ._generated.api.default import add_knowledge_url, get_knowledge_url

@@ -11,8 +11,8 @@ from typing import (
     Optional,
 )
 
-from vision_agents.core.utils.utils import await_or_run, cancel_and_wait
-from vision_agents.core.warmup import WarmupCache
+from stream_agents.core.utils.utils import await_or_run, cancel_and_wait
+from stream_agents.core.warmup import WarmupCache
 
 from .exceptions import (
     MaxConcurrentSessionsExceeded,

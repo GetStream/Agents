@@ -5,7 +5,7 @@ from typing import Any, AsyncIterator, Optional
 import pytest
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestServer
-from vision_agents.core.llm.tool_call import (
+from stream_agents.core.llm.tool_call import (
     CallNotHeld,
     ToolCallContext,
 )

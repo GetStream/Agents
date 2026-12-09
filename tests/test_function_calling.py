@@ -7,9 +7,9 @@ from unittest.mock import Mock, patch
 
 import pytest
 from pydantic import BaseModel, Field
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import FunctionRegistry, ToolCallContext, function_registry
-from vision_agents.core.llm.llm import LLM, LLMResponseEvent
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import FunctionRegistry, ToolCallContext, function_registry
+from stream_agents.core.llm.llm import LLM, LLMResponseEvent
 from vision_agents.plugins.anthropic import LLM as ClaudeLLM
 from vision_agents.plugins.gemini import LLM as GeminiLLM
 from vision_agents.plugins.openai import LLM as OpenAILLM
@@ -691,7 +691,7 @@ class TestConcurrentToolExecution:
 
     async def test_tool_lifecycle_events(self, llm: DummyLLM):
         """Test that tool lifecycle events are emitted."""
-        from vision_agents.core.llm.events import ToolEndEvent, ToolStartEvent
+        from stream_agents.core.llm.events import ToolEndEvent, ToolStartEvent
 
         @llm.register_function(description="Test function")
         async def test_func(x: int) -> int:

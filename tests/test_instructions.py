@@ -1,5 +1,5 @@
 import pytest
-from vision_agents.core.instructions import Instructions, InstructionsReadError
+from stream_agents.core.instructions import Instructions, InstructionsReadError
 
 
 class TestInstructions:

@@ -1,7 +1,7 @@
 import asyncio
 import random
 
-from vision_agents.core.warmup import Warmable, WarmupCache
+from stream_agents.core.warmup import Warmable, WarmupCache
 
 
 class Resource: ...

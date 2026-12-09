@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-from vision_agents.core.harness import Skill
+from stream_agents.core.harness import Skill
 
 AGENT_FILE = "agent.yaml"
 AGENT_STAMP = ".agent_sync"

@@ -4,10 +4,10 @@ from typing import Any, Optional
 
 import aiohttp
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core import stt
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import TranscriptResponse
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core import stt
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import TranscriptResponse
+from stream_agents.core.utils.utils import cancel_and_wait
 
 from ._backend import Backend
 from ._errors import RouterError

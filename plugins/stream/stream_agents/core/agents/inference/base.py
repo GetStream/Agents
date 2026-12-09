@@ -1,7 +1,7 @@
 import abc
 
-from vision_agents.core.agents.conversation import Conversation
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.agents.conversation import Conversation
+from stream_agents.core.edge.types import Participant
 
 
 class InferenceFlow(abc.ABC):

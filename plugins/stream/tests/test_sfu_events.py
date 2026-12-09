@@ -1,7 +1,7 @@
 from getstream.video.rtc.pb.stream.video.sfu.event import events_pb2
 from getstream.video.rtc.pb.stream.video.sfu.models import models_pb2
-from vision_agents.core.events.manager import EventManager
-from vision_agents.plugins.getstream.sfu_events import (
+from stream_agents.core.events.manager import EventManager
+from stream_agents.getstream.sfu_events import (
     AudioLevelEvent,
     ParticipantJoinedEvent,
     TrackPublishedEvent,

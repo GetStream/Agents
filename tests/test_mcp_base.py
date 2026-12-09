@@ -7,7 +7,7 @@ from typing import Optional, cast
 
 import pytest
 from mcp import ClientSession
-from vision_agents.core.mcp import MCPBaseServer, MCPConnectionState
+from stream_agents.core.mcp import MCPBaseServer, MCPConnectionState
 
 
 class _FakeSession:

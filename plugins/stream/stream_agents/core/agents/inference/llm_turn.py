@@ -5,19 +5,19 @@ from enum import Enum
 
 from opentelemetry import trace
 from opentelemetry.trace import Tracer
-from vision_agents.core.agents.conversation import named
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm import LLM
-from vision_agents.core.llm.events import LLMResponseFinalEvent
-from vision_agents.core.llm.llm import (
+from stream_agents.core.agents.conversation import named
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm import LLM
+from stream_agents.core.llm.events import LLMResponseFinalEvent
+from stream_agents.core.llm.llm import (
     LLMResponseDelta,
     LLMResponseFinal,
     answered_speaker,
 )
-from vision_agents.core.utils.exceptions import log_task_exception
-from vision_agents.core.utils.stream import Stream
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.utils.exceptions import log_task_exception
+from stream_agents.core.utils.stream import Stream
+from stream_agents.core.utils.utils import cancel_and_wait
 
 logger = logging.getLogger(__name__)
 tracer: Tracer = trace.get_tracer("agents")

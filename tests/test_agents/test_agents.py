@@ -8,41 +8,41 @@ import numpy as np
 import pytest
 from getstream.video.rtc import AudioStreamTrack
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core import Agent, AgentLauncher, User
-from vision_agents.core.agents import AgentState
-from vision_agents.core.agents.agents import DEFAULT_INSTRUCTIONS
-from vision_agents.core.agents.events import UserTranscriptEvent
-from vision_agents.core.agents.inference import AudioOutputChunk, AudioOutputStream
-from vision_agents.core.avatars import Avatar
-from vision_agents.core.edge import Call, EdgeTransport
-from vision_agents.core.edge.events import AudioReceivedEvent
-from vision_agents.core.edge.types import Connection, Participant, TrackType
-from vision_agents.core.events import EventManager
-from vision_agents.core.harness import DefaultHarness
-from vision_agents.core.llm.llm import (
+from stream_agents.core import Agent, AgentLauncher, User
+from stream_agents.core.agents import AgentState
+from stream_agents.core.agents.agents import DEFAULT_INSTRUCTIONS
+from stream_agents.core.agents.events import UserTranscriptEvent
+from stream_agents.core.agents.inference import AudioOutputChunk, AudioOutputStream
+from stream_agents.core.avatars import Avatar
+from stream_agents.core.edge import Call, EdgeTransport
+from stream_agents.core.edge.events import AudioReceivedEvent
+from stream_agents.core.edge.types import Connection, Participant, TrackType
+from stream_agents.core.events import EventManager
+from stream_agents.core.harness import DefaultHarness
+from stream_agents.core.llm.llm import (
     ImageContent,
     LLM,
     LLMResponseEvent,
     LLMResponseFinal,
     OmniLLM,
 )
-from vision_agents.core.llm.remote import (
+from stream_agents.core.llm.remote import (
     KnowledgePage,
     RemoteCall,
     RemoteEvent,
     RemotePhone,
 )
-from vision_agents.core.processors.base_processor import (
+from stream_agents.core.processors.base_processor import (
     AudioPublisher,
     VideoProcessorPublisher,
 )
-from vision_agents.core.stt import STT as BaseSTT
-from vision_agents.core.telephony import InboundCall, OutboundCall, PlacedCall
-from vision_agents.core.tts import TTS
-from vision_agents.core.turn_detection import TurnDetector
-from vision_agents.core.utils.audio_filter import FirstSpeakerWinsFilter
-from vision_agents.core.utils.video_track import QueuedVideoTrack
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.stt import STT as BaseSTT
+from stream_agents.core.telephony import InboundCall, OutboundCall, PlacedCall
+from stream_agents.core.tts import TTS
+from stream_agents.core.turn_detection import TurnDetector
+from stream_agents.core.utils.audio_filter import FirstSpeakerWinsFilter
+from stream_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.warmup import Warmable
 
 
 class DummySTT(BaseSTT):
@@ -2221,7 +2221,7 @@ class TestOpenUI:
     """How `run` decides whether there is a dashboard page to open."""
 
     async def test_a_remote_pipeline_that_has_joined_names_the_page(self):
-        from vision_agents.core.runner.runner import _router_session_id
+        from stream_agents.core.runner.runner import _router_session_id
 
         llm = DummyRemotePipeline()
         llm.session_id = "call-page"
@@ -2230,7 +2230,7 @@ class TestOpenUI:
         assert await _router_session_id(agent) == "call-page"
 
     async def test_a_join_that_already_failed_does_not_hold_the_ui(self):
-        from vision_agents.core.runner.runner import _router_session_id
+        from stream_agents.core.runner.runner import _router_session_id
 
         llm = DummyRemotePipeline()
         agent = Agent(llm=llm, edge=DummyEdge(), agent_user=User(name="test"))
@@ -2250,7 +2250,7 @@ class TestOpenUI:
         assert time.monotonic() - started < 1
 
     async def test_a_local_pipeline_has_no_dashboard_page(self):
-        from vision_agents.core.runner.runner import _router_session_id
+        from stream_agents.core.runner.runner import _router_session_id
 
         agent = Agent(
             llm=DummyLLM(),

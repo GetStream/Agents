@@ -7,11 +7,11 @@ from typing import TYPE_CHECKING, Optional, cast
 from urllib.parse import urlencode
 
 import aiortc
-from vision_agents.core.agents.agents import tracer
-from vision_agents.core.edge import Call, EdgeTransport, events
-from vision_agents.core.edge.types import Connection, Participant, TrackType, User
-from vision_agents.core.utils import get_vision_agents_version
-from vision_agents.plugins.getstream.stream_conversation import StreamConversation
+from stream_agents.core.agents.agents import tracer
+from stream_agents.core.edge import Call, EdgeTransport, events
+from stream_agents.core.edge.types import Connection, Participant, TrackType, User
+from stream_agents.core.utils import get_vision_agents_version
+from stream_agents.getstream.stream_conversation import StreamConversation
 
 import getstream.models
 from getstream import AsyncStream
@@ -40,7 +40,7 @@ from . import sfu_events
 from ._track_resolver import TrackResolver
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents.agents import Agent
+    from stream_agents.core.agents.agents import Agent
 
 logger = logging.getLogger(__name__)
 
