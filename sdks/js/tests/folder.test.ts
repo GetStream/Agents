@@ -385,6 +385,7 @@ describe("loadFolder", () => {
           "",
           "            accuracy: {type: integer, minimum: 1}",
           "            label: {type: string, default: \"10\"}",
+          "            note: {type: string, default: ~}",
           "          required: [purpose]",
           "          additionalProperties: false",
           "        approval:",
@@ -405,6 +406,10 @@ describe("loadFolder", () => {
           "                - tomorrow",
           "      - {name: add_reminder, description: Adds a reminder., approval: {title: Add it?}}",
           "  - {name: search, tools: [find_place], definitions: [{name: find_place, description: Finds a place., parameters: {type: object, maxProperties: 2}}]}",
+          "  - name: maps",
+          "    tools: [route]",
+          "    definitions: [{name: route, description: A route.,",
+          "      parameters: {type: object, minProperties: 1}}]",
           "llm: openai/gpt-5.6",
           "",
         ].join("\n"),
@@ -426,6 +431,7 @@ describe("loadFolder", () => {
                 purpose: { type: "string", description: "Why the location is needed: one line." },
                 accuracy: { type: "integer", minimum: 1 },
                 label: { type: "string", default: "10" },
+                note: { type: "string", default: null },
               },
               required: ["purpose"],
               additionalProperties: false,
@@ -444,6 +450,11 @@ describe("loadFolder", () => {
         name: "search",
         tools: ["find_place"],
         definitions: [{ name: "find_place", description: "Finds a place.", parameters: { type: "object", maxProperties: 2 } }],
+      },
+      {
+        name: "maps",
+        tools: ["route"],
+        definitions: [{ name: "route", description: "A route.", parameters: { type: "object", minProperties: 1 } }],
       },
     ]);
     assert.equal(folder.settings?.llm, "openai/gpt-5.6", "the key after the groups is still read");
@@ -489,6 +500,7 @@ describe("loadFolder", () => {
       ["tools:\n  - name: device\n    tools: [get_location]\n    definitions: get_location\n", /definitions must be a list/],
       [group + "      - name: get_location\n        parameters:\n          type: object\n            extra: 1\n", /cannot be read/],
       [group + "      - name: get_location\n        name: again\n", /"name" is written twice/],
+      [group + "      - name: get_location\n        parameters:\n            type: object\n          extra: 1\n", /cannot be read/],
     ] as const) {
       await assert.rejects(
         async () => loadFolder(await agentDir({ "agent.yaml": declaration })),
