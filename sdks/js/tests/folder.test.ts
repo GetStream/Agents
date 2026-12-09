@@ -503,6 +503,10 @@ describe("loadFolder", () => {
         definition + "      - {name: get_location, approval: {button: Yes}}\n",
         '"button" is not something an approval says; title, message, reason_argument, allow_title, decline_title are',
       ],
+      [
+        "connectors:\n  - name: github\n    plugin: github\n",
+        '"plugin" is not something a connector says; name, connector, tools, connection, required, sandbox, require_approval are',
+      ],
     ] as const) {
       await assert.rejects(
         async () => loadFolder(await agentDir({ "agent.yaml": declaration })),

@@ -1706,14 +1706,8 @@ function connectorOf(
   alias: string | undefined,
   where: string,
 ): ConnectorDeclaration {
-  for (const key of keys.keys()) {
-    if (!CONNECTOR_KEYS.has(key)) {
-      throw new ConfigurationError(
-        `${where}: ${JSON.stringify(key)} is not something a connector says; name, connector, tools, connection, required, sandbox and require_approval are`,
-      );
-    }
-  }
-  const one = (key: string): string | undefined => {
+  knownKeys(keys, [...CONNECTOR_KEYS], "a connector", where);
+  const one =(key: string): string | undefined => {
     const written = keys.get(key);
     if (written?.nested.length) {
       throw new ConfigurationError(`${where}: a connector's ${key} is one value, not a list`);
