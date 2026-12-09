@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"net/http"
 	"slices"
 	"strings"
@@ -418,7 +419,8 @@ func (s *ChatGuestSuite) SetupSuite() {
 
 // BeforeTest runs this suite's own tests alone: the rest are AppHooksSuite's, run there.
 func (s *ChatGuestSuite) BeforeTest(suiteName, testName string) {
-	if !strings.HasPrefix(testName, "TestAChatGuest") && !strings.HasPrefix(testName, "TestASignedInChatUser") {
+	if !strings.HasPrefix(testName, "TestAChat") && !strings.HasPrefix(testName, "TestAnAnonymousChat") &&
+		!strings.HasPrefix(testName, "TestASignedInChat") && !strings.HasPrefix(testName, "TestAGuestTheRouterMinted") {
 		s.T().Skip("an AppHooksSuite test, run there")
 	}
 	s.AppHooksSuite.BeforeTest(suiteName, testName)
@@ -428,43 +430,112 @@ func (s *ChatGuestSuite) BeforeTest(suiteName, testName string) {
 // nobody waits for a 403: the guest is answered, and the model is offered no search, no sandbox and
 // none of the config's connectors.
 func (s *ChatGuestSuite) TestAChatGuestThatWritesInAChannelLosesWhatAGuestMayNotUse() {
-	offered := s.toolsOfferedTo(map[string]any{"id": "guest-" + s.utils.uuid(), "role": "guest"})
+	offered, kind := s.answered(s.rota(), map[string]any{"id": "guest-" + s.utils.uuid(), "role": "guest"}, "guest")
 
+	s.Equal(auth.KindGuest, kind)
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
+// Chat has anonymous users too. Read as any other role, one would get every permission.
+func (s *ChatGuestSuite) TestAnAnonymousChatUserLosesWhatAnAnonymousUserMayNotUse() {
+	offered, kind := s.answered(s.rota(), map[string]any{"id": "anon-" + s.utils.uuid(), "role": "anonymous"}, "anonymous")
+
+	s.Equal(auth.KindAnonymous, kind)
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
+// A message that leaves the role out would let a guest pass as a signed-in user, so the router reads
+// the role from Chat.
+func (s *ChatGuestSuite) TestAChatUserWhoseMessageLeavesTheRoleOutIsTheRoleChatHolds() {
+	offered, kind := s.answered(s.rota(), map[string]any{"id": "guest-" + s.utils.uuid(), "role": "guest"}, "")
+
+	s.Equal(auth.KindGuest, kind)
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
+// Chat holds no role either: the router cannot say who writes, so it gives no more than a guest gets.
+func (s *ChatGuestSuite) TestAChatUserWithNoRoleAnywhereIsAGuest() {
+	offered, kind := s.answered(s.rota(), map[string]any{"id": "nobody-" + s.utils.uuid(), "role": ""}, "")
+
+	s.Equal(auth.KindGuest, kind)
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
+// The role cannot be read: a guest must not pass as a signed-in user because Chat did not answer.
+func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
+	channelType := s.rota()
+	// The router reads the agent's own user from Chat once per app, with the same call that fails
+	// below, so a first answer reads it.
+	s.answered(channelType, map[string]any{"id": "anya-" + s.utils.uuid(), "role": "user"}, "user")
+	s.chat.Fail(http.MethodGet, "/users")
+	s.T().Cleanup(func() { s.chat.Heal(http.MethodGet, "/users") })
+
+	offered, kind := s.answered(channelType, map[string]any{"id": "ben-" + s.utils.uuid(), "role": "user"}, "")
+
+	s.Equal(auth.KindGuest, kind)
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
+// A guest the router minted is a user in Chat. Its role says nothing, so the router's own record decides.
+func (s *ChatGuestSuite) TestAGuestTheRouterMintedIsAGuestWhateverItsChatRole() {
+	id := guestPrefix + s.utils.uuid()
+	s.Require().NoError(s.store.Users.InsertGuest(context.Background(), &store.User{ID: id, CustomerID: s.customerID(), Name: "Guest"}))
+
+	offered, kind := s.answered(s.rota(), map[string]any{"id": id, "role": "user"}, "user")
+
+	s.Equal(auth.KindGuest, kind)
+	s.lacksWhatAGuestMayNotUse(offered)
+}
+
+// The control, for every role that is neither guest nor anonymous: Chat's own and one the app made.
+func (s *ChatGuestSuite) TestASignedInChatUserKeepsTheConfigsFeatures() {
+	for _, role := range []string{"user", "admin", "shift_lead"} {
+		offered, kind := s.answered(s.rota(), map[string]any{"id": "anya-" + s.utils.uuid(), "role": role}, role)
+
+		s.Equal(auth.KindAuthenticated, kind, role)
+		s.Contains(offered, "search", role)
+		s.Contains(offered, "run_code", role)
+		s.Contains(offered, "crm__echo", role)
+	}
+}
+
+func (s *ChatGuestSuite) lacksWhatAGuestMayNotUse(offered []string) {
 	s.NotContains(offered, "search")
 	s.NotContains(offered, "run_code")
 	s.NotContains(offered, "crm__echo")
 }
 
-// The control: a check that took the features from every writer would take them from a signed-in user too.
-func (s *ChatGuestSuite) TestASignedInChatUserKeepsTheConfigsFeatures() {
-	offered := s.toolsOfferedTo(map[string]any{"id": "anya-" + s.utils.uuid(), "role": "user"})
-
-	s.Contains(offered, "search")
-	s.Contains(offered, "run_code")
-	s.Contains(offered, "crm__echo")
-}
-
-// toolsOfferedTo is the tools the model was offered to answer writer's message in a channel of a
-// type whose config binds a connector, runs code in a sandbox and searches.
-func (s *ChatGuestSuite) toolsOfferedTo(writer map[string]any) []string {
-	s.holdsType("callouts", memberWrites)
+// rota is a channel type whose config binds a connector, runs code in a sandbox and searches.
+func (s *ChatGuestSuite) rota() string {
+	channelType := "callouts" + strings.ReplaceAll(s.utils.uuid()[:8], "-", "")
+	s.holdsType(channelType, memberWrites)
 	connector := s.customConnector(s.provider)
 	connection, echo := s.bearerConnection(s.token, nil, connector)
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "rota-" + s.utils.uuid(), "mode": "text", "llm": "noted/noted-model", "sandbox": "daytona",
-		"chat_channels": []map[string]any{{"type": "callouts"}},
+		"chat_channels": []map[string]any{{"type": channelType}},
 		"connectors": []map[string]any{{"name": "crm", "connector_id": connector,
 			"connection": map[string]any{"type": "fixed", "connection_id": connection}, "tools": []map[string]any{echo}}},
 	}, nil))
+	return channelType
+}
+
+// answered is the tools the model was offered to answer a message that writer (as Chat holds them)
+// wrote in a new channel of channelType, with role as the message.new gives it, and the caller
+// kind recorded for the session that answered.
+func (s *ChatGuestSuite) answered(channelType string, writer map[string]any, role string) ([]string, auth.Kind) {
 	s.chat.PutUser(writer)
 	id := writer["id"].(string)
-	channel := s.teamChannel("callouts", id)
+	channel := s.teamChannel(channelType, id)
+	cid := channelType + ":" + channel
 	asked := "can you cover my 6pm? " + s.utils.uuid()
 
-	s.says("callouts", channel, id, asked, "")
+	s.deliversAs(channelType, channel, s.writes(channelType, channel, id, asked), id, role, asked, "")
 
-	s.Require().NotNil(s.replyIn("callouts:"+channel), "the writer was not answered")
-	return s.notedTools(asked)
+	s.Require().NotNil(s.replyIn(cid), "the writer was not answered")
+	var row store.AgentSession
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&row).Where("conversation_id = ?", cid).Scan(context.Background()))
+	return s.notedTools(asked), auth.Kind(row.CallerKind)
 }
 
 // notedTools is the names of the tools a "noted" model was offered with the request that said text.

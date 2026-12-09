@@ -205,21 +205,40 @@ func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, c
 		})
 }
 
-// chatGuestRole is the role Chat gives a guest it made.
-const chatGuestRole = "guest"
-
-// chatWriterKind is the caller kind of the person whose message the router answers in a channel:
-// a guest when Chat made them one (role guest) or this router minted them. Anyone else has none, so
-// the session stays the app's choice and is not checked.
-func (s *Server) chatWriterKind(ctx context.Context, customerID string, event messageEvent) (auth.Kind, error) {
-	if event.Message.User.Role == chatGuestRole {
-		return auth.KindGuest, nil
-	}
-	minted, err := s.guestUser(ctx, customerID, event.Message.User.ID, auth.KindAuthenticated)
-	if err != nil || !minted {
+// chatWriterKind is the caller kind of the person whose message the router answers in a channel,
+// so the session gives them what their kind may use. A guest this router minted is a guest. Anyone
+// else is their role in Chat (chatRoleKind). Chat sends the role with the message. When it is
+// empty, the role is read from Chat once.
+func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *getstream.Stream, event messageEvent) (auth.Kind, error) {
+	writer := event.Message.User
+	minted, err := s.guestUser(ctx, customerID, writer.ID, auth.KindAuthenticated)
+	if err != nil {
 		return "", err
 	}
-	return auth.KindGuest, nil
+	if minted {
+		return auth.KindGuest, nil
+	}
+	role := writer.Role
+	if role == "" {
+		if role, err = conversation.UserRole(ctx, client, writer.ID); err != nil {
+			s.logger.Warn("could not read the role of a Chat user, so the router answers them as a guest",
+				"user", writer.ID, "app_id", customerID, "error", err)
+		}
+	}
+	return chatRoleKind(role), nil
+}
+
+// chatRoleKind is the caller kind of a Chat user with the role given. A role the router cannot
+// read is a guest's, so a person nobody can name never gets more than a guest may use.
+func chatRoleKind(role string) auth.Kind {
+	switch role {
+	case "guest", "":
+		return auth.KindGuest
+	case "anonymous":
+		return auth.KindAnonymous
+	default:
+		return auth.KindAuthenticated
+	}
 }
 
 // chatChannelSession opens the Router's own session on the channel cid, under the config that
@@ -238,7 +257,7 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 	spec.ConversationID, spec.Dispatched = cid, true
 	spec.AgentID = config.ID
 	spec.Attribution = chatHookAttribution(event)
-	if spec.CallerKind, err = s.chatWriterKind(ctx, config.CustomerID, event); err != nil {
+	if spec.CallerKind, err = s.chatWriterKind(ctx, config.CustomerID, bound.Client, event); err != nil {
 		return nil, err
 	}
 	opening := conversation.RouterOpensDispatched(ctx, cid)
