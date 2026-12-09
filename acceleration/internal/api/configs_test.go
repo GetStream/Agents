@@ -2155,6 +2155,28 @@ func (s *ConfigsSuite) useInternalApp() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 }
 
+// An app not marked internal cannot bind the internal connector: the answer is the one for an
+// unknown connector id, and nothing is stored.
+func (s *ConfigsSuite) TestAnAppNotMarkedInternalCannotBindTheInternalConnector() {
+	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
+		s.useApp(s.data.createAppAdmitting(settings))
+		unknown := sessionInternal("crm")
+		unknown["connector_id"] = "internal_nothing_here"
+
+		unknownStatus, unknownFailure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "support", "connectors": []map[string]any{unknown}})
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "support", "connectors": []map[string]any{sessionInternal("crm")}})
+
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(unknownStatus, status)
+		s.Equal(strings.ReplaceAll(unknownFailure, "internal_nothing_here", internaltest.ID), failure, "the answer for an unknown id")
+		var listed []AgentConfig
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs?name=support", nil, &listed))
+		s.Empty(listed, "nothing stored")
+	}
+}
+
 // TestASensitiveConnectorBesideAnotherConnectorsWriteToolIsRefused is AI-1545's «Done when»: a config
 // binding the internal connector and a tool that may send data out is a 400 naming both, and stores nothing.
 func (s *ConfigsSuite) TestASensitiveConnectorBesideAnotherConnectorsWriteToolIsRefused() {

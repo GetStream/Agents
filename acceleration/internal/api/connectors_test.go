@@ -262,6 +262,25 @@ func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsTheInter
 	}
 }
 
+// An app not marked internal is told there is no such connector when it connects the internal
+// one, as for an id nobody has, and nothing is stored.
+func (s *ConnectorsSuite) TestAnAppNotMarkedInternalCannotConnectTheInternalConnector() {
+	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
+		s.useApp(s.data.createAppAdmitting(settings))
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(internaltest.ID))
+		unknownStatus, unknown := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned("internal_nothing_here"))
+
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(unknownStatus, status)
+		s.Contains(failure, "no such connector")
+		s.Equal(strings.ReplaceAll(unknown, "internal_nothing_here", internaltest.ID), failure, "the answer for an unknown id")
+		var stored ConnectionPage
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?limit=200", nil, &stored))
+		s.Empty(stored.Items)
+	}
+}
+
 func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	// slack.yaml has endpoints, capture and identity rules, a refresh and a rate limit,
 	// sources, and client.env naming the operator's variables.
