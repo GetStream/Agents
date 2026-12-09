@@ -61,9 +61,13 @@ backend's to choose, and the router refuses a device that names one. The agent n
 `INWORLD_API_KEY`. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or
 `PERPLEXITY_API_KEY`.
 
-Chat and voice UI come directly from `stream_agents_ui` and `stream_agents_voice`; the optional
-A2UI and OpenUI generative UI renderers are `stream_chat_flutter_ai_a2ui` and
-`stream_chat_flutter_ai_openui` 0.3.0 from pub.dev (bridged via `MessageList.uiBuilder`).
+Chat and voice UI come directly from `stream_agents_ui` and `stream_agents_voice`. The cards the
+agent writes are drawn by the SDK's own renderers, `stream_agents_a2ui` (`A2UIRenderer`) and
+`stream_agents_openui` (`OpenUIRenderer`), in one `AIUIHost` with the app's six trip components,
+given to the chat (`MessageList(ui:)`) and shown on the call screen too. A tap on a card is sent
+with `AgentSessionController.sendUIAction`. Cards take the brand's accent from the app's
+`AITheme`, and its corners from `A2UITheme` and `OpenUITheme`. The reply format (A2UI or OpenUI)
+is picked in Settings.
 
 ## Gmail and Linear
 

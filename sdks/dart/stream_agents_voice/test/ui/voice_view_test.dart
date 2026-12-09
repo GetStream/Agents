@@ -10,11 +10,86 @@ import 'package:stream_agents_voice/src/ui/ui.dart';
 
 import '../support/fake_router.dart';
 
+class _CardRenderer extends AIUIRenderer {
+  @override
+  AIUIFormat get format => AIUIFormat.a2ui;
+
+  @override
+  AIUIEngine createEngine(AIUIHosting host) => _CardEngine(host);
+}
+
+class _CardEngine extends AIUIEngine {
+  _CardEngine(this.host);
+
+  final AIUIHosting host;
+
+  @override
+  Widget? view(AIUIDocument document, String messageId) => TextButton(
+    onPressed: () => host.send(
+      AIUIAction(
+        messageId: messageId,
+        format: document.format,
+        name: 'book',
+        label: 'Book ${document.content}',
+      ),
+    ),
+    child: Text('Card: ${document.content}'),
+  );
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
   group('VoiceView', () {
+    testWidgets("draws the live reply's UI through its host, and a tap reaches the host's send", (
+      tester,
+    ) async {
+      Turn turn(String format) => Turn(
+        id: 'voice-ui-turn',
+        speaker: Speaker.agent,
+        text: 'Here is your trip.',
+        at: DateTime(2026),
+        ui: TurnUI(format: format, content: 'Ohrid', isStreaming: false),
+        isDone: true,
+      );
+      final sent = <AIUIAction>[];
+      final host = AIUIHost(renderers: [_CardRenderer()], send: (action) async => sent.add(action));
+      addTearDown(host.dispose);
+      final voice = VoiceController.preview(liveUITurn: turn('a2ui'));
+      addTearDown(voice.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VoiceView(voice: voice, ui: host),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Card: Ohrid'), findsOneWidget);
+      await tester.tap(find.text('Card: Ohrid'));
+      await tester.pump();
+      expect(sent, hasLength(1));
+      expect(sent.single.messageId, 'voice-ui-turn');
+      expect(sent.single.name, 'book');
+      expect(sent.single.label, 'Book Ohrid');
+
+      // A format no renderer of the host reads shows no card.
+      final openUIVoice = VoiceController.preview(liveUITurn: turn('openui'));
+      addTearDown(openUIVoice.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: VoiceView(voice: openUIVoice, ui: host),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('Card:'), findsNothing);
+    });
+
     testWidgets(
       'renders orb/wave styles, default controls, camera placeholder, live uiBuilder, and '
       'isolates caption rebuilds',

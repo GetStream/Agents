@@ -1,12 +1,12 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_openui/stream_agents_openui.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai_a2ui/stream_chat_flutter_ai_a2ui.dart';
-import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
 
-/// Brand design-system presets applied to both OpenUI and A2UI generated surfaces as well as
-/// custom portable components.
+/// Brand presets: the accent the app's [AITheme] gives OpenUI and A2UI cards and the app's own
+/// components, and the corners the cards are drawn with.
 enum BrandProfile {
   stream(
     title: 'Stream Default',
@@ -39,15 +39,14 @@ enum BrandProfile {
   final Color accent;
   final double cornerRadius;
 
+  // The accent reaches the cards through the app's AITheme; only the corners are the brand's own.
   A2UIThemeData get a2uiTheme => A2UIThemeData(
-    accent: accent,
     cornerRadius: cornerRadius,
     buttonCornerRadius: cornerRadius * 0.75,
     controlCornerRadius: cornerRadius / 2,
   );
 
   OpenUIThemeData get openUITheme => OpenUIThemeData(
-    accent: accent,
     cornerRadius: cornerRadius,
     mediumCornerRadius: cornerRadius * 0.75,
     smallCornerRadius: cornerRadius / 2,
@@ -104,7 +103,7 @@ class BrandThemeData extends InheritedWidget {
   bool updateShouldNotify(BrandThemeData oldWidget) => oldWidget.profile != profile;
 }
 
-/// Applies the active [BrandProfile] to OpenUI and A2UI subtrees.
+/// Applies the active [BrandProfile]'s corners to OpenUI and A2UI subtrees.
 class BrandThemeScope extends StatelessWidget {
   const BrandThemeScope({super.key, required this.child});
 

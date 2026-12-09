@@ -31,7 +31,8 @@ enum VoiceVisual {
 ///
 /// Displays an optional top bar, local camera preview, an animated audio-reactive voice visualizer
 /// ([VoiceIndicator] in [VoiceVisual.glow] or [VoiceVisual.wave]) with live status label,
-/// closed captions ([VoiceCaptions]), optional live generative UI card ([uiBuilder]), the tool
+/// closed captions ([VoiceCaptions]), the live generative UI card of the agent's latest reply
+/// ([uiBuilder], then [ui]), the tool
 /// calls of the agent's answer ([VoiceToolCalls], or [toolCallsBuilder]), pending tool approval
 /// cards ([VoiceToolApprovalCard]), permission and error banners with retry, and a
 /// voice call control bar ([VoiceControls]).
@@ -55,6 +56,7 @@ class VoiceView extends StatefulWidget {
     this.visualizerBuilder,
     this.captionBuilder,
     this.uiBuilder,
+    this.ui,
     this.controlsBuilder,
     this.cameraPreviewBuilder,
     this.toolCallsBuilder,
@@ -101,7 +103,13 @@ class VoiceView extends StatefulWidget {
 
   /// Optional format-agnostic Generative UI builder rendered when [VoiceSnapshot.liveUITurn]
   /// carries a live [TurnUI] during the voice call.
+  /// Asked first; `null` falls through to [ui].
   final Widget? Function(BuildContext context, Turn turn, AIUIDocument document)? uiBuilder;
+
+  /// Optional host that draws the generated UI of [VoiceSnapshot.liveUITurn] with its renderers
+  /// when [uiBuilder] builds nothing, as `AgentSessionView(ui:)` does in the chat. What the person
+  /// does in it reaches the agent through the host's `send`.
+  final AIUIHost? ui;
 
   /// Optional replacement for the default [VoiceControls].
   final Widget Function(BuildContext context, VoiceSnapshot snapshot)? controlsBuilder;
@@ -272,12 +280,20 @@ class _VoiceViewState extends State<VoiceView> {
                 )
               else
                 VoiceCaptions.controller(voice),
-            if (widget.uiBuilder case final buildUI?)
+            if (widget.uiBuilder != null || widget.ui != null)
               ValueListenableBuilder<Turn?>(
                 valueListenable: voice.liveUITurn,
                 builder: (context, turn, _) {
-                  if (turn == null || turn.ui == null) return const SizedBox.shrink();
-                  final uiWidget = buildUI(context, turn, AIUIDocument.fromTurnUI(turn.ui!));
+                  final turnUI = turn?.ui;
+                  if (turn == null || turnUI == null) return const SizedBox.shrink();
+                  final document = AIUIDocument.fromTurnUI(turnUI);
+                  var uiWidget = widget.uiBuilder?.call(context, turn, document);
+                  if (uiWidget == null) {
+                    if (widget.ui case final host?) {
+                      final view = AIUIView(host: host, document: document, messageId: turn.id);
+                      if (view.canShow) uiWidget = view;
+                    }
+                  }
                   if (uiWidget == null) return const SizedBox.shrink();
                   return ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 280),

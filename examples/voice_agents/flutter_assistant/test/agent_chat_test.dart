@@ -6,7 +6,6 @@ import 'package:flutter_assistant/device_tools.dart';
 import 'package:flutter_assistant/trip_components.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart' as genui_ai;
 
 import 'support/fake_router.dart';
 import 'support/fake_sessions.dart';
@@ -166,9 +165,9 @@ void main() {
         await until(() => sessions.routes.contains(tools));
 
         final sent = chat.ui.send(
-          genui_ai.AIUIAction(
+          AIUIAction(
             messageId: 'm1',
-            format: genui_ai.AIUIFormat.openUI,
+            format: AIUIFormat.openUI,
             name: 'select_table',
             label: 'Reserve table T4',
             payload: const {'id': 'T4'},
@@ -215,9 +214,9 @@ void main() {
           await until(() => sessions.routes.contains(removal));
           chat.offer('m2', [(id: 'K3', zone: 'Garden', seats: 4, available: true)]);
           final sent = chat.ui.send(
-            genui_ai.AIUIAction(
+            AIUIAction(
               messageId: 'm2',
-              format: genui_ai.AIUIFormat.openUI,
+              format: AIUIFormat.openUI,
               name: 'select_table',
               label: 'Reserve table K3',
               payload: const {'id': 'K3'},

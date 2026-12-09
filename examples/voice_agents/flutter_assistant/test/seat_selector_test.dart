@@ -8,7 +8,8 @@ import 'package:flutter_assistant/agent_chat.dart';
 import 'package:flutter_assistant/brand_theme.dart';
 import 'package:flutter_assistant/trip_components.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import 'support/fake_router.dart';
 import 'support/fake_sessions.dart';

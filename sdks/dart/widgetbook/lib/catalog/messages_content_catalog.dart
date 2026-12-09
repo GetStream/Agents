@@ -89,26 +89,44 @@ WidgetbookComponent _buildAssistantMessageComponent() => WidgetbookComponent(
           child: PreviewControllerHost<AgentSessionController, String>(
             config: 'assistant-msg-controller',
             create: (_) => AgentSessionController.preview(onSignIn: (_) async => true),
-            builder: (context, controller) => AssistantMessageItem(
-              message: AIMessage(
-                id: previewRichAssistantMessage.id,
-                role: MessageRole.assistant,
-                text: previewRichAssistantMessage.text,
-                isGenerating: isGenerating,
-                parts: previewRichAssistantMessage.parts,
-                sources: previewRichAssistantMessage.sources,
-                uiDocument: previewRichAssistantMessage.uiDocument,
+            builder: (context, controller) => PreviewUIHost(
+              builder: (context, ui) => AssistantMessageItem(
+                message: AIMessage(
+                  id: previewRichAssistantMessage.id,
+                  role: MessageRole.assistant,
+                  text: previewRichAssistantMessage.text,
+                  isGenerating: isGenerating,
+                  parts: previewRichAssistantMessage.parts,
+                  sources: previewRichAssistantMessage.sources,
+                  uiDocument: previewRichAssistantMessage.uiDocument,
+                ),
+                controller: controller,
+                showToolCalls: showToolCalls,
+                showReplyActions: showReplyActions,
+                useDollarDelimitersForMath: true,
+                ui: ui,
+                onShare: () => showPreviewAction(context, 'Share tapped'),
               ),
-              controller: controller,
-              showToolCalls: showToolCalls,
-              showReplyActions: showReplyActions,
-              useDollarDelimitersForMath: true,
-              uiBuilder: (ctx, doc, _, _) => buildMockGenerativeUICard(ctx, doc),
-              onShare: () => showPreviewAction(context, 'Share tapped'),
             ),
           ),
         );
       },
+    ),
+    WidgetbookUseCase(
+      name: 'Generated UI (A2UI & OpenUI)',
+      builder: (context) => WidgetbookSurface(
+        maxWidth: 560,
+        child: PreviewUIHost(
+          builder: (context, ui) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 24,
+            children: [
+              AssistantMessageItem(message: previewA2UIMessage, ui: ui, showReplyActions: false),
+              AssistantMessageItem(message: previewOpenUIMessage, ui: ui, showReplyActions: false),
+            ],
+          ),
+        ),
+      ),
     ),
   ],
 );

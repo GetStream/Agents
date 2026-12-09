@@ -29,8 +29,8 @@ class AssistantApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Stream's design system, which Stream's AI components are built on: its colors, text
-    // styles and icons, in light and dark.
+    // Stream's design system, for the app's own screens: its colors, text styles and icons, in
+    // light and dark. The SDK's views and the cards follow AITheme.
     final light = StreamTheme.light();
     final dark = StreamTheme.dark();
     return ValueListenableBuilder<BrandProfile>(

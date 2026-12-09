@@ -3,10 +3,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_openui/stream_agents_openui.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart' as genui_ai;
-import 'package:stream_chat_flutter_ai_a2ui/stream_chat_flutter_ai_a2ui.dart';
-import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
 
 import 'assistant.dart';
 import 'device_tools.dart';
@@ -59,40 +58,19 @@ class AgentChat {
   /// The SDK session controller managing messages, composer, tool approvals, and voice handoff.
   late final AgentSessionController controller;
 
-  genui_ai.AIUIHost? _ui;
+  AIUIHost? _ui;
 
   /// Shows the UI the agent writes for some replies, such as an interactive trip plan, with the
-  /// phone's own components, and sends what the person does in it back.
-  genui_ai.AIUIHost get ui => _ui ??= genui_ai.AIUIHost(
+  /// phone's own components, and sends what the person does in it back, from the chat and the
+  /// call screen alike. Freed by [dispose].
+  AIUIHost get ui => _ui ??= AIUIHost(
     components: TripComponents.all,
     renderers: [
       A2UIRenderer(onError: (error, _) => debugPrint('A2UI: $error')),
       OpenUIRenderer(onError: (error, _) => debugPrint('OpenUI: $error')),
     ],
-    send: _sendGenUIAction,
+    send: sendUIAction,
   );
-
-  /// Format-agnostic [AIUIBuilder] bridging [AIUIDocument]s from `stream_agents_ui` into the
-  /// OpenUI/A2UI [ui] host without symbol collisions.
-  Widget? buildUI(
-    BuildContext context,
-    AIUIDocument document,
-    String messageId,
-    Future<void> Function(AIUIAction action) _,
-  ) {
-    final adapted = genui_ai.AIUIDocument.fromCustomData({
-      'ai_ui': {
-        'v': 1,
-        'format': document.format,
-        if (document.version != null) 'version': document.version,
-        'status': document.isStreaming ? 'streaming' : 'complete',
-        'content': document.content,
-      },
-    });
-    if (adapted == null) return null;
-    ui.receive([_GenUIBridgeMessage(id: messageId, uiDocument: adapted)]);
-    return genui_ai.AIUIView(host: ui, document: adapted, messageId: messageId);
-  }
 
   /// Convenience accessors delegating to [controller].
   ValueListenable<List<AIMessage>> get messages => controller.messages;
@@ -125,16 +103,6 @@ class AgentChat {
     _reserving = false;
     if (current != null) _updateTool();
   }
-
-  Future<void> _sendGenUIAction(genui_ai.AIUIAction action) => sendUIAction(
-    AIUIAction(
-      messageId: action.messageId,
-      format: AIUIFormat(action.format),
-      name: action.name,
-      label: action.label,
-      payload: action.payload,
-    ),
-  );
 
   /// Sends a generated UI [action] once any pending `reserve_table` tool registration settles.
   Future<void> sendUIAction(AIUIAction action) async {
@@ -241,34 +209,6 @@ class AgentChat {
     _reservations.dispose();
     _toolFailure.dispose();
   }
-}
-
-class _GenUIBridgeMessage with genui_ai.AIMessage {
-  _GenUIBridgeMessage({required this.id, required this.uiDocument});
-
-  @override
-  final String id;
-
-  @override
-  final genui_ai.AIUIDocument uiDocument;
-
-  @override
-  genui_ai.AIMessageRole get role => genui_ai.AIMessageRole.assistant;
-
-  @override
-  String get text => '';
-
-  @override
-  bool get isGenerating => uiDocument.isStreaming;
-
-  @override
-  List<genui_ai.AIMessagePart> get parts => const [];
-
-  @override
-  List<genui_ai.AIMessageAttachment> get attachments => const [];
-
-  @override
-  String? reasoningText(genui_ai.AIReasoningPart step) => null;
 }
 
 /// Makes [chat] the conversation the cards below it are shown in, which a card that brings its

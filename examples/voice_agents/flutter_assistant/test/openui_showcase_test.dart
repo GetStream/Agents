@@ -3,36 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter_assistant/brand_theme.dart';
 import 'package:flutter_assistant/trip_components.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_openui/stream_agents_openui.dart';
 
-class _TestMessage with AIMessage {
-  _TestMessage(this.id, this.uiDocument);
-
-  @override
-  final String id;
-
-  @override
-  final AIUIDocument uiDocument;
-
-  @override
-  AIMessageRole get role => AIMessageRole.assistant;
-
-  @override
-  String get text => 'Kaneo has a cliff terrace table at 19:15.';
-
-  @override
-  bool get isGenerating => uiDocument.isStreaming;
-
-  @override
-  List<AIMessagePart> get parts => const [];
-
-  @override
-  List<AIMessageAttachment> get attachments => const [];
-
-  @override
-  String? reasoningText(AIReasoningPart step) => null;
-}
+AIMessage _reply(String id, AIUIDocument document) => AIMessage(
+  id: id,
+  role: MessageRole.assistant,
+  text: 'Kaneo has a cliff terrace table at 19:15.',
+  isGenerating: document.isStreaming,
+  uiDocument: document,
+);
 
 void main() {
   setUpAll(() async {
@@ -76,7 +57,7 @@ venue = RestaurantCard("Kaneo Cliffside Kitchen", "Macedonian Grill · 1.2 km", 
       })!;
 
       BrandProfile.active.value = BrandProfile.ember;
-      host.receive([_TestMessage('m1', streamingDoc)]);
+      host.receive([_reply('m1', streamingDoc)]);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -105,7 +86,7 @@ tables = SeatSelector([{id: "T1", zone: "Cliff Terrace", seats: 2, available: tr
       final completedDoc = AIUIDocument.fromCustomData({
         'ai_ui': {'v': 1, 'format': 'openui', 'status': 'complete', 'content': fullProgram},
       })!;
-      host.receive([_TestMessage('m1', completedDoc)]);
+      host.receive([_reply('m1', completedDoc)]);
 
       await tester.pumpWidget(
         MaterialApp(

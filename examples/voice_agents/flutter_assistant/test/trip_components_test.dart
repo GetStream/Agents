@@ -4,8 +4,9 @@ import 'package:flutter_assistant/agent_chat.dart';
 import 'package:flutter_assistant/brand_theme.dart';
 import 'package:flutter_assistant/trip_components.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
-import 'package:stream_chat_flutter_ai_openui/stream_chat_flutter_ai_openui.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_openui/stream_agents_openui.dart';
 
 import 'support/ui_message.dart';
 

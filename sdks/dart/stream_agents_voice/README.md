@@ -119,7 +119,8 @@ await voice.end();
 
 - **`VoiceView`**: Full voice call screen with GLSL orb (`VoiceVisual.glow` / `VoiceGlow`)
   or waveform (`VoiceVisual.wave` / `VoiceWave`) visualizer, live captions, camera preview,
-  live generative UI slot (`uiBuilder`), tool approvals, permission & error banners, and slot
+  the latest reply's generated UI (`ui:`, the `AIUIHost` the chat's `AgentSessionView` takes,
+  or a `uiBuilder`, asked first), tool approvals, permission & error banners, and slot
   overrides (`topBarBuilder`, `visualizerBuilder`, `captionBuilder`, `controlsBuilder`,
   `cameraPreviewBuilder`, `approvalBuilder`, `errorBuilder`).
 - **`VoiceBuilder` / `VoiceSnapshot`**: Headless builder exposing immutable voice snapshots

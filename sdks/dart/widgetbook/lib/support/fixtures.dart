@@ -3,7 +3,11 @@ import 'dart:typed_data';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:stream_agents_a2ui/stream_agents_a2ui.dart';
+import 'package:stream_agents_openui/stream_agents_openui.dart';
 import 'package:stream_agents_voice/stream_agents_voice.dart';
+
+import 'preview_host.dart';
 
 /// Valid 64x64 Stream Blue gradient PNG decoded in memory so image previews never touch the network.
 final Uint8List previewSamplePngBytes = base64Decode(
@@ -279,12 +283,7 @@ final AIMessage previewRichAssistantMessage = AIMessage(
   text: previewSampleMarkdown,
   parts: previewRichParts,
   sources: previewSources,
-  uiDocument: const AIUIDocument(
-    format: AIUIFormat.openUI,
-    version: '1',
-    isStreaming: false,
-    content: 'OrderCard(id="A-1042", eta="4:30 PM", status="Out for delivery")',
-  ),
+  uiDocument: const AIUIDocument(format: AIUIFormat.openUI, content: previewOpenUIProgram),
 );
 
 final List<AIMessage> previewSeededMessages = [
@@ -318,78 +317,78 @@ final List<AIMessage> previewLongConversation = [
   previewRichAssistantMessage,
 ];
 
+/// A small OpenUI program: an order card with a button that asks the agent to track it.
+const previewOpenUIProgram = """
+root = Card([header, eta, track])
+header = CardHeader("Order A-1042", "Out for delivery")
+eta = TextContent("3 stops away. Arriving between 4:15 PM and 4:45 PM.")
+track = Buttons([Button("Track the courier", @ToAssistant("Track the courier for A-1042"), "primary")])
+""";
+
+/// A small A2UI surface, one message per line: the same order card, whose button sends the
+/// `track_courier` event.
+const previewA2UIMessages =
+    '{"version":"1.0","createSurface":{"surfaceId":"order-a1042"}}\n'
+    '{"version":"1.0","updateComponents":{"surfaceId":"order-a1042","components":['
+    '{"id":"root","component":"Card","child":"body"},'
+    '{"id":"body","component":"Column","children":["title","eta","track"]},'
+    '{"id":"title","component":"Text","text":"## Order A-1042"},'
+    '{"id":"eta","component":"Text","text":"3 stops away. Arriving between 4:15 PM and 4:45 PM."},'
+    '{"id":"track","component":"Button","child":"track_label","variant":"primary",'
+    '"action":{"event":{"name":"track_courier"}}},'
+    '{"id":"track_label","component":"Text","text":"Track the courier"}'
+    ']}}\n';
+
+/// A reply whose UI is the A2UI order card.
+final AIMessage previewA2UIMessage = AIMessage(
+  id: 'msg-assistant-a2ui',
+  role: MessageRole.assistant,
+  text: 'Here is order A-1042.',
+  uiDocument: const AIUIDocument(format: AIUIFormat.a2ui, content: previewA2UIMessages),
+);
+
+/// A reply whose UI is the OpenUI order card.
+final AIMessage previewOpenUIMessage = AIMessage(
+  id: 'msg-assistant-openui',
+  role: MessageRole.assistant,
+  text: 'Here is order A-1042.',
+  uiDocument: const AIUIDocument(format: AIUIFormat.openUI, content: previewOpenUIProgram),
+);
+
 final Turn previewVoiceLiveUITurn = Turn(
   id: 'voice-turn-ui-1',
   speaker: Speaker.agent,
   text: 'Here is the live courier summary for order A-1042.',
   at: DateTime(2026, 12, 7, 16, 20),
-  ui: const TurnUI(
-    format: TurnUI.openUI,
-    version: '1',
-    isStreaming: false,
-    content: 'CourierCard(order="A-1042", eta="4:30 PM", stopsAway=3)',
-  ),
+  ui: const TurnUI(format: 'a2ui', isStreaming: false, content: previewA2UIMessages),
   isDone: true,
 );
 
-/// Sample custom Generative UI card demonstrating `uiBuilder` slots in chat and voice views.
-Widget buildMockGenerativeUICard(BuildContext context, AIUIDocument document) {
-  final aiTheme = AITheme.of(context);
-  return DecoratedBox(
-    decoration: BoxDecoration(
-      color: aiTheme.surfaceSubtleColor,
-      borderRadius: BorderRadius.circular(14),
-      border: Border.all(color: aiTheme.borderColor ?? Theme.of(context).colorScheme.outline),
-    ),
-    child: Padding(
-      padding: const EdgeInsets.all(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        spacing: 8,
-        children: [
-          Row(
-            spacing: 8,
-            children: [
-              Icon(Icons.local_shipping_rounded, size: 18, color: aiTheme.primaryColor),
-              Expanded(
-                child: Text(
-                  'Order A-1042 · Live Courier',
-                  style: TextStyle(
-                    color: aiTheme.textPrimaryColor,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: (aiTheme.primaryColor ?? Colors.blue).withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  document.format,
-                  style: TextStyle(
-                    color: aiTheme.primaryColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          Text(
-            '3 stops away · Arriving between 4:15 PM and 4:45 PM',
-            style: TextStyle(color: aiTheme.textSecondaryColor, fontSize: 13),
-          ),
-          LinearProgressIndicator(
-            value: 0.78,
-            borderRadius: BorderRadius.circular(999),
-            color: aiTheme.primaryColor,
-          ),
-        ],
-      ),
-    ),
+/// Gives [builder] an [AIUIHost] that draws A2UI and OpenUI cards, and frees it with the use case.
+/// What the person does in a card shows as a toast.
+class PreviewUIHost extends StatefulWidget {
+  const PreviewUIHost({super.key, required this.builder});
+
+  final Widget Function(BuildContext context, AIUIHost ui) builder;
+
+  @override
+  State<PreviewUIHost> createState() => _PreviewUIHostState();
+}
+
+class _PreviewUIHostState extends State<PreviewUIHost> {
+  late final AIUIHost _ui = AIUIHost(
+    renderers: [A2UIRenderer(), OpenUIRenderer()],
+    send: (action) async {
+      if (mounted) showPreviewAction(context, 'Card action: ${action.label}');
+    },
   );
+
+  @override
+  void dispose() {
+    _ui.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context, _ui);
 }

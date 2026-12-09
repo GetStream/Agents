@@ -70,17 +70,19 @@ WidgetbookComponent _buildChatViewComponent() => WidgetbookComponent(
               onSend: (text) async => 'Preview reply to "$text".',
               onSignIn: (_) async => true,
             ),
-            builder: (context, controller) => AgentSessionView(
-              controller: controller,
-              suggestions: previewSuggestionChips,
-              showToolCalls: showToolCalls,
-              showReplyActions: showReplyActions,
-              useDollarDelimitersForMath: true,
-              uiBuilder: (ctx, doc, _, _) => buildMockGenerativeUICard(ctx, doc),
-              onVoicePressed: showVoice
-                  ? () => showPreviewAction(context, 'Voice handoff tapped')
-                  : null,
-              onShare: (reply) => showPreviewAction(context, 'Shared reply (${reply.id})'),
+            builder: (context, controller) => PreviewUIHost(
+              builder: (context, ui) => AgentSessionView(
+                controller: controller,
+                suggestions: previewSuggestionChips,
+                showToolCalls: showToolCalls,
+                showReplyActions: showReplyActions,
+                useDollarDelimitersForMath: true,
+                ui: ui,
+                onVoicePressed: showVoice
+                    ? () => showPreviewAction(context, 'Voice handoff tapped')
+                    : null,
+                onShare: (reply) => showPreviewAction(context, 'Shared reply (${reply.id})'),
+              ),
             ),
           ),
         );
@@ -154,13 +156,15 @@ WidgetbookComponent _buildConversationViewComponent() => WidgetbookComponent(
               messages: previewLongConversation,
               onSend: (text) async => 'Regenerated response for "$text".',
             ),
-            builder: (context, controller) => MessageList(
-              controller: controller,
-              showToolCalls: showToolCalls,
-              showReplyActions: showReplyActions,
-              useDollarDelimitersForMath: true,
-              uiBuilder: (ctx, doc, _, _) => buildMockGenerativeUICard(ctx, doc),
-              onShare: (msg) => showPreviewAction(context, 'Shared ${msg.id}'),
+            builder: (context, controller) => PreviewUIHost(
+              builder: (context, ui) => MessageList(
+                controller: controller,
+                showToolCalls: showToolCalls,
+                showReplyActions: showReplyActions,
+                useDollarDelimitersForMath: true,
+                ui: ui,
+                onShare: (msg) => showPreviewAction(context, 'Shared ${msg.id}'),
+              ),
             ),
           ),
         );
@@ -276,12 +280,15 @@ WidgetbookComponent _buildVoiceViewComponent() => WidgetbookComponent(
                   ? const TransportException('Audio route disconnected. Tap retry to rejoin.')
                   : null,
             ),
-            builder: (context, voice) => VoiceView(
-              voice: voice,
-              visual: style,
-              cameraPreviewBuilder: (ctx, snap) => MockCameraSurface(voice: voice, snapshot: snap),
-              uiBuilder: (ctx, _, doc) => buildMockGenerativeUICard(ctx, doc),
-              onClose: () => showPreviewAction(context, 'End voice call tapped'),
+            builder: (context, voice) => PreviewUIHost(
+              builder: (context, ui) => VoiceView(
+                voice: voice,
+                visual: style,
+                cameraPreviewBuilder: (ctx, snap) =>
+                    MockCameraSurface(voice: voice, snapshot: snap),
+                ui: ui,
+                onClose: () => showPreviewAction(context, 'End voice call tapped'),
+              ),
             ),
           ),
         );

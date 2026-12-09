@@ -118,7 +118,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         child: BrandThemeScope(
                           child: MessageList(
                             controller: _chat.controller,
-                            uiBuilder: _chat.buildUI,
+                            ui: _chat.ui,
                             // A reply's text gives way to its UI as the UI arrives, rather than
                             // jumping. Only then: a text-only reply streams smoothly without
                             // animation lag, and reopened history renders immediately.
