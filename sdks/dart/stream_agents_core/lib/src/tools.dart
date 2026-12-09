@@ -90,7 +90,7 @@ final class AgentTool {
   /// A call that asks waits in `AgentSession.approvals` until `AgentSession.decide` answers it.
   final ToolApproval? approval;
 
-  /// How long one call may take, in place of the session's `SessionOptions.toolTimeout`: up to
+  /// How long one call may take, in place of the session's [SessionOptions.toolTimeout]: up to
   /// 30 minutes. A call still unanswered then fails: the model is told so and the router cancels
   /// it. In a written conversation a call that asks first waits for the person's answer within
   /// it too. Null or zero takes the session's.
