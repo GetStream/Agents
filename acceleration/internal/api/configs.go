@@ -2236,11 +2236,12 @@ func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
 		defined := map[string]bool{}
 		for j, definition := range value(group.Definitions) {
 			at := fmt.Sprintf("tools[%d].definitions[%d]", i, j)
+			named := at + ".name"
 			switch {
 			case !slices.Contains(group.Tools, definition.Name):
-				errs = append(errs, *field.Invalid(at+".name", "must be one of the names in the group's tools", definition.Name))
+				errs = append(errs, *field.Invalid(named, "must be one of the names in the group's tools", definition.Name))
 			case defined[definition.Name]:
-				errs = append(errs, *field.Invalid(at+".name", "is defined twice in the group: keep one definition", definition.Name))
+				errs = append(errs, *field.Invalid(named, "is defined twice in the group: keep one definition", definition.Name))
 			}
 			defined[definition.Name] = true
 			if definition.Parameters != nil {
