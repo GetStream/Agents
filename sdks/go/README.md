@@ -639,7 +639,7 @@ the region, naming each, and one whose knowledge base is already kept in another
 the agent's work may be placed in. Left out, the stored policy stays, and a new agent follows the
 app's. The router refuses a sync in these five cases:
 
-- The app's own policy is `us_only`, `eu_only` or `canada_only`, and the agent sets a different one.
+- The app's own policy is `us_only`, `eu_only` or `canada_only`, and the agent's policy, set in the sync or already stored, is a different one.
 - The policy in effect is `canada_only`, from the agent or from the app. No model runs in Canada yet.
 - The router that takes the sync runs in a region outside the policy's geography.
 - The agent's `region` is outside the geography. `eu_only` needs `region: eu`.
