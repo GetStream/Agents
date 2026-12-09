@@ -139,6 +139,12 @@ public class VoiceSession private constructor(
     /** Follows the joined call's microphone, so [isMuted] says what the call does. Set under [lock]. */
     private var hearing: Job? = null
 
+    /**
+     * What [setMuted] last asked for, until the call's microphone says so: what it said before is
+     * older, and is not followed. Set under [lock].
+     */
+    private var mutedAsked: Boolean? = null
+
     /** The Stream call this device is on, once it has joined. */
     public val call: StateFlow<Call?> = joined.asStateFlow()
 
@@ -296,8 +302,12 @@ public class VoiceSession private constructor(
         // Under the lock, so a leave on another thread takes the call first or after, never
         // between: a left call is not muted or unmuted.
         synchronized(lock) {
-            (joined.value ?: pending)?.microphone?.setEnabled(!muted)
+            val call = joined.value ?: pending
+            // Only a change, which the microphone has yet to report, is waited for.
+            val changes = call != null && mutedBy(call.microphone.status.value) != muted
+            call?.microphone?.setEnabled(!muted)
             this.muted.value = muted
+            mutedAsked = muted.takeIf { changes }
         }
     }
 
@@ -384,7 +394,11 @@ public class VoiceSession private constructor(
         call.microphone.status.collect { status ->
             val off = mutedBy(status) ?: return@collect
             synchronized(lock) {
-                if (joined.value === call) muted.value = off
+                if (joined.value !== call) return@synchronized
+                val asked = mutedAsked
+                if (asked != null && off != asked) return@synchronized
+                mutedAsked = null
+                muted.value = off
             }
         }
     }

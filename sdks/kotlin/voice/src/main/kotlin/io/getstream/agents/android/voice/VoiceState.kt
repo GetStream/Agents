@@ -367,6 +367,9 @@ private class LiveVoiceController(
     /** The leave under way, which a start waits for. */
     private var leaving: Job? = null
 
+    /** Guards [activeVoice] against a start setting it while a leave or another start takes it. */
+    private val lock = Any()
+
     init {
         scope.coroutineContext[Job]?.invokeOnCompletion {
             close()
@@ -382,9 +385,10 @@ private class LiveVoiceController(
         if (isActiveFlow.value) return
         // A call that failed is left before it is joined again, and a hang-up still under way is
         // waited for, so the agent is put on the call after it was taken off, not before.
-        val failed = activeVoice
-        activeVoice = null
-        starting?.job?.cancel()
+        val failed = synchronized(lock) {
+            starting?.job?.cancel()
+            activeVoice.also { activeVoice = null }
+        }
         val before = leaving
         setPhase(CallConnectionState.Connecting)
         errorFlow.value = null
@@ -411,10 +415,12 @@ private class LiveVoiceController(
                 return@launch
             }
             made.complete(voice)
-            // Hung up meanwhile: the leave leaves it.
-            ensureActive()
-
-            activeVoice = voice
+            // Hung up meanwhile: the leave leaves it. Checked under the lock a leave takes, so a
+            // leave either cancels this first or finds the voice session in [activeVoice].
+            synchronized(lock) {
+                ensureActive()
+                activeVoice = voice
+            }
 
             // The tools the agent calls on the call. Those of what was said before it, in writing,
             // are the chat's.
@@ -627,11 +633,14 @@ private class LiveVoiceController(
     }
 
     private fun leaveInternal(endForAll: Boolean) {
-        val pending = starting
-        starting = null
-        pending?.job?.cancel()
-        val joined = activeVoice
-        activeVoice = null
+        val (pending, joined) = synchronized(lock) {
+            val pending = starting
+            starting = null
+            pending?.job?.cancel()
+            val joined = activeVoice
+            activeVoice = null
+            pending to joined
+        }
         audioLevel.value = null
         setPhase(CallConnectionState.Idle)
         isMutedFlow.value = false
