@@ -21,8 +21,8 @@ if [ -n "$links" ]; then
 fi
 
 # Why: setup-uv exports UV_PYTHON (3.13.9 in CI), which wins over `uv init --python`, so the
-# check would otherwise never run on the oldest Python we tell users works. 3.11 is that
-# oldest: the packages still declare >=3.10, but import typing.Self and StrEnum (3.11+).
+# check would otherwise never run on the oldest Python we tell users works: 3.11, the floor
+# stream-agents declares. Core still declares >=3.10 but imports typing.Self (AI-4919).
 export UV_PYTHON=3.11
 
 dir=$(mktemp -d)
