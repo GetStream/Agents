@@ -103,3 +103,10 @@ The app talks to the router through
 - The keyboard is handled by the SDK's views through `react-native-keyboard-controller`; the
   app only wraps itself in `KeyboardProvider`. The starters and the voice button sit in the
   composer's `header`, so they ride the keyboard.
+- Voice mode (`components/VoiceMode`) is a call with the agent on the conversation's own session,
+  as in the Swift, Android and Flutter samples: `VoiceState.forSession` puts the agent on the
+  session's call with everything said so far, and what is said on the call is written into the
+  same channel, so the chat shows it once voice mode closes. The SDK's `VoiceView` asks for the
+  microphone, plays the call on the speaker through `@stream-io/video-react-native-sdk`, and
+  shows the glow, the captions, the tools the agent calls and a tool's question. ✕ hangs up and
+  goes back to the chat, and so does the agent leaving the call.

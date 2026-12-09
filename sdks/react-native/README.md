@@ -28,7 +28,7 @@ React 19 and React Native 0.80 or later, and `stream-chat` 9 or 10. The package 
 | --- | --- |
 | `@stream-io/stream-agents` | The client (`Client`), sessions, tools (`Tools`), and the conversation state (`AgentSessionState` in `/chat`). No UI. |
 | `@stream-io/stream-agents-react-native` | Drop-in views: `AgentSessionView`, `MessageList`, `MessageComposer` with dictation, reasoning, tool call and approval cards, and connector sign-in in the system browser. |
-| `@stream-io/stream-agents-react-native/voice` | Voice visuals: `VoiceGlow` and `VoiceWave`. Needs `@shopify/react-native-skia`. |
+| `@stream-io/stream-agents-react-native/voice` | A voice call with the agent, `VoiceView`, and its visuals, `VoiceGlow` and `VoiceWave`. Needs `@shopify/react-native-skia`, and `@stream-io/video-react-native-sdk` for the call. |
 | `@stream-io/stream-agents-react-native/a2ui` | Renders the interactive UI an agent writes in A2UI. Needs `@a2ui/web_core`. |
 
 ## Installation
@@ -99,9 +99,44 @@ export default function App() {
 
 To carry on an earlier conversation, pass its id: `useAgentSessionState(agent, { sessionId })`.
 
-### 3. Show the agent's voice
+### 3. Add real-time voice
 
-A voice call with the agent isn't in the React Native SDK yet. `VoiceGlow` and `VoiceWave` draw a voice agent as it listens, thinks and speaks, such as while the person dictates:
+The call goes through Stream's React Native video SDK. Install it and its WebRTC, and add both config plugins to `app.json` (`"@stream-io/video-react-native-sdk"` and `["@config-plugins/react-native-webrtc", { "microphonePermission": "…" }]`):
+
+```bash
+npx expo install @stream-io/video-react-native-sdk @stream-io/video-client @stream-io/react-native-webrtc \
+  @config-plugins/react-native-webrtc @react-native-community/netinfo @shopify/react-native-skia
+```
+
+`VoiceState.forSession(state)` carries the chat's conversation on over a call, so chat and voice share one transcript. `VoiceView` asks for the microphone, plays the call on the speaker, and shows the agent, the captions, the tools it calls and a tool's question:
+
+```tsx
+import "@stream-io/video-react-native-sdk"; // Sets WebRTC up, before the call's code.
+import { useState } from "react";
+import { Button } from "react-native";
+import { VoiceState } from "@stream-io/stream-agents/video";
+import { VoiceView } from "@stream-io/stream-agents-react-native/voice";
+
+export function ChatWithVoice() {
+  const state = useAgentSessionState(api.agent("my-agent"));
+  const [talking, setTalking] = useState(false);
+  if (!state) return null;
+
+  if (talking) {
+    return <VoiceView autoStart voice={VoiceState.forSession(state)} onHangUp={() => setTalking(false)} />;
+  }
+  return (
+    <>
+      <Button onPress={() => setTalking(true)} title="Talk" />
+      <AgentSessionView state={state} />
+    </>
+  );
+}
+```
+
+For a call without a chat, use `VoiceState.create(() => VoiceSession.start(api.agent("my-agent")))`. `viewFactory` swaps any of the view's parts, such as `TopBar` for a way back to the chat.
+
+`VoiceGlow` and `VoiceWave` draw a voice agent as it listens, thinks and speaks on their own too, such as while the person dictates:
 
 ```tsx
 import { useDictationAudioLevel } from "@stream-io/stream-agents-react-native";
@@ -112,8 +147,6 @@ function Listening() {
   return <VoiceGlow audioLevel={level} state="listening" style={{ height: 240, width: 240 }} />;
 }
 ```
-
-The quickstart's [voice mode](https://getstream.io/agents/docs/quickstart/?client=react-native&server=go-golang#agent-voice-ui) builds a talk-to-the-agent screen from dictation, text to speech and `VoiceGlow`, on the same conversation as the chat.
 
 ### 4. Run tools on the phone
 

@@ -1061,7 +1061,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@babel/runtime@npm:^7.20.0, @babel/runtime@npm:^7.25.0, @babel/runtime@npm:^7.28.4":
+"@babel/runtime@npm:^7.20.0, @babel/runtime@npm:^7.25.0, @babel/runtime@npm:^7.28.4, @babel/runtime@npm:^7.29.2":
   version: 7.29.17
   resolution: "@babel/runtime@npm:7.29.17"
   checksum: 10c0/c56bdfd05d0316cc801f289dcae66d610e27993c5fc79f37e94d2a99c3b43312473fdc7e9f595b6e1201eb5d7398c8c614bd3bb7ff8c696ab0b5c7ecbeebcab2
@@ -1115,6 +1115,15 @@ __metadata:
   version: 1.5.0
   resolution: "@colors/colors@npm:1.5.0"
   checksum: 10c0/eb42729851adca56d19a08e48d5a1e95efd2a32c55ae0323de8119052be0510d4b7a1611f2abcbf28c044a6c11e6b7d38f99fccdad7429300c37a8ea5fb95b44
+  languageName: node
+  linkType: hard
+
+"@config-plugins/react-native-webrtc@npm:^15.0.2":
+  version: 15.0.2
+  resolution: "@config-plugins/react-native-webrtc@npm:15.0.2"
+  peerDependencies:
+    expo: ">=56"
+  checksum: 10c0/146bad62babaf930e36bb51b9a549d7b47a2f8579dcba852f43cf153eb96ef264a62c8283822eaea4b1e3b7a4032dee44557d1e825c046952271ca5f0aa7e5a8
   languageName: node
   linkType: hard
 
@@ -4819,6 +4828,18 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@stream-io/react-native-webrtc@npm:156.0.0":
+  version: 156.0.0
+  resolution: "@stream-io/react-native-webrtc@npm:156.0.0"
+  dependencies:
+    base64-js: "npm:^1.5.1"
+    debug: "npm:^4.4.3"
+  peerDependencies:
+    react-native: ">=0.73.0"
+  checksum: 10c0/7f153d7f7ef1f7fe5814400d0b1226a1332fa289d5b993379b9a7cc623ca52a84675d7d330e8bc6b1ece403fb96efd3620ee783ebe3829deba62826a2cfd34ec
+  languageName: node
+  linkType: hard
+
 "@stream-io/state-store@npm:^1.2.0, @stream-io/state-store@npm:^1.3.1, @stream-io/state-store@npm:^1.4.0":
   version: 1.4.0
   resolution: "@stream-io/state-store@npm:1.4.0"
@@ -4846,6 +4867,8 @@ __metadata:
     "@shopify/react-native-skia": "npm:^2.14.0"
     "@stream-io/state-store": "npm:^1.4.0"
     "@stream-io/stream-agents": "workspace:*"
+    "@stream-io/video-client": "npm:^1.68.0"
+    "@stream-io/video-react-native-sdk": "npm:1.48.0"
     "@testing-library/react-native": "npm:13.3.3"
     "@types/jest": "npm:30.0.0"
     "@types/react": "npm:~19.3.0"
@@ -4872,6 +4895,7 @@ __metadata:
     "@react-native-clipboard/clipboard": "*"
     "@shopify/react-native-skia": ">=2.0.0"
     "@stream-io/stream-agents": ~0.9.0
+    "@stream-io/video-react-native-sdk": ^1.48.0
     expo: ">=53.0.0"
     expo-clipboard: "*"
     expo-image-picker: "*"
@@ -4892,6 +4916,8 @@ __metadata:
     "@react-native-clipboard/clipboard":
       optional: true
     "@shopify/react-native-skia":
+      optional: true
+    "@stream-io/video-react-native-sdk":
       optional: true
     expo:
       optional: true
@@ -5008,7 +5034,7 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@stream-io/video-client@npm:^1.64.0, @stream-io/video-client@npm:^1.68.0":
+"@stream-io/video-client@npm:1.68.0, @stream-io/video-client@npm:^1.64.0, @stream-io/video-client@npm:^1.68.0":
   version: 1.68.0
   resolution: "@stream-io/video-client@npm:1.68.0"
   dependencies:
@@ -5023,6 +5049,67 @@ __metadata:
     ua-parser-js: "npm:^1.0.41"
     webrtc-adapter: "npm:^8.2.4"
   checksum: 10c0/7e9fe8ce71edf4ad9de94c4fa3f293f0cc6ad94ee1f5a8a898e91fee8cb819c2cf91264ff14b73f169c1d63846ea2cbc52a61c1e74103fc22f80781c56f6dcab
+  languageName: node
+  linkType: hard
+
+"@stream-io/video-react-bindings@npm:1.23.0":
+  version: 1.23.0
+  resolution: "@stream-io/video-react-bindings@npm:1.23.0"
+  dependencies:
+    "@stream-io/video-client": "npm:1.68.0"
+    i18next: "npm:^25.10.10"
+    rxjs: "npm:~7.8.2"
+  peerDependencies:
+    react: ^17 || ^18 || ^19
+  checksum: 10c0/d001ba63fdba8cbab0f99fbff26764badd2fee94bb74cc2e6efa5f917cc18d8541d2dedab7c63c58831ab19600071c2b3ec8d6bf0d13b559fcfbc515064f99fc
+  languageName: node
+  linkType: hard
+
+"@stream-io/video-react-native-sdk@npm:1.48.0":
+  version: 1.48.0
+  resolution: "@stream-io/video-react-native-sdk@npm:1.48.0"
+  dependencies:
+    "@stream-io/video-client": "npm:1.68.0"
+    "@stream-io/video-react-bindings": "npm:1.23.0"
+    intl-pluralrules: "npm:2.0.1"
+    react-native-url-polyfill: "npm:^3.0.0"
+    rxjs: "npm:~7.8.2"
+    text-encoding-polyfill: "npm:0.6.7"
+  peerDependencies:
+    "@react-native-community/netinfo": ">=9.0.0"
+    "@react-native-firebase/app": ">=17.5.0"
+    "@react-native-firebase/messaging": ">=17.5.0"
+    "@stream-io/noise-cancellation-react-native": ">=0.1.0"
+    "@stream-io/react-native-callingx": ">=0.1.0"
+    "@stream-io/react-native-webrtc": ^145.4.2 || ^156.0.0
+    "@stream-io/video-filters-react-native": ">=0.1.0"
+    expo: ">=47.0.0"
+    expo-notifications: "*"
+    react: ">=17.0.0"
+    react-native: ">=0.73.0"
+    react-native-gesture-handler: ">=2.8.0"
+    react-native-reanimated: ">=2.7.0"
+    react-native-svg: ">=13.6.0"
+  peerDependenciesMeta:
+    "@react-native-firebase/app":
+      optional: true
+    "@react-native-firebase/messaging":
+      optional: true
+    "@stream-io/noise-cancellation-react-native":
+      optional: true
+    "@stream-io/react-native-callingx":
+      optional: true
+    "@stream-io/video-filters-react-native":
+      optional: true
+    expo:
+      optional: true
+    expo-notifications:
+      optional: true
+    react-native-gesture-handler:
+      optional: true
+    react-native-reanimated:
+      optional: true
+  checksum: 10c0/72cde198f471d406e87f0a0900e506b1a83a13b5b6d0004f0e407ebae06fd673520e8b2d1b63ea426904f17ae48e8dedeef7e751785d4870b20f080512ed094c
   languageName: node
   linkType: hard
 
@@ -9390,6 +9477,20 @@ __metadata:
   languageName: node
   linkType: hard
 
+"i18next@npm:^25.10.10":
+  version: 25.10.10
+  resolution: "i18next@npm:25.10.10"
+  dependencies:
+    "@babel/runtime": "npm:^7.29.2"
+  peerDependencies:
+    typescript: ^5 || ^6
+  peerDependenciesMeta:
+    typescript:
+      optional: true
+  checksum: 10c0/6ff601b52363c9c974ef293af4a6de04d9f76b4bf2ad9a56c8546235aaf19ff1a7c2109ddba3a73922d418e208ec5b688e5afb323eba6e27c75d629e93827ae1
+  languageName: node
+  linkType: hard
+
 "i18next@npm:^26.4.2":
   version: 26.7.2
   resolution: "i18next@npm:26.7.2"
@@ -9576,7 +9677,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"intl-pluralrules@npm:^2.0.1":
+"intl-pluralrules@npm:2.0.1, intl-pluralrules@npm:^2.0.1":
   version: 2.0.1
   resolution: "intl-pluralrules@npm:2.0.1"
   checksum: 10c0/ba9786694f7e748c4639bffaa465a8609f61b92da174c92b16b385cf91704af9bad12dd9cb8907e14f4b2b419663891c217b5466d08f58a93ef2970b29b30554
@@ -14204,13 +14305,17 @@ __metadata:
   dependencies:
     "@a2ui/web_core": "npm:~0.15.0"
     "@babel/plugin-transform-export-namespace-from": "npm:^7.27.1"
+    "@config-plugins/react-native-webrtc": "npm:^15.0.2"
     "@react-native-community/netinfo": "npm:12.0.1"
     "@react-native/jest-preset": "npm:0.88.1"
     "@react-native/metro-config": "npm:0.88.1"
     "@shopify/react-native-skia": "npm:^2.14.0"
+    "@stream-io/react-native-webrtc": "npm:156.0.0"
     "@stream-io/state-store": "npm:^1.4.0"
     "@stream-io/stream-agents": "workspace:*"
     "@stream-io/stream-agents-react-native": "workspace:*"
+    "@stream-io/video-client": "npm:^1.68.0"
+    "@stream-io/video-react-native-sdk": "npm:1.48.0"
     "@types/jest": "npm:30.0.0"
     "@types/react": "npm:~19.3.0"
     babel-preset-expo: "npm:~58.0.0"
@@ -14221,7 +14326,6 @@ __metadata:
     expo-image-picker: "npm:~58.0.10"
     expo-linking: "npm:~58.0.12"
     expo-router: "npm:~58.0.18"
-    expo-speech: "npm:~58.0.3"
     jest: "npm:~30.5.2"
     jest-expo: "npm:~58.0.14"
     react: "npm:19.3.0"
@@ -14429,6 +14533,17 @@ __metadata:
   peerDependencies:
     react-native: "*"
   checksum: 10c0/a48e6978f5a2c9e225bb93cc5f9985a8ac0fe7d8122105bcd88ef8d8420a3b33a67ce5d2bda2b606bf5fa94af9f6d04efce354580b60900e7c967fd2ebdc42cf
+  languageName: node
+  linkType: hard
+
+"react-native-url-polyfill@npm:^3.0.0":
+  version: 3.0.0
+  resolution: "react-native-url-polyfill@npm:3.0.0"
+  dependencies:
+    whatwg-url-without-unicode: "npm:8.0.0-3"
+  peerDependencies:
+    react-native: "*"
+  checksum: 10c0/a1e539c2a28dc48125ada8bf29f3536ee2c149e4a5e3d205858755783afafe7f871ce1de8b66cb1c4cc05e15e212c74c49e93ddde856cda63fcf660cf943522a
   languageName: node
   linkType: hard
 
@@ -16221,6 +16336,13 @@ __metadata:
   peerDependencies:
     react: ^19.0.0
   checksum: 10c0/39367e27541e188c16fa4a053a9a4b69fdcd267225ac2ea675f85fa3b7c3fd06a83c2896930f735a1b7092616dd08df8ae6eef2afb6fcc2a8c13bea5faa5fd9f
+  languageName: node
+  linkType: hard
+
+"text-encoding-polyfill@npm:0.6.7":
+  version: 0.6.7
+  resolution: "text-encoding-polyfill@npm:0.6.7"
+  checksum: 10c0/5486a2320e2384b0153d2835a8e6e3a643ff28fcd05c2e9fa5d69c7879a2b8fdb7faa44708792a9205f074f10606ee3b6470c8f3f4da1be90a014b79057008d0
   languageName: node
   linkType: hard
 
