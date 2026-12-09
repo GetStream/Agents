@@ -174,8 +174,27 @@ func (s *ScheduledTasksSuite) TestAMintedGuestsTaskStillRunsInSessionsThatOfferT
 	live, running := s.router.sessions.Get(stored.SessionID, owner)
 	s.Require().True(running, "the second run carried the conversation on")
 	s.True(live.Spec().Caller.Guest)
-	s.True(live.Spec().Scheduling.Enabled, "the run's carry-on is the router's own, which is not checked")
+	s.Equal(!s.enforced(), live.Spec().Scheduling.Enabled, "the run's carry-on is checked as the guest's own would be")
 	s.NotContains(s.model().toolsOffered(), "schedule_task", "in the session a later run carried on")
+}
+
+// The session a run opens for a minted guest's task goes without the config's scheduling in
+// enforce, as the guest's own session does. Shadow keeps it, and a signed-in user's run keeps it.
+func (s *ScheduledTasksSuite) TestARunOpensTheSessionOfAMintedGuestsTaskWithoutScheduling() {
+	config := s.agentWithScheduling(nil)
+	scheduling := func(user *testClient) bool {
+		task := s.guestsTask(user, config)
+		_, err := s.deliverNow(task, time.Now(), "")
+		s.Require().NoError(err)
+		stored := s.taskReloaded(task)
+		owner := session.Owner{CustomerID: s.customerID(), UserID: user.userID, Kind: auth.KindAuthenticated}
+		live, running := s.router.sessions.Get(stored.SessionID, owner)
+		s.Require().True(running, "the run opened the task's session")
+		return live.Spec().Scheduling.Enabled
+	}
+
+	s.Equal(!s.enforced(), scheduling(s.mintedGuest()))
+	s.True(scheduling(s.data.createUser()))
 }
 
 // Who opened a session is decided by its kind alone, so a guest's carry-on of the session a run

@@ -68,8 +68,10 @@ type Writer struct {
 	queueSize    int64
 
 	// queue is what the first stage counts, and prepared what the second writes.
-	queue    chan queued
-	prepared chan queued
+	// Pointer channels avoid pre-allocating ~25 MB of empty queued structs and scanning
+	// their idle pointers on every GC cycle.
+	queue    chan *queued
+	prepared chan *queued
 	// held is how many rows are kept to be written: queued, prepared or being written.
 	held atomic.Int64
 	// mu keeps an enqueue from sending on the queue once Close has closed it.
@@ -165,8 +167,8 @@ func NewWriter(options WriterOptions) *Writer {
 		counted:      options.Counted,
 		writeTimeout: timeout,
 		queueSize:    int64(size),
-		queue:        make(chan queued, size),
-		prepared:     make(chan queued, preparedSize),
+		queue:        make(chan *queued, size),
+		prepared:     make(chan *queued, preparedSize),
 		ctx:          ctx,
 		cancel:       cancel,
 		done:         make(chan struct{}),
@@ -272,7 +274,7 @@ func (w *Writer) enqueue(row queued) bool {
 		w.held.Add(-1)
 	}
 	select {
-	case w.queue <- row:
+	case w.queue <- &row:
 		return row.keep
 	default:
 		// Only Redis being slow holds the first stage back this far.
@@ -300,8 +302,8 @@ func (w *Writer) waited() time.Duration {
 }
 
 // takeBatch takes first and whatever else is waiting on rows, up to batchSize, without waiting.
-func takeBatch(first queued, rows <-chan queued) []queued {
-	batch := []queued{first}
+func takeBatch(first *queued, rows <-chan *queued) []*queued {
+	batch := []*queued{first}
 	for len(batch) < batchSize {
 		select {
 		case row, ok := <-rows:
@@ -341,7 +343,7 @@ func (w *Writer) count() {
 }
 
 // countLive adds the rows to the live counters and provider health in one round trip.
-func (w *Writer) countLive(batch []queued) {
+func (w *Writer) countLive(batch []*queued) {
 	if w.live == nil {
 		return
 	}
@@ -371,7 +373,7 @@ func (w *Writer) write() {
 }
 
 // writeBatch writes the rows until they are written or Close gives up on them.
-func (w *Writer) writeBatch(batch []queued) {
+func (w *Writer) writeBatch(batch []*queued) {
 	rows := make([]pending, len(batch))
 	for i, next := range batch {
 		rows[i] = pending{request: w.prepare(next.request), gate: next.gate}

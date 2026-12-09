@@ -350,6 +350,8 @@ class MessagePartsEndToEndTest {
             reasoning = LiveReasoning(),
             liveCustomData = liveOverlay[generatingChatMsg.id],
             startTimeLookup = { _, _, _ -> null },
+            agentId = "a1",
+            userId = "u1",
         )
 
         assertEquals(MessageRole.Assistant, streamingBuilt.role)
@@ -404,6 +406,8 @@ class MessagePartsEndToEndTest {
             reasoning = LiveReasoning(),
             liveCustomData = settledOverlay[settledChatMsg.id],
             startTimeLookup = { _, _, _ -> null },
+            agentId = "a1",
+            userId = "u1",
         )
         assertFalse(settledBuilt.isGenerating)
         val settledUiPart = assertIs<MessagePart.UI>(
@@ -471,6 +475,8 @@ class MessagePartsEndToEndTest {
             reasoning = LiveReasoning(),
             liveCustomData = liveOverlay[generatingChatMsg.id],
             startTimeLookup = { _, _, _ -> null },
+            agentId = "a1",
+            userId = "u1",
         )
         val liveA2Ui = assertIs<MessagePart.UI>(streamingBuilt.parts.first { it is MessagePart.UI })
         assertEquals("a2ui", liveA2Ui.format)
@@ -504,6 +510,8 @@ class MessagePartsEndToEndTest {
             reasoning = LiveReasoning(),
             liveCustomData = settledOverlay[settledChatMsg.id],
             startTimeLookup = { _, _, _ -> null },
+            agentId = "a1",
+            userId = "u1",
         )
         val settledOpenUi = assertIs<MessagePart.UI>(settledBuilt.parts.first { it is MessagePart.UI })
         assertEquals("openui", settledOpenUi.format)

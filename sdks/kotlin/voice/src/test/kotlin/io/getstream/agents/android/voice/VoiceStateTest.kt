@@ -1,9 +1,11 @@
 package io.getstream.agents.android.voice
 
+import io.getstream.agents.android.core.AgentEvent
 import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import io.getstream.agents.android.core.Turn
+import io.getstream.agents.android.core.TurnStep
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -94,6 +96,61 @@ class VoiceStateTest {
 
         assertNull(filterLiveVoiceTurn(listOf(chatTurn), setOf("chat-1")))
         assertEquals(voiceTurn, filterLiveVoiceTurn(listOf(chatTurn, voiceTurn), setOf("chat-1")))
+    }
+
+    @Test
+    fun showsTheToolsOfTheAnswerOnTheCallUntilTheAgentTalksThenOnlyThoseRunningOrFailed() {
+        val at = Instant.fromEpochMilliseconds(1_000L)
+        fun call(id: String, turn: String, status: AgentEvent.ToolCallState.Status, durationMs: Long, progress: String = "") =
+            AgentEvent.ToolCallState(
+                id = id, tool = "look_up_order", turnId = turn, status = status, progress = progress,
+                startedAt = null, durationMs = durationMs, approvedAt = null, rejectedAt = null, error = "",
+            )
+        fun agent(id: String, call: AgentEvent.ToolCallState, done: Boolean) =
+            Turn(id = id, speaker = Turn.Speaker.Agent, text = "", at = at, steps = listOf(TurnStep.ToolCall(call, at)), isDone = done)
+        fun answer(id: String, text: String) = Turn(id = id, speaker = Turn.Speaker.Agent, text = text, at = at)
+        val written = agent("t0", call("c0", "t0", AgentEvent.ToolCallState.Status.Success, 50L), done = true)
+        val startedAt = HashMap<String, Long>()
+
+        // The agent opens the call with a tool right after an answer written before it: only the
+        // call's own answer is the call screen's.
+        val greeting = agent("t1", call("c1", "t1", AgentEvent.ToolCallState.Status.InProgress, 1_200L, "Finding A-1042"), done = false)
+        val running = voiceToolCalls(listOf(written, greeting), isAnswering = true, setOf("t0"), startedAt, nowMillis = 10_000L)
+        assertEquals(listOf("c1"), running.map { it.id })
+        assertEquals("Finding A-1042" to "Look up order", running.single().title to running.single().detail)
+        assertEquals(8_800L, running.single().startedAtMillis, "as long ago as it has run")
+
+        val finished = call("c1", "t1", AgentEvent.ToolCallState.Status.Success, 1_900L)
+        val shown = listOf(VoiceToolCall("c1", "Look up order", AgentEvent.ToolCallState.Status.Success, null, 8_800L, 1_900L))
+        val stillOnIt = agent("t1", finished, done = false)
+        assertEquals(shown, voiceToolCalls(listOf(written, stillOnIt), isAnswering = false, setOf("t0"), startedAt, 11_000L), "its turn is not done")
+        val answered = agent("t1", finished, done = true)
+        assertEquals(shown, voiceToolCalls(listOf(written, answered), isAnswering = true, setOf("t0"), startedAt, 11_000L), "still answering")
+
+        assertEquals(emptyList(), voiceToolCalls(listOf(written, answered), isAnswering = false, setOf("t0"), startedAt, 12_000L), "done")
+
+        // As on a call: the router counts the agent on the answer while it talks, so it is never
+        // done there. The done call goes once the agent talks; one still running stays.
+        val carried = listOf(written, answered, answer("t2", ""))
+        assertEquals(shown, voiceToolCalls(carried, isAnswering = true, setOf("t0"), startedAt, 12_000L), "no words yet")
+        val next = call("c2", "t2", AgentEvent.ToolCallState.Status.InProgress, 0L)
+        val talking = Turn(
+            id = "t2", speaker = Turn.Speaker.Agent, text = "Just a second.", at = at,
+            steps = listOf(TurnStep.ToolCall(next, at)),
+        )
+        val whileTalking = voiceToolCalls(listOf(written, answered, talking), isAnswering = true, setOf("t0"), startedAt, 12_000L)
+        assertEquals(listOf("c2"), whileTalking.map { it.id }, "the running call stays, the done one goes")
+        val told = listOf(written, answered, answer("t2", "Your order ships today."))
+        assertEquals(emptyList(), voiceToolCalls(told, isAnswering = true, setOf("t0"), startedAt, 12_000L), "talking, nothing running")
+
+        // A failure stays once the agent talks: it says what went wrong.
+        val failedCall = call("c3", "t2", AgentEvent.ToolCallState.Status.Failed, 90L)
+        val failing = Turn(
+            id = "t2", speaker = Turn.Speaker.Agent, text = "Your order ships today.", at = at,
+            steps = listOf(TurnStep.ToolCall(failedCall, at)),
+        )
+        val afterFailure = voiceToolCalls(listOf(written, answered, failing), isAnswering = true, setOf("t0"), startedAt, 13_000L)
+        assertEquals(listOf("c3"), afterFailure.map { it.id }, "the failure stays while the agent talks")
     }
 
     @Test

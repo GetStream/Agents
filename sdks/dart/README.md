@@ -33,15 +33,15 @@ Inside `stream_agents_ui` and `stream_agents_voice`, internal areas are strictly
 ```yaml
 # Flutter apps with voice + chat (re-exports stream_agents_ui)
 dependencies:
-  stream_agents_voice: ^0.8.0
+  stream_agents_voice: ^0.9.0
 
 # Flutter text-only apps (zero WebRTC / Stream Video)
 dependencies:
-  stream_agents_ui: ^0.8.0
+  stream_agents_ui: ^0.9.0
 
 # Pure-Dart apps (no Flutter)
 dependencies:
-  stream_agents_core: ^0.8.0
+  stream_agents_core: ^0.9.0
 ```
 
 ### Flutter UI-first Quickstart

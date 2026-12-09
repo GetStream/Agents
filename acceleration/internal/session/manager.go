@@ -192,7 +192,8 @@ type ManagerOptions struct {
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
 	Logger        *slog.Logger
-	// Permissions decides the features of a session an end user's device opened.
+	// Permissions decides the features of a session an end user's device opened, and of one a
+	// scheduled run opened for a device's task.
 	Permissions *permission.Checker
 }
 
@@ -3091,11 +3092,14 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// A permission the carried-on session already used is not checked again. Permissions are not
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
-	device := endUserKind(*spec)
-	set := permission.For(spec.CallerKind, spec.Caller)
+	caller, run := spec.Caller, spec.runForDevice()
+	if run {
+		caller.ServerSide = false
+	}
+	set := permission.For(spec.CallerKind, caller)
 	// Reading the skills costs a store query, so only a device that may lose session.video pays it. A
 	// device that carries on a backend's session keeps what its config turned on (CarriedOn).
-	if device && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+	if endUserKind(*spec) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
 		captures, err := m.capturing(ctx, *spec)
 		if err != nil {
 			return err
@@ -3107,8 +3111,13 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	})
 	asked, configured := spec.featuresIn(served)
 	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
-	if !device {
+	if !run && !endUserKind(*spec) {
 		return nil
+	}
+	if run {
+		// The run acts for the router, so it is never refused. A device's task can send turns into
+		// the session, so the session drops the features that device may not use.
+		asked = permission.Features{}
 	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	if err := spec.dropIn(table, result.Drop()); err != nil {
@@ -3121,6 +3130,12 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 // a scheduled task run.
 func endUserKind(spec Spec) bool {
 	return !spec.Caller.ServerSide && DeviceKind(spec.CallerKind)
+}
+
+// runForDevice reports whether a scheduled run opened this session for a device's task. Only a
+// scheduled run has a server-side caller with a device's kind.
+func (s Spec) runForDevice() bool {
+	return s.Caller.ServerSide && DeviceKind(s.CallerKind)
 }
 
 // DeviceKind reports whether kind belongs to an end user. Spec.BackendOpened uses it, since the row

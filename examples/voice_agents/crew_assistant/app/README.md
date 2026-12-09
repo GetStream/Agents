@@ -1,9 +1,10 @@
 # Crew assistant (Expo)
 
-An AI assistant for a restaurant's team members, built on the AI components and the Vision-Agents
-router. A team member opens it before, during or after a shift. The home screen lists what it
-helps with, and each flow starts a conversation with the agent: `AIConversation` for the chat,
-A2UI for checklists, quizzes and forms, and approval cards for what the agent does in your name.
+An AI assistant for a restaurant's team members, built on `@stream-io/stream-agents-react-native`
+and the Vision-Agents router. A team member opens it before, during or after a shift. The home
+screen lists what it helps with, and each flow starts a conversation with the agent: `MessageList`
+and `MessageComposer` for the chat, A2UI for checklists, quizzes and forms, and approval cards for
+what the agent does in your name.
 
 The backend is [crew_assistant](..), the folder above this one, forked from
 [swift_assistant](../../swift_assistant). It stands in for the restaurant's schedule, handbook, equipment and leaders'
@@ -71,13 +72,16 @@ The agent runs on Stream's hosted Agents.
    yarn expo run:android  # or: yarn expo run:ios
    ```
 
-   `yarn install` links the app to the SDK in `sdks/js` (it is a workspace of the repository's
-   Yarn workspace), which `yarn sdk:build` builds; `yarn sdk:dev` rebuilds it on every change.
+   `yarn install` links the app to the SDK in `sdks/js` and its views in `sdks/react-native` (it
+   is a workspace of the repository's Yarn workspace), which `yarn sdk:build` builds;
+   `yarn sdk:dev` rebuilds the SDK on every change. Metro reads the views from their TypeScript
+   source.
    The app's own packages stay in its own `node_modules` (`installConfig` in `package.json`).
 
    `expo run` generates the native `ios` and `android` folders, which git ignores. `yarn test`
-   runs the tests and `yarn typecheck` checks the types. The app needs `stream-chat-expo`
-   10.1.0 or newer, whose `ai-components` entry has the AI components.
+   runs the tests and `yarn typecheck` checks the types. The views' native code (dictation) and
+   Expo config plugin (`app.json`) come with `@stream-io/stream-agents-react-native`;
+   `stream-chat-expo` is still the Stream Chat client, its providers and the voice memo recorder.
 
    On an Android emulator, `adb reverse tcp:8097 tcp:8097` lets the app reach the backend on
    `localhost`. To use a router of your own instead of the hosted one, set
@@ -92,10 +96,11 @@ The agent runs on Stream's hosted Agents.
 
 - `contexts/AppContext.tsx` opens conversations: new ones, ones from the drawer, ones that start
   with a question (`startConversationWith`), and ones the agent opens about an event
-  (`startConversationAbout`), which asks the backend's `POST /events`.
+  (`startConversationAbout`), which asks the backend's `POST /events`. Each is the SDK's
+  `AgentSessionState` (`agent/conversation.ts`), and `screens/ChatContent.tsx` shows it.
 - `agent/crewTools.ts` declares the phone's tools: its clock (`get_local_context`), and
-  `request_shift_swap`, `create_support_ticket` and `book_check_in`, which ask first with the AI
-  components' approval card, then call the backend. The router asks for a yes only on a tool the
+  `request_shift_swap`, `create_support_ticket` and `book_check_in`, which ask first with the
+  SDK's approval card, then call the backend. The router asks for a yes only on a tool the
   phone declares, so those stay here; the restaurant's other tools run on the backend.
   `DISPLAY_TITLES` titles every tool's step, the backend's too (`agent/conversation.ts`).
 - `agent/agents.ts` signs in with the backend and asks it with the user's Stream token
@@ -108,7 +113,7 @@ The agent runs on Stream's hosted Agents.
 
 **Your calendar.** Booking a check-in ("Book a check-in with Priya on Thursday afternoon when I'm
 free") first reads your own Cal.com. The first time, the reply asks you to **Connect Cal.com**, the
-same sign-in the AI components show for any connector: Connect opens Cal.com's sign-in, and the
+same sign-in the SDK's views show for any connector: Connect opens Cal.com's sign-in, and the
 booking carries on once you're connected. Not now books the time you asked for without it.
 
 **Voice memos.** The red mic beside the composer records a memo with the chat SDK's own recorder

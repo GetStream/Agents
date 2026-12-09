@@ -481,7 +481,7 @@ describe("AgentSessionState", () => {
     );
   });
 
-  it("lists the tool calls of the answer under way, and none once the agent is done", async () => {
+  it("lists the tool calls of the answer under way until the agent starts to write, then those still running", async () => {
     const { connection, value } = await opened();
     const call = { tool_call_id: "call_1", tool: "get_weather", turn_id: "t1", started_at: "2026-01-01T00:00:01Z", duration_ms: 0 };
 
@@ -495,7 +495,14 @@ describe("AgentSessionState", () => {
     );
 
     connection.send({ type: "tool_call.finished", ...call, status: "success", duration_ms: 40 });
-    connection.send({ type: "responded", turn_id: "t1", text: "Sunny.", pending_work: false });
+    await until(() => value().activeToolCalls[0]?.status === "completed", "the call never ended");
+    connection.send({ type: "response_delta", turn_id: "t1", text: "Sunny, " });
+    await until(() => value().activeToolCalls.length === 0, "the call stayed once the agent wrote");
+
+    const next = { ...call, tool_call_id: "call_2", tool: "get_forecast" };
+    connection.send({ type: "tool_call.started", ...next, status: "in_progress", display_title: "Checking the forecast" });
+    await until(() => value().activeToolCalls[0]?.id === "call_2", "a call while the agent writes never showed");
+    connection.send({ type: "responded", turn_id: "t1", text: "Sunny, and warm tomorrow.", pending_work: false });
     await until(() => value().activeToolCalls.length === 0, "the calls stayed once the agent was done");
   });
 

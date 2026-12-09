@@ -334,6 +334,76 @@ func (s *SessionConnectorsSuite) TestAGuestsSessionOpensWithoutTheConfigsConnect
 	s.Contains(users.Tools(), connectorEcho)
 }
 
+// ranTaskOf has a scheduled task of user's, stored with kind, run once on config, and returns the
+// session the run delivered in. conversation is the session the task already follows up in, or
+// empty for a task with none yet.
+func (s *SessionConnectorsSuite) ranTaskOf(user *testClient, kind auth.Kind, config, conversation string) string {
+	next := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	task := store.ScheduledTask{
+		CustomerID: s.customerID(), UserID: user.userID, CallerKind: string(kind), APIKey: s.app.key,
+		ConfigID: config, SessionID: conversation, Title: "Check", Instructions: "Check the CRM.",
+		StartLocal: next, Timezone: "UTC", RRule: "FREQ=DAILY", NextRunAt: &next,
+		State: store.ScheduledTaskActive, Channels: []string{store.ScheduledTaskDeliveredConversation}, CreatedBy: "agent",
+	}
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 25))
+	now := time.Now()
+	run := store.ScheduledTaskRun{TaskID: task.ID, CustomerID: task.CustomerID, ScheduledFor: now,
+		Trigger: store.ScheduledTaskTriggerManual, Prompt: task.Instructions, State: store.ScheduledTaskRunRunning,
+		Attempts: 1, StartedAt: &now}
+	s.Require().NoError(s.store.ScheduledTaskRuns.Insert(context.Background(), &run))
+	_, delivered, err := s.router.DeliverScheduledTask(context.Background(), store.ClaimedScheduledTask{Task: task, Run: run})
+	s.Require().NoError(err)
+	return delivered
+}
+
+// The session a run opens for a guest's task is one the guest can send turns into, so it goes
+// without the config's connector, as the guest's own session does.
+func (s *SessionConnectorsSuite) TestAGuestSteeringTheSessionOfTheirTasksRunIsNotOfferedTheAppsConnector() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+	guest := s.guestClient
+
+	ran := s.ranTaskOf(guest, auth.KindGuest, config, "")
+
+	s.Require().Equal(http.StatusAccepted, guest.do(http.MethodPost, "/v1/agents/sessions/"+ran+"/responses",
+		CreateResponseRequest{Text: "use the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+	held := s.heldSession(ran)
+	s.Empty(held.Spec().ConnectorBindings)
+	s.NotContains(held.Tools(), connectorEcho)
+}
+
+// A run that carries on the guest's own conversation from its row builds it from the config again,
+// so it is checked as the guest's own session was.
+func (s *SessionConnectorsSuite) TestARunCarryingOnAGuestsConversationFromItsRowDropsTheAppsConnector() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+	guest := s.guestClient
+	own := guest.createSession(CreateSessionRequest{ConfigId: &config})
+	_, err := s.manager.Close(own.Id, session.Owner{CustomerID: s.customerID(), UserID: guest.userID, Kind: auth.KindGuest})
+	s.Require().NoError(err)
+
+	ran := s.ranTaskOf(guest, auth.KindGuest, config, own.Id)
+
+	s.Require().Equal(own.Id, ran, "the run carried the guest's conversation on")
+	s.NotContains(s.heldSession(ran).Tools(), connectorEcho)
+}
+
+// The control: a task the backend made, or a signed-in user's, runs with every feature of the
+// config, as before.
+func (s *SessionConnectorsSuite) TestARunOfATaskTheBackendOrASignedInUserMadeKeepsTheAppsConnector() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+
+	backends := s.heldSession(s.ranTaskOf(s.guestClient, auth.KindServer, config, ""))
+	users := s.heldSession(s.ranTaskOf(s.client, auth.KindAuthenticated, config, ""))
+
+	s.Contains(backends.Tools(), connectorEcho)
+	s.Contains(users.Tools(), connectorEcho)
+}
+
 // A connection the backend chose for a guest's session is the backend's choice. Refused, the guest
 // could never fork the session once it ended, so the fork, built from the parent's row, opens
 // without it.

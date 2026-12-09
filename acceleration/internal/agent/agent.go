@@ -2526,7 +2526,10 @@ func (a *Agent) floor() floor {
 	if !state.Quiet && a.unheard.turnID == a.speakingTurn {
 		state.Unheard = a.unheard
 	}
-	tools := slices.Sorted(maps.Values(a.toolsRunning))
+	var tools []string
+	if len(a.toolsRunning) > 0 {
+		tools = slices.Sorted(maps.Values(a.toolsRunning))
+	}
 	current := a.harness
 	a.mu.Unlock()
 
@@ -2719,19 +2722,19 @@ func (a *Agent) ask(ready candidate) {
 		Participant:   participant,
 		ParticipantID: ready.Participant.ID,
 		Text:          ready.Said(),
-		Speaking:     speaking,
-		Reply:        reply,
-		ReplyID:      replyID,
-		Heard:        heard,
-		Measured:     measured,
-		Unsaid:       unsaid,
-		Unfinished:   ready.Unfinished,
-		AnotherVoice: anotherVoice,
-		Waited:       a.converse.waitedOn(ready),
-		Ended:        ready.Ended,
-		InParts:      a.converse.inParts(ready.Participant.ID),
-		Paused:       time.Since(ready.RevisedAt),
-		FirstPause:   a.converse.firstPause(ready),
+		Speaking:      speaking,
+		Reply:         reply,
+		ReplyID:       replyID,
+		Heard:         heard,
+		Measured:      measured,
+		Unsaid:        unsaid,
+		Unfinished:    ready.Unfinished,
+		AnotherVoice:  anotherVoice,
+		Waited:        a.converse.waitedOn(ready),
+		Ended:         ready.Ended,
+		InParts:       a.converse.inParts(ready.Participant.ID),
+		Paused:        time.Since(ready.RevisedAt),
+		FirstPause:    a.converse.firstPause(ready),
 	}
 	if ready.Stopped {
 		// The agent has stopped for these words, so the floor is not asked about them again.

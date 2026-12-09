@@ -18,7 +18,7 @@ Stream Video voice, and self-contained Material 3 `AI*` UI widgets.
 
 ```yaml
 dependencies:
-  stream_agents_core: ^0.8.0
+  stream_agents_core: ^0.9.0
 ```
 
 Or via the Dart CLI:
@@ -166,9 +166,9 @@ await agents.sessions.delete(forked.id);
 ## Flutter UI, Chat & Voice
 
 For Flutter apps, switch your dependency to
-[`stream_agents_ui`](../stream_agents_ui/README.md) ([pub.dev](https://pub.dev/packages/stream_agents_ui))
-for text/chat or [`stream_agents_voice`](../stream_agents_voice/README.md) for chat + real-time
-voice and camera vision. Together they re-export `stream_agents_core` and provide:
+[`stream_agents_ui`](https://pub.dev/packages/stream_agents_ui)
+for text/chat or [`stream_agents_voice`](https://pub.dev/packages/stream_agents_voice) for chat +
+real-time voice and camera vision. Together they re-export `stream_agents_core` and provide:
 
 - Drop-in self-contained Material 3 widgets: `AgentSessionView`, `MessageList`, `MessageComposer`,
   `ToolApprovalCard`, `VoiceView`, `VoiceCameraPreview`, `VoiceCaptions`, `AITheme`, and

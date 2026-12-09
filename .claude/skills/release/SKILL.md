@@ -11,9 +11,10 @@ release starts `.github/workflows/release.yml`, which publishes the Python packa
 `.github/workflows/publish-sdk-kotlin.yml`, which publishes the Kotlin SDK as `X.Y.Z` and tags
 `sdk-kotlin-vX.Y.Z` when `X.Y.Z` is newer than the last `sdk-kotlin-v*` tag. It also starts
 `.github/workflows/release-sdks.yml`, which runs the release workflow of the .NET, Ruby, Rust,
-PHP, JS and Dart SDKs (the `release-sdks` skill).
-Router deploy tags (`accelerate-v*`) and SDK tags (`sdk-js-v*`, `sdk-kotlin-v*`, `sdk-dotnet-v*`,
-`sdk-dart-v*`, `sdks/go/v*`) are not releases here and get no CHANGELOG section.
+PHP, JS, React, React Native and Dart SDKs (the `release-sdks` skill).
+Router deploy tags (`accelerate-v*`) and SDK tags (`sdk-js-v*`, `sdk-react-v*`,
+`sdk-react-native-v*`, `sdk-kotlin-v*`, `sdk-dotnet-v*`, `sdk-dart-v*`, `sdks/go/v*`) are not
+releases here and get no CHANGELOG section.
 
 A version uploaded to PyPI can never be uploaded again. Ask the human before step 5.
 

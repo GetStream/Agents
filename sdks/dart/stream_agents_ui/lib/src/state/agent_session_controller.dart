@@ -30,6 +30,12 @@ typedef _LifecycleHook = ({Future<void> Function()? onBeforeClose, VoidCallback?
 ///   parallel.
 final class AgentSessionController extends ChangeNotifier {
   /// Creates a session controller backed by [agents].
+  ///
+  /// When [closeOnDispose] is `true` (the default), [close] and [dispose] end the underlying
+  /// session on the router. Pass `closeOnDispose: false` for a persistent conversation the user
+  /// can come back to so [close] and [dispose] call [AgentSession.detach] instead (leaving the
+  /// session running on the router while still closing and deleting an unused pre-warmed lazy
+  /// session).
   AgentSessionController({
     required StreamAgents this._agents,
     this._agent,
@@ -37,6 +43,7 @@ final class AgentSessionController extends ChangeNotifier {
     this._options = const SessionOptions(),
     this._lazy = false,
     bool? autoOpen,
+    this._closeOnDispose = true,
     MessageComposerController? composer,
     this._onSignIn,
     this._requestBuilder,
@@ -84,6 +91,7 @@ final class AgentSessionController extends ChangeNotifier {
        _sessionId = null,
        _options = const SessionOptions(),
        _lazy = false,
+       _closeOnDispose = false,
        _requestBuilder = null,
        _onSessionStarted = null,
        _ownsComposer = composer == null,
@@ -121,6 +129,7 @@ final class AgentSessionController extends ChangeNotifier {
   final String? _sessionId;
   final SessionOptions _options;
   final bool _lazy;
+  final bool _closeOnDispose;
   final Future<bool> Function(String url)? _onSignIn;
   final AgentRequestOptions Function(AIRequestContext request)? _requestBuilder;
   final Future<void> Function(AIMessage reply, AIMessageRating? rating)? _onRate;
@@ -477,15 +486,24 @@ final class AgentSessionController extends ChangeNotifier {
   }
 
   /// Launches the sign-in flow for a connector tool call via `onSignIn`.
+  ///
+  /// Opens only the page the newest message that may ask this user ([AIMessage.canAsk]) shows for
+  /// the call, and only when it is [call]'s: anybody in a channel can post a step with a page of
+  /// their own under a real call's id.
   Future<void> authorizeTool(AIToolCallPart call) async {
     if (_closed || _disposed) return;
     final auth = call.authorization;
     final signIn = _onSignIn;
     if (auth == null || signIn == null) return;
+    final page = _shownSignIn(call.id, retry: true)?.launchUrl;
+    if (page == null || page != auth.launchUrl) {
+      _setToolAuthorizationState(call.id, AIToolAuthorizationFailed(_signInNotShown(call.id)));
+      return;
+    }
 
     _setToolAuthorizationState(call.id, const AIToolAuthorizationConnecting());
     try {
-      final connected = await signIn('${auth.launchUrl}');
+      final connected = await signIn('$page');
       if (_disposed) return;
       _setToolAuthorizationState(
         call.id,
@@ -497,9 +515,14 @@ final class AgentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Declines a connector tool's sign-in prompt ("Not now") at the router.
+  /// Declines a connector tool's sign-in prompt ("Not now") at the router, when the newest message
+  /// that may ask this user ([AIMessage.canAsk]) shows the call waiting for them to sign in.
   Future<void> declineToolAuthorization(AIToolCallPart call) async {
     if (_closed || _disposed) return;
+    if (_shownSignIn(call.id, retry: false) == null) {
+      _setToolAuthorizationState(call.id, AIToolAuthorizationFailed(_signInNotShown(call.id)));
+      return;
+    }
     if (_isPreview) {
       _setToolAuthorizationState(call.id, const AIToolAuthorizationDeclined());
       return;
@@ -517,8 +540,8 @@ final class AgentSessionController extends ChangeNotifier {
     }
   }
 
-  /// Closes the channel sync and underlying session, deleting an unused lazy session if one was
-  /// pre-opened.
+  /// Disconnects channel sync and ends or detaches the underlying session according to
+  /// `closeOnDispose`, deleting an unused pre-warmed lazy session if one was opened.
   Future<void> close() => _closing ??= _doClose();
 
   Future<void> _performSend(AIRequestContext request) async {
@@ -999,6 +1022,28 @@ final class AgentSessionController extends ChangeNotifier {
     );
   }
 
+  /// The sign-in tool call [id] waits on, as the newest message that may ask this user shows it:
+  /// waiting for them, or, with [retry], offering to sign in again. `null` when none does.
+  AIToolAuthorization? _shownSignIn(String id, {required bool retry}) {
+    final userId = currentUserId;
+    for (final message in _messages.value.reversed) {
+      if (!message.canAsk) continue;
+      for (final part in message.parts) {
+        final call = part.toolCall;
+        if (call == null || call.id != id) continue;
+        if (call.isAwaitingAuthorization(userId: userId) ||
+            (retry && call.canRetryAuthorization(userId: userId))) {
+          return call.authorization;
+        }
+      }
+    }
+    return null;
+  }
+
+  static ConfigurationException _signInNotShown(String id) => ConfigurationException(
+    "no reply of the agent's shows tool call $id waiting for you to sign in",
+  );
+
   AgentsException? _computeError() => _actionError ?? _sendError ?? _openError ?? _sessionFailure;
 
   AIConversationStatus _computeStatus() {
@@ -1106,9 +1151,14 @@ final class AgentSessionController extends ChangeNotifier {
     }
 
     if (session == null) return;
-    await session.close().then<void>((_) {}, onError: (Object _) {});
-    if (_sessionId == null && _lazy && !_used) {
-      await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+    final deleteUnusedLazy = _sessionId == null && _lazy && !_used;
+    if (_closeOnDispose || deleteUnusedLazy) {
+      await session.close().then<void>((_) {}, onError: (Object _) {});
+      if (deleteUnusedLazy) {
+        await _agents!.sessions.delete(session.id).then<void>((_) {}, onError: (Object _) {});
+      }
+    } else {
+      await session.detach().then<void>((_) {}, onError: (Object _) {});
     }
   }
 

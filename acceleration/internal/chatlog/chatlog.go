@@ -217,8 +217,9 @@ type Log struct {
 	// mu synchronizes enqueue against Close so concurrent callers cannot send on a closed queue.
 	mu     sync.RWMutex
 	closed bool
-	queue  chan message
-	done   chan struct{}
+	// Pointer channel avoids pre-allocating 256 full message structs (~82 KB) per call.
+	queue chan *message
+	done  chan struct{}
 
 	// started reports whether the writer is running, so Close knows whether there is
 	// anything to wait for.
@@ -303,7 +304,7 @@ func New(options Options) (*Log, error) {
 		visible:     options.VisibleTools,
 		timings:     options.Timings,
 		logger:      options.Logger.With("agent", options.AgentID, "channel", channel),
-		queue:       make(chan message, queueSize),
+		queue:       make(chan *message, queueSize),
 		done:        make(chan struct{}),
 	}, nil
 }
@@ -457,7 +458,7 @@ func (l *Log) enqueue(queued message) {
 		return
 	}
 	select {
-	case l.queue <- queued:
+	case l.queue <- &queued:
 	default:
 		l.dropped.Add(1)
 	}
@@ -501,7 +502,7 @@ func (l *Log) run(ctx context.Context) {
 				writer.closeOut()
 				return
 			}
-			writer.handle(queued)
+			writer.handle(*queued)
 		case <-ticker.C:
 			writer.show()
 		}
@@ -566,7 +567,7 @@ type writer struct {
 	// was already written, so a trailing Responded updates it instead of posting a duplicate.
 	abandonedMessages map[string]string
 	lastUIFormat      string
-	lastUIContent    string
+	lastUIContent     string
 	// listening is each line still being said, by listenKey, until it settles.
 	listening map[string]*reply
 	// heardLines is what each recently heard line was stored as, by line id. A line the
@@ -614,11 +615,11 @@ func newWriter(ctx context.Context, l *Log) *writer {
 		interrupted:       map[string]struct{}{},
 		abandonedMessages: map[string]string{},
 		listening:         map[string]*reply{},
-		recent:      map[string]*turnRecord{},
-		heardLines:  map[string]heardLine{},
-		tools:       map[string]bool{},
-		unstored:    map[string]string{},
-		now:         time.Now,
+		recent:            map[string]*turnRecord{},
+		heardLines:        map[string]heardLine{},
+		tools:             map[string]bool{},
+		unstored:          map[string]string{},
+		now:               time.Now,
 	}
 }
 

@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
  * val voiceState = rememberVoiceState {
  *     VoiceSession.start(context, agents, SessionOptions(agent = "my-agent"))
  * }
- * AgentVoiceScreen(voiceState)
+ * VoiceScreen(voiceState)
  * ```
  *
  * Where the state is kept decides when the screen goes away:

@@ -2012,7 +2012,7 @@ func (c *converse) decide(action Action) Action {
 	}
 	at := time.Now()
 
-	c.logger.Info("the conversation decided",
+	c.logger.Debug("the conversation decided",
 		"decision", action.Kind, "reason", action.Reason,
 		"participant", action.Participant.ID, "turn", action.TurnID,
 		"candidate", action.Candidate.ID, "text", action.Text,
