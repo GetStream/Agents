@@ -248,6 +248,11 @@ import StreamAgentsVoice
         #expect(call.deadline == nil, "with no limit the app set, the router's own is unknown here")
         call.timeout = 0
         #expect(call.deadline == nil)
+
+        call.timeout = .infinity
+        #expect(call.deadline?.secondsLeft(at: start) == nil, "an infinite limit has no countdown")
+        call.timeout = .greatestFiniteMagnitude
+        #expect(call.deadline?.secondsLeft(at: start) == nil, "nor one longer than the router can be sent")
         call.timeout = 30
         call.startedAt = nil
         #expect(call.deadline == nil)

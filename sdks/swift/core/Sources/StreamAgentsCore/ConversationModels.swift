@@ -320,11 +320,15 @@ public struct ToolCallDeadline: Sendable, Hashable {
     }
 
     /// The whole seconds left at `now`, rounded up so the last second shows as 1, or nil once
-    /// none are left.
+    /// none are left. Also nil while more is left than the longest timeout the router can be
+    /// sent, such as with an infinite one: there is no countdown to show.
     public func secondsLeft(at now: Date = Date()) -> Int? {
         let left = date.timeIntervalSince(now)
-        return left > 0 ? Int(left.rounded(.up)) : nil
+        return left > 0 && left <= Self.longest ? Int(left.rounded(.up)) : nil
     }
+
+    // The longest timeout the router can be sent, in whole milliseconds as an Int32.
+    private static let longest = TimeInterval(Int32.max) / 1000
 }
 
 /// One part of an `AIMessage`, in the order the reply has them: its rounds of thinking and tool
