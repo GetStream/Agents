@@ -26,6 +26,18 @@ const FORMAT =
 const spelled = (checker, type, node, flags = 0) =>
   checker.typeToString(type, node, FORMAT | flags).replace(/import\("[^"]*"\)\./g, "");
 
+// A type TypeScript expands past this many characters (a deep theme, Markdown rules) is written
+// as it is declared instead: where TypeScript stops expanding one depends on the length of the
+// checkout's path, so the expansion would differ between machines.
+const LONGEST_TYPE = 2000;
+
+/** A member's type, resolved, or as declared where the resolved one is too long to compare. */
+function memberType(checker, property, node) {
+  const resolved = spelled(checker, checker.getTypeOfSymbolAtLocation(property, node), node);
+  const declared = property.valueDeclaration?.type?.getText();
+  return resolved.length > LONGEST_TYPE && declared ? `${declared} (as declared)` : resolved;
+}
+
 const kindOf = (symbol) => {
   const { flags } = symbol;
   if (flags & ts.SymbolFlags.Class) return "class";
@@ -49,7 +61,7 @@ function members(checker, type, node) {
     .filter((property) => !property.name.startsWith("#") && !property.name.startsWith("__@"))
     .map((property) => {
       const optional = property.flags & ts.SymbolFlags.Optional ? "?" : "";
-      return `    ${property.name}${optional}: ${spelled(checker, checker.getTypeOfSymbolAtLocation(property, node), node)}`;
+      return `    ${property.name}${optional}: ${memberType(checker, property, node)}`;
     })
     .sort();
 }

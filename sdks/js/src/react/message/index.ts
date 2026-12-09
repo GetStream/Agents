@@ -1,2 +1,22 @@
-// What the React views share for message: filled as their copies move here.
-export {};
+// What the React views share for a message: its parts, its text typed out, its attachments and links.
+export {
+  attachmentDetails,
+  attachmentDisplayName,
+  extensionOf,
+  formatFileSize,
+  type FileTypeIcon,
+  fileTypeIcon,
+  isImageAttachment,
+} from "./attachments.js";
+export { type CopiedFlag, useCopiedFlag } from "./copied.js";
+export { type AttachmentUrlAllowance, hostOf, linkScheme, safeAttachmentUrl, safeLinkUrl } from "./links.js";
+export {
+  type ShownPart,
+  shownParts,
+  type ToolCallActions,
+  toolCallActions,
+  type ToolPartView,
+  toolPartView,
+  visibleToolParts,
+} from "./parts.js";
+export { type StreamingMessage, useStreamingMessage, type UseStreamingMessageProps } from "./streaming.js";

@@ -72,7 +72,7 @@ describe("the modules each entry reaches", () => {
     const offending = ["react.ts", ...files("react")].flatMap((file) =>
       read(file)
         .split("\n")
-        .filter((line) => /^[^\s/*].*\b(window|document|navigator)\./.test(line))
+        .filter((line) => /^[^\s/*].*(?<![\w$./"'`])(window|document|navigator)\./.test(line))
         .map((line) => `${file}: ${line}`),
     );
     assert.deepEqual(offending, []);

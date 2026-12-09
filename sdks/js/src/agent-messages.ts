@@ -188,7 +188,12 @@ export function launchUrlOf(url: string, handoffToken: string | undefined): stri
 
 /** What skills are working on, in words: "Working on web search and calendar", or undefined for none. */
 export function workingLabel(skills: readonly string[]): string | undefined {
-  return skills.length > 0 ? `Working on ${skills.map((skill) => skill.replace(/_/g, " ")).join(" and ")}` : undefined;
+  return skills.length > 0 ? `Working on ${skills.map(skillWords).join(" and ")}` : undefined;
+}
+
+/** A skill's name in words: `trip_planning` is "trip planning". */
+export function skillWords(skill: string): string {
+  return skill.replace(/_/g, " ");
 }
 
 /** A tool's name in words: `get_live_weather` is "Get live weather", `searchDocs` "Search docs". */
