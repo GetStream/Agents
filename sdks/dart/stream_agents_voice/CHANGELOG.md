@@ -3,6 +3,7 @@
 ✅ Added
 
 - `VoiceController.toolCalls` and `VoiceToolCalls`: tool-call progress on a call.
+
 🔄 Changed
 
 - `VoiceController.leave()` doesn't stop voice when the agent already left the call.
