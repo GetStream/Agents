@@ -430,7 +430,7 @@ team. A token's team always wins, then the session's, then the agent's tag.
 
 `api.connections` holds the accounts the app and its users have at connectors, such as a
 user's Linear, through which an agent's tools reach that account. Server side only. Each
-call names the user as `user_id`, sent as the owner and as `X-Stream-User-Id`; without one
+call names the user as `user_id`, sent as the owner and signed into the token as the user the call acts for; without one
 it is the app's own connection, and the call is sent as the client is otherwise.
 
 ```python

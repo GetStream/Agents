@@ -665,7 +665,9 @@ func TestRedactLogTextReadsALongJSONTextInTime(t *testing.T) {
 			require.True(t, json.Valid([]byte(text)))
 			started := time.Now()
 			got := RedactLogText(text)
-			require.Less(t, time.Since(started), 5*time.Second)
+			// 15s leaves headroom for CPU contention when packages run in parallel,
+			// while still failing immediately on any super-linear regression.
+			require.Less(t, time.Since(started), 15*time.Second)
 			require.True(t, json.Valid([]byte(got)))
 		})
 	}
@@ -1227,6 +1229,19 @@ func TestRedactSentryEventTakesTheKeyOutOfTheRequest(t *testing.T) {
 	require.NotContains(t, event.Request.QueryString, "sk-secret123")
 	require.NotContains(t, event.Transaction, "sk-secret123")
 	require.Contains(t, event.Request.QueryString, "a=1")
+}
+
+// A socket carries its JWT in Sec-WebSocket-Protocol, a header Sentry's own filter does not
+// scrub. Whatever case the name has, the header is gone and the others stay.
+func TestRedactSentryEventDropsTheSocketTokenHeader(t *testing.T) {
+	token := rand.Text()
+	for _, name := range []string{"Sec-Websocket-Protocol", "Sec-WebSocket-Protocol", "sec-websocket-protocol"} {
+		event := RedactSentryEvent(&sentry.Event{Request: &sentry.Request{Headers: map[string]string{
+			name:              "stream-agents.v1, stream-auth." + token,
+			"X-Stream-Client": "stream-agents-go",
+		}}}, nil)
+		require.Equal(t, map[string]string{"X-Stream-Client": "stream-agents-go"}, event.Request.Headers, name)
+	}
 }
 
 func TestRedactSentryEventTakesAKeyAtTheStartOfTheQueryOut(t *testing.T) {

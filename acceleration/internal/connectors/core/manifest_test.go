@@ -74,6 +74,21 @@ func (s *ManifestSuite) TestASetupPageIsHTTPSAndEveryStepHasATitleAndADescriptio
 	s.ErrorContains(err, "setup.steps[0]: a step needs a title and a description")
 }
 
+// An endpoint whose template names an input points where the connection's value says, as
+// Metabase's {host}; a fixed one, or one that names only a vars entry, does not.
+func (s *ManifestSuite) TestAnEndpointTakesAnInputOnlyWhenItsTemplateNamesOne() {
+	parsed, err := ParseManifest([]byte("id: example\nrevision: 1\nname: Example\nschemes: [oauth2_code]\n" +
+		"inputs:\n  - name: host\n    pattern: \"[a-z.]+\"\n  - name: region\n    enum: [eu, us]\n" +
+		"vars:\n  login:\n    from: region\n    values: {eu: login.eu.example.com, us: login.us.example.com}\n" +
+		"endpoints:\n  mcp: https://{host}/mcp\n  issuer: https://{login}/oauth\n  token: https://example.com/token\n"))
+	s.Require().NoError(err)
+
+	s.True(parsed.EndpointTakesInput("mcp"))
+	s.False(parsed.EndpointTakesInput("issuer"), "a vars entry is the manifest's, whatever input picks it")
+	s.False(parsed.EndpointTakesInput("token"))
+	s.False(parsed.EndpointTakesInput("revoke"), "no such endpoint")
+}
+
 // A manifest without setup marshals as it did before the field existed, so the seeder finds
 // a stored built-in unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAManifestWithoutSetupMarshalsWithoutIt() {
@@ -216,12 +231,33 @@ func (s *ManifestSuite) TestARevisionChangingOnlyWhatTheCatalogShowsReadsAsTheOn
 	s.True(s.pinned().ReadsAsConnection(later))
 }
 
+// An input's label and description and the provider app's text only the catalog shows too
+// (AI-2915); the input's name, pattern and default still count.
+func (s *ManifestSuite) TestARevisionChangingOnlyAnInputsOrTheProviderAppsTextReadsAsTheOneBefore() {
+	const input = "inputs:\n  - name: shop\n    pattern: \"[a-z]+\"\n"
+	pinned, err := ParseManifest(minimal(input))
+	s.Require().NoError(err)
+	labelled := ProviderAppText{IDLabel: "App ID", IDDescription: "Where the id is.", SecretLabel: "App Secret", SecretDescription: "Where the secret is."}
+	later := pinned
+	later.Revision, later.ProviderApp = 2, labelled
+	later.Inputs = []Input{{Name: "shop", Pattern: "[a-z]+", Label: "Shop", Description: "The shop's name."}}
+
+	s.True(pinned.ReadsAsConnection(later))
+	s.True(later.ReadsAsConnection(pinned))
+	s.Equal("Shop", later.Inputs[0].Label, "the comparison changes neither manifest")
+	s.Equal(labelled, later.ProviderApp)
+
+	later.Inputs[0].Pattern = "[a-z0-9]+"
+	s.False(pinned.ReadsAsConnection(later))
+}
+
 // readsAsConnectionIgnores is every field ReadsAsConnection leaves out, by name. Any other
-// field of Manifest or SourceRule counts, so one added later counts until it is named here
+// field of Manifest, Input or SourceRule counts, so one added later counts until it is named here
 // with the check that reads it.
 var readsAsConnectionIgnores = map[string]bool{
 	"Revision": true, "BrokenRevisions": true, "Sensitive": true,
-	"Category": true, "Description": true, "Setup": true,
+	"Category": true, "Description": true, "Setup": true, "ProviderApp": true,
+	"Input.Label": true, "Input.Description": true,
 	"SourceRule.Outbound": true, "SourceRule.ReadOnlyTools": true,
 	"SandboxRule.Reads": true, "ReplyRule.Flags": true,
 }
@@ -258,7 +294,7 @@ func filled(t reflect.Type) reflect.Value {
 	return v
 }
 
-// Every field of a manifest, and of each source, counts for a connection unless named in
+// Every field of a manifest, of each input and of each source, counts for a connection unless named in
 // readsAsConnectionIgnores: a connection reads the rest from its pinned revision (headers
 // sources/mcp/source.go, refresh schemes/oauth2cc/scheme.go, channel channelbridge/bridge.go,
 // sandbox per google_drive.yaml revision 5).
@@ -288,6 +324,16 @@ func (s *ManifestSuite) TestEveryFieldCountsForAConnectionUnlessItIsNamedAsIgnor
 		check("SourceRule."+f.Name, func(m *Manifest) {
 			reflect.ValueOf(&m.ToolSources[0]).Elem().Field(i).Set(filled(f.Type))
 		})
+	}
+	it := reflect.TypeFor[Input]()
+	for i := range it.NumField() {
+		f := it.Field(i)
+		name := "Input." + f.Name
+		seen[name] = true
+		base, changed := Manifest{Inputs: []Input{{}}}, Manifest{Inputs: []Input{{}}}
+		reflect.ValueOf(&changed.Inputs[0]).Elem().Field(i).Set(filled(f.Type))
+		s.Equal(readsAsConnectionIgnores[name], base.ReadsAsConnection(changed), name)
+		s.Equal(readsAsConnectionIgnores[name], changed.ReadsAsConnection(base), name)
 	}
 	sb := reflect.TypeFor[SandboxRule]()
 	for i := range sb.NumField() {
@@ -822,6 +868,101 @@ func (s *ManifestSuite) TestAVarMustCoverEveryValueOfItsInput() {
 func (s *ManifestSuite) TestAnInputWithoutAnEnumOrAPatternIsRejected() {
 	_, err := ParseManifest(minimal("inputs:\n  - name: host\n"))
 	s.ErrorContains(err, `inputs[0]: input "host" needs an enum or a pattern`)
+}
+
+// optionalInputs is a required region beside an optional account id, the shape of WhatsApp's
+// phone_number_id and waba_id.
+const optionalInputs = "inputs:\n  - name: region\n    enum: [eu, us]\n" +
+	"  - name: account\n    pattern: \"[0-9]{1,32}\"\n    optional: true\n"
+
+// A connection made without an optional input has no value for it, not an empty one, so a
+// later reader can tell a connection without the account from one with it.
+func (s *ManifestSuite) TestAnOptionalInputTheConnectionDoesNotGiveIsLeftOut() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu"}, resolved.Inputs)
+}
+
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsKept() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": "102290129340398"}, nil)
+
+	s.Require().NoError(err)
+	s.Equal(map[string]string{"region": "eu", "account": "102290129340398"}, resolved.Inputs)
+}
+
+// Optional says only that the value may be absent: one that is sent, empty included, still has
+// to match the pattern or the enum.
+func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsCheckedLikeAnyOther() {
+	m, err := ParseManifest(minimal(optionalInputs +
+		"  - name: plan\n    enum: [basic, pro]\n    optional: true\n"))
+	s.Require().NoError(err)
+
+	for value, want := range map[string]string{
+		"12a":                               `input "account": "12a" does not match [0-9]{1,32}`,
+		"":                                  `input "account": "" does not match [0-9]{1,32}`,
+		"../123":                            `input "account": "../123" does not match [0-9]{1,32}`,
+		"123 456":                           `input "account": "123 456" does not match [0-9]{1,32}`,
+		"123456789012345678901234567890123": `input "account": "123456789012345678901234567890123" does not match`,
+	} {
+		_, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": value}, nil)
+		s.ErrorContains(err, want, value)
+	}
+	_, err = m.Resolve("oauth2_code", map[string]string{"region": "eu", "plan": "free"}, nil)
+	s.ErrorContains(err, `input "plan": "free" is not one of [basic pro]`)
+}
+
+// The control: an input that is not optional is still required beside one that is.
+func (s *ManifestSuite) TestARequiredInputBesideAnOptionalOneIsStillRequired() {
+	m, err := ParseManifest(minimal(optionalInputs))
+	s.Require().NoError(err)
+
+	_, err = m.Resolve("oauth2_code", map[string]string{"account": "102290129340398"}, nil)
+
+	s.ErrorContains(err, `input "region" is required`)
+}
+
+// A default fills the value whenever the connection gives none, so the input is never absent.
+func (s *ManifestSuite) TestAnOptionalInputCannotHaveADefault() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: region\n    enum: [eu, us]\n    default: eu\n    optional: true\n"))
+	s.ErrorContains(err, `inputs[0].optional: input "region" has a default, so it is never absent`)
+}
+
+// A template, an identity and a vars entry each need a value on every connection, so none of
+// them may name an input a connection can leave out.
+func (s *ManifestSuite) TestAnEndpointCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{account}/token\n"))
+	s.ErrorContains(err, "endpoints.token: {account} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ManifestSuite) TestAnEndpointMayNameARequiredInputBesideAnOptionalOne() {
+	_, err := ParseManifest(minimal(optionalInputs + "endpoints:\n  token: https://example.com/{region}/token\n"))
+	s.NoError(err)
+}
+
+func (s *ManifestSuite) TestAnIdentityCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal(optionalInputs + "identity: [account]\n"))
+	s.ErrorContains(err, `identity[0]: "account" is optional, and an account id cannot be`)
+}
+
+func (s *ManifestSuite) TestAVarCannotComeFromAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: env\n    enum: [prod, test]\n    optional: true\n" +
+		"vars:\n  host:\n    from: env\n    values:\n      prod: example.com\n      test: test.example.com\n"))
+	s.ErrorContains(err, `vars.host.from: "env" is optional, and a connection made without it has no value for this entry: remove optional or the entry`)
+}
+
+// An input that is not optional marshals as it did before the field existed, so the seeder
+// finds every stored built-in with inputs unchanged (store.sameManifest).
+func (s *ManifestSuite) TestAnInputThatIsNotOptionalMarshalsWithoutIt() {
+	raw, err := json.Marshal(Input{Name: "region", Enum: []string{"eu"}})
+	s.Require().NoError(err)
+	s.JSONEq(`{"name":"region","enum":["eu"]}`, string(raw))
 }
 
 func (s *ManifestSuite) TestAHookNameThatIsNotAStringIsRejected() {

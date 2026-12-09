@@ -85,12 +85,30 @@ impl Socket {
     /// way a refused request is: the status, the router's envelope and its request id.
     pub async fn connect(url: &str, headers: Vec<(&'static str, String)>) -> Result<Socket> {
         let mut request = url.into_client_request()?;
+        let mut bearer_token: Option<String> = None;
         for (name, value) in headers {
+            if name.eq_ignore_ascii_case("authorization")
+                && let Some(tok) = value.strip_prefix("Bearer ")
+            {
+                bearer_token = Some(tok.to_string());
+            }
             let name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|error| Error::configuration(error.to_string()))?;
             let value = HeaderValue::from_str(&value)
                 .map_err(|error| Error::configuration(error.to_string()))?;
             request.headers_mut().insert(name, value);
+        }
+        if let Some(tok) = bearer_token {
+            let proto = format!(
+                "{}, {}{tok}",
+                crate::backend::WS_PROTOCOL,
+                crate::backend::WS_AUTH_PROTOCOL_PREFIX
+            );
+            let value = HeaderValue::from_str(&proto)
+                .map_err(|error| Error::configuration(error.to_string()))?;
+            request
+                .headers_mut()
+                .insert(HeaderName::from_static("sec-websocket-protocol"), value);
         }
 
         let path = request.uri().path().to_string();

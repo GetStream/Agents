@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,7 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
@@ -49,20 +48,13 @@ func (s *PriceSyncSuite) SetupTest() {
 	s.logger = slog.New(slog.DiscardHandler)
 }
 
-// emptyDatabase is a database of this suite's own with an empty schema.
+// emptyDatabase is a database of this suite's own, freshly cloned from the pre-migrated template.
 func (s *PriceSyncSuite) emptyDatabase(name string) string {
 	dsn := os.Getenv(dsnEnvVar)
 	if dsn == "" {
 		s.T().Skipf("%s not set", dsnEnvVar)
 	}
-	own := testenv.Database(dsn, name)
-	empty, err := store.Open(own)
-	s.Require().NoError(err)
-	defer empty.Close()
-	var database string
-	s.Require().NoError(empty.GlobalDB().QueryRowContext(s.ctx, "SELECT current_database()").Scan(&database))
-	s.Require().True(strings.HasSuffix(database, "_test"), "refusing to drop the schema of %s, which is not a test database", database)
-	_, err = empty.GlobalDB().ExecContext(s.ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+	own, err := storetest.FreshDatabase(s.ctx, dsn, name)
 	s.Require().NoError(err)
 	return own
 }

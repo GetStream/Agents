@@ -27,7 +27,8 @@ type SessionReopenSettingsSuite struct {
 }
 
 func TestSessionReopenSettingsSuite(t *testing.T) {
-	runSuite(t, new(SessionReopenSettingsSuite))
+	// A database of its own: one of its tests puts a trigger on agent_sessions.
+	runSuite(t, &SessionReopenSettingsSuite{RouterSuite: RouterSuite{database: "session_reopen_settings"}})
 }
 
 func (s *SessionReopenSettingsSuite) SetupTest() {

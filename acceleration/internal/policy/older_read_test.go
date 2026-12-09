@@ -4,7 +4,6 @@ package policy
 
 import (
 	"context"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +36,7 @@ func (h *readHolder) AfterQuery(_ context.Context, event *bun.QueryEvent) {
 
 // seldom is an enforcer that reads again only what a test asks it to, on a store of its own.
 func (s *PolicySuite) seldom(change ...func(*Settings)) (*Enforcer, *readHolder) {
-	own, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	own, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(own.Close()) })
 	reads := &readHolder{}

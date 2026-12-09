@@ -52,7 +52,7 @@ import yaml
 SWIFT = Path(__file__).parent
 ROOT = SWIFT.parents[1]
 SPEC = ROOT / "acceleration" / "api" / "openapi.yaml"
-TARGET = SWIFT / "core" / "Sources" / "StreamAgents"
+TARGET = SWIFT / "core" / "Sources" / "StreamAgentsCore"
 GENERATED = TARGET / "Generated"
 GENERATOR = ROOT.parent / "chat" / "tools" / "openapi"
 FINGERPRINT = SWIFT / "core" / "generated.json"
@@ -295,7 +295,10 @@ def main(argv: list[str]) -> int:
         return 0
 
     if not GENERATOR.exists():
-        print(f"no generator at {GENERATOR}; see sdks/swift/README.md", file=sys.stderr)
+        print(
+            f"no generator at {GENERATOR}; see sdks/swift/DEVELOPMENT.md",
+            file=sys.stderr,
+        )
         return 1
 
     work = SWIFT / ".codegen"

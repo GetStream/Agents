@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -167,6 +168,22 @@ func (s *VoicesSuite) TestALibraryVoiceIdThatIsNotTheVendorsIsRefusedNamingTheFi
 
 // A Cartesia id is a UUID, the same voice in any case: an upper case copy of another
 // customer's id is as much theirs as the id, and the owner may still preview with either.
+// Defect: the router returned a binding that the provider refused with only its error. A client
+// then had only the text to identify the failure.
+func (s *VoicesSuite) TestAFailedBindingIsReadBackWithItsErrorCode() {
+	created := s.createVoice(map[string]any{"name": "founder"})
+	s.Require().NoError(s.store.VoiceBindings.Upsert(context.Background(), &store.VoiceBinding{
+		VoiceID: created.Id, Provider: "elevenlabs", State: store.VoiceFailed,
+		Error: "the provider could not make a voice from these recordings", ErrorCode: errcode.ModelFailed,
+	}))
+
+	var read Voice
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/voices/"+created.Id, nil, &read))
+
+	s.Require().Len(value(read.Bindings), 1)
+	s.Equal(errcode.ModelFailed, value(value(read.Bindings)[0].ErrorCode))
+}
+
 func (s *VoicesSuite) TestAnUpperCaseCopyOfAnotherCustomersCartesiaIdIsNotTheirsToHear() {
 	// An id of its own: the bindings outlive the test, and another test previews cartesiaVoice.
 	bound := s.utils.uuid()

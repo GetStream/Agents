@@ -91,7 +91,7 @@ func (s *StoreSuite) TestASaveMadeFromACopyAnotherSaveReplacedWritesNothing() {
 
 	mine := read
 	mine.Instructions = "be brief"
-	s.Require().ErrorIs(s.store.AgentConfigs.Save(s.ctx, &mine, read.UpdatedAt, time.Time{}), ErrStaleAgentConfig)
+	s.Require().ErrorIs(s.store.AgentConfigs.UpdateIfUnchanged(s.ctx, &mine, read.UpdatedAt, time.Time{}), ErrStaleAgentConfig)
 
 	stored, err := s.store.AgentConfigs.Get(s.ctx, "acme-app", read.ID)
 	s.Require().NoError(err)
@@ -109,7 +109,7 @@ func (s *StoreSuite) TestASaveFromACopyOlderThanTheConfigIsRefusedWhenAskedTo() 
 
 	mine := other
 	mine.Instructions = "be loud"
-	s.Require().ErrorIs(s.store.AgentConfigs.Save(s.ctx, &mine, other.UpdatedAt, read.UpdatedAt), ErrAgentConfigChanged)
+	s.Require().ErrorIs(s.store.AgentConfigs.UpdateIfUnchanged(s.ctx, &mine, other.UpdatedAt, read.UpdatedAt), ErrAgentConfigChanged)
 
 	stored, err := s.store.AgentConfigs.Get(s.ctx, "acme-app", read.ID)
 	s.Require().NoError(err)
@@ -128,7 +128,7 @@ func (s *StoreSuite) TestASaveIsRefusedOverASaveWhoseClockWasBehind() {
 
 	mine := read
 	mine.Instructions = "be loud"
-	s.Require().ErrorIs(s.store.AgentConfigs.Save(s.ctx, &mine, earlier, read.UpdatedAt), ErrAgentConfigChanged)
+	s.Require().ErrorIs(s.store.AgentConfigs.UpdateIfUnchanged(s.ctx, &mine, earlier, read.UpdatedAt), ErrAgentConfigChanged)
 
 	var stored AgentConfig
 	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&stored).Where("id = ?", read.ID).Scan(s.ctx))
@@ -277,7 +277,7 @@ func (s *StoreSuite) TestANameNoConfigHoldsIsCachedForAMinuteOnly() {
 // expiryOf is how long a key has left in Redis.
 func (s *StoreSuite) expiryOf(key string) time.Duration {
 	redis := s.store.sharedRedis()
-	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(key).Build()).AsInt64()
+	ttl, err := redis.Do(s.ctx, redis.B().Pttl().Key(s.store.redisKey(key)).Build()).AsInt64()
 	s.Require().NoError(err)
 	return time.Duration(ttl) * time.Millisecond
 }
@@ -368,7 +368,7 @@ func (s *StoreSuite) TestAgentConfigQueryBudgets() {
 		"begin, the locked read, the update, its transaction's id when there is a cache, and commit: a config that binds nothing locks no connection")
 	read := config.UpdatedAt
 	config.Greeting = "Hello."
-	s.Equal(4+s.redisTrips(1), s.countQueries(func() { s.Require().NoError(s.store.AgentConfigs.Save(s.ctx, &config, read, read)) }),
+	s.Equal(4+s.redisTrips(1), s.countQueries(func() { s.Require().NoError(s.store.AgentConfigs.UpdateIfUnchanged(s.ctx, &config, read, read)) }),
 		"the same as an update: the copy is held against the row the locked read returns")
 	if s.store.cache != nil {
 		for range 2 {

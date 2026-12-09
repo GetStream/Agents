@@ -390,7 +390,7 @@ impl Dispatch {
             ));
         }
         Responses::new(
-            self.inner.client.acting_for(&message.user_id),
+            self.inner.client.acting_for(&message.user_id)?,
             &message.session_id,
         )
         .create_answering(

@@ -76,7 +76,7 @@ func (s *messageHookHarness) start(connectorsOn bool, publicURL string) {
 	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 // SetupTest makes a customer whose id is its Stream app's, with a server token for that app.

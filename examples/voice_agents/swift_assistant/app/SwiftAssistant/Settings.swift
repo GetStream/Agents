@@ -56,7 +56,7 @@ struct BackendError: LocalizedError {
     }
 }
 
-/// The app's settings: how the agent answers, and the brand its UI wears.
+/// The app's settings: how the agent answers, and the brand applied to its UI.
 struct SettingsScreen: View {
     /// Where whether this device's new conversations may have UI is kept.
     static let cardsKey = "cardsInNewConversations"
@@ -136,7 +136,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Brand")
                 } footer: {
-                    Text("The accent and corners the agent's UI wears, in every conversation, straight away.")
+                    Text("The accent and corners of the agent's UI, in every conversation, straight away.")
                 }
             }
             .navigationTitle("Settings")

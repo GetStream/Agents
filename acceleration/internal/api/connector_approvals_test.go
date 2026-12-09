@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -203,7 +202,7 @@ func (s *SessionConnectorsSuite) TestTheUserMayAnswerThroughTheirConversation() 
 	answer := map[string]any{"tool_call_id": step["id"], "request_id": held.request, "allowed": true}
 
 	s.Equal(s.client.userID, step["target_user_id"])
-	s.Equal(http.StatusNotFound, s.data.createUser().do(http.MethodPost, path, answer, nil))
+	s.Equal(http.StatusConflict, s.data.createUser().do(http.MethodPost, path, answer, nil))
 	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP))
 	s.Equal(http.StatusNoContent, s.client.do(http.MethodPost, path, answer, nil))
 	s.Equal(connectorEchoText, s.await(held.events, "tool_ran")["result"])
@@ -217,7 +216,7 @@ func (s *SessionConnectorsSuite) TestAGuestGoingByTheUsersIdCannotAnswerThroughT
 	step := s.awaitingApprovalOn(held.events)
 	path := "/v1/agents/conversations/agent:" + held.id + "/tool_approvals"
 	answer := map[string]any{"tool_call_id": step["id"], "request_id": held.request, "allowed": true}
-	impostor := s.signedIn(jwt.MapClaims{"user_id": s.client.userID, "role": "guest"}, auth.AuthTypeJWT, guest, s.client.userID)
+	impostor := s.signedIn(auth.KindGuest, s.client.userID, guest)
 
 	s.Equal(http.StatusForbidden, impostor.do(http.MethodPost, path, answer, nil))
 	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP))
@@ -254,7 +253,7 @@ func (s *SessionConnectorsSuite) TestAUserWhoLeftTheConfigsTeamCannotAllowItsHel
 	status, message := anya.failure(http.MethodPost, "/v1/agents/conversations/agent:"+held.id+"/tool_approvals",
 		map[string]any{"tool_call_id": step["id"], "request_id": held.request, "allowed": true})
 
-	s.Equal(http.StatusNotFound, status, message)
+	s.Equal(http.StatusConflict, status, message)
 	s.Equal(errNoApprovalHeld.Message, message)
 	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
 	s.Require().NoError(held.events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": step["id"],

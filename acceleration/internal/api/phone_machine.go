@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 )
 
 // machinePeerPath is where a router tells the router holding a placed call's session what
 // picked up the call. Served by hand and named in no spec, as unansweredPeerPath.
-const machinePeerPath = "/internal/phone/machine"
+const machinePeerPath = routes.MachinePeerPath
 
 // machinePeerRequest names the session a peer is told about, and what picked up its call.
 type machinePeerRequest struct {

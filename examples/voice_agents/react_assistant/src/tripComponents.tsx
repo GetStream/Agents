@@ -7,7 +7,7 @@ import {
   type AIUIComponent,
   type AIUIComponentDefinition,
   type AIUIComponentProps,
-} from "stream-chat-react/ai-components";
+} from "@stream-io/stream-agents-react";
 
 // The components are described once, for the iOS and Android apps too, beside the iOS app.
 import described from "../../swift_assistant/app/SwiftAssistant/UIComponents.json";

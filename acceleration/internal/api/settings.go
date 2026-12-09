@@ -9,6 +9,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -113,11 +114,9 @@ type updateAppSettingsRequest struct {
 	Body UpdateAppSettings
 }
 
-func (s *Server) registerSettings(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSettings(route *apirouting.Router) {
+	route.Get("/settings/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getAppSettings",
-		Method:      http.MethodGet,
-		Path:        "/v1/settings/app",
 		Summary:     "What the router does for the calling app",
 		Description: "Which Stream app the router writes the calling app's conversations and " +
 			"calls into, and whether that app holds the agent channel and call types. Stream is " +
@@ -125,11 +124,9 @@ func (s *Server) registerSettings(api huma.API) {
 			"it cannot be reached from an end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The app's settings"}},
 		Errors:    []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable},
-	}, s.getAppSettings)
-	register(api, huma.Operation{
+	}, s.getAppSettings))
+	route.Patch("/settings/app", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateAppSettings",
-		Method:      http.MethodPatch,
-		Path:        "/v1/settings/app",
 		Summary:     "Change the calling app's settings",
 		Description: "Writes only the fields sent, and answers with the app's settings as they now are. " +
 			"Work already placed stays where it is. After a switch to us_only, eu_only or canada_only, a dispatch " +
@@ -139,7 +136,7 @@ func (s *Server) registerSettings(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The app's settings"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
 			http.StatusServiceUnavailable},
-	}, s.updateAppSettings)
+	}, s.updateAppSettings))
 }
 
 // updateAppSettings writes what the calling app changed of its settings.

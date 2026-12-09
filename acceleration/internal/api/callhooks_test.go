@@ -98,6 +98,15 @@ func (s *CallHooksSuite) TestAnArrivingCallReachesTheWorkerOfWhoeverHoldsTheNumb
 	}
 }
 
+func (s *CallHooksSuite) TestACallEventOnARouterWithNoHookSecretIsNotConfigured() {
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.HookSecret = "" })
+
+	status, body := s.unauthenticatedClient.on(node).call(http.MethodPost, "/v1/phone/hooks/stream", s.arriving("default:"+s.callID))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+}
+
 func (s *CallHooksSuite) TestACallerWrittenWith00ReachesTheWorkerInE164() {
 	s.Equal("+442079460018", s.callerReaching("sip-00442079460018"))
 }
@@ -1089,7 +1098,7 @@ func (s *CallHooksSuite) TestTheHookIgnoresWhoeverTheCallerClaimsToBe() {
 
 	body := s.arriving("default:" + s.callID)
 	request := s.request("/v1/phone/hooks/stream", body, sign(body, suiteStreamSecret))
-	request.Header.Set(CustomerHeader, "globex")
+	request.Header.Set("X-Customer-Id", "globex")
 	response, err := s.server.Client().Do(request)
 	s.Require().NoError(err)
 	s.Require().NoError(response.Body.Close())
@@ -1291,7 +1300,7 @@ func (s *CallHooksSuite) holdBridged(callType, callID, bridgeURI string) {
 	attachment := store.NumberAttachment{TrunkID: "trunk-" + s.utils.uuid(), CallType: callType, CallID: callID}
 	group := store.TrunkGroup{CustomerID: s.customerID(), Vendor: s.numberVendor}
 	s.Require().NoError(s.store.StreamTrunks.InGroup(ctx, group, func(_ context.Context, tx *store.TrunkGroupTx) error {
-		if err := tx.SaveTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
+		if err := tx.UpsertTrunk(store.StreamTrunk{ID: attachment.TrunkID, BridgeURI: bridgeURI, Own: true}); err != nil {
 			return err
 		}
 		return tx.Attach(s.e164, attachment)

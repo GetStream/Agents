@@ -63,7 +63,7 @@ export class TestRouter {
   /** The ones a test has taken, kept so teardown can close them too. */
   private readonly handed: Connection[] = [];
   private address = "";
-  private refusing: ((query: URLSearchParams) => boolean) | undefined;
+  private refusing: ((query: URLSearchParams, headers: Record<string, string>) => boolean) | undefined;
 
   private constructor() {
     this.server = createServer((request, response) => {
@@ -123,12 +123,13 @@ export class TestRouter {
 
     this.server.on("upgrade", (request, socket, head) => {
       const url = new URL(request.url ?? "/", "http://router");
-      if (this.refusing?.(url.searchParams)) {
+      const reqHeaders = headersOf(request);
+      if (this.refusing?.(url.searchParams, reqHeaders)) {
         socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n");
         return;
       }
       this.sockets.handleUpgrade(request, socket, head, (raw) => {
-        const connection = connectionOf(raw, url, headersOf(request));
+        const connection = connectionOf(raw, url, reqHeaders);
         const waiting = this.waiting.shift();
         if (waiting) {
           this.handed.push(connection);
@@ -153,8 +154,8 @@ export class TestRouter {
     return this.address;
   }
 
-  /** Refuses the upgrade of every socket whose query this says to, as a router does a stale token. */
-  refuseSockets(when: (query: URLSearchParams) => boolean): this {
+  /** Refuses the upgrade of every socket whose query/headers this says to, as a router does a stale token. */
+  refuseSockets(when: (query: URLSearchParams, headers: Record<string, string>) => boolean): this {
     this.refusing = when;
     return this;
   }
@@ -278,4 +279,22 @@ export function claimsOf(token: string): Record<string, unknown> {
     throw new Error(`${token} is not a JWT`);
   }
   return JSON.parse(Buffer.from(payload, "base64url").toString()) as Record<string, unknown>;
+}
+
+/** Extracts the JWT from Sec-WebSocket-Protocol: stream-agents.v1, stream-auth.<jwt>. */
+export function wsTokenOf(headers: Record<string, string>): string | undefined {
+  const proto = headers["sec-websocket-protocol"] ?? "";
+  for (const part of proto.split(",")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith("stream-auth.")) {
+      return trimmed.slice("stream-auth.".length);
+    }
+  }
+  return undefined;
+}
+
+/** Reads the JWT claims from an Authorization: Bearer <jwt> header. */
+export function bearerClaimsOf(headers: Record<string, string>): Record<string, unknown> {
+  const auth = headers["authorization"] ?? headers["Authorization"] ?? "";
+  return claimsOf(auth.replace(/^Bearer /, ""));
 }

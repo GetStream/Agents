@@ -327,7 +327,10 @@ func (s *ForwarderSuite) TestTheSigningSecretsAreCountedFromTheStart() {
 // the data key and a previous one under the router's key. Each opens under its own slot's key,
 // so both sign, and the previous one moves to the data key.
 func (s *ForwarderSuite) TestARotationAcrossTheRoutersKeyAndTheDataKeySignsWithBothSecrets() {
-	keys := s.dataKeys(appkeystest.NewKMS(), true)
+	// One KMS, as every router of a deployment has: the routers this test starts all poll the
+	// one queue, and one whose KMS cannot unwrap the other's data keys signs with less.
+	kms := appkeystest.NewKMS()
+	keys := s.dataKeys(kms, true)
 	target, arrived := s.receiver()
 	before, err := New(Options{Store: s.store, Secrets: s.sealer})
 	s.Require().NoError(err)
@@ -345,7 +348,6 @@ func (s *ForwarderSuite) TestARotationAcrossTheRoutersKeyAndTheDataKeySignsWithB
 
 	// And the other way round: a current secret a rotation sealed under the router's key while
 	// KMS was down, beside a previous one under the data key.
-	kms := appkeystest.NewKMS()
 	keys = s.dataKeys(kms, true)
 	router = s.routerOn(s.sealer, target, &logLines{}, Options{DataKeys: keys})
 	destination, first = s.madeBy(router, target.URL)

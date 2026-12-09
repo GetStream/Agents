@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -162,11 +163,9 @@ type getOAuthClientResponse struct {
 // registerOAuthClients declares the operations on an app's own OAuth client. All are
 // server-side only: the client secret is the app's backend's to hold, as every connector
 // operation is (registerConnectors).
-func (s *Server) registerOAuthClients(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerOAuthClients(route *apirouting.Router) {
+	route.Put("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorOAuthClient",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/connectors/{id}/oauth-client",
 		Summary:     "Set the app's own OAuth client for a connector",
 		Description: "Stores the OAuth client the app registered with the connector's provider, " +
 			"for every consent and refresh of the app's connections to it. Putting it again " +
@@ -190,11 +189,9 @@ func (s *Server) registerOAuthClients(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.setConnectorOAuthClient)
-	register(api, huma.Operation{
+	}, s.setConnectorOAuthClient))
+	route.Get("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnectorOAuthClient",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connectors/{id}/oauth-client",
 		Summary:     "Read the OAuth client the router keeps for the app and a connector",
 		Description: "Says which OAuth client and provider app the app's connections to the " +
 			"connector use: the app's own, the one the router created for it, or this " +
@@ -205,11 +202,9 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The client"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getConnectorOAuthClient)
-	register(api, huma.Operation{
+	}, s.getConnectorOAuthClient))
+	route.Delete("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorOAuthClient",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connectors/{id}/oauth-client",
 		Summary:       "Remove the app's own OAuth client for a connector",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Drops the client and its secret. Connections consented with it stop " +
@@ -220,7 +215,7 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The client is removed"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteConnectorOAuthClient)
+	}, s.deleteConnectorOAuthClient))
 }
 
 // setConnectorOAuthClient stores the caller's own client for a connector that takes one.
@@ -268,7 +263,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	}
 	if sent.ClientSecret != "" {
 		record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.connectorSecrets,
-			s.connectorDataKeys, clientSecretOf(*record), sent.ClientSecret, oauthClientAAD(customerID, definition.ID))
+			s.connectorDataKeys, newClientSecretRecord(*record), sent.ClientSecret, oauthClientAAD(customerID, definition.ID))
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +271,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	// Bound to the app it signs for, as sealProviderApp seals it and ProviderApp opens it.
 	if sent.SigningSecret != "" {
 		record.SigningSecretSealed, record.SigningKEKVersion, record.SigningSecretDataKeyVersion, err = sealOAuthSecret(ctx,
-			s.connectorSecrets, s.connectorDataKeys, signingSecretOf(*record), sent.SigningSecret,
+			s.connectorSecrets, s.connectorDataKeys, newSigningSecretRecord(*record), sent.SigningSecret,
 			providerAppAAD(customerID, definition.ID, sent.ProviderAppID))
 		if err != nil {
 			return nil, err
@@ -303,7 +298,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	if created {
 		status = http.StatusCreated
 	}
-	return &oauthClientResponse{Status: status, Body: oauthClientOf(*record)}, nil
+	return &oauthClientResponse{Status: status, Body: toOAuthClient(*record)}, nil
 }
 
 // getConnectorOAuthClient reads the record of the caller's client for a connector, of
@@ -503,7 +498,7 @@ func openOAuthClient(ctx context.Context, records *store.Store, secrets *auth.Se
 		return client, true, nil
 	}
 	aad := oauthClientAAD(record.CustomerID, record.ConnectorID)
-	secret, err := openOAuthSecret(ctx, secrets, dataKeys, clientSecretOf(record), record.SecretSealed, record.KEKVersion,
+	secret, err := openOAuthSecret(ctx, secrets, dataKeys, newClientSecretRecord(record), record.SecretSealed, record.KEKVersion,
 		record.SecretDataKeyVersion, aad)
 	if err != nil {
 		// Not the opener's error alone: it would not say whose client failed to open.
@@ -511,7 +506,7 @@ func openOAuthClient(ctx context.Context, records *store.Store, secrets *auth.Se
 	}
 	client.Secret = secret
 	if record.SecretDataKeyVersion == nil {
-		rewrapOAuthClient(ctx, record, clientSecretOf(record), secret, aad, record.KEKVersion, secrets, dataKeys,
+		rewrapOAuthClient(ctx, record, newClientSecretRecord(record), secret, aad, record.KEKVersion, secrets, dataKeys,
 			func(sealed []byte, version int, dataKeyVersion *int) (bool, error) {
 				return records.ConnectorOAuthClients.RewrapSecret(ctx, record.CustomerID, record.ConnectorID, record.SecretSealed,
 					sealed, version, dataKeyVersion)
@@ -536,7 +531,7 @@ func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer
 			store.ErrNoConnectorOAuthClient, providerAppID, connectorID))
 	}
 	aad := providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID)
-	secret, err := openOAuthSecret(ctx, secrets, dataKeys, signingSecretOf(record), record.SigningSecretSealed,
+	secret, err := openOAuthSecret(ctx, secrets, dataKeys, newSigningSecretRecord(record), record.SigningSecretSealed,
 		record.SigningKEKVersion, record.SigningSecretDataKeyVersion, aad)
 	if err != nil {
 		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("api: the signing secret of provider app %s of %s does not open: %w",
@@ -554,7 +549,7 @@ func resealSigningSecret(ctx context.Context, records *store.Store, secrets *aut
 	if record.SigningSecretDataKeyVersion != nil {
 		return
 	}
-	rewrapOAuthClient(ctx, record, signingSecretOf(record), secret,
+	rewrapOAuthClient(ctx, record, newSigningSecretRecord(record), secret,
 		providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID), record.SigningKEKVersion, secrets, dataKeys,
 		func(sealed []byte, version int, dataKeyVersion *int) (bool, error) {
 			return records.ConnectorOAuthClients.RewrapSigningSecret(ctx, record.CustomerID, record.ConnectorID,
@@ -562,15 +557,15 @@ func resealSigningSecret(ctx context.Context, records *store.Store, secrets *aut
 		})
 }
 
-// clientSecretOf returns the appkeys.Record of the client secret: its Kind is the label of the
+// newClientSecretRecord returns the appkeys.Record of the client secret: its Kind is the label of the
 // counters, and its Attrs are the ids the log lines carry.
-func clientSecretOf(record store.ConnectorOAuthClient) appkeys.Record {
+func newClientSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
 	return appkeys.Record{Kind: clientSecretRecord, CustomerID: record.CustomerID,
 		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID)}}
 }
 
-// signingSecretOf is clientSecretOf for the signing secret.
-func signingSecretOf(record store.ConnectorOAuthClient) appkeys.Record {
+// newSigningSecretRecord is newClientSecretRecord for the signing secret.
+func newSigningSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
 	return appkeys.Record{Kind: signingSecretRecord, CustomerID: record.CustomerID,
 		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID), slog.String("provider_app", record.ProviderAppID)}}
 }
@@ -660,7 +655,7 @@ func oauthClientAAD(customerID, connectorID string) []byte {
 		len(customerID), customerID, len(connectorID), connectorID)
 }
 
-func oauthClientOf(record store.ConnectorOAuthClient) ConnectorOAuthClient {
+func toOAuthClient(record store.ConnectorOAuthClient) ConnectorOAuthClient {
 	return ConnectorOAuthClient{
 		ConnectorID:   record.ConnectorID,
 		Registration:  ConnectorClientRegistrationMethod(record.Registration),

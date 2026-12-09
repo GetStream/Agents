@@ -22,6 +22,9 @@ public sealed record AuthorizeOptions
     /// </summary>
     public string? ReturnUrl { get; init; }
 
+    /// <summary>The end user's email address for connectors that verify owner_email.</summary>
+    public string? Email { get; init; }
+
     /// <summary>The user the connection belongs to. Null is an app connection.</summary>
     public string? UserId { get; init; }
 }
@@ -43,7 +46,7 @@ public sealed record ConnectionFilter
 /// <remarks>
 /// Every method takes the user, named once per call: a <c>userId</c> parameter, or the
 /// <c>UserId</c> of the options. A user given is sent as the
-/// owner and as <c>X-Stream-User-Id</c> alike, so the two never differ. A user's connection is
+/// owner and as the JWT <c>user_id</c> claim alike, so the two never differ. A user's connection is
 /// reached only by a call naming that user; the app's is reached by every call, one naming a
 /// user included. No user is the app's own connection. A user given replaces the one the client
 /// was made for, with the server credential; a client with an API key holding a user's token (a
@@ -86,7 +89,11 @@ public sealed class Connections
     /// <exception cref="ConfigurationException">The id is empty.</exception>
     public Task<Authorization> AuthorizeAsync(string id, AuthorizeOptions? options = null, CancellationToken cancellationToken = default) =>
         SendAsync(options?.UserId, client => client.PostAsync<Authorization>($"{Path(id)}/authorizations",
-            new AuthorizationRequest { ReturnUrl = VisionAgentsClient.Blank(options?.ReturnUrl) }, cancellationToken));
+            new AuthorizationRequest
+            {
+                ReturnUrl = VisionAgentsClient.Blank(options?.ReturnUrl),
+                Email = VisionAgentsClient.Blank(options?.Email),
+            }, cancellationToken));
 
     /// <summary>
     /// One connection of the user's, or of the app's when no user is given. Another user's is

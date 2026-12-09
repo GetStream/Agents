@@ -23,12 +23,14 @@ final readonly class GuardrailCheck
         public ?bool $failed = null,
         // How long a reply the model had begun waited on the verdict, which is what a parallel check costs the caller...
         public ?float $heldMs = null,
-        // The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed.
+        // The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check,...
         public ?string $model = null,
         // The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes...
         public ?float $probability = null,
         // The guardrail.md's threshold: a probability at or above it refuses the turn. Absent for a webhook.
         public ?float $threshold = null,
+        // The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check.
+        public ?string $label = null,
     ) {
     }
 
@@ -47,6 +49,7 @@ final readonly class GuardrailCheck
             model: array_key_exists('model', $data) && $data['model'] !== null ? Json::string($data, 'model') : null,
             probability: array_key_exists('probability', $data) && $data['probability'] !== null ? Json::float($data, 'probability') : null,
             threshold: array_key_exists('threshold', $data) && $data['threshold'] !== null ? Json::float($data, 'threshold') : null,
+            label: array_key_exists('label', $data) && $data['label'] !== null ? Json::string($data, 'label') : null,
         );
     }
 
@@ -76,6 +79,9 @@ final readonly class GuardrailCheck
         }
         if ($this->threshold !== null) {
             $out['threshold'] = $this->threshold;
+        }
+        if ($this->label !== null) {
+            $out['label'] = $this->label;
         }
         return $out;
     }

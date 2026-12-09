@@ -36,8 +36,8 @@ mod usd;
 
 pub use agent::{Agent, USER_KEY, user_id_of};
 pub use backend::{
-    ClientOptions, DEFAULT_URL, REGION_ENV, TOKEN_VALIDITY_SECONDS, URL_ENV,
-    USAGE_CATEGORIES_HEADER, region_url, sign, sign_for,
+    API_KEY_PARAM, ClientOptions, DEFAULT_URL, REGION_ENV, TOKEN_VALIDITY_SECONDS, URL_ENV,
+    WS_AUTH_PROTOCOL_PREFIX, WS_PROTOCOL, region_url, sign, sign_for, unsigned,
 };
 pub use client::{Client, segment};
 pub use connections::{AuthorizeOptions, ConnectionFilter, Connections, NewConnection};

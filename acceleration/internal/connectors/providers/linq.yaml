@@ -10,11 +10,15 @@
 #   [webhooks] https://docs.linqapp.com/guides/webhooks/index.md
 #   [events]   https://docs.linqapp.com/channel/imessage/guides/webhooks/events/index.md
 #   [send]     https://docs.linqapp.com/channel/imessage/guides/messaging/sending-messages/index.md
+# Opened December 7, 2026:
+#   [numbers]  https://docs.linqapp.com/channel/imessage/api/resources/phone_numbers/methods/list/index.md
 id: linq
 # A new revision for any change to what this file says; see AGENTS.md.
 # Revision 2 (AI-2092): the text is every part's value, not the first part's.
 # Revision 3 (AI-2094): a media part is a file of the message (media).
-revision: 3
+# Revision 4 (AI-4837): a validate lists the account's phone numbers with the key
+# (endpoints.credential_check), so a key Linq refuses is caught before the first reply.
+revision: 4
 name: Linq
 category: Communication
 description: Answer people over iMessage on the customer's own Linq line.
@@ -29,6 +33,12 @@ inputs:
   - name: phone_number
     pattern: \+[1-9][0-9]{7,14}
 identity: [phone_number]
+endpoints:
+  # [numbers]: «get» «/v3/phone_numbers», requested at
+  # https://api.linqapp.com/api/partner/v3/phone_numbers with «Authorization: Bearer
+  # $LINQ_API_V3_API_KEY» and no query. A read. [numbers] lists no error status; a made-up key
+  # got 401 with error code 2004 (probe, December 7, 2026), as [send] lists 401 for its own.
+  credential_check: https://api.linqapp.com/api/partner/v3/phone_numbers
 client:
   # The customer's own Linq account is the provider app: its webhook subscription and that
   # subscription's signing secret ([webhooks], «your subscription's signing secret») are the

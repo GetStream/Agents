@@ -14,8 +14,6 @@ import { Drawer } from 'expo-router/drawer';
 import type { LocalMessage } from 'stream-chat';
 import { Chat, OverlayProvider, useCreateChatClient } from 'stream-chat-expo';
 
-import { StreamTheme } from 'stream-chat-expo/ai-components';
-
 import { streamToken } from '../agent/agents';
 import { AgentConfig } from '../agent/config';
 import { AppProvider } from '../contexts/AppContext';
@@ -40,31 +38,26 @@ export default function Layout() {
     <SafeAreaProvider>
       <KeyboardProvider>
         <AppProvider client={chatClient}>
-          <StreamTheme>
-            <GestureHandlerRootView style={styles.container}>
-              <OverlayProvider>
-                <Chat client={chatClient} isMessageAIGenerated={isMessageAIGenerated}>
-                  <Drawer
-                    drawerContent={MenuDrawer}
-                    screenOptions={{ drawerStyle: { width: 300 } }}
-                  >
-                    <Drawer.Screen
-                      name={'index'}
-                      options={{
-                        headerRight: TeamLeadButton,
-                        title: 'Crew',
-                      }}
-                    />
-                    <Drawer.Screen name={'leader'} options={{ title: 'Team lead view' }} />
-                    <Drawer.Screen
-                      name={'equipment'}
-                      options={{ headerShown: false, title: 'Equipment' }}
-                    />
-                  </Drawer>
-                </Chat>
-              </OverlayProvider>
-            </GestureHandlerRootView>
-          </StreamTheme>
+          <GestureHandlerRootView style={styles.container}>
+            <OverlayProvider>
+              <Chat client={chatClient} isMessageAIGenerated={isMessageAIGenerated}>
+                <Drawer drawerContent={MenuDrawer} screenOptions={{ drawerStyle: { width: 300 } }}>
+                  <Drawer.Screen
+                    name={'index'}
+                    options={{
+                      headerRight: TeamLeadButton,
+                      title: 'Crew',
+                    }}
+                  />
+                  <Drawer.Screen name={'leader'} options={{ title: 'Team lead view' }} />
+                  <Drawer.Screen
+                    name={'equipment'}
+                    options={{ headerShown: false, title: 'Equipment' }}
+                  />
+                </Drawer>
+              </Chat>
+            </OverlayProvider>
+          </GestureHandlerRootView>
         </AppProvider>
       </KeyboardProvider>
     </SafeAreaProvider>

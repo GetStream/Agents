@@ -1,5 +1,4 @@
 import { useEffect, useState } from "react";
-import { Avatar } from "stream-chat-react";
 
 import { Assistant } from "./assistant";
 import { displayTitle, type Conversations, type SessionRow } from "./conversations";
@@ -129,7 +128,7 @@ export function SidebarRail({
         <ThemeSwitch onTheme={onTheme} theme={theme} />
       </div>
       <div title={Assistant.user.name}>
-        <Avatar size="md" userName={Assistant.user.name} />
+        <Avatar name={Assistant.user.name} />
       </div>
     </nav>
   );
@@ -139,13 +138,22 @@ export function SidebarRail({
 function SignedIn({ children }: { children: React.ReactNode }) {
   return (
     <div className="signed-in">
-      <Avatar size="md" userName={Assistant.user.name} />
+      <Avatar name={Assistant.user.name} />
       <div className="signed-in-text">
         <span className="signed-in-name">{Assistant.user.name}</span>
         <span className="signed-in-id">{Assistant.user.id}</span>
       </div>
       {children}
     </div>
+  );
+}
+
+/** The person's initial in a circle, as a picture of them would be. */
+function Avatar({ name }: { name: string }) {
+  return (
+    <span aria-hidden className="avatar">
+      {name.trim().charAt(0).toUpperCase()}
+    </span>
   );
 }
 

@@ -41,6 +41,31 @@ fn write(root: &Path, name: &str, content: &str) {
 }
 
 #[tokio::test]
+async fn a_memory_filter_naming_no_user_leaves_memory_off() {
+    let cases: [(Vec<(&str, &str)>, serde_json::Value); 3] = [
+        (
+            vec![("plan", "pro")],
+            json!({"enabled": false, "filter": {"plan": "pro"}}),
+        ),
+        (vec![("user_id", "")], json!({"enabled": false})),
+        (
+            vec![("user_id", ""), ("plan", "pro")],
+            json!({"enabled": false, "filter": {"plan": "pro"}}),
+        ),
+    ];
+    for (filter, expected) in cases {
+        let server = Server::start().await;
+        server.route(Method::POST, "/v1/agents/sessions", 201, session("s1"));
+        let jean = agent(&server, "rust_sdk_test_agent").memory_filter(filter.clone());
+
+        let (_session, _socket) = opened(&server, async move { jean.join().await }).await;
+
+        let sent = server.request(Method::POST, "/v1/agents/sessions").body;
+        assert_eq!(sent["memory"], expected, "filter {filter:?}");
+    }
+}
+
+#[tokio::test]
 async fn joining_starts_voice_on_the_sessions_own_call_and_carries_the_agents_configuration() {
     let server = Server::start().await;
     server.route(Method::POST, "/v1/agents/sessions", 201, session("s1"));
@@ -60,7 +85,7 @@ async fn joining_starts_voice_on_the_sessions_own_call_and_carries_the_agents_co
             "user_name": "rust_sdk_test_agent",
             "start_voice": true,
             "tags": {"env": "production"},
-            "memory": {"user_id": "123", "filter": {"team": "blue"}},
+            "memory": {"enabled": true, "user_id": "123", "filter": {"team": "blue"}},
         })
     );
     assert!(session.voice_started());

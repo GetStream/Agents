@@ -273,6 +273,9 @@ type Blocked struct {
 	// what screening in parallel costs a caller. Zero in blocking mode, where the model
 	// was not asked until the verdict was in.
 	HeldMs float64
+	// Kind is how the guardrail that refused it checked the turn: decision_model, llm or
+	// webhook. The model that answered is not reported: it is internal to Stream.
+	Kind string
 }
 
 func (Blocked) isAgentEvent() {}
@@ -494,7 +497,10 @@ type ToolRan struct {
 	Result string
 	// Files are what code the tool ran handed back, published where the person sees them.
 	Files []sandbox.Attachment
-	Err   error
+	// Refused is set when the code the tool ran was likely refused a connection by its
+	// sandbox's proxy (sandbox.Result.Refused).
+	Refused *sandbox.Refusal
+	Err     error
 	// Asked says the call was answered with its approval question and not run: it runs, if
 	// at all, once the caller says yes (ToolApprovalDecided).
 	Asked bool

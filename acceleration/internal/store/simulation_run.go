@@ -10,6 +10,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -53,6 +54,7 @@ type SimulationRun struct {
 	Assertion   string     `bun:"assertion,notnull"`
 	JudgeTarget string     `bun:"judge_target,notnull"`
 	Error       string     `bun:"error,nullzero"`
+	ErrorCode   string     `bun:"error_code,nullzero"`
 	StartedAt   time.Time  `bun:"started_at,notnull"`
 	FinishedAt  *time.Time `bun:"finished_at"`
 	// LeaseUntil is when the router having the conversations stops being their owner unless
@@ -155,7 +157,7 @@ func (r *SimulationRuns) Finish(ctx context.Context, run SimulationRun) error {
 	run.FinishedAt = &now
 
 	_, err := r.store.global.NewUpdate().Model(&run).
-		Column("state", "passed", "failed", "error", "finished_at").
+		Column("state", "passed", "failed", "error", "error_code", "finished_at").
 		Where("id = ?", run.ID).
 		Where("customer_id = ?", run.CustomerID).
 		Exec(ctx)
@@ -282,6 +284,7 @@ func (r *SimulationRuns) Abandon(ctx context.Context, now time.Time) error {
 		_, err = tx.NewUpdate().Model((*SimulationRun)(nil)).
 			Set("state = ?", SimulationErrored).
 			Set("error = ?", "the router having this run stopped while it was still going").
+			Set("error_code = ?", errcode.Unavailable).
 			Set("finished_at = ?", now).
 			Where("state = ?", SimulationRunning).
 			Where("lease_until IS NULL OR lease_until < now()").

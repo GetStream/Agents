@@ -27,19 +27,26 @@ class AuthorizationRequest:
             section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in
             reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch
             page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.
+        email (str | Unset): The end user's email address. When the connector sets owner_email, the account the user
+            signs in with must have this email.
     """
 
     return_url: str | Unset = UNSET
+    email: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return_url = self.return_url
+
+        email = self.email
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
         if return_url is not UNSET:
             field_dict["return_url"] = return_url
+        if email is not UNSET:
+            field_dict["email"] = email
 
         return field_dict
 
@@ -48,8 +55,11 @@ class AuthorizationRequest:
         d = dict(src_dict)
         return_url = d.pop("return_url", UNSET)
 
+        email = d.pop("email", UNSET)
+
         authorization_request = cls(
             return_url=return_url,
+            email=email,
         )
 
         authorization_request.additional_properties = d

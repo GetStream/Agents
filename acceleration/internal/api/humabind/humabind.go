@@ -71,6 +71,21 @@ func (a *API) With(validators ...ValidateFunc) *API {
 	}
 }
 
+// WithAPI returns a copy of the API backed by delegate, preserving this API's validators.
+func (a *API) WithAPI(delegate huma.API) *API {
+	return &API{
+		API:        delegate,
+		validators: slices.Clone(a.validators),
+	}
+}
+
+// Group returns a *API backed by a huma.Group on a.API, preserving validators so group-scoped
+// Huma middlewares apply only to routes registered on the returned group while sharing one
+// OpenAPI document.
+func (a *API) Group(prefixes ...string) *API {
+	return a.WithAPI(huma.NewGroup(a.API, prefixes...))
+}
+
 // RegisterOperation registers handler on api. The validators run in order before it, and the
 // first error is the answer.
 func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation, validators Validators, handler func(context.Context, *Input) (*Output, error)) {
@@ -86,34 +101,39 @@ func RegisterOperation[Input, Output any](api huma.API, operation huma.Operation
 	})
 }
 
-// register binds a controller onto api at method and path.
-func register[Input, Output any](api *API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
+// Register registers a legacy huma.Operation on api, running api's validators before handler.
+func Register[Input, Output any](api *API, operation huma.Operation, handler func(context.Context, *Input) (*Output, error)) {
+	RegisterOperation(api, operation, api.validators, handler)
+}
+
+// RegisterController binds a transport-free endpoint.Controller onto api at method and path.
+func RegisterController[Input, Output any](api *API, method, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
 	RegisterOperation(api, operation(method, path, c.Spec(), opts...), api.validators, c.Handle)
 }
 
 // Get registers a GET controller.
 func Get[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	register(api, http.MethodGet, path, c, opts...)
+	RegisterController(api, http.MethodGet, path, c, opts...)
 }
 
 // Post registers a POST controller.
 func Post[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	register(api, http.MethodPost, path, c, opts...)
+	RegisterController(api, http.MethodPost, path, c, opts...)
 }
 
 // Put registers a PUT controller.
 func Put[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	register(api, http.MethodPut, path, c, opts...)
+	RegisterController(api, http.MethodPut, path, c, opts...)
 }
 
 // Patch registers a PATCH controller.
 func Patch[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	register(api, http.MethodPatch, path, c, opts...)
+	RegisterController(api, http.MethodPatch, path, c, opts...)
 }
 
 // Delete registers a DELETE controller.
 func Delete[Input, Output any](api *API, path string, c endpoint.Controller[*Input, *Output], opts ...Option) {
-	register(api, http.MethodDelete, path, c, opts...)
+	RegisterController(api, http.MethodDelete, path, c, opts...)
 }
 
 // ErrorResponse is a failure an operation describes in words of its own, answered in the

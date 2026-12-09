@@ -346,10 +346,12 @@ func (e AuditAction) Valid() bool {
 // Defines values for AuditResourceType.
 const (
 	AuditResourceTypeAgentConfig  AuditResourceType = "agent_config"
+	AuditResourceTypeApp          AuditResourceType = "app"
 	AuditResourceTypeEndUser      AuditResourceType = "end_user"
 	AuditResourceTypeKnowledge    AuditResourceType = "knowledge"
 	AuditResourceTypeKnowledgeUrl AuditResourceType = "knowledge_url"
 	AuditResourceTypeLimit        AuditResourceType = "limit"
+	AuditResourceTypeOrganization AuditResourceType = "organization"
 	AuditResourceTypePlugin       AuditResourceType = "plugin"
 	AuditResourceTypePolicy       AuditResourceType = "policy"
 	AuditResourceTypePriceList    AuditResourceType = "price_list"
@@ -363,6 +365,8 @@ func (e AuditResourceType) Valid() bool {
 	switch e {
 	case AuditResourceTypeAgentConfig:
 		return true
+	case AuditResourceTypeApp:
+		return true
 	case AuditResourceTypeEndUser:
 		return true
 	case AuditResourceTypeKnowledge:
@@ -370,6 +374,8 @@ func (e AuditResourceType) Valid() bool {
 	case AuditResourceTypeKnowledgeUrl:
 		return true
 	case AuditResourceTypeLimit:
+		return true
+	case AuditResourceTypeOrganization:
 		return true
 	case AuditResourceTypePlugin:
 		return true
@@ -4417,6 +4423,9 @@ type AgentConnectorBinding struct {
 	// Sandbox Whether code in the session's sandbox may call the connector's API with the binding's connection. The sandbox gets the env var the connector's sandbox block names, holding a placeholder that the sandbox's egress swaps for the credential only in a request to one of its hosts. Refused for a connector without a sandbox block, for a config that sets no sandbox, and for two sandbox bindings whose connectors name the same env var. Omitted is false.
 	Sandbox *bool `json:"sandbox,omitempty"`
 
+	// Templates The approved WhatsApp message templates the agent may send through this binding. The agent sends utility templates only: it cannot send a listed template of another category, such as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
+	Templates *[]WhatsAppTemplate `json:"templates,omitempty"`
+
 	// TimeoutMs How long one tool call may take, in milliseconds. Omitted, the session's default applies.
 	TimeoutMs *int64 `json:"timeout_ms,omitempty"`
 
@@ -4498,11 +4507,14 @@ type AgentMode string
 
 // AgentResponse defines model for AgentResponse.
 type AgentResponse struct {
-	Branch     *ResponseBranch `json:"branch,omitempty"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Error      *string         `json:"error,omitempty"`
-	FinishedAt *time.Time      `json:"finished_at,omitempty"`
-	Id         string          `json:"id"`
+	Branch    *ResponseBranch `json:"branch,omitempty"`
+	CreatedAt time.Time       `json:"created_at"`
+	Error     *string         `json:"error,omitempty"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older turn can have error and no error_code.
+	ErrorCode  *string    `json:"error_code,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Id         string     `json:"id"`
 
 	// ParentResponseId The response this one was answered after, absent for a session's first.
 	ParentResponseId *string    `json:"parent_response_id,omitempty"`
@@ -4713,7 +4725,7 @@ type AuditEntry struct {
 	// ActorId Who made it, as their client named them. Absent for a change nobody signed, such as a process syncing on startup.
 	ActorId *string `json:"actor_id,omitempty"`
 
-	// ActorName Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend says its user signs in with, X-Stream-User-Email, which no audit entry names.
+	// ActorName Their name, as their client named them. Never an email address: the only one the router keeps is the one a backend supplies when starting an OAuth authorization, which no audit entry names.
 	ActorName *string `json:"actor_name,omitempty"`
 
 	// AgentId The agent the change was to or under. Absent for a resource that belongs to no agent, such as a router.
@@ -4733,7 +4745,7 @@ type AuditEntry struct {
 	// ResourceName What it was called when it changed, for a resource that has a name.
 	ResourceName *string `json:"resource_name,omitempty"`
 
-	// ResourceType What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment's own, changed through the management API, and is never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
+	// ResourceType What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list and organization belong to the deployment, changed through the management API, and are never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
 	ResourceType AuditResourceType `json:"resource_type"`
 
 	// Source Which client made it, from the X-Stream-Client header. api is a caller that named no client: it reached the API directly, which is all that can be said about it. manage is the management API, called with the manage key, which no header can claim.
@@ -4751,7 +4763,7 @@ type AuditFilter struct {
 	// ResourceId One resource's own history.
 	ResourceId *string `json:"resource_id,omitempty"`
 
-	// ResourceType What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment's own, changed through the management API, and is never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
+	// ResourceType What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list and organization belong to the deployment, changed through the management API, and are never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
 	ResourceType *AuditResourceType `json:"resource_type,omitempty"`
 
 	// Source Which client made it, from the X-Stream-Client header. api is a caller that named no client: it reached the API directly, which is all that can be said about it. manage is the management API, called with the manage key, which no header can claim.
@@ -4779,7 +4791,7 @@ type AuditQuery struct {
 	Limit *int64 `json:"limit,omitempty"`
 }
 
-// AuditResourceType What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list is the deployment's own, changed through the management API, and is never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
+// AuditResourceType What the change was made to. All of them are configuration: what an agent does while it runs is traffic, and is read from the sessions and the logs instead. price_list and organization belong to the deployment, changed through the management API, and are never listed for an app. end_user is one of the app's end users whose id was forgotten in the usage records, named by the id that replaced it. limit is one of the organization's spend limits, named by its id, a reset of one, named reset:<id>, or a grant, named grant:<id>; a change staff made through the management API is kept under the organization's id. provider_key is a key the app keeps for its own account at a vendor, named <provider>/<region>; its changes show the key's last four characters at most, never the key.
 type AuditResourceType string
 
 // AuditSource Which client made it, from the X-Stream-Client header. api is a caller that named no client: it reached the API directly, which is all that can be said about it. manage is the management API, called with the manage key, which no header can claim.
@@ -4808,6 +4820,9 @@ type AuthorizationKind string
 
 // AuthorizationRequest defines model for AuthorizationRequest.
 type AuthorizationRequest struct {
+	// Email The end user's email address. When the connector sets owner_email, the account the user signs in with must have this email.
+	Email *string `json:"email,omitempty"`
+
 	// ReturnUrl The app's own page the browser goes back to when the consent ends, with connection_id and status added to its query and its own query kept: the query comes back re-encoded with its keys sorted (?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=...), and a connection_id or status already in it is replaced by the router's. The launch page then takes the handoff only from a page of this URL's origin, which opens launch_url. Absent or empty, the consent goes back to the dashboard. An absolute URL of at most 2048 bytes, whose host is ASCII (an internationalized one in punycode, xn--) and not an IPv4-mapped IPv6 address, since a browser's origin would not match it: https, or http on a loopback host (localhost, 127.0.0.0/8 or [::1]) for local development (RFC 8252 sections 7.3 and 8.3), with no user name or password, no fragment (RFC 6749 section 3.1.2) and a query of key=value pairs. A native app may instead name its own private-use scheme, in reverse domain form (RFC 8252 section 7.1), such as com.example.app:/connected, which needs no host: its launch page then takes handoff_token from its own fragment, and the callback hands the browser back to the app.
 	ReturnUrl *string `json:"return_url,omitempty"`
 }
@@ -5808,7 +5823,7 @@ type ConnectionOwner struct {
 	// Type app is the app's own account, user one user's.
 	Type ConnectionOwnerType `json:"type"`
 
-	// UserId The user, for a user-owned connection only. It must be the user the backend acts for, named by X-Stream-User-Id.
+	// UserId The user, for a user-owned connection only. It must match the user_id claim in the backend's JWT.
 	UserId *string `json:"user_id,omitempty"`
 }
 
@@ -5820,7 +5835,7 @@ type ConnectionPage struct {
 	HasMore bool          `json:"has_more"`
 	Items   *[]Connection `json:"items"`
 
-	// NextCursor Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same X-Stream-User-Id, or again none. Absent on the last one.
+	// NextCursor Pass as cursor for the next page, with the same owner_type and connector_id (an omitted owner_type is app) and the same JWT user_id claim, or again none. Absent on the last one.
 	NextCursor *string `json:"next_cursor,omitempty"`
 }
 
@@ -5832,7 +5847,7 @@ type ConnectionRequest struct {
 	// ConnectorId A built-in, such as slack, or one of the app's own.
 	ConnectorId string `json:"connector_id"`
 
-	// Inputs Values for the connector's inputs, such as a region. One without a default is required, and each must match the connector's enum or pattern.
+	// Inputs Values for the connector's inputs, such as a region. An input without a default is required, unless the connector marks it optional. Each value must match the input's enum or pattern.
 	Inputs *map[string]string `json:"inputs,omitempty"`
 
 	// Label A name to tell connections apart by.
@@ -5971,6 +5986,9 @@ type Connector struct {
 	// Inputs What a connection is created with, such as a region or a shop.
 	Inputs *[]ConnectorInput `json:"inputs"`
 	Name   string            `json:"name"`
+
+	// ProviderApp The customer's own provider app a channel's events are verified with.
+	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty"`
 
 	// RedirectUri The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
 	RedirectUri *string `json:"redirect_uri,omitempty"`
@@ -6176,12 +6194,21 @@ type ConnectorEventForward string
 
 // ConnectorInput defines model for ConnectorInput.
 type ConnectorInput struct {
-	// Default Used when the connection gives no value. An input without one is required.
+	// Default Used when the connection gives no value. An input without a default is required, unless optional is true.
 	Default *string `json:"default,omitempty"`
+
+	// Description Where a person finds the value at the provider. Absent when the manifest says nothing.
+	Description *string `json:"description,omitempty"`
 
 	// Enum The values it may take. Absent when a pattern decides.
 	Enum *[]string `json:"enum,omitempty"`
-	Name string    `json:"name"`
+
+	// Label How a form names the input, such as Phone number ID. Absent when the manifest says nothing: then name is shown.
+	Label *string `json:"label,omitempty"`
+	Name  string  `json:"name"`
+
+	// Optional If true, a connection can be created without this input. Such a connection has no value for it.
+	Optional *bool `json:"optional,omitempty"`
 
 	// Pattern A regular expression the whole value must match.
 	Pattern *string `json:"pattern,omitempty"`
@@ -6253,6 +6280,27 @@ type ConnectorProviderApp struct {
 	// Registration operator is this deployment's own client, customer one the app registered, managed one the router created for the app (PUT /v1/agents/connectors/{id}/provider-app), dcr one registered on the fly (RFC 7591) and cimd one named by a metadata document.
 	Registration ConnectorClientRegistrationMethod `json:"registration"`
 	UpdatedAt    *time.Time                        `json:"updated_at,omitempty"`
+}
+
+// ConnectorProviderAppFields The customer's own provider app a channel's events are verified with.
+type ConnectorProviderAppFields struct {
+	// EventsUrlPrefix The URL your provider app delivers events to, without the app's id: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the connector id. Add your provider_app_id at the end. For a Meta app this is the webhook Callback URL. Absent when ROUTER_PUBLIC_URL is not set.
+	EventsUrlPrefix *string `json:"events_url_prefix,omitempty"`
+
+	// IdDescription Where a person finds the app's id at the provider. Absent when the manifest says nothing.
+	IdDescription *string `json:"id_description,omitempty"`
+
+	// IdLabel How the provider names the app's id, such as Meta App ID. Absent when the manifest says nothing.
+	IdLabel *string `json:"id_label,omitempty"`
+
+	// SecretDescription Where a person finds that secret at the provider. Absent when the manifest says nothing.
+	SecretDescription *string `json:"secret_description,omitempty"`
+
+	// SecretLabel How the provider names the secret it signs the app's events with, such as Meta App Secret. Absent when the manifest says nothing.
+	SecretLabel *string `json:"secret_label,omitempty"`
+
+	// VerifyToken True when the provider checks the events URL with a verify token before it delivers events, as Meta does for a webhook. Enter your provider_app_id as the token.
+	VerifyToken bool `json:"verify_token"`
 }
 
 // ConnectorProviderAppRequest The app the router creates and keeps in the customer's workspace. An unknown field is refused rather than ignored.
@@ -6569,7 +6617,7 @@ type CreateSessionRequest struct {
 	// ConfigId An agent config to start from. Everything else in this request overrides what the config says, so a caller can reuse a configuration and still change one thing about this call.
 	ConfigId *string `json:"config_id,omitempty"`
 
-	// ConnectorBindings The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names with X-Stream-User-Id, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
+	// ConnectorBindings The connection to use for each of the agent config's connector bindings chosen per session (connection.type session), by its alias. Each must be the verified caller's own connection to the binding's connector: an end user's, or the one a backend names in its JWT user_id claim, never an anonymous caller's or a guest's. A binding with a fixed connection cannot be given one here, and an alias the config does not declare is refused. A session binding given none here uses the caller's own connection to its connector when exactly one of theirs is connected. Otherwise, with none connected or more than one, a required binding fails the session; an optional one is left out and reported with a connector_unavailable event (no_selection). A fork chooses the same connections again, against the config as it is then and the caller asking for the fork.
 	ConnectorBindings *[]SessionConnectorBinding `json:"connector_bindings,omitempty"`
 
 	// ContextTruncated Older history was omitted from the model context.
@@ -6614,7 +6662,7 @@ type CreateSessionRequest struct {
 	// MaxToolRounds The reply to a tool result, counted since the user last spoke, that is offered no more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws them, for a written conversation that chains many lookups. Server-side only: a device sending it is refused with a 403.
 	MaxToolRounds *int `json:"max_tool_rounds,omitempty"`
 
-	// Memory Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+	// Memory The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
 	Memory *SessionMemory `json:"memory,omitempty"`
 
 	// MinConfidence How sure the transcriber must be before the agent answers rather than checks what was meant.
@@ -6673,10 +6721,10 @@ type CreateSessionRequest struct {
 	// Ui Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them after the instructions; false leaves them out, for a client that shows no UI. It is no filter: instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply. Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the agent's owner wrote.
 	Ui *bool `json:"ui,omitempty"`
 
-	// UserId The name the agent joins the call as. It is not the owner of the session. The owner is the caller, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Left out, it is the user the agent config names, or vision-agent. Server-side only: a device may send only vision-agent or its own user id, and is refused with a 403 for any other.
+	// UserId The user ID the agent joins the call as. It does not own the session: the caller does, from its auth. A backend opens a session for one of its end users with the query parameter user_id. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user ID is used, or vision-agent when the config has none.
 	UserId *string `json:"user_id,omitempty"`
 
-	// UserName The name the agent joins the call and writes Chat messages under. Left out, it is the name the agent config gives, or Vision Agent. Server-side only: a device may send only Vision Agent, and is refused with a 403 for any other.
+	// UserName The name the agent joins the call with and writes Chat messages under. Server-side only: a device that sends it gets a 403. If you leave it out, the agent config's user name is used, or Vision Agent when the config has none.
 	UserName *string       `json:"user_name,omitempty"`
 	Video    *SessionVideo `json:"video,omitempty"`
 
@@ -7118,7 +7166,7 @@ type EqualsOrIn1 struct {
 
 // ErrorDetail defines model for ErrorDetail.
 type ErrorDetail struct {
-	// Code What went wrong, for a program to branch on. Every type has a code of its own name (invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable, timeout) that a failure has when nothing names it better. The others are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (this deployment does not offer the feature), modality_not_routed, unsynced_changes (a sync asked to check would write over somebody's edits), name_taken (a 409: another agent config, router config or voice, or another skill of the same agent config, already has the name, so another name will do), import_running (a 409: an import of the app is already running on this router, which runs one at a time, so the same import once it ends can succeed), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed, and one agent answers a channel connection's messages, so the message names that config), call_unanswered (a 409: the call placed for a phone session ended with nobody answering, and the message names how: busy, no_answer, failed or canceled. Opening the session is refused, or, when the status came while the agent was joining the call, the session is ended at once and kept as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector, and the message names each way the connector lets the app give it one), invalid_config (a 400: an agent config a run names does not start a session), tool_not_configured (a 400: a session under an agent config was declared or given a function that none of the config's tool groups names, and the message names it), insufficient_credits (a 402: the organization's credit is spent, so work that costs money is refused until credit is added; a model that costs nothing is still served), system_limit_reached (a 402: the organization's spend hard limit for the day or the month is reached, whatever its credit, and the message names the interval, the amount and when it resets), spend_limit_reached (a 402: one of the organization's own spend limits is spent, on the organization, an app, a key, a usage category or a team, and the message says which and when it resets, so retrying before then is refused again), user_limit_reached (a 429: a spend limit on the one end user the request is for is spent, which stops that user and no one else, and Retry-After says when its window ends), spend_check_unavailable (a 503: the router could not share what the organization is spending with the other routers for a while, so work that costs money is refused until it can; a model that costs nothing is still served, and Retry-After says to try again in a few seconds), budget_moved (a 400: a policy sent a budget, which spend limits replaced), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval, and the message names the parent's limit), limit_exists (a 409: the subject already has a limit at that level and interval, and the message names its id), no_limit (a 404: the subject has no spend limit to reset or grant past), use_team (a 400: a category starting team: was sent, where the team field names a team), invalid_expiry (a 400: a grant's expires_at is not in the future, or is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, as many as it may), tier_limit_reached (the organization's tier limits refuse the work, and limit says which: a 403 for a call or a transfer, to a country the tier does not reach, past its minutes or recipients of the day, or past its calls at once; a 400 for an agent config whose sandbox is bigger or more open than the organization's sandbox limits allow. The message names the tier and the limit), account_suspended (a 403: the organization is suspended, and every request is refused, one for a model that costs nothing included, until it is restored; the message says to contact support), concurrency_limited (a 429: the app has as many runs in flight as it may, and Retry-After says when to try again), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result it read, which retrying an unchanged input does not fix), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen and the screen could not check the input of a run or a tool result it read in time, so the response was held; the same request later can succeed), image_unavailable (a 400: an image a run was handed could not be fetched or is not a JPEG, PNG, WebP or GIF, which retrying the same image does not fix), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF, even if the declared media type says they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has more pages or text than one may, alone or with the files the conversation already holds, and the message names the limit), document_unreadable (a 400: a file sent with a response could not be read, such as one with a password, one that is damaged or one with no text in it, which retrying the same file does not fix), invalid_usage_categories (a 400: the usage categories the request names, in the token's usage_categories and team claims or in X-Stream-Usage-Categories, are more than 10, one is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -, more than one names a team, or the team is over 59 characters), memory_unavailable (a 503: the memory store could not delete what was asked, so nothing that waits on it was deleted either, and the same request later can succeed), billing_not_enabled (a 404: this deployment bills nobody, or the caller's app is in no organization it bills, so there is no account to read), provider_takes_no_key (a 400: a key was put for a provider whose work is never routed on a customer's own key here, and the message names the ones that are), campaign_locked (a 409: the campaign's state does not allow the change, such as a launched campaign's sequence, or resuming one that is running), campaign_not_ready (a 400: a launch found the campaign missing what it needs to ring anybody, and the message says what), consent_required (a 400: a launch did not say the people on the campaign agreed to be called), branch_limit_reached (a 409: the conversation has as many edit and regenerate points as Stream Chat keeps for it, 100, so a regenerate or an edit is refused and the conversation is continued in a new chat; asking and reading are unaffected), branch_too_long (a 409: the branch an activation would bring back is more than 100 messages to send again, so it is continued in a new chat), branch_unavailable (a 410: the copies of a hidden branch were deleted, as a memory truncate deletes them, so it can be neither read nor brought back), switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat may have rewound, and finishing it still fails because Stream Chat does not answer, so the session's questions, regenerates, edits and activations are refused meanwhile; try again: each one tries to finish it first, so it clears once Stream Chat answers), and <resource>_not_found for agent_config, call, campaign, channel_account, command, connection, grant, knowledge_document, knowledge_url, limit, provider_key, router_config, scheduled_task, session, simulation, simulation_run, skill and voice. A scheduled task also has invalid_schedule (a schedule that does not read: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than a year ahead), invalid_timezone, timezone_unknown (no zone was given and neither the user nor the config has one), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now and earlier than the run it replaces), too_many_tasks (a 409: the user is at their active-task limit) and task_changed (a 409: the task changed between the request's read and its save, by another edit or pause or by a delivery; nothing was saved, and reading it again and retrying can succeed). More may be added, so a client should expect one it does not know.
+	// Code What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
 	Code string `json:"code"`
 
 	// DocUrl Where the code is explained.
@@ -7287,13 +7335,16 @@ type GuardrailCheck struct {
 	// Kind How the turn was checked: the guardrail.md's type.
 	Kind GuardrailCheckKind `json:"kind"`
 
+	// Label The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check.
+	Label *string `json:"label,omitempty"`
+
 	// LatencyMs How long the check took, from asking to the verdict or the failure.
 	LatencyMs float64 `json:"latency_ms"`
 
 	// Mode When the check ran: parallel, beside the model, or blocking, before the model was asked.
 	Mode GuardrailCheckMode `json:"mode"`
 
-	// Model The provider and model that answered, as provider/model. Absent for a webhook, and for a check that failed.
+	// Model The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed.
 	Model *string `json:"model,omitempty"`
 
 	// Probability The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes or no, and for a check that failed.
@@ -7499,7 +7550,10 @@ type IndexedKnowledgeDocument struct {
 	CreatedAt   time.Time `json:"created_at"`
 
 	// Error Why the uploaded file could not be read, why the passages of posted text could not all be written, that the document's removal did not finish, or that a read of a removed document of its source may have written over its passages, written for whoever sent it. Set while a read that failed is tried again or the file's passages are written again because another write or a removal met them, and once it has failed for good.
-	Error     *string `json:"error,omitempty"`
+	Error *string `json:"error,omitempty"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. unavailable means that the router could not read the document. The router reads it again. The field is absent when error is absent. An older document can have error and no error_code.
+	ErrorCode *string `json:"error_code,omitempty"`
 	Id        string  `json:"id"`
 	Namespace string  `json:"namespace"`
 
@@ -7599,6 +7653,17 @@ type KnowledgeDocument struct {
 // KnowledgeDocumentState Where the document has got to. Pending is an uploaded file waiting to be read or being read, or posted text whose passages are being written; text that stays pending was cut off and is fixed by posting it again. Failed is a file that could not be read, posted text whose write stopped part way, a document whose removal did not finish, or one whose passages a read of a removed document of its source may have written over, and error says why: the passages still stored can be looked up, and posting or uploading the document again or deleting it fixes it.
 type KnowledgeDocumentState string
 
+// KnowledgeFileDigest A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+type KnowledgeFileDigest struct {
+	// Sha256 The hex SHA-256 of the file's content.
+	Sha256 string `json:"sha256"`
+
+	// Source The file's path under knowledge/, which the upload is keyed by.
+	//
+	// Example: manual.pdf
+	Source string `json:"source"`
+}
+
 // KnowledgePassage defines model for KnowledgePassage.
 type KnowledgePassage struct {
 	Id string `json:"id"`
@@ -7617,7 +7682,10 @@ type KnowledgeUrl struct {
 
 	// Error Why the last read failed. Empty otherwise.
 	Error *string `json:"error,omitempty"`
-	Id    string  `json:"id"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits, invalid_request or unavailable. invalid_request means that the router cannot reach the URL of the page. unavailable means that the router could not read the page. The router tries again. After the last try, the router reads the page again at the next refresh. When refresh_hours is 0, it does not read the page again. The field is absent when error is absent. An older page can have error and no error_code.
+	ErrorCode *string `json:"error_code,omitempty"`
+	Id        string  `json:"id"`
 
 	// LastIndexedAt When it was last read successfully. Absent means never, which is what separates a page that has never worked from one that worked and has since broken.
 	LastIndexedAt *time.Time `json:"last_indexed_at,omitempty"`
@@ -8118,13 +8186,42 @@ type ManageLimitResetInput struct {
 	UserId *string `json:"user_id,omitempty"`
 }
 
-// ManageStatus Who a management call is recorded as made by: the actor and the name the call named, as the audit log keeps them.
+// ManageStatus Who a management call is recorded as made by, as verified from its management JWT.
 type ManageStatus struct {
-	// Actor The X-Stream-Actor-Id the call named.
-	Actor string `json:"actor"`
+	// Actor The actor_id claim the management JWT named.
+	Actor *string `json:"actor,omitempty"`
 
-	// Name The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none.
+	// Kid The signing key id (kid) that verified the management JWT.
+	Kid string `json:"kid"`
+
+	// Name The actor_name claim the management JWT named.
 	Name *string `json:"name,omitempty"`
+
+	// Scope The scope claim carried by the management JWT.
+	Scope string `json:"scope"`
+}
+
+// ManagedApp defines model for ManagedApp.
+type ManagedApp struct {
+	CreatedAt      time.Time `json:"created_at"`
+	Id             string    `json:"id"`
+	Name           string    `json:"name"`
+	OrganizationId string    `json:"organization_id"`
+}
+
+// ManagedOrganization defines model for ManagedOrganization.
+type ManagedOrganization struct {
+	CreatedAt time.Time `json:"created_at"`
+	Id        string    `json:"id"`
+	Name      string    `json:"name"`
+	Tier      *string   `json:"tier,omitempty"`
+}
+
+// MemoryPage defines model for MemoryPage.
+type MemoryPage struct {
+	HasMore    bool         `json:"has_more"`
+	Items      []UserMemory `json:"items"`
+	NextCursor *string      `json:"next_cursor,omitempty"`
 }
 
 // MessageContent defines model for MessageContent.
@@ -8207,6 +8304,9 @@ type ModelTokens struct {
 	// InputParts What prompts were made of, in tokens. Estimated from each request and scaled to what the provider counted, so the parts sum to the input tokens and only the split between them is a guess. Requests recorded before the split was kept read zero throughout.
 	InputParts  InputParts `json:"input_parts"`
 	InputTokens int64      `json:"input_tokens"`
+
+	// Label The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+	Label *string `json:"label,omitempty"`
 
 	// Modality What the model does: llm for a language model, sts for speech-to-speech, and so on.
 	Modality     string `json:"modality"`
@@ -8342,6 +8442,9 @@ type OfferedTools struct {
 
 	// Tools Every tool, in the order the model is offered them.
 	Tools *[]OfferedTool `json:"tools"`
+
+	// UngroupedWorkerTools The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds.
+	UngroupedWorkerTools *[]string `json:"ungrouped_worker_tools,omitempty"`
 }
 
 // OptOut Somebody who asked not to be reached. Nothing is texted or dialled to them on the channel, or on any for all, until the opt-out is revoked or they text START.
@@ -9261,7 +9364,7 @@ type ResponseSiblingPage struct {
 
 // ResumeHistory How a conversation is handed back to the model when a session carries it on.
 type ResumeHistory struct {
-	// IncludeTools Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. Off by default.
+	// IncludeTools Hand each reply back with the tool calls it made and what they returned, as they were recorded, so a resumed agent knows what it already looked up and does not run its tools again. Over max_characters the oldest results are replaced with [result trimmed] before any turn is left out, and the conversation's first message is kept. A reply whose calls were not recorded, have been removed with their session or redacted under a retention setting is handed back as text. Results are replayed as recorded: credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader level turned on. If no level sets it, it is true for a session that offers tools on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, and false for any other session.
 	IncludeTools *bool `json:"include_tools,omitempty"`
 
 	// MaxCharacters How many characters are handed back, tool calls and results included: about four to a token. The whole of it is sent, and billed, with the first reply after the conversation is resumed, and is cached from then on by models that cache, so keep it well inside the model's context window. Omitted is 60000.
@@ -9950,15 +10053,18 @@ type SessionFilter struct {
 	UserId *Equals `json:"user_id,omitempty"`
 }
 
-// SessionMemory Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+// SessionMemory The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
 type SessionMemory struct {
 	// AppId Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach.
 	AppId *string `json:"app_id,omitempty"`
 
+	// Enabled If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory.
+	Enabled bool `json:"enabled"`
+
 	// Filter Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
 	Filter *map[string]string `json:"filter,omitempty"`
 
-	// UserId Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users.
+	// UserId The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403.
 	UserId *string `json:"user_id,omitempty"`
 }
 
@@ -10182,10 +10288,13 @@ type SimulationCase struct {
 	CallId *string `json:"call_id,omitempty"`
 
 	// Ended Why the conversation stopped.
-	Ended      *SimulationCaseEnded `json:"ended,omitempty"`
-	Error      *string              `json:"error,omitempty"`
-	FinishedAt *time.Time           `json:"finished_at,omitempty"`
-	Id         string               `json:"id"`
+	Ended *SimulationCaseEnded `json:"ended,omitempty"`
+	Error *string              `json:"error,omitempty"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error is absent. An older conversation can have error and no error_code.
+	ErrorCode  *string    `json:"error_code,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Id         string     `json:"id"`
 
 	// Passed The judge's ruling. Absent when it never got as far as ruling, which is not the same as having ruled against.
 	Passed *bool `json:"passed,omitempty"`
@@ -10280,7 +10389,7 @@ type SimulationRequest struct {
 	// JudgeTarget The model that rules on the conversations, named the way any other routing target is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it.
 	JudgeTarget *string `json:"judge_target,omitempty"`
 
-	// MaxTurns How many times the caller may speak, up to two hundred. It is what stops a caller that never decides it is finished. Twelve when left out.
+	// MaxTurns How many times the caller may speak. It is what stops a caller that never decides it is finished. Twelve when left out.
 	MaxTurns *int `json:"max_turns,omitempty"`
 
 	// Mode Text hands the agent the words, which tests everything between hearing and answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually have heard. Text when left out.
@@ -10291,7 +10400,7 @@ type SimulationRequest struct {
 	Scenario string             `json:"scenario"`
 	Tags     *map[string]string `json:"tags,omitempty"`
 
-	// Variations How many ways of asking the same thing one run tries, up to ten. The scenario as written is always the first of them, and one is what left out means.
+	// Variations How many ways of asking the same thing one run tries. The scenario as written is always the first of them, and one is what left out means.
 	Variations *int `json:"variations,omitempty"`
 }
 
@@ -10308,17 +10417,20 @@ type SimulationRun struct {
 	ConfigId *string `json:"config_id,omitempty"`
 
 	// Conversations The conversations this run had. Present when one run is asked for, and left out of a list so that reading the log does not mean reading every transcript.
-	Conversations *[]SimulationCase  `json:"conversations,omitempty"`
-	Error         *string            `json:"error,omitempty"`
-	Failed        int                `json:"failed"`
-	FinishedAt    *time.Time         `json:"finished_at,omitempty"`
-	Id            string             `json:"id"`
-	JudgeTarget   *string            `json:"judge_target,omitempty"`
-	Mode          *SimulationRunMode `json:"mode,omitempty"`
-	Passed        int                `json:"passed"`
-	Scenario      *string            `json:"scenario,omitempty"`
-	SimulationId  string             `json:"simulation_id"`
-	StartedAt     time.Time          `json:"started_at"`
+	Conversations *[]SimulationCase `json:"conversations,omitempty"`
+	Error         *string           `json:"error,omitempty"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example internal_error or unavailable. unavailable means that the router stopped while it ran the simulation. Start the run again. The field is absent when error is absent. An older run can have error and no error_code.
+	ErrorCode    *string            `json:"error_code,omitempty"`
+	Failed       int                `json:"failed"`
+	FinishedAt   *time.Time         `json:"finished_at,omitempty"`
+	Id           string             `json:"id"`
+	JudgeTarget  *string            `json:"judge_target,omitempty"`
+	Mode         *SimulationRunMode `json:"mode,omitempty"`
+	Passed       int                `json:"passed"`
+	Scenario     *string            `json:"scenario,omitempty"`
+	SimulationId string             `json:"simulation_id"`
+	StartedAt    time.Time          `json:"started_at"`
 
 	// State A run passed only if every one of its conversations did. A conversation that never got as far as a ruling leaves the run errored rather than failed.
 	State SimulationRunState `json:"state"`
@@ -10416,6 +10528,9 @@ type Speech struct {
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
 	Error       *string    `json:"error,omitempty"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code.
+	ErrorCode *string `json:"error_code,omitempty"`
 
 	// Format What the audio is encoded as, which is what was asked for.
 	//
@@ -10528,10 +10643,13 @@ type StatsBucket struct {
 	ImagesTotal int64 `json:"images_total"`
 
 	// InputTokensTotal Prompt tokens read, cached ones included. Zero outside llm.
-	InputTokensTotal int64    `json:"input_tokens_total"`
-	LatencyP50Ms     *float64 `json:"latency_p50_ms,omitempty"`
-	LatencyP95Ms     *float64 `json:"latency_p95_ms,omitempty"`
-	Model            string   `json:"model"`
+	InputTokensTotal int64 `json:"input_tokens_total"`
+
+	// Label The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+	Label        *string  `json:"label,omitempty"`
+	LatencyP50Ms *float64 `json:"latency_p50_ms,omitempty"`
+	LatencyP95Ms *float64 `json:"latency_p95_ms,omitempty"`
+	Model        string   `json:"model"`
 
 	// OutputTokensTotal Generated tokens, reasoning included. Zero outside llm.
 	OutputTokensTotal int64  `json:"output_tokens_total"`
@@ -10819,6 +10937,9 @@ type SyncAgentRequest struct {
 	Keyterms     *[]string            `json:"keyterms,omitempty"`
 	Knowledge    *[]KnowledgeDocument `json:"knowledge,omitempty"`
 
+	// KnowledgeFiles The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.
+	KnowledgeFiles *[]KnowledgeFileDigest `json:"knowledge_files,omitempty"`
+
 	// KnowledgeUrls The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.
 	KnowledgeUrls *[]KnowledgeUrlDeclaration `json:"knowledge_urls,omitempty"`
 
@@ -10908,6 +11029,9 @@ type SyncAgentResult struct {
 	// Changes What the sync added, changed or removed, sorted by kind and then name. A first sync adds each part of the directory. Empty when unchanged is true.
 	Changes *[]SyncChange `json:"changes,omitempty"`
 	Config  AgentConfig   `json:"config"`
+
+	// KnowledgeFilesToUpload Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.
+	KnowledgeFilesToUpload *[]string `json:"knowledge_files_to_upload,omitempty"`
 
 	// Unchanged True when the hash matched and nothing was written.
 	Unchanged bool `json:"unchanged"`
@@ -11310,7 +11434,10 @@ type Transcription struct {
 
 	// Error Why the job failed, if it did.
 	Error *string `json:"error,omitempty"`
-	Id    string  `json:"id"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code.
+	ErrorCode *string `json:"error_code,omitempty"`
+	Id        string  `json:"id"`
 
 	// Language What was spoken, whether it was asked for or detected.
 	Language *string `json:"language,omitempty"`
@@ -11595,6 +11722,24 @@ type UpdateSipTrunkRequest struct {
 	Username  *string `json:"username,omitempty"`
 }
 
+// UpsertAppRequest defines model for UpsertAppRequest.
+type UpsertAppRequest struct {
+	// Name The app's display name.
+	Name string `json:"name"`
+
+	// OrganizationId The organization this app belongs to.
+	OrganizationId string `json:"organization_id"`
+}
+
+// UpsertOrganizationRequest defines model for UpsertOrganizationRequest.
+type UpsertOrganizationRequest struct {
+	// Name The organization's display name.
+	Name string `json:"name"`
+
+	// Tier The organization's billing tier. When left out, an existing organization keeps its tier.
+	Tier *string `json:"tier,omitempty"`
+}
+
 // UsageEvent One unit of work recorded for the organization: who it was for, what it was, how much of it there was and what it cost. What Stream pays for it is Stream's, and is not here.
 type UsageEvent struct {
 	// AgentId The agent the work was done for.
@@ -11617,6 +11762,9 @@ type UsageEvent struct {
 
 	// ErrorCode Why it failed, when it did. key_refused is the vendor refusing the key the app keeps for it (BYOK).
 	ErrorCode *string `json:"error_code,omitempty"`
+
+	// Label The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
+	Label *string `json:"label,omitempty"`
 
 	// Meter The kind of work: a modality such as llm, stt, tts, sts, search, image, detection, decision_model, memory, knowledge or phone, or runtime or sandbox. More may be added.
 	Meter string `json:"meter"`
@@ -11868,6 +12016,30 @@ type UseCaseReview struct {
 // UseCaseStatus Where a use case stands. draft, changes_requested and vendor_rejected can be edited and submitted; submitted waits on Stream's review; vendor_pending on the vendor's; approved numbers may send. rejected is final.
 type UseCaseStatus string
 
+// UserMemory defines model for UserMemory.
+type UserMemory struct {
+	// AgentId The agent config that learned it, or the agent id of a session that named no config.
+	AgentId *string `json:"agent_id,omitempty"`
+
+	// CreatedAt When it was learned.
+	CreatedAt time.Time `json:"created_at"`
+
+	// Id The memory store's id for it.
+	Id string `json:"id"`
+
+	// SessionId The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+	SessionId *string `json:"session_id,omitempty"`
+
+	// Text The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+	Text string `json:"text"`
+
+	// UpdatedAt When the memory store last rewrote it, as it does when a later conversation corrects it.
+	UpdatedAt time.Time `json:"updated_at"`
+
+	// UserId Who it is about: the memory user id of the session that learned it.
+	UserId string `json:"user_id"`
+}
+
 // UserPolicy One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.
 type UserPolicy struct {
 	// Effective The quota a user is held to: each number is the first set of the user's own, the app's, the organization's and the router's default. Both are 0 on a router that counts nothing.
@@ -11932,6 +12104,9 @@ type Voice struct {
 type VoiceBinding struct {
 	// Error Why the provider would not take the recordings, when it would not.
 	Error *string `json:"error,omitempty"`
+
+	// ErrorCode The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older binding can have error and no error_code.
+	ErrorCode *string `json:"error_code,omitempty"`
 
 	// ExternalId What this provider calls the voice.
 	ExternalId *string           `json:"external_id,omitempty"`
@@ -12038,6 +12213,15 @@ type WhatsAppProfile struct {
 
 	// VerificationMethod sms or voice.
 	VerificationMethod *string `json:"verification_method,omitempty"`
+}
+
+// WhatsAppTemplate An approved WhatsApp message template, by its name and language.
+type WhatsAppTemplate struct {
+	// Language The language code of the template's approved translation, such as en_US.
+	Language string `json:"language"`
+
+	// Name The name of the template in WhatsApp Manager, such as appointment_reminder.
+	Name string `json:"name"`
 }
 
 // WindowSpend defines model for WindowSpend.
@@ -12155,7 +12339,7 @@ type ListAgentConfigsParams struct {
 
 // ListConnectionsParams defines parameters for ListConnections.
 type ListConnectionsParams struct {
-	// OwnerType app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app.
+	// OwnerType app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app.
 	OwnerType *ConnectionOwnerType `form:"owner_type,omitempty" json:"owner_type,omitempty"`
 
 	// ConnectorId Keeps one connector's.
@@ -12376,16 +12560,19 @@ type ListScheduledTasksParams struct {
 // ListScheduledTasksParamsState defines parameters for ListScheduledTasks.
 type ListScheduledTasksParamsState string
 
-// CreateScheduledTaskParams defines parameters for CreateScheduledTask.
-type CreateScheduledTaskParams struct {
-	// XStreamUserId The user the task is for, named by the backend acting for them. Required: without a named user the create is refused.
-	XStreamUserId *string `json:"X-Stream-User-Id,omitempty"`
-}
-
 // ListScheduledTaskRunsParams defines parameters for ListScheduledTaskRuns.
 type ListScheduledTaskRunsParams struct {
 	// Limit Up to 200. Omitted is 25.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The next_cursor of the previous page. Omitted is the first page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+}
+
+// ListSessionMemoriesParams defines parameters for ListSessionMemories.
+type ListSessionMemoriesParams struct {
+	// Limit Up to 200. Omitted is 50.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
 
 	// Cursor The next_cursor of the previous page. Omitted is the first page.
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -12452,6 +12639,15 @@ type ListSimulationRunsParamsState string
 type ListSkillsParams struct {
 	// ConfigId Only the skills belonging to this agent config. Omit for every skill the customer has, across all of their agents.
 	ConfigId *string `form:"config_id,omitempty" json:"config_id,omitempty"`
+}
+
+// ListUserMemoriesParams defines parameters for ListUserMemories.
+type ListUserMemoriesParams struct {
+	// Limit Up to 200. Omitted is 50.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Cursor The next_cursor of the previous page. Omitted is the first page.
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 }
 
 // ListLibraryVoicesParams defines parameters for ListLibraryVoices.
@@ -13705,7 +13901,9 @@ type ClientInterface interface {
 
 	// GetAccount Read the organization's account
 	//
-	// The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-Balance-Micros. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+	// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -13714,7 +13912,9 @@ type ClientInterface interface {
 
 	// ListCredits List the organization's credit entries
 	//
-	// Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+	// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -13787,7 +13987,7 @@ type ClientInterface interface {
 
 	// GetCallTokens What a call's models read and wrote, and what their prompts were made of
 	//
-	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+	// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 	//
 	// Corresponds with GET /v1/agents/calls/{id}/tokens (the `GetCallTokens` operationId).
 	//
@@ -14220,7 +14420,7 @@ type ClientInterface interface {
 
 	// CreateConnectionWithBody Create a connection
 	//
-	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14231,7 +14431,7 @@ type ClientInterface interface {
 
 	// CreateConnection Create a connection
 	//
-	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14260,7 +14460,7 @@ type ClientInterface interface {
 
 	// CreateAuthorizationWithBody Start a consent
 	//
-	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14271,7 +14471,7 @@ type ClientInterface interface {
 
 	// CreateAuthorization Start a consent
 	//
-	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14317,7 +14517,7 @@ type ClientInterface interface {
 
 	// ProxyConnectionDelete Call a connection's provider directly (DELETE)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14326,7 +14526,7 @@ type ClientInterface interface {
 
 	// ProxyConnectionGet Call a connection's provider directly (GET)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14335,7 +14535,7 @@ type ClientInterface interface {
 
 	// ProxyConnectionPatchWithBody Call a connection's provider directly (PATCH)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14346,7 +14546,7 @@ type ClientInterface interface {
 
 	// ProxyConnectionPostWithBody Call a connection's provider directly (POST)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14357,7 +14557,7 @@ type ClientInterface interface {
 
 	// ProxyConnectionPutWithBody Call a connection's provider directly (PUT)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -14661,9 +14861,15 @@ type ClientInterface interface {
 
 	// AnswerConversationToolApprovalWithBody Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-	// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-	// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -14672,9 +14878,15 @@ type ClientInterface interface {
 
 	// AnswerConversationToolApproval Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-	// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-	// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -14684,7 +14896,7 @@ type ClientInterface interface {
 	// CreateGuestUserWithBody Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -14694,7 +14906,7 @@ type ClientInterface interface {
 	// CreateGuestUser Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -14999,28 +15211,28 @@ type ClientInterface interface {
 
 	// ListScheduledTasks The scheduled tasks of the user, or of the customer
 	//
-	// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
+	// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
 	//
 	// Corresponds with GET /v1/agents/scheduled-tasks (the `ListScheduledTasks` operationId).
 	ListScheduledTasks(ctx context.Context, params *ListScheduledTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateScheduledTaskWithBody Schedule a task for a user
 	//
-	// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+	// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTaskWithBody(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreateScheduledTaskWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// CreateScheduledTask Schedule a task for a user
 	//
-	// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+	// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTask(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	CreateScheduledTask(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DeleteScheduledTask Delete a scheduled task
 	//
@@ -15309,6 +15521,13 @@ type ClientInterface interface {
 	// Corresponds with DELETE /v1/agents/sessions/{id}/memories (the `DeleteSessionMemories` operationId).
 	DeleteSessionMemories(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListSessionMemories What one session taught the memory store
+	//
+	// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+	//
+	// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+	ListSessionMemories(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// RespondSessionWithBody Answer a piece of text through the model, as though it had been said
 	//
 	// A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -15490,7 +15709,7 @@ type ClientInterface interface {
 
 	// ListSessionTools List the tools a session's model is offered
 	//
-	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 	//
 	// Corresponds with GET /v1/agents/sessions/{id}/tools (the `ListSessionTools` operationId).
 	ListSessionTools(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -15783,6 +16002,15 @@ type ClientInterface interface {
 	// Corresponds with DELETE /v1/agents/users/{user_id}/memories (the `TruncateMemories` operationId).
 	TruncateMemories(ctx context.Context, userId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// ListUserMemories What is remembered about one user
+	//
+	// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+	//
+	// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+	//
+	// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+	ListUserMemories(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListVoices The voices the calling customer has brought with them
 	//
 	// Corresponds with GET /v1/agents/voices (the `ListVoices` operationId).
@@ -15950,7 +16178,13 @@ type ClientInterface interface {
 
 	// ReceiveChatDelivery Receive a message Stream Chat delivers
 	//
-	// Where Stream Chat delivers each message written in an agent channel. The router queues the message and answers 200 once the queue holds it; a worker answers it after that, as the message webhook would, and a message the webhook or an earlier delivery already brought is not queued again. The body is the message.new event with the app_id it was written in. A message.deleted event is not queued: the router deletes the copies it keeps of the message, hidden branches' included, and answers 200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each delivery is signed as Standard Webhooks signs with a public key (webhook-id, webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key is enough. A deployment with no delivery key answers 404.
+	// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+	//
+	// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+	//
+	// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+	//
+	// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 	//
 	// Corresponds with POST /v1/chat/internal/messages (the `ReceiveChatDelivery` operationId).
 	ReceiveChatDelivery(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16014,7 +16248,7 @@ type ClientInterface interface {
 	// Only the calling app's rows are here, and credentials are not: an API key secret, an OAuth access token and an OAuth refresh token stay with the deployment that holds them, so an imported plugin connection has to be authorized again. The audio behind a voice sample and a call recording lives in an object bucket rather than in this database; the rows naming those objects are here, and copying the bucket is yours to do.
 	// A router with shards cannot be the source of a move and answers 400 `not_configured`.
 	// An app runs one export at a time on a router, and an export ends after an hour, or when one line has taken a minute to write: an export with no cursor line is one to run again.
-	// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.
+	// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.
 	//
 	// Corresponds with GET /v1/data/export (the `ExportData` operationId).
 	ExportData(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16190,28 +16424,38 @@ type ClientInterface interface {
 
 	// ReceiveTelnyxCall Receive a Telnyx call
 	//
-	// Where Telnyx asks what to do with a call to a number on this router's TeXML application. Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519 signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx key answers 404, so the path never hands out trunk credentials unsigned.
+	// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+	//
+	// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Corresponds with POST /v1/phone/hooks/telnyx (the `ReceiveTelnyxCall` operationId).
 	ReceiveTelnyxCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReceiveTelnyxEvent Receive a Telnyx account event
 	//
-	// Where the Telnyx account's notification channel sends account events, such as a port-out or a number order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A deployment with no Telnyx key answers 404, so nobody else can raise the count.
+	// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Corresponds with POST /v1/phone/hooks/telnyx/events (the `ReceiveTelnyxEvent` operationId).
 	ReceiveTelnyxEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReceiveTwilioCall Receive a Twilio call
 	//
-	// Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public URL answers 404, so the path never hands out trunk credentials unsigned.
+	// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+	//
+	// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Corresponds with POST /v1/phone/hooks/twilio (the `ReceiveTwilioCall` operationId).
 	ReceiveTwilioCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ReceiveTwilioEvent Receive a Twilio account event
 	//
-	// Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers' callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, then logged and counted in vendor_account_events_total by its error code or usage category and its level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the count.
+	// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+	//
+	// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Corresponds with POST /v1/phone/hooks/twilio/events (the `ReceiveTwilioEvent` operationId).
 	ReceiveTwilioEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -16814,7 +17058,9 @@ type ClientInterface interface {
 
 	// CreateLimitGrantWithBody Grant a subject a one-time amount past its limits
 	//
-	// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -16825,7 +17071,9 @@ type ClientInterface interface {
 
 	// CreateLimitGrant Grant a subject a one-time amount past its limits
 	//
-	// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -16889,7 +17137,7 @@ type ClientInterface interface {
 
 	// ResetLimitUsageWithBody Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -16900,7 +17148,7 @@ type ClientInterface interface {
 
 	// ResetLimitUsage Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -17050,7 +17298,11 @@ type ClientInterface interface {
 
 	// ListUsageEvents List the usage events
 	//
-	// Every unit of work recorded for the calling app, or with scope=organization for every app of its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each names who it was for, what it was, how much of it there was and what the organization is charged. Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so the newest may take a moment to appear. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+	// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+	//
+	// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -17121,7 +17373,9 @@ func (c *Client) GetHealth(ctx context.Context, reqEditors ...RequestEditorFn) (
 
 // GetAccount Read the organization's account
 //
-// The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-Balance-Micros. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -17140,7 +17394,9 @@ func (c *Client) GetAccount(ctx context.Context, reqEditors ...RequestEditorFn) 
 
 // ListCredits List the organization's credit entries
 //
-// Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -17303,7 +17559,7 @@ func (c *Client) CreateCallToken(ctx context.Context, id string, body CreateCall
 
 // GetCallTokens What a call's models read and wrote, and what their prompts were made of
 //
-// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 //
 // Corresponds with GET /v1/agents/calls/{id}/tokens (the `GetCallTokens` operationId).
 // Deprecated: this operation has been marked as deprecated upstream, but no `x-deprecated-reason` was set
@@ -18205,7 +18461,7 @@ func (c *Client) ListConnections(ctx context.Context, params *ListConnectionsPar
 
 // CreateConnectionWithBody Create a connection
 //
-// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18226,7 +18482,7 @@ func (c *Client) CreateConnectionWithBody(ctx context.Context, contentType strin
 
 // CreateConnection Create a connection
 //
-// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18285,7 +18541,7 @@ func (c *Client) GetConnection(ctx context.Context, id string, reqEditors ...Req
 
 // CreateAuthorizationWithBody Start a consent
 //
-// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18306,7 +18562,7 @@ func (c *Client) CreateAuthorizationWithBody(ctx context.Context, id string, con
 
 // CreateAuthorization Start a consent
 //
-// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18392,7 +18648,7 @@ func (c *Client) ListConnectionInvocations(ctx context.Context, id string, param
 
 // ProxyConnectionDelete Call a connection's provider directly (DELETE)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18411,7 +18667,7 @@ func (c *Client) ProxyConnectionDelete(ctx context.Context, id string, path stri
 
 // ProxyConnectionGet Call a connection's provider directly (GET)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18430,7 +18686,7 @@ func (c *Client) ProxyConnectionGet(ctx context.Context, id string, path string,
 
 // ProxyConnectionPatchWithBody Call a connection's provider directly (PATCH)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18451,7 +18707,7 @@ func (c *Client) ProxyConnectionPatchWithBody(ctx context.Context, id string, pa
 
 // ProxyConnectionPostWithBody Call a connection's provider directly (POST)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -18472,7 +18728,7 @@ func (c *Client) ProxyConnectionPostWithBody(ctx context.Context, id string, pat
 
 // ProxyConnectionPutWithBody Call a connection's provider directly (PUT)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -19086,9 +19342,15 @@ func (c *Client) GetConversationMessages(ctx context.Context, cid string, params
 
 // AnswerConversationToolApprovalWithBody Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19107,9 +19369,15 @@ func (c *Client) AnswerConversationToolApprovalWithBody(ctx context.Context, cid
 
 // AnswerConversationToolApproval Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -19129,7 +19397,7 @@ func (c *Client) AnswerConversationToolApproval(ctx context.Context, cid string,
 // CreateGuestUserWithBody Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19149,7 +19417,7 @@ func (c *Client) CreateGuestUserWithBody(ctx context.Context, contentType string
 // CreateGuestUser Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -19794,7 +20062,7 @@ func (c *Client) CreateRun(ctx context.Context, body CreateRunJSONRequestBody, r
 
 // ListScheduledTasks The scheduled tasks of the user, or of the customer
 //
-// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
+// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
 //
 // Corresponds with GET /v1/agents/scheduled-tasks (the `ListScheduledTasks` operationId).
 func (c *Client) ListScheduledTasks(ctx context.Context, params *ListScheduledTasksParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -19811,13 +20079,13 @@ func (c *Client) ListScheduledTasks(ctx context.Context, params *ListScheduledTa
 
 // CreateScheduledTaskWithBody Schedule a task for a user
 //
-// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 //
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *Client) CreateScheduledTaskWithBody(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateScheduledTaskRequestWithBody(c.Server, params, contentType, body)
+func (c *Client) CreateScheduledTaskWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateScheduledTaskRequestWithBody(c.Server, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -19830,13 +20098,13 @@ func (c *Client) CreateScheduledTaskWithBody(ctx context.Context, params *Create
 
 // CreateScheduledTask Schedule a task for a user
 //
-// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 //
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *Client) CreateScheduledTask(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewCreateScheduledTaskRequest(c.Server, params, body)
+func (c *Client) CreateScheduledTask(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateScheduledTaskRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -20354,6 +20622,23 @@ func (c *Client) DeleteSessionMemories(ctx context.Context, id string, reqEditor
 	return c.Client.Do(req)
 }
 
+// ListSessionMemories What one session taught the memory store
+//
+// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+//
+// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+func (c *Client) ListSessionMemories(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListSessionMemoriesRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // RespondSessionWithBody Answer a piece of text through the model, as though it had been said
 //
 // A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -20725,7 +21010,7 @@ func (c *Client) GetSessionTokens(ctx context.Context, id string, reqEditors ...
 
 // ListSessionTools List the tools a session's model is offered
 //
-// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 //
 // Corresponds with GET /v1/agents/sessions/{id}/tools (the `ListSessionTools` operationId).
 func (c *Client) ListSessionTools(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -21338,6 +21623,25 @@ func (c *Client) TruncateMemories(ctx context.Context, userId string, reqEditors
 	return c.Client.Do(req)
 }
 
+// ListUserMemories What is remembered about one user
+//
+// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+//
+// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+//
+// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+func (c *Client) ListUserMemories(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewListUserMemoriesRequest(c.Server, userId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // ListVoices The voices the calling customer has brought with them
 //
 // Corresponds with GET /v1/agents/voices (the `ListVoices` operationId).
@@ -21685,7 +21989,13 @@ func (c *Client) QueryAudit(ctx context.Context, body QueryAuditJSONRequestBody,
 
 // ReceiveChatDelivery Receive a message Stream Chat delivers
 //
-// Where Stream Chat delivers each message written in an agent channel. The router queues the message and answers 200 once the queue holds it; a worker answers it after that, as the message webhook would, and a message the webhook or an earlier delivery already brought is not queued again. The body is the message.new event with the app_id it was written in. A message.deleted event is not queued: the router deletes the copies it keeps of the message, hidden branches' included, and answers 200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each delivery is signed as Standard Webhooks signs with a public key (webhook-id, webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key is enough. A deployment with no delivery key answers 404.
+// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+//
+// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+//
+// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+//
+// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 //
 // Corresponds with POST /v1/chat/internal/messages (the `ReceiveChatDelivery` operationId).
 func (c *Client) ReceiveChatDelivery(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -21819,7 +22129,7 @@ func (c *Client) ListDataChanges(ctx context.Context, params *ListDataChangesPar
 // Only the calling app's rows are here, and credentials are not: an API key secret, an OAuth access token and an OAuth refresh token stay with the deployment that holds them, so an imported plugin connection has to be authorized again. The audio behind a voice sample and a call recording lives in an object bucket rather than in this database; the rows naming those objects are here, and copying the bucket is yours to do.
 // A router with shards cannot be the source of a move and answers 400 `not_configured`.
 // An app runs one export at a time on a router, and an export ends after an hour, or when one line has taken a minute to write: an export with no cursor line is one to run again.
-// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.
+// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.
 //
 // Corresponds with GET /v1/data/export (the `ExportData` operationId).
 func (c *Client) ExportData(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22175,7 +22485,9 @@ func (c *Client) ReceiveDLCReport(ctx context.Context, reqEditors ...RequestEdit
 
 // ReceiveTelnyxCall Receive a Telnyx call
 //
-// Where Telnyx asks what to do with a call to a number on this router's TeXML application. Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519 signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx key answers 404, so the path never hands out trunk credentials unsigned.
+// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+//
+// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Corresponds with POST /v1/phone/hooks/telnyx (the `ReceiveTelnyxCall` operationId).
 func (c *Client) ReceiveTelnyxCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22192,7 +22504,9 @@ func (c *Client) ReceiveTelnyxCall(ctx context.Context, reqEditors ...RequestEdi
 
 // ReceiveTelnyxEvent Receive a Telnyx account event
 //
-// Where the Telnyx account's notification channel sends account events, such as a port-out or a number order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A deployment with no Telnyx key answers 404, so nobody else can raise the count.
+// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Corresponds with POST /v1/phone/hooks/telnyx/events (the `ReceiveTelnyxEvent` operationId).
 func (c *Client) ReceiveTelnyxEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22209,7 +22523,9 @@ func (c *Client) ReceiveTelnyxEvent(ctx context.Context, reqEditors ...RequestEd
 
 // ReceiveTwilioCall Receive a Twilio call
 //
-// Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public URL answers 404, so the path never hands out trunk credentials unsigned.
+// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+//
+// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Corresponds with POST /v1/phone/hooks/twilio (the `ReceiveTwilioCall` operationId).
 func (c *Client) ReceiveTwilioCall(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -22226,7 +22542,11 @@ func (c *Client) ReceiveTwilioCall(ctx context.Context, reqEditors ...RequestEdi
 
 // ReceiveTwilioEvent Receive a Twilio account event
 //
-// Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers' callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, then logged and counted in vendor_account_events_total by its error code or usage category and its level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the count.
+// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+//
+// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Corresponds with POST /v1/phone/hooks/twilio/events (the `ReceiveTwilioEvent` operationId).
 func (c *Client) ReceiveTwilioEvent(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -23509,7 +23829,9 @@ func (c *Client) ListLimitGrants(ctx context.Context, params *ListLimitGrantsPar
 
 // CreateLimitGrantWithBody Grant a subject a one-time amount past its limits
 //
-// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -23530,7 +23852,9 @@ func (c *Client) CreateLimitGrantWithBody(ctx context.Context, contentType strin
 
 // CreateLimitGrant Grant a subject a one-time amount past its limits
 //
-// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -23654,7 +23978,7 @@ func (c *Client) GetLimitUsage(ctx context.Context, params *GetLimitUsageParams,
 
 // ResetLimitUsageWithBody Reset a subject's spend for its limits
 //
-// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -23675,7 +23999,7 @@ func (c *Client) ResetLimitUsageWithBody(ctx context.Context, contentType string
 
 // ResetLimitUsage Reset a subject's spend for its limits
 //
-// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -23995,7 +24319,11 @@ func (c *Client) GetTurnStats(ctx context.Context, params *GetTurnStatsParams, r
 
 // ListUsageEvents List the usage events
 //
-// Every unit of work recorded for the calling app, or with scope=organization for every app of its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each names who it was for, what it was, how much of it there was and what the organization is charged. Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so the newest may take a moment to appear. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+//
+// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -29481,18 +29809,18 @@ func NewListScheduledTasksRequest(server string, params *ListScheduledTasksParam
 }
 
 // NewCreateScheduledTaskRequest calls the generic CreateScheduledTask builder with application/json body
-func NewCreateScheduledTaskRequest(server string, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody) (*http.Request, error) {
+func NewCreateScheduledTaskRequest(server string, body CreateScheduledTaskJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewCreateScheduledTaskRequestWithBody(server, params, "application/json", bodyReader)
+	return NewCreateScheduledTaskRequestWithBody(server, "application/json", bodyReader)
 }
 
 // NewCreateScheduledTaskRequestWithBody constructs an http.Request for the CreateScheduledTask method, with any body, and a specified content type
-func NewCreateScheduledTaskRequestWithBody(server string, params *CreateScheduledTaskParams, contentType string, body io.Reader) (*http.Request, error) {
+func NewCreateScheduledTaskRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -29516,21 +29844,6 @@ func NewCreateScheduledTaskRequestWithBody(server string, params *CreateSchedule
 	}
 
 	req.Header.Add("Content-Type", contentType)
-
-	if params != nil {
-
-		if params.XStreamUserId != nil {
-			var headerParam0 string
-
-			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "X-Stream-User-Id", *params.XStreamUserId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
-			if err != nil {
-				return nil, err
-			}
-
-			req.Header.Set("X-Stream-User-Id", headerParam0)
-		}
-
-	}
 
 	return req, nil
 }
@@ -30210,6 +30523,79 @@ func NewDeleteSessionMemoriesRequest(server string, id string) (*http.Request, e
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListSessionMemoriesRequest constructs an http.Request for the ListSessionMemories method
+func NewListSessionMemoriesRequest(server string, id string, params *ListSessionMemoriesParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/agents/sessions/%s/memories", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -31894,6 +32280,79 @@ func NewTruncateMemoriesRequest(server string, userId string) (*http.Request, er
 	}
 
 	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewListUserMemoriesRequest constructs an http.Request for the ListUserMemories method
+func NewListUserMemoriesRequest(server string, userId string, params *ListUserMemoriesParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "user_id", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/v1/agents/users/%s/memories", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", false, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -37152,7 +37611,9 @@ type ClientWithResponsesInterface interface {
 
 	// GetAccountWithResponse Read the organization's account
 	//
-	// The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-Balance-Micros. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+	// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -37163,7 +37624,9 @@ type ClientWithResponsesInterface interface {
 
 	// ListCreditsWithResponse List the organization's credit entries
 	//
-	// Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+	// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -37246,7 +37709,7 @@ type ClientWithResponsesInterface interface {
 
 	// GetCallTokensWithResponse What a call's models read and wrote, and what their prompts were made of
 	//
-	// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+	// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -37725,7 +38188,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectionWithBodyWithResponse Create a connection
 	//
-	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37736,7 +38199,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateConnectionWithResponse Create a connection
 	//
-	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+	// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37769,7 +38232,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAuthorizationWithBodyWithResponse Start a consent
 	//
-	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37780,7 +38243,7 @@ type ClientWithResponsesInterface interface {
 
 	// CreateAuthorizationWithResponse Start a consent
 	//
-	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+	// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37828,7 +38291,7 @@ type ClientWithResponsesInterface interface {
 
 	// ProxyConnectionDeleteWithResponse Call a connection's provider directly (DELETE)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37839,7 +38302,7 @@ type ClientWithResponsesInterface interface {
 
 	// ProxyConnectionGetWithResponse Call a connection's provider directly (GET)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37850,7 +38313,7 @@ type ClientWithResponsesInterface interface {
 
 	// ProxyConnectionPatchWithBodyWithResponse Call a connection's provider directly (PATCH)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37861,7 +38324,7 @@ type ClientWithResponsesInterface interface {
 
 	// ProxyConnectionPostWithBodyWithResponse Call a connection's provider directly (POST)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -37872,7 +38335,7 @@ type ClientWithResponsesInterface interface {
 
 	// ProxyConnectionPutWithBodyWithResponse Call a connection's provider directly (PUT)
 	//
-	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+	// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -38212,9 +38675,15 @@ type ClientWithResponsesInterface interface {
 
 	// AnswerConversationToolApprovalWithBodyWithResponse Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-	// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-	// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38223,9 +38692,15 @@ type ClientWithResponsesInterface interface {
 
 	// AnswerConversationToolApprovalWithResponse Answer a call waiting for a person's approval
 	//
-	// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-	// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-	// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+	// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+	//
+	// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+	//
+	// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+	//
+	// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+	//
+	// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38235,7 +38710,7 @@ type ClientWithResponsesInterface interface {
 	// CreateGuestUserWithBodyWithResponse Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38245,7 +38720,7 @@ type ClientWithResponsesInterface interface {
 	// CreateGuestUserWithResponse Mint a guest so somebody can talk to an agent before signing up
 	//
 	// Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-	// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+	// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -38586,7 +39061,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListScheduledTasksWithResponse The scheduled tasks of the user, or of the customer
 	//
-	// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
+	// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -38595,21 +39070,21 @@ type ClientWithResponsesInterface interface {
 
 	// CreateScheduledTaskWithBodyWithResponse Schedule a task for a user
 	//
-	// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+	// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTaskWithBodyWithResponse(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
+	CreateScheduledTaskWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
 
 	// CreateScheduledTaskWithResponse Schedule a task for a user
 	//
-	// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+	// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-	CreateScheduledTaskWithResponse(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
+	CreateScheduledTaskWithResponse(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error)
 
 	// DeleteScheduledTaskWithResponse Delete a scheduled task
 	//
@@ -38922,6 +39397,15 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /v1/agents/sessions/{id}/memories (the `DeleteSessionMemories` operationId).
 	DeleteSessionMemoriesWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*DeleteSessionMemoriesResponse, error)
 
+	// ListSessionMemoriesWithResponse What one session taught the memory store
+	//
+	// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+	ListSessionMemoriesWithResponse(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*ListSessionMemoriesResponse, error)
+
 	// RespondSessionWithBodyWithResponse Answer a piece of text through the model, as though it had been said
 	//
 	// A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -39117,7 +39601,7 @@ type ClientWithResponsesInterface interface {
 
 	// ListSessionToolsWithResponse List the tools a session's model is offered
 	//
-	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+	// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39442,6 +39926,17 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /v1/agents/users/{user_id}/memories (the `TruncateMemories` operationId).
 	TruncateMemoriesWithResponse(ctx context.Context, userId string, reqEditors ...RequestEditorFn) (*TruncateMemoriesResponse, error)
 
+	// ListUserMemoriesWithResponse What is remembered about one user
+	//
+	// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+	//
+	// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+	ListUserMemoriesWithResponse(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*ListUserMemoriesResponse, error)
+
 	// ListVoicesWithResponse The voices the calling customer has brought with them
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -39621,7 +40116,13 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveChatDeliveryWithResponse Receive a message Stream Chat delivers
 	//
-	// Where Stream Chat delivers each message written in an agent channel. The router queues the message and answers 200 once the queue holds it; a worker answers it after that, as the message webhook would, and a message the webhook or an earlier delivery already brought is not queued again. The body is the message.new event with the app_id it was written in. A message.deleted event is not queued: the router deletes the copies it keeps of the message, hidden branches' included, and answers 200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each delivery is signed as Standard Webhooks signs with a public key (webhook-id, webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key is enough. A deployment with no delivery key answers 404.
+	// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+	//
+	// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+	//
+	// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+	//
+	// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39695,7 +40196,7 @@ type ClientWithResponsesInterface interface {
 	// Only the calling app's rows are here, and credentials are not: an API key secret, an OAuth access token and an OAuth refresh token stay with the deployment that holds them, so an imported plugin connection has to be authorized again. The audio behind a voice sample and a call recording lives in an object bucket rather than in this database; the rows naming those objects are here, and copying the bucket is yours to do.
 	// A router with shards cannot be the source of a move and answers 400 `not_configured`.
 	// An app runs one export at a time on a router, and an export ends after an hour, or when one line has taken a minute to write: an export with no cursor line is one to run again.
-	// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.
+	// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39877,7 +40378,9 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTelnyxCallWithResponse Receive a Telnyx call
 	//
-	// Where Telnyx asks what to do with a call to a number on this router's TeXML application. Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519 signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx key answers 404, so the path never hands out trunk credentials unsigned.
+	// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+	//
+	// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39886,7 +40389,9 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTelnyxEventWithResponse Receive a Telnyx account event
 	//
-	// Where the Telnyx account's notification channel sends account events, such as a port-out or a number order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A deployment with no Telnyx key answers 404, so nobody else can raise the count.
+	// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39895,7 +40400,9 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTwilioCallWithResponse Receive a Twilio call
 	//
-	// Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public URL answers 404, so the path never hands out trunk credentials unsigned.
+	// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+	//
+	// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -39904,7 +40411,11 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveTwilioEventWithResponse Receive a Twilio account event
 	//
-	// Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers' callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, then logged and counted in vendor_account_events_total by its error code or usage category and its level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the count.
+	// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+	//
+	// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+	//
+	// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -40571,7 +41082,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateLimitGrantWithBodyWithResponse Grant a subject a one-time amount past its limits
 	//
-	// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -40582,7 +41095,9 @@ type ClientWithResponsesInterface interface {
 
 	// CreateLimitGrantWithResponse Grant a subject a one-time amount past its limits
 	//
-	// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+	// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+	//
+	// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 	//
 	// Server-side only: one server-side credential of any app grants for any subject of its organization.
 	//
@@ -40648,7 +41163,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResetLimitUsageWithBodyWithResponse Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -40659,7 +41174,7 @@ type ClientWithResponsesInterface interface {
 
 	// ResetLimitUsageWithResponse Reset a subject's spend for its limits
 	//
-	// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+	// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 	//
 	// Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 	//
@@ -40829,7 +41344,11 @@ type ClientWithResponsesInterface interface {
 
 	// ListUsageEventsWithResponse List the usage events
 	//
-	// Every unit of work recorded for the calling app, or with scope=organization for every app of its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each names who it was for, what it was, how much of it there was and what the organization is charged. Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so the newest may take a moment to appear. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+	// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+	//
+	// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+	//
+	// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 	//
 	// Server-side only: a request that is not server-side answers 403 server_side_only.
 	//
@@ -41015,8 +41534,6 @@ type GetAccountResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -41050,11 +41567,6 @@ func (r GetAccountResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r GetAccountResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r GetAccountResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -41123,8 +41635,6 @@ type ListCreditsResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -41158,11 +41668,6 @@ func (r ListCreditsResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r ListCreditsResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ListCreditsResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -49169,8 +49674,8 @@ type AnswerConversationToolApprovalResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *ErrorResponse
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -49201,9 +49706,9 @@ func (r AnswerConversationToolApprovalResponse) GetJSON403() *Forbidden {
 	return r.JSON403
 }
 
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r AnswerConversationToolApprovalResponse) GetJSON404() *NotFound {
-	return r.JSON404
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AnswerConversationToolApprovalResponse) GetJSON409() *ErrorResponse {
+	return r.JSON409
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -54061,6 +54566,7 @@ func (r InterruptSessionResponse) ContentType() string {
 
 // DeleteSessionMemoriesResponse204Headers the declared response headers of an HTTP 204 response for DeleteSessionMemories
 type DeleteSessionMemoriesResponse204Headers struct {
+	XDeletedCount         *int64
 	XStreamBalanceMicros  *int64
 	XStreamBalanceWarning *string
 	XStreamCostEstimated  *string
@@ -54154,6 +54660,107 @@ func (r DeleteSessionMemoriesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r DeleteSessionMemoriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListSessionMemoriesResponse200Headers the declared response headers of an HTTP 200 response for ListSessionMemories
+type ListSessionMemoriesResponse200Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+	XStreamCostEstimated  *string
+	XStreamCostMicros     *int64
+}
+
+// ListSessionMemoriesResponse402Headers the declared response headers of an HTTP 402 response for ListSessionMemories
+type ListSessionMemoriesResponse402Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+}
+
+type ListSessionMemoriesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemoryPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON402 the response for an HTTP 402 `application/json` response
+	JSON402 *PaymentRequired
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *NotFound
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListSessionMemoriesResponse200Headers
+	// Headers402 the parsed response headers for an HTTP 402 response
+	Headers402 *ListSessionMemoriesResponse402Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON200() *MemoryPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON402 returns the response for an HTTP 402 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON402() *PaymentRequired {
+	return r.JSON402
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON404() *NotFound {
+	return r.JSON404
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r ListSessionMemoriesResponse) GetJSON503() *Unavailable {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListSessionMemoriesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListSessionMemoriesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListSessionMemoriesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListSessionMemoriesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -58025,6 +58632,7 @@ func (r DeleteUserConnectionsResponse) ContentType() string {
 
 // TruncateMemoriesResponse204Headers the declared response headers of an HTTP 204 response for TruncateMemories
 type TruncateMemoriesResponse204Headers struct {
+	XDeletedCount         *int64
 	XStreamBalanceMicros  *int64
 	XStreamBalanceWarning *string
 	XStreamCostEstimated  *string
@@ -58111,6 +58719,100 @@ func (r TruncateMemoriesResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r TruncateMemoriesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+// ListUserMemoriesResponse200Headers the declared response headers of an HTTP 200 response for ListUserMemories
+type ListUserMemoriesResponse200Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+	XStreamCostEstimated  *string
+	XStreamCostMicros     *int64
+}
+
+// ListUserMemoriesResponse402Headers the declared response headers of an HTTP 402 response for ListUserMemories
+type ListUserMemoriesResponse402Headers struct {
+	XStreamBalanceMicros  *int64
+	XStreamBalanceWarning *string
+}
+
+type ListUserMemoriesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *MemoryPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *BadRequest
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *Unauthorized
+	// JSON402 the response for an HTTP 402 `application/json` response
+	JSON402 *PaymentRequired
+	// JSON500 the response for an HTTP 500 `application/json` response
+	JSON500 *InternalError
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *Unavailable
+	// Headers200 the parsed response headers for an HTTP 200 response
+	Headers200 *ListUserMemoriesResponse200Headers
+	// Headers402 the parsed response headers for an HTTP 402 response
+	Headers402 *ListUserMemoriesResponse402Headers
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON200() *MemoryPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON400() *BadRequest {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON401() *Unauthorized {
+	return r.JSON401
+}
+
+// GetJSON402 returns the response for an HTTP 402 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON402() *PaymentRequired {
+	return r.JSON402
+}
+
+// GetJSON500 returns the response for an HTTP 500 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON500() *InternalError {
+	return r.JSON500
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r ListUserMemoriesResponse) GetJSON503() *Unavailable {
+	return r.JSON503
+}
+
+// GetBody returns the raw response body bytes
+func (r ListUserMemoriesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r ListUserMemoriesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r ListUserMemoriesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r ListUserMemoriesResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -61240,8 +61942,6 @@ type BuyPhoneNumberResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -61275,11 +61975,6 @@ func (r BuyPhoneNumberResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r BuyPhoneNumberResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r BuyPhoneNumberResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -61348,8 +62043,6 @@ type SearchPhoneNumbersResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -61383,11 +62076,6 @@ func (r SearchPhoneNumbersResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r SearchPhoneNumbersResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r SearchPhoneNumbersResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -66592,6 +67280,8 @@ type ResetLimitUsageResponse struct {
 	JSON403 *Forbidden
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *NotFound
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *ErrorResponse
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -66630,6 +67320,11 @@ func (r ResetLimitUsageResponse) GetJSON403() *Forbidden {
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
 func (r ResetLimitUsageResponse) GetJSON404() *NotFound {
 	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r ResetLimitUsageResponse) GetJSON409() *ErrorResponse {
+	return r.JSON409
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -67642,8 +68337,6 @@ type ListTeamsResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -67677,11 +68370,6 @@ func (r ListTeamsResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r ListTeamsResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ListTeamsResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -68067,8 +68755,6 @@ type ListUsageEventsResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -68102,11 +68788,6 @@ func (r ListUsageEventsResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r ListUsageEventsResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ListUsageEventsResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -68175,8 +68856,6 @@ type ListProvidersResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -68210,11 +68889,6 @@ func (r ListProvidersResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r ListProvidersResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ListProvidersResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -68283,8 +68957,6 @@ type ListRoutesResponse struct {
 	JSON402 *PaymentRequired
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *Forbidden
-	// JSON404 the response for an HTTP 404 `application/json` response
-	JSON404 *NotFound
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -68318,11 +68990,6 @@ func (r ListRoutesResponse) GetJSON402() *PaymentRequired {
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
 func (r ListRoutesResponse) GetJSON403() *Forbidden {
 	return r.JSON403
-}
-
-// GetJSON404 returns the response for an HTTP 404 `application/json` response
-func (r ListRoutesResponse) GetJSON404() *NotFound {
-	return r.JSON404
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -68718,7 +69385,9 @@ func (c *ClientWithResponses) GetHealthWithResponse(ctx context.Context, reqEdit
 
 // GetAccountWithResponse Read the organization's account
 //
-// The caller's organization's balance, credit, spend, status, tier, the threshold it is warned at and where that comes from, what Stream allows it, and Stream's spend hard limit on it with this window's spend. The balance is what admission counts, less the work in flight, so it agrees with X-Stream-Balance-Micros. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+// The balance, credit, spend, status and tier of the organization of the caller. It also gives the warning threshold and the source of that threshold. It gives the limits that Stream sets for the organization. It gives the spend hard limit of Stream on the organization, with the spend of this window. The balance is the value that admission counts, less the work in progress. The balance agrees with X-Stream-Balance-Micros.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -68735,7 +69404,9 @@ func (c *ClientWithResponses) GetAccountWithResponse(ctx context.Context, reqEdi
 
 // ListCreditsWithResponse List the organization's credit entries
 //
-// Newest first: top-ups, grants, refunds, disputes and adjustments. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+// The credit entries, newest first: top-ups, grants, refunds, disputes and adjustments.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -68872,7 +69543,7 @@ func (c *ClientWithResponses) CreateCallTokenWithResponse(ctx context.Context, i
 
 // GetCallTokensWithResponse What a call's models read and wrote, and what their prompts were made of
 //
-// Deprecated: read getSessionTokens, GET /v1/agents/sessions/{id}/tokens, which answers the same for a session held in writing or on a call. An unknown id is answered here as call_not_found rather than session_not_found.
+// Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). It returns the same data for a text session or a call. An ID that does not exist gets 404 `not_found`.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -69633,7 +70304,7 @@ func (c *ClientWithResponses) ListConnectionsWithResponse(ctx context.Context, p
 
 // CreateConnectionWithBodyWithResponse Create a connection
 //
-// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69650,7 +70321,7 @@ func (c *ClientWithResponses) CreateConnectionWithBodyWithResponse(ctx context.C
 
 // CreateConnectionWithResponse Create a connection
 //
-// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must be the user X-Stream-User-Id names. Credentials are added afterwards. A deployment with connectors off refuses every create.
+// A pending connection to one account at a connector, made from the connector's newest revision. An app-owned connection is the app's, for any of its agents. A user-owned one is the user's the backend acts for: owner.user_id must match the user_id claim in the backend's JWT. Credentials are added afterwards. A deployment with connectors off refuses every create.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69701,7 +70372,7 @@ func (c *ClientWithResponses) GetConnectionWithResponse(ctx context.Context, id 
 
 // CreateAuthorizationWithBodyWithResponse Start a consent
 //
-// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69718,7 +70389,7 @@ func (c *ClientWithResponses) CreateAuthorizationWithBodyWithResponse(ctx contex
 
 // CreateAuthorizationWithResponse Start a consent
 //
-// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email is the one the backend last sent for that user in X-Stream-User-Email. The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+// Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69790,7 +70461,7 @@ func (c *ClientWithResponses) ListConnectionInvocationsWithResponse(ctx context.
 
 // ProxyConnectionDeleteWithResponse Call a connection's provider directly (DELETE)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69807,7 +70478,7 @@ func (c *ClientWithResponses) ProxyConnectionDeleteWithResponse(ctx context.Cont
 
 // ProxyConnectionGetWithResponse Call a connection's provider directly (GET)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69824,7 +70495,7 @@ func (c *ClientWithResponses) ProxyConnectionGetWithResponse(ctx context.Context
 
 // ProxyConnectionPatchWithBodyWithResponse Call a connection's provider directly (PATCH)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69841,7 +70512,7 @@ func (c *ClientWithResponses) ProxyConnectionPatchWithBodyWithResponse(ctx conte
 
 // ProxyConnectionPostWithBodyWithResponse Call a connection's provider directly (POST)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -69858,7 +70529,7 @@ func (c *ClientWithResponses) ProxyConnectionPostWithBodyWithResponse(ctx contex
 
 // ProxyConnectionPutWithBodyWithResponse Call a connection's provider directly (PUT)
 //
-// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials and caller headers (Authorization, X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra headers. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (X-Stream-User-Id). Each call that is sent leaves one proxy_call audit row.
+// Forwards the request to the connector's api_base with path appended, and answers with the provider's answer as it came: status, headers and body. The request goes as it came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which never reach the provider; the connection's own credential is added instead. On a 401 the credential is renewed and the request sent once more when the scheme can renew it. A provider's 429 and Retry-After come back as they are, and the connection's calls are then refused with a 429 here until that Retry-After passes. An app's direct calls to one connector are capped per minute (ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE, 60 by default); a call over the cap is refused with a 429 and a Retry-After until the minute ends, and is not sent. A path with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash (%5C), which a provider could resolve to leave api_base, is refused. The body is at most 1 MiB. Point a provider's own SDK at this URL as its base URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in ?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached only by a backend acting for that user (user_id claim in the JWT). Each call that is sent leaves one proxy_call audit row.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -70384,9 +71055,15 @@ func (c *ClientWithResponses) GetConversationMessagesWithResponse(ctx context.Co
 
 // AnswerConversationToolApprovalWithBodyWithResponse Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70401,9 +71078,15 @@ func (c *ClientWithResponses) AnswerConversationToolApprovalWithBodyWithResponse
 
 // AnswerConversationToolApprovalWithResponse Answer a call waiting for a person's approval
 //
-// Allows or declines a connector call whose binding sets `require_approval`, held on its `ai_tool_call` step (`awaiting_approval`) in the conversation's channel, as `tool_approval` on the session's socket does. The step's `target_user_id` is who may answer: the session's user, or in a channel of a type an agent config answers in (`chat_channels`), the person whose message the reply answers, with their own user token while they are a member of the channel. The app's backend may answer any. Allowed, the call is sent; declined, it is not, and the model is told so.
-// In such a channel the writer has two minutes when the Router opened the session for the message: it answers one message for at most two minutes and then closes that session, which stops the call.
-// A call held for another person to allow is a 403. A call nobody waits on, answered or stopped already, or in a channel the caller is not a member of, is a 404.
+// Allows or declines a connector call whose binding sets `require_approval`. The router keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the channel of the conversation. The `tool_approval` frame on the session socket does the same.
+//
+// The `target_user_id` of the step is the person who can answer. Usually this person is the user of the session. A channel can be of a type in `chat_channels`. In such a channel, the person who wrote the message is the target. That person uses their own user token. That person must be a member of the channel. The backend of the app can answer each call.
+//
+// If the answer allows the call, the router sends the call. If the answer declines the call, the router does not send it. The router tells the model that the call was declined.
+//
+// In such a channel, the router opens a session for the message. The writer can answer for two minutes. After two minutes the router closes the session and stops the call.
+//
+// If the call waits for another person, the router answers 403. If no call waits for this approval, the router answers 409 `conflict`. The router gives the same answer for a call that is answered or stopped. It gives the same answer when the caller is not a member of the channel.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70419,7 +71102,7 @@ func (c *ClientWithResponses) AnswerConversationToolApprovalWithResponse(ctx con
 // CreateGuestUserWithBodyWithResponse Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70435,7 +71118,7 @@ func (c *ClientWithResponses) CreateGuestUserWithBodyWithResponse(ctx context.Co
 // CreateGuestUserWithResponse Mint a guest so somebody can talk to an agent before signing up
 //
 // Returns a user id and a Stream token with role guest, which is what the chat and video SDKs connect with, and a refresh_secret to come back with once it has expired. From the router's point of view a guest is an ordinary end user whose name is worth less: their sessions are their own and nobody else's, but a guest id is not evidence of who anybody is, so a guest cannot be handed another guest's conversations by naming their id. A token for an existing guest goes only to the app's backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed; any other caller naming an id is minted a new guest.
-// Call it from the app's backend, with the app's secret. Stream's hosted gateway refuses a caller with no token (Stream-Auth-Type: anonymous) with a 401, so a page cannot mint its own guest there: it asks its backend, which mints the guest and hands the page the token to connect with. A router reached without that gateway also takes the call from a page holding only the app's key, unless the app has turned anonymous callers off. An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
+// Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy). An app that has turned guests off refuses it, and so does a suspended organization. One address may mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not counted.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70980,7 +71663,7 @@ func (c *ClientWithResponses) CreateRunWithResponse(ctx context.Context, body Cr
 
 // ListScheduledTasksWithResponse The scheduled tasks of the user, or of the customer
 //
-// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user with X-Stream-User-Id lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
+// Newest first, cursor-paged. A device lists its own user's tasks, including the ones its backend made in its name. A backend naming a user in its JWT user_id claim lists that user's; a backend naming nobody lists every task of the customer, instructions included: a customer's whole task list is support-visible, so put nothing in instructions a user must not have read back to them. Devices see instructions too, for the same reason.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -70995,13 +71678,13 @@ func (c *ClientWithResponses) ListScheduledTasksWithResponse(ctx context.Context
 
 // CreateScheduledTaskWithBodyWithResponse Schedule a task for a user
 //
-// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *ClientWithResponses) CreateScheduledTaskWithBodyWithResponse(ctx context.Context, params *CreateScheduledTaskParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
-	rsp, err := c.CreateScheduledTaskWithBody(ctx, params, contentType, body, reqEditors...)
+func (c *ClientWithResponses) CreateScheduledTaskWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
+	rsp, err := c.CreateScheduledTaskWithBody(ctx, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -71010,13 +71693,13 @@ func (c *ClientWithResponses) CreateScheduledTaskWithBodyWithResponse(ctx contex
 
 // CreateScheduledTaskWithResponse Schedule a task for a user
 //
-// Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
+// Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without one there is nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or taken from session_id's own config, and the follow-up lands in that session's conversation; without a session, the first occurrence opens one. An id the caller chooses may be sent again only to be told it is taken (409), the same answer session create gives. scheduling.enabled on the config is not required: that flag only offers the tools to the model. deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them until they end.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /v1/agents/scheduled-tasks (the `CreateScheduledTask` operationId).
-func (c *ClientWithResponses) CreateScheduledTaskWithResponse(ctx context.Context, params *CreateScheduledTaskParams, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
-	rsp, err := c.CreateScheduledTask(ctx, params, body, reqEditors...)
+func (c *ClientWithResponses) CreateScheduledTaskWithResponse(ctx context.Context, body CreateScheduledTaskJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateScheduledTaskResponse, error) {
+	rsp, err := c.CreateScheduledTask(ctx, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -71466,6 +72149,21 @@ func (c *ClientWithResponses) DeleteSessionMemoriesWithResponse(ctx context.Cont
 	return ParseDeleteSessionMemoriesResponse(rsp)
 }
 
+// ListSessionMemoriesWithResponse What one session taught the memory store
+//
+// Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/agents/sessions/{id}/memories (the `ListSessionMemories` operationId).
+func (c *ClientWithResponses) ListSessionMemoriesWithResponse(ctx context.Context, id string, params *ListSessionMemoriesParams, reqEditors ...RequestEditorFn) (*ListSessionMemoriesResponse, error) {
+	rsp, err := c.ListSessionMemories(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListSessionMemoriesResponse(rsp)
+}
+
 // RespondSessionWithBodyWithResponse Answer a piece of text through the model, as though it had been said
 //
 // A text session that ended is reopened under the same id, on the config it was opened with: a chat is never over for the person writing in it. A call that ended is not found.
@@ -71775,7 +72473,7 @@ func (c *ClientWithResponses) GetSessionTokensWithResponse(ctx context.Context, 
 
 // ListSessionToolsWithResponse List the tools a session's model is offered
 //
-// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened, so a session missing them was opened while none was. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
+// The tools the conversation model is offered on every request, with the description and schema each is sent with: the agent's own, its connectors' and the built-in ones this session can carry out, each with where it came from. A worker's tools are here only if a worker hosting them was connected when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names those that no group names. A session the router no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72292,6 +72990,23 @@ func (c *ClientWithResponses) TruncateMemoriesWithResponse(ctx context.Context, 
 	return ParseTruncateMemoriesResponse(rsp)
 }
 
+// ListUserMemoriesWithResponse What is remembered about one user
+//
+// Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+//
+// A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /v1/agents/users/{user_id}/memories (the `ListUserMemories` operationId).
+func (c *ClientWithResponses) ListUserMemoriesWithResponse(ctx context.Context, userId string, params *ListUserMemoriesParams, reqEditors ...RequestEditorFn) (*ListUserMemoriesResponse, error) {
+	rsp, err := c.ListUserMemories(ctx, userId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseListUserMemoriesResponse(rsp)
+}
+
 // ListVoicesWithResponse The voices the calling customer has brought with them
 //
 // Returns a wrapper object for the known response body format(s).
@@ -72579,7 +73294,13 @@ func (c *ClientWithResponses) QueryAuditWithResponse(ctx context.Context, body Q
 
 // ReceiveChatDeliveryWithResponse Receive a message Stream Chat delivers
 //
-// Where Stream Chat delivers each message written in an agent channel. The router queues the message and answers 200 once the queue holds it; a worker answers it after that, as the message webhook would, and a message the webhook or an earlier delivery already brought is not queued again. The body is the message.new event with the app_id it was written in. A message.deleted event is not queued: the router deletes the copies it keeps of the message, hidden branches' included, and answers 200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each delivery is signed as Standard Webhooks signs with a public key (webhook-id, webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key is enough. A deployment with no delivery key answers 404.
+// Stream Chat delivers each message that a person writes in an agent channel to this path. The body is the message.new event with the app_id of the app where the person wrote the message. The router puts the message in a queue. It answers 200 when the message is in the queue. Then a worker answers the message, as for the message webhook. The router does not queue a message again if the webhook or an earlier delivery brought it.
+//
+// The router does not queue a message.deleted event. It deletes its copies of the message and the copies in hidden branches. Then it answers 200. If it cannot delete them, it answers 503. Then Stream delivers the event again.
+//
+// The operation has no authentication because Stream is not a customer. Stream signs each delivery with a private key, as the Standard Webhooks specification says. The router checks the signature with the public key. The headers are webhook-id, webhook-timestamp (within 5 minutes) and webhook-signature v1a. The signature is ed25519 over id.timestamp.body. Only Stream has the private key.
+//
+// The API secret, a token or the key of an app is not sufficient. On a deployment without a delivery key, the router answers 400.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72695,7 +73416,7 @@ func (c *ClientWithResponses) ListDataChangesWithResponse(ctx context.Context, p
 // Only the calling app's rows are here, and credentials are not: an API key secret, an OAuth access token and an OAuth refresh token stay with the deployment that holds them, so an imported plugin connection has to be authorized again. The audio behind a voice sample and a call recording lives in an object bucket rather than in this database; the rows naming those objects are here, and copying the bucket is yours to do.
 // A router with shards cannot be the source of a move and answers 400 `not_configured`.
 // An app runs one export at a time on a router, and an export ends after an hour, or when one line has taken a minute to write: an export with no cursor line is one to run again.
-// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.
+// Server-side only, and refused entirely when the router runs with ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -72985,7 +73706,9 @@ func (c *ClientWithResponses) ReceiveDLCReportWithResponse(ctx context.Context, 
 
 // ReceiveTelnyxCallWithResponse Receive a Telnyx call
 //
-// Where Telnyx asks what to do with a call to a number on this router's TeXML application. Unauthenticated because Telnyx is not a customer: each call is checked against the account's Ed25519 signature, and the answer dials that number's own trunk and no other. A deployment with no Telnyx key answers 404, so the path never hands out trunk credentials unsigned.
+// Telnyx sends each call to a number on the TeXML application of this router to this path. The response contains the instructions for the call. The operation has no authentication because Telnyx is not a customer.
+//
+// The router checks the Ed25519 signature of the account on each call. The router tells Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a Telnyx key, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -73000,7 +73723,9 @@ func (c *ClientWithResponses) ReceiveTelnyxCallWithResponse(ctx context.Context,
 
 // ReceiveTelnyxEventWithResponse Receive a Telnyx account event
 //
-// Where the Telnyx account's notification channel sends account events, such as a port-out or a number order. Unauthenticated because Telnyx is not a customer: each event is checked against the account's Ed25519 signature, then logged and counted in vendor_account_events_total by its type and level. A deployment with no Telnyx key answers 404, so nobody else can raise the count.
+// The notification channel of the Telnyx account sends account events to this path, for example a port-out or a number order. The operation has no authentication because Telnyx is not a customer. The router checks the Ed25519 signature of the account on each event.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its type and level. On a deployment without a Telnyx key, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -73015,7 +73740,9 @@ func (c *ClientWithResponses) ReceiveTelnyxEventWithResponse(ctx context.Context
 
 // ReceiveTwilioCallWithResponse Receive a Twilio call
 //
-// Where Twilio asks what to do with a call to one of this router's Twilio numbers. Unauthenticated because Twilio is not a customer: each call is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call passes, and the answer dials that number's own trunk and no other, or rejects or hangs up the call. A deployment with no Twilio webhook token or no public URL answers 404, so the path never hands out trunk credentials unsigned.
+// Twilio sends each call to a Twilio number of this router to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.
+//
+// Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment without a Twilio webhook token or a public URL, the router answers 400. The router never sends trunk credentials to an unsigned request.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -73030,7 +73757,11 @@ func (c *ClientWithResponses) ReceiveTwilioCallWithResponse(ctx context.Context,
 
 // ReceiveTwilioEventWithResponse Receive a Twilio account event
 //
-// Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its usage triggers' callbacks, as form posts. Unauthenticated because Twilio is not a customer: each event is checked against X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this path, then logged and counted in vendor_account_events_total by its error code or usage category and its level. An alert whose Sid was counted in the last hour is answered 204 and not counted again. A deployment with no Twilio webhook token or no public URL answers 404, so nobody else can raise the count.
+// The Twilio account sends its Monitor alerts (the Debugger webhook) to this path as form posts. It also sends the callbacks of its usage triggers to this path. The operation has no authentication because Twilio is not a customer. The router checks X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the account, over ROUTER_PUBLIC_URL and this path.
+//
+// The router logs the event. It counts the event in vendor_account_events_total by its error code or usage category and level. The router can get an alert with a Sid that it counted in the last hour. It answers 204 to that alert. It does not count the alert again.
+//
+// On a deployment without a Twilio webhook token or a public URL, the router answers 400. A request without a valid signature cannot increase the count.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -74105,7 +74836,9 @@ func (c *ClientWithResponses) ListLimitGrantsWithResponse(ctx context.Context, p
 
 // CreateLimitGrantWithBodyWithResponse Grant a subject a one-time amount past its limits
 //
-// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -74122,7 +74855,9 @@ func (c *ClientWithResponses) CreateLimitGrantWithBodyWithResponse(ctx context.C
 
 // CreateLimitGrantWithResponse Grant a subject a one-time amount past its limits
 //
-// Once one of the subject's own limits is spent, in any interval, its work is admitted on the grant until the grant is used up, expires or is revoked; work that fits under every limit draws nothing. It lifts the subject's own limits only: a parent's limit, credit and the operator's spend hard limit still refuse. The subject must have a limit (404 no_limit); expires_at must be in the future and at most 366 days away (400 invalid_expiry); an organization has at most 20 live grants (409 too_many_grants), a used-up one not counted. The router that made it draws on it at once, the others within 5 s.
+// When one of the subject's own limits is spent, in any interval, the router admits its work on the grant. The router uses the grant until it has no amount left, expires, or somebody revokes it. Work that fits under each limit does not use the grant. The grant lifts only the subject's own limits. A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+//
+// If the subject has no limit, the router answers 409 no_limit. expires_at must be in the future and at most 366 days away (400 invalid_expiry). An organization has at most 20 live grants (409 too_many_grants). A grant that has no amount left does not count. The router that made the grant uses it immediately. The other routers use it within 5 s.
 //
 // Server-side only: one server-side credential of any app grants for any subject of its organization.
 //
@@ -74224,7 +74959,7 @@ func (c *ClientWithResponses) GetLimitUsageWithResponse(ctx context.Context, par
 
 // ResetLimitUsageWithBodyWithResponse Reset a subject's spend for its limits
 //
-// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -74241,7 +74976,7 @@ func (c *ClientWithResponses) ResetLimitUsageWithBodyWithResponse(ctx context.Co
 
 // ResetLimitUsageWithResponse Reset a subject's spend for its limits
 //
-// From now until each window ends, the subject's limits count only what it spends after the reset. The usage records, the credit and the operator's spend hard limit are untouched, so usage and invoices still show everything. Work recorded just before the reset that reaches the usage records after it counts after it, which can refuse a few seconds of in-flight spend. A subject with no limit answers 404 no_limit.
+// From now until each window ends, the limits of the subject count only the spend after the reset. The reset does not change the usage records, the credit or the spend hard limit of the operator. Usage and invoices still show all the spend. Work that occurs just before the reset can get to the usage records after it. That work counts after the reset, so the router can refuse some seconds of spend in progress. If the subject has no limit, the router answers 409 no_limit.
 //
 // Server-side only: one server-side credential of any app changes every limit of its organization, and a request that is not server-side, reads included, answers 403 server_side_only.
 //
@@ -74513,7 +75248,11 @@ func (c *ClientWithResponses) GetTurnStatsWithResponse(ctx context.Context, para
 
 // ListUsageEventsWithResponse List the usage events
 //
-// Every unit of work recorded for the calling app, or with scope=organization for every app of its organization (app_id narrows that to one), newest first: by when it happened, then by usage_id. Each names who it was for, what it was, how much of it there was and what the organization is charged. Narrow it by from and to, meter, origin, user_id, and team or category; send the filters again with cursor for the next page. Work reaches the list once the router has shipped it to the usage service, so the newest may take a moment to appear. With no usage service, or for an app in no organization, it answers 404 billing_not_enabled. A suspended organization reads it all the same.
+// Each unit of work that the router recorded for the calling app, newest first. With scope=organization, the list has the work of each app of the organization. Use app_id to narrow the list to one app. The order is by the time of the work, then by usage_id. Each event gives the user, the work, the quantity and the charge to the organization.
+//
+// Narrow the list by from and to, meter, origin, user_id, and team or category. For the next page, send the filters again with cursor. Work gets to the list after the router sends it to the usage service. The newest work can appear after a short delay.
+//
+// If the deployment has no usage service, the router answers 400 not_configured. It gives the same answer for an app in no organization. A suspended organization can also use this operation.
 //
 // Server-side only: a request that is not server-side answers 403 server_side_only.
 //
@@ -74726,13 +75465,6 @@ func ParseGetAccountResponse(rsp *http.Response) (*GetAccountResponse, error) {
 		}
 		response.JSON403 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -74851,13 +75583,6 @@ func ParseListCreditsResponse(rsp *http.Response) (*ListCreditsResponse, error) 
 			return nil, err
 		}
 		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
@@ -84225,12 +84950,12 @@ func ParseAnswerConversationToolApprovalResponse(rsp *http.Response) (*AnswerCon
 		}
 		response.JSON403 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
-		response.JSON404 = &dest
+		response.JSON409 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
@@ -90039,6 +90764,13 @@ func ParseDeleteSessionMemoriesResponse(rsp *http.Response) (*DeleteSessionMemor
 	switch {
 	case rsp.StatusCode == 204:
 		var headers DeleteSessionMemoriesResponse204Headers
+		if values := rsp.Header.Values("X-Deleted-Count"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Deleted-Count", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XDeletedCount = &value
+		}
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -90070,6 +90802,125 @@ func ParseDeleteSessionMemoriesResponse(rsp *http.Response) (*DeleteSessionMemor
 		response.Headers204 = &headers
 	case rsp.StatusCode == 402:
 		var headers DeleteSessionMemoriesResponse402Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		response.Headers402 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListSessionMemoriesResponse parses an HTTP response from a ListSessionMemoriesWithResponse call
+func ParseListSessionMemoriesResponse(rsp *http.Response) (*ListSessionMemoriesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListSessionMemoriesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemoryPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 402:
+		var dest PaymentRequired
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON402 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListSessionMemoriesResponse200Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Estimated"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Estimated", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostEstimated = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostMicros = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 402:
+		var headers ListSessionMemoriesResponse402Headers
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -94713,6 +95564,13 @@ func ParseTruncateMemoriesResponse(rsp *http.Response) (*TruncateMemoriesRespons
 	switch {
 	case rsp.StatusCode == 204:
 		var headers TruncateMemoriesResponse204Headers
+		if values := rsp.Header.Values("X-Deleted-Count"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Deleted-Count", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XDeletedCount = &value
+		}
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -94744,6 +95602,118 @@ func ParseTruncateMemoriesResponse(rsp *http.Response) (*TruncateMemoriesRespons
 		response.Headers204 = &headers
 	case rsp.StatusCode == 402:
 		var headers TruncateMemoriesResponse402Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		response.Headers402 = &headers
+	}
+
+	return response, nil
+}
+
+// ParseListUserMemoriesResponse parses an HTTP response from a ListUserMemoriesWithResponse call
+func ParseListUserMemoriesResponse(rsp *http.Response) (*ListUserMemoriesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &ListUserMemoriesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest MemoryPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest Unauthorized
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 402:
+		var dest PaymentRequired
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON402 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest Unavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
+	switch {
+	case rsp.StatusCode == 200:
+		var headers ListUserMemoriesResponse200Headers
+		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceMicros = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Balance-Warning"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Warning", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamBalanceWarning = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Estimated"); len(values) > 0 {
+			var value string
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Estimated", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostEstimated = &value
+		}
+		if values := rsp.Header.Values("X-Stream-Cost-Micros"); len(values) > 0 {
+			var value int64
+			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Cost-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			}
+			headers.XStreamCostMicros = &value
+		}
+		response.Headers200 = &headers
+	case rsp.StatusCode == 402:
+		var headers ListUserMemoriesResponse402Headers
 		if values := rsp.Header.Values("X-Stream-Balance-Micros"); len(values) > 0 {
 			var value int64
 			if err := runtime.BindStyledParameterWithOptions("simple", "X-Stream-Balance-Micros", values[0], &value, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationHeader, Explode: false, Required: false, Type: "integer", Format: "int64"}); err != nil {
@@ -96272,9 +97242,6 @@ func ParseReceiveChatDeliveryResponse(rsp *http.Response) (*ReceiveChatDeliveryR
 		break // No content-type
 
 	case rsp.StatusCode == 401:
-		break // No content-type
-
-	case rsp.StatusCode == 404:
 		break // No content-type
 
 	case rsp.StatusCode == 413:
@@ -97987,10 +98954,10 @@ func ParseReceiveTelnyxCallResponse(rsp *http.Response) (*ReceiveTelnyxCallRespo
 		}
 		response.XML200 = &dest
 
-	case rsp.StatusCode == 401:
+	case rsp.StatusCode == 400:
 		break // No content-type
 
-	case rsp.StatusCode == 404:
+	case rsp.StatusCode == 401:
 		break // No content-type
 
 	case rsp.StatusCode == 413:
@@ -98029,9 +98996,6 @@ func ParseReceiveTelnyxEventResponse(rsp *http.Response) (*ReceiveTelnyxEventRes
 		break // No content-type
 
 	case rsp.StatusCode == 401:
-		break // No content-type
-
-	case rsp.StatusCode == 404:
 		break // No content-type
 
 	case rsp.StatusCode == 413:
@@ -98076,9 +99040,6 @@ func ParseReceiveTwilioCallResponse(rsp *http.Response) (*ReceiveTwilioCallRespo
 	case rsp.StatusCode == 401:
 		break // No content-type
 
-	case rsp.StatusCode == 404:
-		break // No content-type
-
 	case rsp.StatusCode == 413:
 		break // No content-type
 
@@ -98117,9 +99078,6 @@ func ParseReceiveTwilioEventResponse(rsp *http.Response) (*ReceiveTwilioEventRes
 	case rsp.StatusCode == 401:
 		break // No content-type
 
-	case rsp.StatusCode == 404:
-		break // No content-type
-
 	case rsp.StatusCode == 413:
 		break // No content-type
 
@@ -98155,7 +99113,7 @@ func ParseReceiveCallMachineResponse(rsp *http.Response) (*ReceiveCallMachineRes
 	case rsp.StatusCode == 400:
 		break // No content-type
 
-	case rsp.StatusCode == 404:
+	case rsp.StatusCode == 409:
 		break // No content-type
 
 	case rsp.StatusCode == 413:
@@ -98341,13 +99299,6 @@ func ParseBuyPhoneNumberResponse(rsp *http.Response) (*BuyPhoneNumberResponse, e
 		}
 		response.JSON403 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -98466,13 +99417,6 @@ func ParseSearchPhoneNumbersResponse(rsp *http.Response) (*SearchPhoneNumbersRes
 			return nil, err
 		}
 		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
@@ -99794,7 +100738,7 @@ func ParseReceiveCallStatusResponse(rsp *http.Response) (*ReceiveCallStatusRespo
 	case rsp.StatusCode == 400:
 		break // No content-type
 
-	case rsp.StatusCode == 404:
+	case rsp.StatusCode == 409:
 		break // No content-type
 
 	case rsp.StatusCode == 413:
@@ -104619,6 +105563,13 @@ func ParseResetLimitUsageResponse(rsp *http.Response) (*ResetLimitUsageResponse,
 		}
 		response.JSON404 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -105847,13 +106798,6 @@ func ParseListTeamsResponse(rsp *http.Response) (*ListTeamsResponse, error) {
 		}
 		response.JSON403 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -106344,13 +107288,6 @@ func ParseListUsageEventsResponse(rsp *http.Response) (*ListUsageEventsResponse,
 		}
 		response.JSON403 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -106470,13 +107407,6 @@ func ParseListProvidersResponse(rsp *http.Response) (*ListProvidersResponse, err
 		}
 		response.JSON403 = &dest
 
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
-
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -106595,13 +107525,6 @@ func ParseListRoutesResponse(rsp *http.Response) (*ListRoutesResponse, error) {
 			return nil, err
 		}
 		response.JSON403 = &dest
-
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
-		var dest NotFound
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON404 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError

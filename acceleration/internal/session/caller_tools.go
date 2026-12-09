@@ -168,7 +168,7 @@ func (s *Session) toolPolicy(next func(string) agent.ToolPolicy) func(string) ag
 func toolDisplays(tools []harness.Tool) map[string]persistent.ToolDisplay {
 	displays := map[string]persistent.ToolDisplay{}
 	for _, tool := range tools {
-		display := persistent.ToolDisplay{Title: tool.DisplayTitle, Client: tool.Client}
+		display := persistent.ToolDisplay{Client: tool.Client}
 		if approval := tool.Approval; approval != nil {
 			display.Approval = &persistent.ToolApproval{
 				Title: approval.Title, Message: approval.Message, ReasonArgument: approval.ReasonArgument,

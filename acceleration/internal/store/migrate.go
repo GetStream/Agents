@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -57,6 +60,16 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// MigrateGlobal applies only the shared-database migration set to this store's global DSN.
+func (s *Store) MigrateGlobal(ctx context.Context) error {
+	return s.migrate(ctx, s.globalDSN, globalSet)
+}
+
+// MigrateShard applies only the shard-database migration set to this store's shard DSN.
+func (s *Store) MigrateShard(ctx context.Context) error {
+	return s.migrate(ctx, s.shardDSN, shardSet)
 }
 
 // CheckMigrated refuses a schema Migrate would still change in a way this release needs: a
@@ -485,3 +498,26 @@ func setTables(set migrationSet) ([]string, error) {
 	slices.Sort(tables)
 	return tables, nil
 }
+
+// MigrationHash is a short content digest of the embedded migration files, used by test
+// harnesses to key pre-migrated Postgres template databases.
+var MigrationHash = sync.OnceValue(func() string {
+	h := sha256.New()
+	for _, set := range []migrationSet{globalSet, shardSet} {
+		files, err := fs.Glob(set.files, "*.sql")
+		if err != nil {
+			panic(err)
+		}
+		slices.Sort(files)
+		for _, name := range files {
+			raw, err := fs.ReadFile(set.files, name)
+			if err != nil {
+				panic(err)
+			}
+			_, _ = h.Write([]byte(set.name + "/" + name + "\x00"))
+			_, _ = h.Write(raw)
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:8]
+})

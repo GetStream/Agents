@@ -275,14 +275,16 @@ async fn handle(
         .contains_key(&(method.clone(), path.clone()));
     if let (Ok(upgrade), false) = (upgrade, refused) {
         let sockets = shared.sockets.lock().unwrap().clone().expect("sockets");
-        return upgrade.on_upgrade(move |socket| async move {
-            let _ = sockets.send(Accepted {
-                path,
-                query,
-                headers,
-                socket,
+        return upgrade
+            .protocols(["stream-agents.v1"])
+            .on_upgrade(move |socket| async move {
+                let _ = sockets.send(Accepted {
+                    path,
+                    query,
+                    headers,
+                    socket,
+                });
             });
-        });
     }
 
     let body_json = if body.is_empty() {
@@ -420,18 +422,20 @@ pub fn connections(items: Vec<Value>, next_cursor: Option<&str>) -> Value {
     page
 }
 
-/// The claims of a token this SDK signed, after checking the signature.
+/// The claims of a token this SDK signed (verifying HMAC) or an unsigned noauth JWT.
 pub fn claims(token: &str) -> Value {
     use base64::Engine as _;
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use hmac::{Hmac, KeyInit, Mac};
 
     let token = token.strip_prefix("Bearer ").unwrap_or(token);
-    let (signing, signature) = token.rsplit_once('.').expect("a signed token");
-    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
-    mac.update(signing.as_bytes());
-    mac.verify_slice(&URL_SAFE_NO_PAD.decode(signature).unwrap())
-        .expect("the token is signed with the secret");
+    let (signing, signature) = token.rsplit_once('.').expect("a JWT");
+    if !signature.is_empty() {
+        let mut mac = Hmac::<sha2::Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+        mac.update(signing.as_bytes());
+        mac.verify_slice(&URL_SAFE_NO_PAD.decode(signature).unwrap())
+            .expect("the token is signed with the secret");
+    }
     let payload = signing.split('.').nth(1).unwrap();
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap()
 }

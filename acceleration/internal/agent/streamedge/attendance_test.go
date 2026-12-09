@@ -5,6 +5,7 @@ import (
 
 	sfu_events "github.com/GetStream/protocol/protobuf/video/sfu/event"
 	sfu_models "github.com/GetStream/protocol/protobuf/video/sfu/models"
+	"github.com/GetStream/protocol/protobuf/video/sfu/signal_rpc"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 )
@@ -111,4 +112,22 @@ func (s *StreamEdgeSuite) TestTheAgentsOwnTrackIsNobodyArriving() {
 	edge.trackPublished(s.ctx, &sfu_events.TrackPublished{UserId: "agent", SessionId: "agent-1", Type: sfu_models.TrackType_TRACK_TYPE_VIDEO})
 
 	s.Empty(s.reported(edge))
+}
+
+func (s *StreamEdgeSuite) TestDepartedParticipantIsRemovedFromSubscriptions() {
+	edge := s.attending()
+	edge.mu.Lock()
+	edge.subscribed = append(edge.subscribed,
+		&signal_rpc.TrackSubscriptionDetails{UserId: person.UserId, SessionId: person.SessionId, TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO},
+		&signal_rpc.TrackSubscriptionDetails{UserId: "other-user", SessionId: "other-1", TrackType: sfu_models.TrackType_TRACK_TYPE_AUDIO},
+	)
+	edge.mu.Unlock()
+
+	edge.report(person, true)
+	edge.report(person, false)
+
+	edge.mu.Lock()
+	defer edge.mu.Unlock()
+	s.Require().Len(edge.subscribed, 1)
+	s.Equal("other-1", edge.subscribed[0].GetSessionId())
 }

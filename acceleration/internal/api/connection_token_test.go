@@ -29,7 +29,8 @@ type ConnectionTokenSuite struct {
 }
 
 func TestConnectionTokenSuite(t *testing.T) {
-	runSuite(t, new(ConnectionTokenSuite))
+	// A database of its own: one of its tests puts a trigger on connector_audit.
+	runSuite(t, &ConnectionTokenSuite{RouterSuite: RouterSuite{database: "connection_token"}})
 }
 
 func (s *ConnectionTokenSuite) SetupSuite() {
@@ -259,7 +260,7 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 	status, body := s.serverClient.call(http.MethodPost, tokenPath("nope"), nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Contains(string(body), `"code":"connection_not_found"`)
+	s.Contains(string(body), `"code":"not_found"`)
 }
 
 // connector stores a connector of the suite's app taking scheme, whose consent may use the
@@ -267,6 +268,7 @@ func (s *ConnectionTokenSuite) TestAnUnknownConnectionIsNotFound() {
 func (s *ConnectionTokenSuite) TestAnExportWhoseAuditRowCannotBeWrittenIsNotHandedOver() {
 	ctx := context.Background()
 	id := s.keyConnection(appOwned(s.connector(apikey.Name)))
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, `CREATE OR REPLACE FUNCTION refuse_token_export() RETURNS trigger AS $$
 		BEGIN RAISE EXCEPTION 'refused by the test'; END $$ LANGUAGE plpgsql`)
 	s.Require().NoError(err)

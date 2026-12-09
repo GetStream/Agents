@@ -531,9 +531,10 @@ public class Conversation private constructor(
             AgentEvent.Kind.Error -> {
                 // Refused by the screen, or held because the screen could not check it in time, as
                 // a policy that fails closed holds it: either way it is not the answer.
-                (if (event.string("code") in unscreened) refused() else this)
-                    .let { if (event.string("context") in replyFailures) it.endedOpenReplies(at) else it }
-                    .copy(failure = AgentsException.Reported(event.string("code"), event.string("context"), event.errorText))
+                val error = checkNotNull(event.error)
+                (if (error.code in unscreened) refused() else this)
+                    .let { if (error.context in replyFailures) it.endedOpenReplies(at) else it }
+                    .copy(failure = AgentsException.Reported(error.code, error.context.wire, error.message))
             }
 
             // Sent each time voice starts or stops, `on_call` saying which: the one frame that says
@@ -621,7 +622,7 @@ public class Conversation private constructor(
          * The `context`s of an error that ends the reply being written: the model writing it
          * failed, or the error names no part.
          */
-        val replyFailures = setOf("llm", "")
+        val replyFailures = setOf(AgentEvent.ErrorContext.Llm, AgentEvent.ErrorContext.Unnamed)
 
         /**
          * The `code`s of an error for a reply the prompt injection screen refused, or could not

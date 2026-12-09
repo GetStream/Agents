@@ -1,4 +1,5 @@
 import type { AgentActivity, AgentChat, AgentChatMessage, AgentChatState } from "./agent-chat.js";
+import { workingLabel } from "./agent-messages.js";
 import {
   branchErrorOf,
   onRewound,
@@ -10,7 +11,7 @@ import {
 import type { Schemas } from "./client.js";
 import { AgentBranchError, RouterError } from "./errors/index.js";
 import { messageField } from "./message-field.js";
-import type { ImageSource, UIAction } from "./responses.js";
+import type { AudioSource, ImageSource, UIAction } from "./responses.js";
 import type { Session } from "./session.js";
 
 /**
@@ -53,7 +54,10 @@ export interface AgentTransportRequest<Message = unknown> {
   attachments: readonly unknown[];
   /** The option picked in the composer, such as thinking harder. */
   chatOption?: { id: string } | undefined;
-  /** What the composer held besides. A generated-UI action travels as `custom.uiAction`. */
+  /**
+   * What the composer held besides. A generated-UI action travels as `custom.uiAction`, and a
+   * voice note for the model as `custom.audio`, an `AudioSource`.
+   */
   custom?: Record<string, unknown> | undefined;
 }
 
@@ -142,10 +146,18 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
   options: AgentChatTransportOptions<M, Message>,
 ): Required<AgentTransport<Message>> {
   const reasoningText = (messageId: string, stepId: string) => chat.reasoningText(messageId, stepId);
-  const workingText = options.workingText ?? defaultWorkingText;
-  // What the latest question went out with, which asking it again keeps: its photos, what the
-  // person did in a reply's UI, and how long the model may think.
-  let lastAsked: { text: string; images: ImageSource[]; uiAction: UIAction | undefined; reasoningEffort: string | undefined } | undefined;
+  const workingText = options.workingText ?? workingLabel;
+  // What the latest question went out with, which asking it again keeps: its photos, its voice
+  // note, what the person did in a reply's UI, and how long the model may think.
+  let lastAsked:
+    | {
+        text: string;
+        images: ImageSource[];
+        audio: AudioSource | undefined;
+        uiAction: UIAction | undefined;
+        reasoningEffort: string | undefined;
+      }
+    | undefined;
   // What the conversation shows: the channel's own messages, or another version in their place
   // from a message on.
   let view: View<M> = LIVE;
@@ -328,7 +340,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
     connect(feed) {
       // The same message for each Stream message that didn't change, so only the messages an
       // update touched are made, and shown, afresh.
-      const adapted = new WeakMap<M, Message>();
+      let adapted = new WeakMap<M, Message>();
       const adapt = (message: M) => {
         let made = adapted.get(message);
         if (made === undefined) {
@@ -387,7 +399,13 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           .catch(() => undefined);
       };
       let previous:
-        | { messages: readonly M[]; reasoning: AgentChatState<M>["reasoning"]; activity: AgentActivity | undefined; hasOlderMessages: boolean }
+        | {
+            messages: readonly M[];
+            reasoning: AgentChatState<M>["reasoning"];
+            activity: AgentActivity | undefined;
+            hasOlderMessages: boolean;
+            session: Session | undefined;
+          }
         | undefined;
       // Fed from the first value on, whatever `feed.isConnected` says yet: a controller that says
       // it is connected only once `connect` returns would otherwise miss the conversation as it
@@ -407,8 +425,14 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
             }
           }
         }
+        // Who is who in the conversation comes with its session: a message read before it opened,
+        // such as one of a listed conversation's, is read again with the agent known.
+        const reopened = previous !== undefined && previous.session !== state.session;
+        if (reopened) {
+          adapted = new WeakMap<M, Message>();
+        }
         const failedChanged = (previous?.activity?.kind === "failed") !== (state.activity?.kind === "failed");
-        if (previous?.messages !== state.messages || thought || failedChanged) {
+        if (previous?.messages !== state.messages || thought || failedChanged || reopened) {
           render(state.messages);
         }
         if (previous?.hasOlderMessages !== state.hasOlderMessages) {
@@ -422,6 +446,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
           reasoning: state.reasoning,
           activity: state.activity,
           hasOlderMessages: state.hasOlderMessages,
+          session: state.session,
         };
       });
       return () => {
@@ -447,6 +472,7 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
         const reasoningEffort = options.reasoningEffort?.(request.chatOption) ?? again?.reasoningEffort;
         await chat.send(request.text, {
           ...(again && again.images.length > 0 ? { images: again.images } : {}),
+          ...(again?.audio ? { audio: again.audio } : {}),
           ...(reasoningEffort ? { reasoningEffort } : {}),
           ...(again?.uiAction ? { uiAction: again.uiAction } : {}),
         });
@@ -523,16 +549,18 @@ export function agentChatTransport<M extends AgentChatMessage, Message>(
       const images = await imagesOf(request.attachments, options.images);
       const reasoningEffort = options.reasoningEffort?.(request.chatOption);
       const uiAction = uiActionOf(request.custom);
+      const audio = audioOf(request.custom);
       if (viewed.kind === "overlay") {
         // Asked on the version shown, which the agent answers from only once it is the conversation.
         await activate(await chat.use(), viewed);
       } else {
         refuseUnlessShown(viewed);
       }
-      lastAsked = { text: request.text, images, uiAction, reasoningEffort };
+      lastAsked = { text: request.text, images, audio, uiAction, reasoningEffort };
       switches++;
       await chat.send(request.text, {
         ...(images.length > 0 ? { images } : {}),
+        ...(audio ? { audio } : {}),
         ...(reasoningEffort ? { reasoningEffort } : {}),
         ...(uiAction ? { uiAction } : {}),
         requestId: request.messageId,
@@ -727,10 +755,6 @@ function branchError(error: unknown): unknown {
   return code ? new AgentBranchError(code, error) : error;
 }
 
-function defaultWorkingText(skills: readonly string[]): string | undefined {
-  return skills.length > 0 ? `Working on ${skills.map((skill) => skill.replace(/_/g, " ")).join(" and ")}` : undefined;
-}
-
 /**
  * An agent's reply that finished with nothing in it: no text, attachments or UI, and no longer
  * being written. One the router cut off has `interrupted`, which says so, and is not this.
@@ -784,4 +808,11 @@ async function imagesOf(
 function uiActionOf(custom: Record<string, unknown> | undefined): UIAction | undefined {
   const action = custom?.["uiAction"];
   return typeof action === "object" && action !== null && !Array.isArray(action) ? (action as UIAction) : undefined;
+}
+
+/** The voice note a request carries as `custom.audio`: an `AudioSource` with a URL. */
+function audioOf(custom: Record<string, unknown> | undefined): AudioSource | undefined {
+  const audio = custom?.["audio"];
+  const url = typeof audio === "object" && audio !== null ? (audio as { url?: unknown }).url : undefined;
+  return typeof url === "string" && url ? { url } : undefined;
 }

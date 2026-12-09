@@ -1,4 +1,4 @@
-import StreamChatAI
+import StreamAgentsUI
 import SwiftUI
 
 @main

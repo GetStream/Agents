@@ -25,6 +25,10 @@ rootProject.name = "android-assistant"
 includeBuild("../../../sdks/kotlin") {
     dependencySubstitution {
         substitute(module("io.getstream:stream-agents-android-core")).using(project(":core"))
+        substitute(module("io.getstream:stream-agents-android-voice")).using(project(":voice"))
+        substitute(module("io.getstream:stream-agents-android-ui")).using(project(":ui"))
+        substitute(module("io.getstream:stream-agents-android-openui")).using(project(":openui"))
+        substitute(module("io.getstream:stream-agents-android-a2ui")).using(project(":a2ui"))
     }
 }
 

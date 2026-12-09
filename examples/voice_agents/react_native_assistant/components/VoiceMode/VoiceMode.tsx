@@ -4,13 +4,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Line } from 'react-native-svg';
 
 import {
-  StreamTheme,
+  AgentThemeProvider,
+  useAgentTheme,
   useDictationAudioLevel,
-  useTheme,
+} from '@stream-io/stream-agents-react-native';
+import {
   type VoiceAgentState,
   VoiceGlow,
   VoiceWave,
-} from 'stream-chat-expo/ai-components';
+} from '@stream-io/stream-agents-react-native/voice';
 
 import { useVoiceConversation } from './useVoiceConversation';
 
@@ -31,7 +33,7 @@ const VoiceModeOverlay = ({ onClose }: { onClose: () => void }) => {
   const micLevel = useDictationAudioLevel();
 
   return (
-    <StreamTheme style={{ voiceVisualization: { backdropColor: BACKDROP, colors: COLORS } }}>
+    <AgentThemeProvider style={{ voiceVisualization: { backdropColor: BACKDROP, colors: COLORS } }}>
       <View style={[styles.overlay, { paddingBottom: bottom + 24, paddingTop: top + 12 }]}>
         <View style={styles.header}>
           <Pressable accessibilityLabel='Close voice mode' hitSlop={12} onPress={onClose}>
@@ -56,7 +58,7 @@ const VoiceModeOverlay = ({ onClose }: { onClose: () => void }) => {
           style={styles.wave}
         />
       </View>
-    </StreamTheme>
+    </AgentThemeProvider>
   );
 };
 
@@ -93,10 +95,7 @@ const VoiceIcon = ({ color, size }: { color: string; size: number }) => (
  */
 export const VoiceMode = () => {
   const [open, setOpen] = useState(false);
-  const {
-    theme: { composer },
-  } = useTheme();
-  const size = composer.inputPillHeight;
+  const size = useAgentTheme().composer.inputPillHeight;
 
   return (
     <>

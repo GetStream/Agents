@@ -1,13 +1,15 @@
+import 'dart:async';
 import 'dart:io' show InternetAddress, InternetAddressType, Platform;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:stream_core_flutter/core.dart';
 import 'package:flutter/services.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import 'assistant.dart';
-import 'chat_screen.dart';
 import 'brand_theme.dart';
+import 'chat_screen.dart';
 import 'conversations.dart';
 import 'notice.dart';
 import 'settings.dart';
@@ -15,6 +17,7 @@ import 'trip_components.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  StreamAgentsFlutter.ensureInitialized();
   await TripComponents.load();
   await BrandProfile.load();
   SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
@@ -30,21 +33,32 @@ class AssistantApp extends StatelessWidget {
     // styles and icons, in light and dark.
     final light = StreamTheme.light();
     final dark = StreamTheme.dark();
-    return MaterialApp(
-      title: 'Juno',
-      theme: ThemeData(
-        brightness: Brightness.light,
-        scaffoldBackgroundColor: light.colorScheme.backgroundApp,
-        extensions: [light],
+    return ValueListenableBuilder<BrandProfile>(
+      valueListenable: BrandProfile.active,
+      builder: (context, brand, _) => MaterialApp(
+        title: 'Juno',
+        theme: ThemeData(
+          brightness: Brightness.light,
+          scaffoldBackgroundColor: light.colorScheme.backgroundApp,
+          extensions: [
+            light,
+            AITheme.light(primary: brand.accent),
+            brand.voiceTheme,
+          ],
+        ),
+        darkTheme: ThemeData(
+          brightness: Brightness.dark,
+          scaffoldBackgroundColor: dark.colorScheme.backgroundApp,
+          extensions: [
+            dark,
+            AITheme.dark(primary: brand.accent),
+            brand.voiceTheme,
+          ],
+        ),
+        home: Assistant.streamApiKey.isEmpty
+            ? const _NoKey()
+            : const _LocalNetwork(child: RootScreen()),
       ),
-      darkTheme: ThemeData(
-        brightness: Brightness.dark,
-        scaffoldBackgroundColor: dark.colorScheme.backgroundApp,
-        extensions: [dark],
-      ),
-      home: Assistant.streamApiKey.isEmpty
-          ? const _NoKey()
-          : const _LocalNetwork(child: RootScreen()),
     );
   }
 }
@@ -58,7 +72,7 @@ class RootScreen extends StatefulWidget {
 }
 
 class _RootScreenState extends State<RootScreen> {
-  final _conversations = Conversations();
+  final _conversations = AIConversationListController(sessions: Assistant.sessions, pageSize: 50);
   final _scaffold = GlobalKey<ScaffoldState>();
 
   /// The conversation open, or null for a new one.
@@ -118,7 +132,7 @@ class _RootScreenState extends State<RootScreen> {
           },
           onOpen: (session) => _show(session.id),
           onDelete: (session) {
-            _conversations.delete(session);
+            unawaited(_conversations.delete(session));
             // The one open is gone, so the screen shows a new conversation instead.
             if (session.id == _selected) {
               setState(() {
@@ -135,14 +149,14 @@ class _RootScreenState extends State<RootScreen> {
       onDrawerChanged: (isOpen) {
         if (!isOpen) return;
         FocusManager.instance.primaryFocus?.unfocus();
-        _conversations.reload();
+        unawaited(_conversations.reload());
       },
       body: ChatScreen(
         key: ValueKey(_screen),
         sessionId: _selected,
         onStarted: (sessionId) {
           setState(() => _selected = sessionId);
-          _conversations.reload();
+          unawaited(_conversations.reload());
         },
       ),
     );

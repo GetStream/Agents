@@ -25,6 +25,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store/storetest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -68,6 +69,8 @@ func (c *classifier) Model() string               { return "judge" }
 
 type PolicySuite struct {
 	suite.Suite
+	workerID int
+	dsn      string
 	ctx      context.Context
 	store    *store.Store
 	enforcer *Enforcer
@@ -78,7 +81,9 @@ type PolicySuite struct {
 }
 
 func TestPolicySuite(t *testing.T) {
-	suite.Run(t, new(PolicySuite))
+	testenv.RunParallelSuite(t, 8, func(worker int) *PolicySuite {
+		return &PolicySuite{workerID: worker}
+	})
 }
 
 func (s *PolicySuite) SetupSuite() {
@@ -87,9 +92,11 @@ func (s *PolicySuite) SetupSuite() {
 		s.T().Skip("ROUTER_POSTGRES_DSN is not set")
 	}
 	s.ctx = context.Background()
-	db, err := store.Open(dsn)
+	dbDSN, err := storetest.MigratedDatabase(s.ctx, dsn, fmt.Sprintf("policy_w%d", s.workerID))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.dsn = dbDSN
+	db, err := store.Open(dbDSN)
+	s.Require().NoError(err)
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 	s.startUsage()
@@ -144,10 +151,31 @@ func (s *PolicySuite) newEnforcer(configs *store.Store, logger *slog.Logger, cha
 func (s *PolicySuite) SetupTest() {
 	configs := s.store
 	s.enforcer = s.newEnforcer(configs, nil)
-	stamp := time.Now().UnixNano()
-	s.app = fmt.Sprintf("app-%d", stamp)
-	s.org = fmt.Sprintf("org-%d", stamp)
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: s.org}))
+	stamp := uuid.NewString()
+	s.app = "app-" + stamp
+	s.org = "org-" + stamp
+	s.registerApp(s.store, s.app, s.org)
+}
+
+func (s *PolicySuite) registerApp(st *store.Store, app, org string) {
+	s.Require().NoError(st.Organizations.Ensure(s.ctx, org))
+	s.Require().NoError(st.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: org, Name: app}))
+}
+
+func (s *PolicySuite) joinTier(enforcer interface {
+	Join(context.Context, string, string)
+}, app, org, tier string) {
+	if org != "" {
+		if tier != "" {
+			s.Require().NoError(s.store.Organizations.Upsert(s.ctx, &store.Organization{ID: org, Name: org, Tier: tier}))
+		} else {
+			s.Require().NoError(s.store.Organizations.Ensure(s.ctx, org))
+		}
+		if app != "" {
+			s.Require().NoError(s.store.Apps.Upsert(s.ctx, &store.App{ID: app, OrganizationID: org, Name: app}))
+		}
+	}
+	enforcer.Join(s.T().Context(), app, org)
 }
 
 // spend records a billable request the app made just now.
@@ -276,7 +304,7 @@ func (s *PolicySuite) TestAnAppThatSpentItsLimitIsRefused() {
 
 func (s *PolicySuite) TestAnOrganizationLimitIsSpentByAllOfItsApps() {
 	sibling := s.app + "-sibling"
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: sibling, OrganizationID: s.org}))
+	s.registerApp(s.store, sibling, s.org)
 	s.limit(store.Limit{Subject: usage.SubjectOrganization, Level: store.LevelOrganization, OrganizationID: s.org,
 		Interval: usage.Weekly, LimitMicros: 1_000_000})
 	s.spend(sibling, 1_000_000)
@@ -378,7 +406,7 @@ func (s *PolicySuite) TestAGrantAdmitsPastASpentLimitUntilItIsUsed() {
 // organization and a limit on the app, and configs over it.
 func (s *PolicySuite) sharded() (*store.Store, *store.Store) {
 	dsn := os.Getenv("ROUTER_POSTGRES_DSN")
-	shared, shard := testenv.Database(dsn, "policy_grants_shared"), testenv.Database(dsn, "policy_grants_shard")
+	shared, shard := testenv.Database(dsn, fmt.Sprintf("policy_grants_shared_%d", s.workerID)), testenv.Database(dsn, fmt.Sprintf("policy_grants_shard_%d", s.workerID))
 	for _, each := range []string{shared, shard} {
 		db, err := store.Open(each)
 		s.Require().NoError(err)
@@ -388,7 +416,7 @@ func (s *PolicySuite) sharded() (*store.Store, *store.Store) {
 	db, err := store.OpenShards(store.Options{DSN: shared, ShardDSN: shard, Shard: "here"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = db.Close() })
-	s.Require().NoError(db.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: s.app, OrganizationID: s.org}))
+	s.registerApp(db, s.app, s.org)
 	configs := db
 	s.Require().NoError(db.Limits.Insert(s.ctx, &store.Limit{Subject: usage.SubjectApp, Level: store.LevelApp, OrganizationID: s.org, AppID: s.app,
 		Interval: usage.Daily, LimitMicros: 1, UpdatedBy: "test"}, store.LimitAudit{CustomerID: s.app, Source: store.AuditSourceAPI}))
@@ -416,9 +444,30 @@ func (s *PolicySuite) TestWithShardsTheReconcileRunsAsTheLoopsStart() {
 	}, 5*time.Second, 20*time.Millisecond, "counted by the reconcile the loops start with, not one reconcileEvery on")
 }
 
+// reconciledEnforcer returns an enforcer whose start-up reconcile has already run, so a row the
+// shard takes after that waits for the next reconcile.
+func (s *PolicySuite) reconciledEnforcer(db, configs *store.Store) *Enforcer {
+	app, org := "app-"+uuid.NewString(), "org-"+uuid.NewString()
+	s.registerApp(db, app, org)
+	marker := store.LimitGrant{OrganizationID: org, Subject: usage.SubjectApp, AppID: app, AmountMicros: 1, Reason: "marker", Actor: "test"}
+	s.Require().NoError(db.LimitGrants.Insert(s.ctx, &marker, store.LimitAudit{CustomerID: app, Source: store.AuditSourceAPI}))
+	row := s.shardRow(1, []int64{marker.ID})
+	row.CustomerID, row.OrganizationID = app, org
+	_, err := db.Requests.InsertMany(s.ctx, []store.Request{row})
+	s.Require().NoError(err)
+
+	enforcer := s.newEnforcer(configs, nil)
+	s.eventually(func() bool {
+		read, err := db.LimitGrants.Get(s.ctx, "", marker.ID)
+		return err == nil && read.UsedMicros == 1
+	}, 5*time.Second, 10*time.Millisecond, "the reconcile the loops start with has read the shard")
+	return enforcer
+}
+
 func (s *PolicySuite) TestWithShardsAGrantHoldStaysUntilItsRowCountsTowardTheGrant() {
 	db, configs := s.sharded()
-	enforcer := s.newEnforcer(configs, nil)
+	// The reconcile the loops start with may run late on a busy machine and count the row below.
+	enforcer := s.reconciledEnforcer(db, configs)
 	audit := store.LimitAudit{CustomerID: s.app, Source: store.AuditSourceAPI}
 	row := s.shardRow
 	_, err := db.Requests.InsertMany(s.ctx, []store.Request{row(1, nil)})
@@ -1021,7 +1070,7 @@ func (s *PolicySuite) TestAnAppMayRequireItsOwnAppWhateverItsOrganizationSays() 
 func (s *PolicySuite) TestAPolicyReadErrorRequiresItsOwnApp() {
 	// Everything else here fails open. This fails closed, since the other answer writes a
 	// customer into an app it may have been kept out of on purpose.
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1141,7 +1190,7 @@ func (s *PolicySuite) TestAUsersOwnQuotaWinsOverTheirAppsAndOrganizations() {
 
 func (s *PolicySuite) TestTheSameUserIDInTwoAppsIsTwoUsers() {
 	sibling := fmt.Sprintf("app-sibling-%d", time.Now().UnixNano())
-	s.Require().NoError(s.store.AppOrganizations.Upsert(s.ctx, &store.AppOrganization{AppID: sibling, OrganizationID: s.org}))
+	s.registerApp(s.store, sibling, s.org)
 	s.save(store.ScopeUser, store.UserScopeID(s.app, "same"), store.PolicyDocument{Quota: quotaOf(new(int64(1)), nil)})
 
 	s.EqualValues(1, s.limits("same").MessagesPerDay)
@@ -1179,7 +1228,7 @@ func (s *PolicySuite) TestAUserQuotaSavedOnAnotherRouterHoldsTheNextRequest() {
 }
 
 func (s *PolicySuite) TestADailyLimitThatCannotBeReadIsTheDeployments() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1189,7 +1238,7 @@ func (s *PolicySuite) TestADailyLimitThatCannotBeReadIsTheDeployments() {
 }
 
 func (s *PolicySuite) TestAUsersOwnQuotaThatCannotBeReadIsMarkedUnread() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1212,7 +1261,7 @@ func (s *PolicySuite) TestADebitIsCountedForAUserWhoseOwnQuotaCannotBeRead() {
 	client, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{address}, DisableCache: true})
 	s.Require().NoError(err)
 	s.T().Cleanup(client.Close)
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed
@@ -1245,7 +1294,7 @@ func (s *PolicySuite) TestADailyLimitHoldsWhenOnlyTheSpendCannotBeRead() {
 		s.T().Skip("ROUTER_REDIS_ADDR is not set")
 	}
 	db, err := redisready.Retry(address, func() (*store.Store, error) {
-		return store.OpenShards(store.Options{DSN: os.Getenv("ROUTER_POSTGRES_DSN"), Redis: store.Redis{Address: address}})
+		return store.OpenShards(store.Options{DSN: s.dsn, Redis: store.Redis{Address: address}})
 	})
 	s.Require().NoError(err)
 	configs := db
@@ -1300,8 +1349,22 @@ func (s *PolicySuite) TestAnOrganizationsToolOutputRetentionAppliesToAnAppWithou
 	s.Equal(options.Retention("24h"), kept)
 }
 
+// Defect: a policy that could not be read set no include_tools, so a thread session got its tool
+// calls back by default even where the app's policy turned them off.
+func (s *PolicySuite) TestAPolicyReadErrorHandsBackNoToolCalls() {
+	s.save(store.ScopeApp, s.app, store.PolicyDocument{ResumeHistory: &store.ResumeHistory{IncludeTools: new(false)}})
+	closed, err := store.Open(s.dsn)
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	enforcer := s.newEnforcer(closed, slog.New(slog.DiscardHandler))
+
+	asked := enforcer.ResumeHistory(s.ctx, s.app)
+
+	s.Equal(store.ResumeHistory{IncludeTools: new(false)}, asked)
+}
+
 func (s *PolicySuite) TestAPolicyReadErrorKeepsNoToolOutput() {
-	closed, err := store.Open(os.Getenv("ROUTER_POSTGRES_DSN"))
+	closed, err := store.Open(s.dsn)
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	configs := closed

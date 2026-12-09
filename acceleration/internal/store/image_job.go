@@ -202,9 +202,9 @@ func (r *ImageJobs) DecideFailure(ctx context.Context, job ImageJob, message str
 	})
 }
 
-// SavePicture keeps the uploaded picture and lets go of the drawn one. It reports false
+// SetPicture keeps the uploaded picture and lets go of the drawn one. It reports false
 // when the claim no longer holds the job.
-func (r *ImageJobs) SavePicture(ctx context.Context, job ImageJob, picture json.RawMessage) (bool, error) {
+func (r *ImageJobs) SetPicture(ctx context.Context, job ImageJob, picture json.RawMessage) (bool, error) {
 	return r.update(ctx, job, "save image job picture", func(update *bun.UpdateQuery) *bun.UpdateQuery {
 		return update.Set("picture = ?", picture).Set("drawn = NULL")
 	})
@@ -248,7 +248,7 @@ func (r *ImageJobs) update(ctx context.Context, job ImageJob, doing string,
 
 // Prune deletes the jobs past their keep as of now, and returns how many.
 func (r *ImageJobs) Prune(ctx context.Context, now time.Time) (int64, error) {
-	pruned, err := deleteInBatches(ctx, r.store.global, "image_jobs", "(state = ? AND finished_at < ?) OR (state = ? AND finished_at < ?)",
+	pruned, err := r.store.deleteInBatches(ctx, r.store.global, "image_jobs", "(state = ? AND finished_at < ?) OR (state = ? AND finished_at < ?)",
 		ImageJobDone, now.Add(-imageJobDoneKeep).UTC(), ImageJobFailed, now.Add(-imageJobFailedKeep).UTC())
 	if err != nil {
 		return pruned, stack.Wrap(fmt.Errorf("store: prune image jobs: %w", err))

@@ -17,6 +17,7 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"slices"
@@ -680,6 +681,122 @@ func (w wrapped) do(request *http.Request) (*http.Response, error) {
 	})
 }
 
+// dialAttempt lets context cancellation close the raw transport while Gorilla is waiting
+// for the TLS or HTTP upgrade handshake. Once finish(true) succeeds, cancellation no longer
+// owns the connection.
+type dialAttempt struct {
+	mu       sync.Mutex
+	raw      net.Conn
+	finished bool
+	canceled bool
+	callback chan struct{}
+}
+
+func (a *dialAttempt) setRaw(conn net.Conn) {
+	a.mu.Lock()
+	if a.finished || a.canceled {
+		a.mu.Unlock()
+		// Close a connection established after cancellation or completion.
+		_ = conn.Close()
+		return
+	}
+	a.raw = conn
+	a.mu.Unlock()
+}
+
+func (a *dialAttempt) abort() {
+	defer close(a.callback)
+	a.mu.Lock()
+	var conn net.Conn
+	if !a.finished {
+		a.canceled = true
+		conn = a.raw
+	}
+	a.mu.Unlock()
+	if conn != nil {
+		// Unblock Gorilla's handshake read on context cancellation.
+		_ = conn.Close()
+	}
+}
+
+func (a *dialAttempt) finish(keep bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.canceled {
+		return false
+	}
+	a.finished = true
+	conn := a.raw
+	a.raw = nil
+	if !keep && conn != nil {
+		// Clean up the raw transport on a failed dial.
+		_ = conn.Close()
+	}
+	return true
+}
+
+func dialWithCancel(
+	ctx context.Context,
+	dialer *websocket.Dialer,
+	endpoint string,
+	header http.Header,
+) (*websocket.Conn, *http.Response, error) {
+	if dialer == nil {
+		dialer = websocket.DefaultDialer
+	}
+	d := *dialer
+	attempt := &dialAttempt{callback: make(chan struct{})}
+	if d.NetDialTLSContext != nil {
+		baseTLS := d.NetDialTLSContext
+		d.NetDialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := baseTLS(ctx, network, addr)
+			if err == nil {
+				attempt.setRaw(conn)
+			}
+			return conn, err
+		}
+	}
+	baseDial := d.NetDialContext
+	if baseDial == nil && d.NetDial != nil {
+		legacy := d.NetDial
+		baseDial = func(_ context.Context, network, addr string) (net.Conn, error) {
+			return legacy(network, addr)
+		}
+	}
+	if baseDial == nil {
+		baseDial = (&net.Dialer{}).DialContext
+	}
+	d.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := baseDial(ctx, network, addr)
+		if err == nil {
+			attempt.setRaw(conn)
+		}
+		return conn, err
+	}
+
+	stop := context.AfterFunc(ctx, attempt.abort)
+	conn, response, err := d.DialContext(ctx, endpoint, header)
+	if !stop() {
+		<-attempt.callback
+	}
+	if err != nil {
+		attempt.finish(false)
+		if response == nil && ctx.Err() != nil {
+			return nil, nil, ctx.Err()
+		}
+		return nil, response, err
+	}
+	if ctx.Err() != nil || !attempt.finish(true) {
+		// Context cancelled concurrently with upgrade completion; discard the socket.
+		_ = conn.Close()
+		if ctx.Err() != nil {
+			return nil, response, ctx.Err()
+		}
+		return nil, response, context.Canceled
+	}
+	return conn, response, nil
+}
+
 // Dial opens a websocket on a key from the pool, moving to the next key when the handshake
 // is refused the way Send moves on. build gives the URL and headers for a key. It returns
 // the key the connection was opened with, for a protocol that also sends it in a frame.
@@ -692,7 +809,7 @@ func (p *Pool) Dial(
 	for attempt := 0; ; attempt++ {
 		key := p.Next()
 		endpoint, header := build(key)
-		conn, response, err := dialer.DialContext(ctx, endpoint, header)
+		conn, response, err := dialWithCancel(ctx, dialer, endpoint, header)
 		if response != nil {
 			p.observe(key, response)
 		}

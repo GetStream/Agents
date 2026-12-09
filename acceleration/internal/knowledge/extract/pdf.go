@@ -37,6 +37,11 @@ const renderDPI = 160
 // of paper, which JPEG keeps legible at a fraction of PNG's size.
 const renderQuality = 85
 
+// pdfCompilationCache shares the compiled PDFium WebAssembly module across Extractor
+// instances in the same process so concurrent suites (and separate chat/knowledge extractors)
+// do not recompile PDFium from scratch.
+var pdfCompilationCache = wazero.NewCompilationCache()
+
 // pdfEngine is PDFium compiled to WebAssembly and run in process, so reading a PDF needs
 // neither cgo nor a program installed next to the router.
 type pdfEngine struct {
@@ -51,6 +56,7 @@ func startPDF(workers int) (*pdfEngine, error) {
 		// file of the host's to reach.
 		FSConfig: wazero.NewFSConfig(),
 		RuntimeConfig: wazero.NewRuntimeConfig().
+			WithCompilationCache(pdfCompilationCache).
 			WithCoreFeatures(api.CoreFeaturesV2 | experimental.CoreFeaturesExceptionHandling).
 			WithMemoryLimitPages(pdfMemory / (64 << 10)),
 		Stdout: io.Discard,

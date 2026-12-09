@@ -531,7 +531,7 @@ func (s *ConsentDataKeysSuite) keys(seal bool) *appkeys.Keys {
 
 // start is the app's backend starting a consent for the test's connection.
 func (s *ConsentDataKeysSuite) start(router *Server) Authorization {
-	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "")
+	started, err := router.consents().begin(s.T().Context(), s.connection, nil, "", "")
 	s.Require().NoError(err)
 	return started
 }

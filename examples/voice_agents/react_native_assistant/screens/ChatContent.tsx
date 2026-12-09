@@ -12,46 +12,56 @@ import {
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { useStateStore } from 'stream-chat-expo';
-
-import { createA2UIRenderer } from 'stream-chat-expo/a2ui';
+import type { AgentSessionStateValue } from '@stream-io/stream-agents/chat';
+import { useStateStore } from '@stream-io/stream-agents/react';
 import {
-  type AIConversationController,
-  type AIConversationControllerState,
-  AISuggestions,
-  AITypingIndicatorView,
+  type AgentSessionComponentFactory,
+  AIReplyActionsView,
   aiUIActionJSON,
   AIUIHost,
-  ComposerView,
-  isAIConversationAnswering,
-  useAIConversationState,
-} from 'stream-chat-expo/ai-components';
-import { AIConversation } from 'stream-chat-expo/ai-components/conversation';
+  isAnswering,
+  MessageComposer,
+  type MessageComposerFactory,
+  MessageComposerState,
+  MessageList,
+  type MessageListActions,
+  SuggestionsView,
+} from '@stream-io/stream-agents-react-native';
+import { createA2UIRenderer } from '@stream-io/stream-agents-react-native/a2ui';
 
-import { type Chat, type ChatState, keyOf } from '../agent/conversation';
+import type { Conversation } from '../agent/conversation';
+import { imagesOf } from '../agent/photos';
 import { chatOptions, STARTERS } from '../chatOptions';
 import { AnsweringContext, tripComponents } from '../components/TripComponents';
 import { VoiceMode } from '../components/VoiceMode';
 import { useAppContext } from '../contexts/AppContext';
 
-const errorSelector = ({ error }: AIConversationControllerState) => ({ error });
-const statusSelector = ({ status }: AIConversationControllerState) => ({ status });
+const composerSelector = ({ connection, status }: AgentSessionStateValue) => ({
+  connection,
+  status,
+});
+
+// The way into voice mode, after the composer.
+const COMPOSER: Partial<MessageComposerFactory> = { TrailingComposerView: VoiceMode };
 
 /**
  * The composer, with what rides the keyboard above it: why something failed, with a way to try
- * again, and the starters, which share the composer's draft and picked option. And the way into
- * voice mode beside it.
+ * again, and the starters, which share the composer's picked option. And the way into voice mode
+ * beside it. A question that failed says why itself, under the conversation.
  */
 const ComposerArea = ({
-  chat,
+  composer,
   conversation,
   failure,
 }: {
-  chat: Chat;
-  conversation: AIConversationController;
+  composer: MessageComposerState;
+  conversation: Conversation;
   failure: string | undefined;
 }) => {
-  const { error } = useAIConversationState(conversation, errorSelector);
+  const { state } = conversation;
+  const { connection, status } = useStateStore(state.state, composerSelector);
+  const openFailure =
+    connection.kind === 'failed' && status.kind !== 'error' ? connection.message : undefined;
 
   const safeAreaInsets = useSafeAreaInsets();
   const insets = useMemo(
@@ -65,71 +75,95 @@ const ComposerArea = ({
   );
 
   return (
-    <ComposerView
+    <MessageComposer
       bottomSheetInsets={insets}
       chatOptions={chatOptions}
-      conversation={conversation}
+      composerFactory={COMPOSER}
+      composerState={composer}
       header={
         <>
           {failure ? <Text style={styles.failureText}>{failure}</Text> : null}
-          {error ? (
-            <Pressable accessibilityRole='button' onPress={() => conversation.retry()}>
-              <Text style={styles.failureText}>{error.message}</Text>
+          {openFailure ? (
+            <Pressable accessibilityRole='button' onPress={() => state.retry()}>
+              <Text style={styles.failureText}>{openFailure}</Text>
               <Text style={styles.retryText}>Try again</Text>
             </Pressable>
           ) : null}
-          <Starters chat={chat} conversation={conversation} />
+          <Starters composer={composer} conversation={conversation} />
         </>
       }
-      trailing={<VoiceMode />}
+      images={imagesOf}
+      state={state}
     />
   );
 };
 
 const EmptyState = () => <Text style={styles.emptyText}>What can I help with ?</Text>;
 
-// A conversation still loading isn't empty: it shows no starters meanwhile.
-const isEmptySelector = ({ isLoaded, messages }: ChatState) => ({
-  isEmpty: isLoaded && messages.length === 0,
+const loadingSelector = ({ connection, hasMessages }: AgentSessionStateValue) => ({
+  connection,
+  hasMessages,
 });
 
-const pendingSelector = ({ pendingMessage }: AIConversationControllerState) => ({
-  pendingMessage,
-});
+// A conversation carried on from the drawer isn't empty: it shows no starters while it opens.
+const isLoading = (conversation: Conversation, connection: AgentSessionStateValue['connection']) =>
+  conversation.carriesOn && (connection.kind === 'idle' || connection.kind === 'connecting');
+
+/** What an empty conversation shows, or a spinner while a listed one opens. */
+const Empty = () => {
+  const { conversation } = useAppContext();
+  const shown = useStateStore(conversation?.state.state, loadingSelector);
+  return conversation && shown && isLoading(conversation, shown.connection) ? (
+    <ActivityIndicator />
+  ) : (
+    <EmptyState />
+  );
+};
 
 /**
  * Starters, above the composer, until the conversation has a first question. One is asked with the
  * option picked in the composer, as the composer would ask it.
  */
 const Starters = ({
-  chat,
+  composer,
   conversation,
 }: {
-  chat: Chat;
-  conversation: AIConversationController;
+  composer: MessageComposerState;
+  conversation: Conversation;
 }) => {
-  const { isEmpty } = useStateStore(chat.state, isEmptySelector);
-  const { pendingMessage } = useAIConversationState(conversation, pendingSelector);
-  if (!isEmpty || pendingMessage) return null;
-  const onSelect = (text: string) => {
-    const { chatOption } = conversation.composer.getLatestValue();
-    conversation.send({ chatOption: chatOption ?? undefined, text });
+  const { connection, hasMessages } = useStateStore(conversation.state.state, loadingSelector);
+  if (hasMessages || isLoading(conversation, connection)) return null;
+  const onSuggestionTap = (text: string) => {
+    const { selectedChatOption } = composer.getSnapshot();
+    conversation.state.createResponse(text, {
+      reasoningEffort: selectedChatOption?.reasoningEffort,
+    });
   };
-  return <AISuggestions onSelect={onSelect} suggestions={STARTERS} />;
+  return <SuggestionsView onSuggestionTap={onSuggestionTap} suggestions={STARTERS} />;
 };
 
-const loadedSelector = ({ isLoaded }: ChatState) => ({ isLoaded });
+const answeringSelector = ({ status }: AgentSessionStateValue) => ({
+  answering: isAnswering(status),
+});
 
-/** The open conversation, as its controller has it. */
-const Conversation = ({
-  chat,
+// Any reply can be written again and any question edited: the router keeps the earlier versions,
+// and a ‹ i/n › switcher under each shows them. Replies can be rated, copied and shared.
+const ACTIONS: MessageListActions = ['regenerate', 'rate', 'edit'];
+
+const COMPONENTS: Partial<AgentSessionComponentFactory> = {
+  EmptyView: Empty,
+  ReplyActions: AIReplyActionsView,
+};
+
+/** The open conversation, as its `AgentSessionState` has it. */
+const ConversationView = ({
+  composer,
   conversation,
 }: {
-  chat: Chat;
-  conversation: AIConversationController;
+  composer: MessageComposerState;
+  conversation: Conversation;
 }) => {
-  const { agentState } = useAppContext();
-  const { isLoaded } = useStateStore(chat.state, loadedSelector);
+  const { state } = conversation;
 
   // The UI the agent writes for its replies, in A2UI, with the trip planner's own components. One
   // host per conversation, for as long as it shows, so what a reply's UI holds survives scrolling.
@@ -140,44 +174,56 @@ const Conversation = ({
         components: tripComponents,
         renderers: [createA2UIRenderer()],
         send: (action) => {
-          if (isAIConversationAnswering(conversation.state.getLatestValue().status)) {
+          if (isAnswering(state.state.getLatestValue().status)) {
             throw new Error('The agent is still answering');
           }
-          const custom = { uiAction: aiUIActionJSON(action) };
-          conversation.send({ custom, text: action.label });
+          state.createResponse(action.label, { uiAction: aiUIActionJSON(action) });
         },
         // What the person did didn't reach the agent, so they can do it again.
         onError: (error) =>
           Alert.alert("Couldn't send that", error instanceof Error ? error.message : String(error)),
       }),
   );
-  const { status } = useAIConversationState(conversation, statusSelector);
+  const { answering } = useStateStore(state.state, answeringSelector);
 
-  // What the agent is doing while it runs skills, under the latest turn.
-  const footer =
-    agentState.kind === 'working' ? (
-      <AITypingIndicatorView
-        text={`Working on ${agentState.skills.map((skill) => skill.replace(/_/g, ' ')).join(' and ')}`}
-      />
-    ) : undefined;
-
+  // What the agent is doing while it runs skills shows under the latest turn, as does a question
+  // that failed, with a way to ask it again.
   return (
-    <AnsweringContext.Provider value={isAIConversationAnswering(status)}>
-      <AIConversation
-        conversation={conversation}
-        emptyContent={isLoaded ? <EmptyState /> : <ActivityIndicator />}
-        footer={footer}
+    <AnsweringContext.Provider value={answering}>
+      <MessageList
+        actions={ACTIONS}
+        componentFactory={COMPONENTS}
+        composerState={composer}
+        state={state}
         ui={ui}
       />
     </AnsweringContext.Provider>
   );
 };
 
+/** The conversation and the composer, which share the draft: editing a question fills it. */
+const OpenConversation = ({
+  conversation,
+  failure,
+}: {
+  conversation: Conversation;
+  failure: string | undefined;
+}) => {
+  const [composer] = useState(() => new MessageComposerState());
+  return (
+    <>
+      {/* The keyboard is the SDK's: the conversation makes room for it, the composer rides it. */}
+      <ConversationView composer={composer} conversation={conversation} />
+      <ComposerArea composer={composer} conversation={conversation} failure={failure} />
+    </>
+  );
+};
+
 export const ChatContent = () => {
-  const { chat, conversation, failure } = useAppContext();
+  const { conversation, failure } = useAppContext();
   const { bottom } = useSafeAreaInsets();
 
-  if (!chat || !conversation) {
+  if (!conversation) {
     return (
       <View style={styles.emptyContainer}>
         {failure ? <Text style={styles.failureText}>{failure}</Text> : <ActivityIndicator />}
@@ -187,14 +233,12 @@ export const ChatContent = () => {
 
   return (
     <Animated.View
-      key={keyOf(chat)}
+      key={conversation.key}
       style={[styles.wrapper, { paddingBottom: bottom }]}
       entering={FadeIn.duration(200)}
       exiting={FadeOut.duration(200)}
     >
-      {/* The keyboard is the SDK's: the conversation makes room for it, the composer rides it. */}
-      <Conversation chat={chat} conversation={conversation} />
-      <ComposerArea chat={chat} conversation={conversation} failure={failure} />
+      <OpenConversation conversation={conversation} failure={failure} />
     </Animated.View>
   );
 };

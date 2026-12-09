@@ -9,18 +9,20 @@ namespace GetStream\VisionAgents\Generated;
 use GetStream\VisionAgents\Json;
 
 /**
- * Who the session's memories are about. Without a user id nothing is recalled or stored, which
- * is the case for a call with nobody identified on it.
+ * The memory of a session: whether it is on, and whose memories the session keeps. If you do
+ * not send it, the session has no memory.
  */
 final readonly class SessionMemory
 {
     public function __construct(
+        // If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id...
+        public bool $enabled,
         // Tells apart two deployments that share one memory account. A device may set it or leave it out. It only nar...
         public ?string $appId = null,
         // Your own labels, which narrow recall further. A filter never widens recall, because it is applied together...
         /** @var array<string, string>|null */
         public ?array $filter = null,
-        // Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, a...
+        // The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is tr...
         public ?string $userId = null,
     ) {
     }
@@ -31,6 +33,7 @@ final readonly class SessionMemory
     public static function fromArray(array $data): self
     {
         return new self(
+            enabled: Json::bool($data, 'enabled'),
             appId: array_key_exists('app_id', $data) && $data['app_id'] !== null ? Json::string($data, 'app_id') : null,
             filter: array_key_exists('filter', $data) && $data['filter'] !== null ? Json::stringMap($data, 'filter') : null,
             userId: array_key_exists('user_id', $data) && $data['user_id'] !== null ? Json::string($data, 'user_id') : null,
@@ -45,6 +48,7 @@ final readonly class SessionMemory
     public function toArray(): array
     {
         $out = [];
+        $out['enabled'] = $this->enabled;
         if ($this->appId !== null) {
             $out['app_id'] = $this->appId;
         }

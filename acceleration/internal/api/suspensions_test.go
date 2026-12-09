@@ -20,11 +20,11 @@ func TestSuspensionSuite(t *testing.T) {
 
 func (s *SuspensionSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, header: http.Header{opsKeyHeader: {suiteOpsKey}}, kind: noCredential}
+	s.staff = s.staffClient()
 }
 
 func (s *SuspensionSuite) path() string {
-	return "/v1/ops/customers/" + s.customerID() + "/telephony-suspension"
+	return "/v1/manage/apps/" + s.customerID() + "/telephony-suspension"
 }
 
 func (s *SuspensionSuite) suspend() {
@@ -70,8 +70,13 @@ func (s *SuspensionSuite) TestStaffSeeWhyAnAppIsSuspendedUntilTheyLiftIt() {
 	s.Contains(failure, "no Stream app")
 }
 
-func (s *SuspensionSuite) TestLiftingAnAppThatIsNotSuspendedIsNotFound() {
-	s.Equal(http.StatusNotFound, s.staff.do(http.MethodDelete, s.path(), nil, nil))
+func (s *SuspensionSuite) TestTheSuspensionOfAnAppThatIsNotSuspendedIsNotFound() {
+	for _, method := range []string{http.MethodGet, http.MethodDelete} {
+		status, body := s.staff.call(method, s.path(), nil)
+
+		s.Equal(http.StatusNotFound, status, method)
+		s.Contains(string(body), `"code":"not_found"`, method)
+	}
 }
 
 func (s *SuspensionSuite) TestASuspensionSaysWhyAndWhoMadeIt() {

@@ -1,10 +1,10 @@
 package apierr
 
-import "github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+import "github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 
 var ErrMissingCustomer = APIError{
-	Type: ErrorTypeAuthentication, Code: codeMissingCustomer,
-	Message: "the " + auth.CustomerHeader + " header is required",
+	Type: ErrorTypeAuthentication, Code: errcode.MissingCustomer,
+	Message: "This request is not authenticated. Send your key ID as ?api_key=<key_id> and a JWT signed with its secret in the Authorization header: Authorization: Bearer <jwt>.",
 }
 
 // ErrNoConfigs is what the config and skill paths say on a deployment without a database.
@@ -13,17 +13,18 @@ var ErrNoConfigs = NotConfigured("agent configs are not available: no database c
 
 // ErrUnknownConfig is what a caller is told about a config that is not theirs, which is the
 // same thing they are told about one that never existed.
-var ErrUnknownConfig = APIError{
-	Type: ErrorTypeNotFound, Code: CodeAgentConfigNotFound,
-	Message: "no such agent config",
-}
+var ErrUnknownConfig = NotFound("no such agent config")
 
 // ErrNoSessions is what every session path says on a deployment that only inspects routing.
 var ErrNoSessions = NotConfigured("this deployment does not run sessions")
 
+// ErrNoManagement is what every management path says on a deployment with no manage keys. It names
+// no setting, since any caller reads it, an unauthenticated one included.
+var ErrNoManagement = NotConfigured("this deployment does not run the management API")
+
 // ErrUnknownSession is what a caller is told about a session that is not theirs, which is the
 // same thing they are told about one that never existed.
-var ErrUnknownSession = APIError{Type: ErrorTypeNotFound, Code: CodeSessionNotFound, Message: "no such session"}
+var ErrUnknownSession = NotFound("no such session")
 
 // ErrTeamsUnreadable refuses a config to an end user whose teams Stream did not tell, in an
 // app that keeps each team's configs to its own users. Opening it anyway would let anybody in
@@ -37,9 +38,6 @@ var ErrNoChorusASR = NotConfigured("floor_control: this router does not take str
 // ErrEndOfTurn refuses end_of_turn, which floor_control's max_wait_ms replaced.
 var ErrEndOfTurn = InvalidRequest("end_of_turn is no longer read: send floor_control: " +
 	"{model: stream/chorus-asr, max_wait_ms: N}, where max_wait_ms is how long a caller may wait once they stop")
-
-// ErrCallWithoutVoice refuses a call named for a session held in writing.
-var ErrCallWithoutVoice = InvalidRequest("call needs start_voice: a session held in writing is on no call")
 
 // ErrCallWithPhone refuses a call named for a phone session, which is on its own call.
 var ErrCallWithPhone = InvalidRequest("call cannot be given with phone: a phone session is on its own call, agent:<session id>")

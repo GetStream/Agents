@@ -32,9 +32,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import io.getstream.chat.android.ai.compose.generativeui.AIUIComponent
-import io.getstream.chat.android.ai.compose.generativeui.AIUIComponentDefinition
-import io.getstream.chat.android.ai.openui.rendering.OpenUITheme
+import io.getstream.agents.android.ui.AIUIComponent
+import io.getstream.agents.android.ui.AIUIComponentDefinition
+import io.getstream.agents.android.openui.rendering.OpenUITheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
