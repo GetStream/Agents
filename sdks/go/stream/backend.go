@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -65,7 +66,7 @@ const (
 	MaxUsageCategories = 10
 	// DefaultURL is the hosted router in the nearest healthy region.
 	// STREAM_ACCELERATION_URL or STREAM_ACCELERATION_REGION moves it.
-	DefaultURL = "https://accelerate.gcp.stream-io-api.com"
+	DefaultURL = httpsPrefix + "accelerate." + hostedDomain
 	// hostedDomain is the domain under which the hosted router and each of its regions are
 	// served.
 	hostedDomain = "gcp.stream-io-api.com"
@@ -444,12 +445,11 @@ func (b Backend) Client() (*acceleration.ClientWithResponses, error) {
 func (b Backend) SocketURL(path string) string {
 	base := keptRegion(b.URL, b.APIKey)
 	var raw string
-	switch {
-	case strings.HasPrefix(base, "https://"):
-		raw = "wss://" + strings.TrimPrefix(base, "https://") + path
-	case strings.HasPrefix(base, "http://"):
-		raw = "ws://" + strings.TrimPrefix(base, "http://") + path
-	default:
+	if host, ok := strings.CutPrefix(base, httpsPrefix); ok {
+		raw = "wss://" + host + path
+	} else if host, ok := strings.CutPrefix(base, "http://"); ok {
+		raw = "ws://" + host + path
+	} else {
 		raw = base + path
 	}
 	if b.Authenticate && b.APIKey != "" {
@@ -461,4 +461,15 @@ func (b Backend) SocketURL(path string) string {
 		}
 	}
 	return raw
+}
+
+// socket describes a socket to path on the router of a resolved backend.
+func (b Backend) socket(path string, headers http.Header, logger *slog.Logger) *Socket {
+	socket := NewSocket(b.SocketURL(path), headers, b.HTTPClient, logger)
+	// Only a backend on DefaultURL follows a region, as requests do, so the app's token is not
+	// sent to another host from a custom URL.
+	if b.URL == DefaultURL {
+		socket.app = &regionKey{b.URL, b.APIKey}
+	}
+	return socket
 }

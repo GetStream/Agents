@@ -86,7 +86,8 @@ func (s *ConfigsSuite) TestAnAgentPolicyOtherThanItsAppsStrictOneIsRefusedOnEver
 	for _, sent := range []string{"closest", "us_east", "us_only"} {
 		for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": sent, "region": "eu"}) {
 			message := s.refusedAt("routing_policy", answer)
-			s.Contains(message, "set routing_policy to eu_only, or to empty to follow the app", answer.write)
+			s.Contains(message, "this app's routing_policy is eu_only, and its agents cannot use a different one: "+
+				"set routing_policy to eu_only, or to empty to follow the app", "%s %s", answer.write, sent)
 		}
 	}
 	s.storedPolicy(stored.Id, "")
@@ -151,6 +152,21 @@ func (s *ConfigsSuite) TestAnAgentOfACanadaOnlyAppIsRefusedOnEveryWrite() {
 		s.Contains(message, "this app's routing_policy canada_only", answer.write)
 		s.Contains(message, "change the app's routing_policy first", answer.write)
 	}
+}
+
+// Catches the refusal of another policy advising canada_only, or empty, in a canada_only app: both
+// are refused next, so the only advice that works is to change the app's policy.
+func (s *ConfigsSuite) TestAnAgentPolicyOtherThanACanadaOnlyAppsIsToldToChangeTheAppFirst() {
+	stored := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid(), "region": "eu"})
+	s.setAppPolicy(shardmap.PolicyCanadaOnly)
+
+	for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": "eu_only", "region": "eu"}) {
+		message := s.refusedAt("routing_policy", answer)
+		s.Contains(message, "this app's routing_policy is canada_only, and its agents cannot use a different one: "+
+			"change the app's routing_policy first", answer.write)
+		s.NotContains(message, "set routing_policy to canada_only", answer.write)
+	}
+	s.storedPolicy(stored.Id, "")
 }
 
 // Catches check (c) missing on any write, or reading a region left out as no region: an agent
@@ -346,6 +362,47 @@ func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildRunsOutsideItsGeographyIsRe
 
 	s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", parent, nil))
+}
+
+// Catches a child deleted from the store failing its strict parent's save: a deleted child runs
+// nothing, so it cannot run outside the geography, and the parent stays editable.
+func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildWasDeletedStillSaves() {
+	child := s.textConfig("echo/echo-model")
+	s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+	var parent AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "lead-" + s.utils.uuid(), "mode": "text", "region": "eu", "routing_policy": "eu_only",
+		"agents": []ChildAgent{{Config: child.Name, Tool: "ask"}},
+	}, &parent))
+	s.Require().NoError(s.store.AgentConfigs.Delete(context.Background(), s.customerID(), child.Id))
+
+	status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+parent.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	s.Equal(http.StatusOK, status, string(body))
+}
+
+// Catches a deleted child ending the child check: the children after it are still asked about, so
+// a child that moved outside the geography is refused, and the refusal names its place in the list.
+func (s *ChildAgentsSuite) TestAStrictAgentWhoseFirstChildWasDeletedStillHasItsLaterChildrenChecked() {
+	gone := s.textConfig("echo/echo-model")
+	moved := s.textConfig("echo/echo-model")
+	for _, child := range []AgentConfig{gone, moved} {
+		s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+	}
+	var parent AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "lead-" + s.utils.uuid(), "mode": "text", "region": "eu", "routing_policy": "eu_only",
+		"agents": []ChildAgent{{Config: gone.Name, Tool: "ask"}, {Config: moved.Name, Tool: "ask_two"}},
+	}, &parent))
+	s.Require().NoError(s.store.AgentConfigs.Delete(context.Background(), s.customerID(), gone.Id))
+	s.change(moved.Id, func(config *store.AgentConfig) { config.Region = "us" })
+
+	status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+parent.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	message := s.refusedAt("agents[1].config", writeAnswer{write: "patch", status: status, body: body})
+	s.Contains(message, "set that agent's region to eu")
 }
 
 // Catches a child running outside the geography its parent's policy keeps work in, which a save
