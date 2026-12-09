@@ -6063,7 +6063,7 @@ namespace GetStream.VisionAgents.Models
         public string? ProviderAppId { get; set; } = default!;
 
         /// <summary>
-        /// The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
+        /// The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector that takes events from the app's own app, such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("signing_secret")]
         public string? SigningSecret { get; set; } = default!;

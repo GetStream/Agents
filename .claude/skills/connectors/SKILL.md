@@ -116,6 +116,35 @@ A `linear` connection stays as it is; it does not move to `linear_app`. A connec
 the revision it was made on, so a `github` connection made before revision 4 takes direct calls
 only after its next consent or token save.
 
+### Your own Slack app for `slack`
+
+By default a `slack` consent goes through Stream's Slack app, so Slack shows Stream's name
+and icon. An app can use its own Slack app instead (revision 8). Slack lets an internal app
+use its MCP server: «Only Marketplace apps and internal apps can use the Slack MCP server»
+([Slack MCP server](https://docs.slack.dev/ai/slack-mcp-server/)).
+
+1. **Create the Slack app** in your workspace at https://api.slack.com/apps. In **OAuth &
+   Permissions**, add the router's redirect URI (`redirect_uri` of
+   `GET /v1/agents/connectors/slack`) to **Redirect URLs**, and add every scope in
+   `scopes.list` of `providers/slack.yaml` under **User Token Scopes**: the consent asks for
+   all of them. Turn on token rotation there too: the connector refreshes user tokens, and
+   its consent was tested live with rotation on.
+2. **Give the router the app.** `PUT /v1/agents/connectors/slack/oauth-client` with
+   `client_id`, `client_secret`, `provider_app_id` (the App ID on **Basic Information**) and
+   `signing_secret` (the Signing Secret there). Do this before the next step: Slack checks
+   the Request URL at once, and the router needs the signing secret to answer.
+3. **Turn on events.** In **Event Subscriptions**, set the Request URL to
+   `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>`, and subscribe to
+   `tokens_revoked` and `app_uninstalled`. When a person revokes the app, or a workspace
+   uninstalls it, the router then asks that person to log in again.
+4. **Connect.** New `slack` connections now sign in through your app.
+
+An app without its own client keeps Stream's app, and Stream's events still arrive at
+`/v1/agents/connectors/events/slack`. A connection made through Stream's app keeps working
+after you put your own; it moves to your app the next time its person logs in. Stream's own
+deployment needs `SLACK_MCP_CLIENT_ID`, `SLACK_MCP_CLIENT_SECRET` and
+`SLACK_MCP_SIGNING_SECRET` for that.
+
 ## 3. Give an agent the tools
 
 Dashboard: open the agent › **Tools** › **Connectors** › **Add connector**.
