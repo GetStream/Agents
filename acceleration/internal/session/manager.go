@@ -3098,8 +3098,8 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 		caller.ServerSide = false
 	}
 	set := permission.For(spec.CallerKind, caller)
-	// Reading the skills costs a store query, so only a device that may lose session.video pays it. A
-	// device that carries on a backend's session keeps what its config turned on (CarriedOn).
+	// Reading the skills costs a store query. Only a caller that may lose session.video pays it. A device
+	// that carries on a backend's session keeps what its config turned on, so it is not checked.
 	if (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
 		spec.configCaptures, spec.checkedSkills = m.capturing(ctx, *spec)
 	}

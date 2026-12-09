@@ -2859,8 +2859,8 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 			named.Skills[i].CaptureVideo = false
 		}
 	}
-	// A session that lost its sandbox still loads a skill that runs scripts, as a session past its sandbox
-	// limits does (box).
+	// A session that lost its sandbox still loads a skill that runs scripts. A session past its
+	// organization's sandbox limits does the same (see Manager.box).
 	sandboxed := spec.Sandbox != "" || spec.dropped(permission.SandboxRun)
 	for _, skill := range named.Skills {
 		if err := harness.NeedsSandbox(skill.Name, skill.Files, sandboxed); err != nil {

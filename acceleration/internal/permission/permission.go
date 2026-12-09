@@ -200,7 +200,7 @@ const ReplaceResponse = "createResponse.replaces"
 // ResponseVideos is createResponse with videos. Its handler asks for it, since only the body tells it apart.
 const ResponseVideos = "createResponse.videos"
 
-// Variants lists the permissions of an operation that only its body tells apart, beside those of
-// the operation itself. A regenerate or an edit rewrites the conversation, as activateResponse does.
-// The frames of a recorded clip show the agent what a camera saw, as the session's video does.
+// Variants lists the permissions that only a request body tells apart, besides those of the operation
+// itself. Regenerating or editing a response rewrites the conversation, so it needs turn.rewrite. A
+// clip's frames show the agent what a camera saw, so a clip needs session.video.
 var Variants = map[string][]Name{ReplaceResponse: {TurnRewrite}, ResponseVideos: {SessionVideo}}

@@ -411,8 +411,8 @@ type Spec struct {
 	// configVideo is the video source the agent config gave. The permission check reads it to
 	// tell a video the config turned on from one the device's request asked for.
 	configVideo string
-	// configCaptures is true when a skill the config names captures video. The check looks it up
-	// only for a device that may lose session.video, so it is false for everyone else.
+	// configCaptures is true when a skill the config names captures video. The check looks it up only
+	// when the caller may lose session.video. For everyone else it stays false.
 	configCaptures bool
 	// checkedSkills are the skills the check read. The session loads these, so a skill edited after
 	// the check cannot turn the camera on for a device that lost it.
