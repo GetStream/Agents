@@ -148,7 +148,8 @@
     },
     "ios": {
       "modulesProvider": {
-        "StreamAgentsAgent": "StreamAgentsAgent"
+        "StreamAgentsAgent": "StreamAgentsAgent",
+        "StreamAgentsCameraFrames": "StreamAgentsCameraFrames"
       }
     }
   },

@@ -51,6 +51,10 @@ def agentSignInWithAuthTab =
     versionAtLeast(com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION, [8, 9, 1])
 def agentSignInDir = "src/agent-sign-in/${agentSignInWithAuthTab ? "authtab" : "customtabs"}"
 
+// The agent looks through the call's camera with `StreamAgentsCameraFrames`, which reads the camera
+// track that Stream Video's WebRTC holds. An app without it, a chat-only one, compiles none of it.
+def webrtcProject = rootProject.findProject(":stream-io_react-native-webrtc")
+
 android {
   compileSdkVersion getExtOrIntegerDefault("compileSdkVersion")
   def agpVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
@@ -96,6 +100,9 @@ android {
           "${project.buildDir}/generated/source/codegen/java"
         ]
       }
+      if (isNewArchitectureEnabled() && webrtcProject != null) {
+        java.srcDirs += ["src/camera-frames"]
+      }
     }
   }
 }
@@ -119,6 +126,9 @@ dependencies {
   // The agent views' tool-call sign-ins: an Auth Tab where the app's build allows 1.9.0,
   // else a Custom Tab (see `agentSignInWithAuthTab`).
   implementation "androidx.browser:browser:${agentSignInWithAuthTab ? '1.9.0' : '1.8.0'}"
+  if (webrtcProject != null) {
+    implementation webrtcProject
+  }
 }
 
 if (isNewArchitectureEnabled()) {

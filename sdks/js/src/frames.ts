@@ -59,6 +59,32 @@ export class CameraFrames {
   }
 }
 
+/**
+ * Samples one camera track where there is no DOM to draw it with, calling `keep` with each frame
+ * kept: a base64 JPEG and when it was taken, in Unix milliseconds. Returns what stops it.
+ * `@stream-io/stream-agents-react-native` registers one that reads the track natively.
+ */
+export type CameraTrackSampler = (
+  track: { readonly id: string },
+  keep: (jpeg: string, capturedAt: number) => void,
+) => () => void;
+
+let trackSampler: CameraTrackSampler | undefined;
+
+/**
+ * Sets how a `VoiceSession` samples its camera where there is no DOM, or clears it with
+ * `undefined`. For the React Native package, which registers its own when it loads: an app never
+ * calls it.
+ */
+export function registerCameraTrackSampler(sampler: CameraTrackSampler | undefined): void {
+  trackSampler = sampler;
+}
+
+/** The sampler `registerCameraTrackSampler` set, if any. */
+export function cameraTrackSampler(): CameraTrackSampler | undefined {
+  return trackSampler;
+}
+
 /** One frame the camera showed. */
 export interface CameraFrame {
   /** Counts up from 1 for the life of the store, so the agent can tell frames apart. */
