@@ -505,10 +505,11 @@ func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
 	s.chat.Fail(http.MethodGet, "/users")
 	s.T().Cleanup(func() { s.chat.Heal(http.MethodGet, "/users") })
 
-	offered, _ := s.answered(channelType, map[string]any{"id": "ben-" + s.utils.uuid(), "role": "user"}, "")
-	s.answered(channelType, map[string]any{"id": "cleo-" + s.utils.uuid(), "role": "user"}, "")
+	first, _ := s.answered(channelType, map[string]any{"id": "ben-" + s.utils.uuid(), "role": "user"}, "")
+	second, _ := s.answered(channelType, map[string]any{"id": "cleo-" + s.utils.uuid(), "role": "user"}, "")
 
-	s.lacksWhatAGuestMayNotUse(offered)
+	s.lacksWhatAGuestMayNotUse(first)
+	s.lacksWhatAGuestMayNotUse(second)
 	s.Equal(1, strings.Count(s.logged.String(), "could not read the role of a Chat user"), "logged once a minute")
 }
 
@@ -516,10 +517,11 @@ func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
 func (s *ChatGuestSuite) TestAChatWriterWhoseGuestRecordCannotBeReadIsAnsweredAsAGuest() {
 	s.failQueries("minted OR minted_elsewhere")
 
-	offered, _ := s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
-	s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
+	first, _ := s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
+	second, _ := s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
 
-	s.lacksWhatAGuestMayNotUse(offered)
+	s.lacksWhatAGuestMayNotUse(first)
+	s.lacksWhatAGuestMayNotUse(second)
 	s.Equal(1, strings.Count(s.logged.String(), "could not read whether the router minted a Chat user"), "logged once a minute")
 }
 
