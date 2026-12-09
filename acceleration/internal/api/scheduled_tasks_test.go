@@ -5688,6 +5688,22 @@ func (s *ScheduledTasksSuite) TestADeliveryRunsAsItsTasksOwnerServerSide() {
 	s.Equal("jane", CallerFrom(owned).UserID)
 }
 
+// A run of a backend's task continues the guest's session that ended here with the config's
+// features, as the backend's own continue does. The guest's session had lost them.
+func (s *ScheduledTasksSuite) TestARunOfABackendsTaskContinuesAGuestsSessionWithTheConfigsFeatures() {
+	config := s.agentWithScheduling(func(request *AgentConfigRequest) { request.Sandbox = pointerTo(Daytona) })
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+	s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Empty(s.heldSession(opened.Id).Spec().Sandbox)
+	s.endHere(opened.Id)
+
+	_, err := s.deliverNow(s.taskInto(s.guestClient, string(auth.KindServer), config, opened.Id), time.Now(), "")
+
+	s.Require().NoError(err)
+	s.True(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
+	s.Equal(string(Daytona), s.heldSession(opened.Id).Spec().Sandbox)
+}
+
 // A run of a guest's task continues the guest's session as the guest would. It is checked, so it
 // reads no config and still runs when the config was deleted, without the config's scheduling.
 func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeletedConfig() {
