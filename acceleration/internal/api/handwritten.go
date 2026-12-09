@@ -266,7 +266,9 @@ func documentHandWritten(api huma.API) {
 			"replies. Frames are never attached automatically to conversational turns.\n" +
 			"A watcher that may lose its connection, such as to the router restarting, asks for a " +
 			"resumable socket with `resumable=true`. Its first frame is `resumed`, and every frame " +
-			"after it except `hearing` and `healthcheck` carries a `cursor`. To reconnect, open the socket again with " +
+			"after it carries a `cursor`, except `hearing`, `healthcheck` and the `error` for a frame the " +
+			"router refused for a missing permission. That error goes only to the socket that sent the " +
+			"frame, and a socket that resumes is not sent it again. To reconnect, open the socket again with " +
 			"the same credentials and `cursor` set to the last one received: the frames sent after " +
 			"it are sent again, then the live ones. A session keeps its last 256 frames for this, " +
 			"for as long as it is held: a persistent text session until 5 minutes after its last " +
@@ -301,7 +303,7 @@ func documentHandWritten(api huma.API) {
 			{Name: "decisions", In: "query", Description: "Send `decision` frames.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: true}},
 			{Name: "replay_pending_tools", In: "query", Description: "Replay pending live voice tool requests to a durable tool host.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "tools", In: "query", Description: "The session's tools this watcher runs, separated by commas; empty for none. Left out, it runs the session's tools when it is on the side that created the session.", Schema: &huma.Schema{Type: huma.TypeString}},
-			{Name: "resumable", In: "query", Description: "Send `resumed` first and a `cursor` on every frame after it, so the socket can be resumed.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
+			{Name: "resumable", In: "query", Description: "Send `resumed` first and a `cursor` on every frame after it, except `hearing`, `healthcheck` and the error for a refused frame, so the socket can be resumed.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},
 			{Name: "cursor", In: "query", Description: "Resume after this frame's `cursor`, sending again what came after it. Implies `resumable`.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "request_id", In: "query", Description: "A command to report the receipt of in `resumed`, for a watcher that was waiting on it.", Schema: &huma.Schema{Type: huma.TypeString}},
 			{Name: "healthcheck", In: "query", Description: "Send a `healthcheck` frame every `interval_ms`, so a client that cannot see the WebSocket pings, such as a browser, can tell its socket is dead.", Schema: &huma.Schema{Type: huma.TypeBoolean, Default: false}},

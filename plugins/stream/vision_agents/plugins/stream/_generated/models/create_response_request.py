@@ -48,7 +48,8 @@ class CreateResponseRequest:
             Their message carries it as custom.ai_ui_action, and the model is told it after the text.
         videos (list[VideoSource] | Unset): Recorded clips to show the agent. The router samples evenly spaced frames
             from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a
-            video, since none of the ones routed here take one whole.
+            video, since none of the ones routed here take one whole. A device without the session.video permission is
+            refused with a 403.
         files (list[FileSource] | Unset): A file to answer questions about: a PDF or a Word document. The router reads
             it as text before the turn starts, and the agent answers from it on this turn and on every turn of the
             conversation after it, including a conversation carried on later or forked by the same person. In a conversation

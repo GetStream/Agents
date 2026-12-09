@@ -50,7 +50,7 @@ func NewChecker(settings config.Permissions, logger *slog.Logger) *Checker {
 
 // Operation decides whether a device of appID with set may call operation.
 func (c *Checker) Operation(ctx context.Context, set Set, operation, appID string) OperationResult {
-	result := decideOperation(c.modeOf(appID), set, operation)
+	result := decideOperation(c.Mode(appID), set, operation)
 	if !result.Shadow {
 		return result
 	}
@@ -66,7 +66,7 @@ func (c *Checker) Operation(ctx context.Context, set Set, operation, appID strin
 // Session decides what a device of appID with set may have of session sessionID, as decideSession
 // does. inherited holds the permissions that the session it carries on already used.
 func (c *Checker) Session(ctx context.Context, set Set, asked, configured Features, inherited []Name, appID, sessionID string) SessionResult {
-	result := decideSession(c.modeOf(appID), set, asked, configured, inherited)
+	result := decideSession(c.Mode(appID), set, asked, configured, inherited)
 	if !result.Shadow {
 		return result
 	}
@@ -88,8 +88,8 @@ func (c *Checker) Session(ctx context.Context, set Set, asked, configured Featur
 	return result
 }
 
-// modeOf is the mode the checks of appID run in.
-func (c *Checker) modeOf(appID string) config.PermissionsMode {
+// Mode is the mode the checks of appID run in.
+func (c *Checker) Mode(appID string) config.PermissionsMode {
 	// off wins over the list, so that one setting stops every refusal in an incident.
 	if c.mode != config.PermissionsOff && c.enforced[appID] {
 		return config.PermissionsEnforce

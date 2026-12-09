@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
@@ -3099,10 +3100,14 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 		caller.ServerSide = false
 	}
 	set := permission.For(spec.CallerKind, caller)
-	// Reading the skills costs a store query. Only a caller that may lose session.video pays it. A device
-	// that carries on a backend's session keeps what its config turned on, so it is not checked.
-	if (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
-		spec.configCaptures, spec.checkedSkills = m.capturing(ctx, *spec)
+	// Reading the skills costs a store query, so only a caller that may lose session.video pays it, and never in off mode.
+	// A device that carries on a backend's session keeps its config's features, so it is not checked.
+	mode := m.options.Permissions.Mode(spec.CustomerID)
+	if mode != config.PermissionsOff && (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+		captures, checked, err := m.capturing(ctx, *spec)
+		// A skill that cannot be read counts as capturing video only in enforce, where that drops the camera. In shadow
+		// it would report a camera that a session without a subagent never had.
+		spec.configCaptures, spec.checkedSkills = captures || err != nil && mode == config.PermissionsEnforce, checked
 	}
 	served := slices.DeleteFunc(slices.Clone(table), func(feature guardedFeature) bool {
 		return feature.served != nil && !feature.served(m, *spec)

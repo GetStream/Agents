@@ -180,7 +180,7 @@ func (s *Server) watchSession(w http.ResponseWriter, r *http.Request) {
 	gone := make(chan error, 1)
 	var closing atomic.Bool
 	go func() {
-		gone <- s.readCommands(r.Context(), connection, found, seat, CallerFrom(r.Context()), &closing)
+		gone <- s.readCommands(r.Context(), connection, found, seat, events, CallerFrom(r.Context()), &closing)
 	}()
 	ended := s.writeEvents(connection, events, watching(r), gone, resolveEnding(resuming, found.Halted))
 	// A close command ends the session before the reader stops, so the writer sees the end first.
@@ -423,8 +423,8 @@ type watcherCommand struct {
 // a command, and the read's own error when the connection ended. closing is set before a close
 // command that ends the session is applied (closesSession).
 func (s *Server) readCommands(
-	ctx context.Context, connection *websocket.Conn, found *session.Session, seat session.Seat, sender routing.Caller,
-	closing *atomic.Bool,
+	ctx context.Context, connection *websocket.Conn, found *session.Session, seat session.Seat,
+	watching <-chan session.Event, sender routing.Caller, closing *atomic.Bool,
 ) error {
 	connection.SetReadDeadline(time.Now().Add(pongWait))
 	connection.SetPongHandler(func(string) error {
@@ -445,7 +445,7 @@ func (s *Server) readCommands(
 			return errUnreadableFrame
 		}
 
-		if !s.applyCommand(ctx, found, seat, sender, command, closing) {
+		if !s.applyCommand(ctx, found, seat, watching, sender, command, closing) {
 			return nil
 		}
 	}
@@ -528,12 +528,13 @@ func refuseUnreadable(connection *websocket.Conn) {
 // from the other direction: the frame came off a socket on another node and was carried
 // here on the bus, and a watcher on either node must be able to do the same things.
 //
-// seat is who the socket's caller is and what it runs; sender is the same caller, whose day
-// a turn it sends is counted on. What a command starts outlives the socket that sent it.
+// seat is the socket's caller and what it runs. watching is the events channel of its watcher.
+// sender is the same caller, whose day a turn it sends is counted on. What a command starts
+// outlives the socket that sent it.
 // closing tells the socket that the client's own close ended the session. It is set before the close is applied.
 func (s *Server) applyCommand(
-	ctx context.Context, found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand,
-	closing *atomic.Bool,
+	ctx context.Context, found *session.Session, seat session.Seat, watching <-chan session.Event, sender routing.Caller,
+	command watcherCommand, closing *atomic.Bool,
 ) bool {
 	ctx = context.WithoutCancel(ctx)
 	owner := seat.Owner
@@ -553,7 +554,7 @@ func (s *Server) applyCommand(
 	if check.operation != permission.WatchSession {
 		set := permission.For(owner.Kind, sender)
 		if refusal, refused := s.permissionRefusal(ctx, set, check.operation, owner.CustomerID); refused {
-			found.Report(refusal, check.context)
+			found.ReportTo(watching, refusal, check.context)
 			return true
 		}
 	}
