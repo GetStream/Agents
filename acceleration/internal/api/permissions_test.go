@@ -372,8 +372,8 @@ func (s *PermissionsSuite) TestASignedInUsersRecordedClipIsNotRefused() {
 	s.NotEqual(errcode.PermissionDenied, code, status)
 }
 
-// A voice note is recorded voice that the router pays to transcribe, so it needs session.voice, which a
-// guest does not have.
+// A voice note is recorded voice that the router pays to transcribe, so it needs session.voice. A guest does not
+// have it.
 func (s *PermissionsSuite) TestAGuestIsRefusedAVoiceNoteAndItIsNotHeard() {
 	s.useApp(s.data.createApp())
 	opened := s.guestClient.createSession(CreateSessionRequest{})
@@ -424,8 +424,8 @@ func (s *PermissionsSuite) TestTheBackendsVoiceNoteIsHeardAndAnswered() {
 	s.meteredRows(routing.STT, since, 1)
 }
 
-// A refused note is never sent to the transcriber, which bills per note. Rows are written behind the request,
-// so the check is that a signed-in user's note is the only one the app was billed for.
+// A refused note never reaches the transcriber, which bills per note. The billing rows are written after the
+// request returns, so the test checks that the signed-in user's note is the only one billed.
 func (s *PermissionsSuite) heardNoNote(since time.Time) {
 	opened := s.client.createSession(CreateSessionRequest{})
 	s.Require().Equal(http.StatusAccepted, s.client.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.voiceNote("control"), nil))

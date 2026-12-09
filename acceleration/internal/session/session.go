@@ -2871,12 +2871,7 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 }
 
 // capturing reports whether a skill the config names captures video, and returns the skills it read.
-// A config that names no skills gets the built-in skills, and Manager.skills leaves out the ones that
-// capture video.
-//
-// A failed read does not refuse the session, because a voice session with no subagent never loads its
-// skills. Manager.skills reads them again when the session loads them, and returns the error then. The
-// caller decides what a skill it could not read counts as.
+// A failed read is returned, not refused, since a voice session without a subagent never loads its skills.
 func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, *harness.Skills, error) {
 	if len(spec.SkillNames) == 0 {
 		return false, nil, nil
