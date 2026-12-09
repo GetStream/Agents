@@ -1090,7 +1090,10 @@ function knownKeys(item: Map<string, unknown>, keys: string[], what: string, whe
   }
 }
 
-/** Reads a value that should be text. A number or boolean written there is taken as text, as the Go reader does. */
+/**
+ * Reads a value that should be text. A number or boolean written there is typed first and then printed, so
+ * `1.50` reads as "1.5", `True` as "true" and `1e3` as "1000". The Go reader keeps the text as it was written.
+ */
 function text(value: Tree<Leaf> | undefined, key: string, where: string): string | undefined {
   if (value === undefined || value === null) {
     return undefined;
