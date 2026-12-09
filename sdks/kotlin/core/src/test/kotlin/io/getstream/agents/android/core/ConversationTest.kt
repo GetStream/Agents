@@ -594,6 +594,24 @@ class ConversationTest {
     }
 
     /**
+     * Each text agent's `joined` says off the call too: one joining while no call runs ends no
+     * reply still owed its work.
+     */
+    @Test
+    fun `a text agent joining off a call leaves a reply still owed`() {
+        val owed = Conversation().after(
+            """{"type":"responding","turn_id":"t1","prompt":"book a table"}""",
+            """{"pending_work":true,"type":"responded","turn_id":"t1","text":"Booking it.","time_to_first_token_ms":0}""",
+        )
+        assertEquals(Conversation.State.Responding, owed.state)
+
+        val joined = owed.after("""{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}""")
+
+        assertEquals(Conversation.State.Responding, joined.state)
+        assertEquals(false, joined.turns.last().isDone)
+    }
+
+    /**
      * A call of a reply still running is the router's to settle, call or no call: voice stopping
      * leaves it owed, and voice starting ends nothing either.
      */

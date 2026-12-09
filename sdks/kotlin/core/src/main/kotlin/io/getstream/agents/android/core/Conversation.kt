@@ -541,14 +541,15 @@ public class Conversation private constructor(
             // so of a change made on another device. A router from before it sends none.
             // A call that ended carries on none of its replies still owed their work, but those
             // with a call still running or waiting, which settles as usual: on a call every reply
-            // is owed while the agent speaks it, and nothing would carry it on after.
+            // is owed while the agent speaks it, and nothing would carry it on after. Only the
+            // change from on a call to off one ends a call: each text agent's `joined` says off.
             AgentEvent.Kind.Joined -> {
                 val onCall = (event["on_call"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
                 if (onCall == null) {
                     this
                 } else {
                     val reported = Conversation(turns, state, failure, uiWritten, resumedAt, cut, unheard, delegated, unspoken, echoed, owed, onCall, onCallReports + 1)
-                    val spoken = if (onCall) emptyList() else owed.filterNot { isCalling(it) }
+                    val spoken = if (onCall || !isOnCall) emptyList() else owed.filterNot { isCalling(it) }
                     if (spoken.isEmpty()) {
                         reported
                     } else {
