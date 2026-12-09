@@ -235,6 +235,23 @@ func (s *followSuite) TestARefusalIsRetriedOnTheNamedRegionAndThatRegionIsKept()
 	s.Equal("wss://"+otherHost+"/v1/stream", api.Backend().SocketURL("/v1/stream"))
 }
 
+// The router's answer is written out here as it goes over the wire, so a change to the header
+// name or the code the SDK reads fails this test.
+func (s *followSuite) TestTheRoutersWrongRegionAnswerOnTheWireIsFollowed() {
+	s.hosts[homeHost] = func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Stream-Region-URL", "https://"+otherHost)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":{"type":"permission","code":"wrong_region","message":"send it to its own region"}}`))
+	}
+	s.hosts[otherHost] = serveSettings
+
+	_, err := s.client(stream.Backend{}).Settings().App(s.T().Context())
+
+	s.Require().NoError(err)
+	s.Equal([]string{homeHost, otherHost}, s.hostsSeen())
+}
+
 func (s *followSuite) TestAClientMadeFromTheOneThatWasSentThereStartsThere() {
 	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
 	s.hosts[otherHost] = serveSettings
