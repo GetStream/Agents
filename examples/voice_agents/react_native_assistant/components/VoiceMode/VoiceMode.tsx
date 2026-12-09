@@ -2,7 +2,7 @@
 import '@stream-io/video-react-native-sdk';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, PermissionsAndroid, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Line, Path, Rect } from 'react-native-svg';
 
@@ -131,6 +131,15 @@ const CameraPreview = ({ call }: { call: NonNullable<VoiceStateValue['call']> })
   );
 };
 
+/** Turns the camera on or off. Android asks for the camera first, as iOS does by itself. */
+const setCamera = async (voice: VoiceState, enabled: boolean) => {
+  if (enabled && Platform.OS === 'android') {
+    const answer = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);
+    if (answer !== PermissionsAndroid.RESULTS.GRANTED) return;
+  }
+  voice.setCameraEnabled(enabled);
+};
+
 /** The call's buttons, with the camera before them once on the call. */
 const Controls = ({ voice, ...props }: VoiceControlsProps & { voice: VoiceState }) => {
   const { isCameraEnabled } = useStateStore(voice.state, cameraOf);
@@ -142,7 +151,7 @@ const Controls = ({ voice, ...props }: VoiceControlsProps & { voice: VoiceState 
         accessibilityRole='button'
         accessibilityState={{ disabled: !props.canMute, selected: isCameraEnabled }}
         disabled={!props.canMute}
-        onPress={() => voice.setCameraEnabled(!isCameraEnabled)}
+        onPress={() => void setCamera(voice, !isCameraEnabled)}
         style={({ pressed }) => [
           styles.cameraButton,
           isCameraEnabled && styles.cameraButtonOn,
