@@ -360,6 +360,48 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWhoseCallerHangsUpDuringTheStoreD
 	s.assertConnectorDeleted(connector, ids)
 }
 
+// A forced delete that waits for a grant's credentials past its bound, as behind a refresh that is
+// stuck, gives up before it revokes anything: the connector and both connections stay as they were,
+// since a grant left unread would lose its tokens to the delete and stay live at the provider.
+func (s *AuthorizationsSuite) TestAForcedDeleteThatWaitsForAGrantPastItsBoundChangesNothing() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.boundForcedDelete(300 * time.Millisecond)
+	release := s.holdCredentials(ids[1])
+	defer release()
+
+	s.Equal(http.StatusInternalServerError, s.forcedDeleteWithin(connector, 10*time.Second))
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+}
+
+// boundForcedDelete sets the bound of a forced delete's waits to wait for the test.
+func (s *AuthorizationsSuite) boundForcedDelete(wait time.Duration) {
+	s.router.forcedDeleteWait = wait
+	s.T().Cleanup(func() { s.router.forcedDeleteWait = forcedDeleteWait })
+}
+
+// forcedDeleteWithin is the status a forced delete of connector answered, which must come within
+// limit. A delete still waiting then is left to the test's cleanup.
+func (s *AuthorizationsSuite) forcedDeleteWithin(connector string, limit time.Duration) int {
+	answered := make(chan int, 1)
+	go func() {
+		answered <- s.serveDelete(context.Background(), "/v1/agents/connectors/"+connector+"?force=true")
+	}()
+	select {
+	case status := <-answered:
+		return status
+	case <-time.After(limit):
+		s.FailNow("the forced delete did not answer within " + limit.String())
+		return 0
+	}
+}
+
 // holdCredentials takes the credential lock of connection id, as a refresh in flight does, and is
 // what gives it back. Calling that more than once gives it back once.
 func (s *AuthorizationsSuite) holdCredentials(id string) func() {

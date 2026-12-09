@@ -640,6 +640,13 @@ func (a *mcpAnswer) answered() bool {
 	return a.mcp
 }
 
+// forcedDeleteWait bounds a forced delete's reads of its grants, which go on after the caller
+// hangs up and wait for each grant's credential lock without a limit of their own. It holds one
+// wait behind a refresh that keeps the lock for its whole bound (the resolver's retrieveTimeout,
+// 30 s), with room for the reads around it. Each revoke has its own bound (revokeTimeout), and
+// the store's delete gives up on a lock after the connection's lock_timeout.
+const forcedDeleteWait = time.Minute
+
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
 // it unless forced (store.ConnectorDefinitions.Delete).
 func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRequest) (*struct{}, error) {
@@ -659,11 +666,18 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 		// stopped part way, some grants would stay live at the provider after the delete
 		// dropped their tokens.
 		ctx = context.WithoutCancel(ctx)
-		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(ctx, customerID, request.ID)
+		reads, cancel := context.WithTimeout(ctx, s.forcedDeleteWait)
+		defer cancel()
+		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(reads, customerID, request.ID)
 		if err != nil {
 			return nil, err
 		}
-		held = s.revocableGrants(ctx, granted)
+		held = s.revocableGrants(reads, granted)
+		// A grant left unread would lose its tokens to the delete and stay live at the provider.
+		// The driver can fail a read at the deadline before reads says it is done.
+		if deadline, _ := reads.Deadline(); !time.Now().Before(deadline) {
+			return nil, stack.Wrap(fmt.Errorf("the grants of %s were not all read within %s", request.ID, s.forcedDeleteWait))
+		}
 		revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 	}
 	deleted, err := s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, request.Force)
