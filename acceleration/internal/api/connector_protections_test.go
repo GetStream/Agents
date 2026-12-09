@@ -470,6 +470,20 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWhoseTokensCannotBeOpenedChangesN
 	s.assertForcedDeleteChangedNothing(connector, ids, before)
 }
 
+// A forced delete whose credential store fails after it read the tokens of one of two
+// connections refuses before it revokes anything, as for tokens it could not read at all.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseStoreFailsAfterATokenReadChangesNothing() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(ids[1])
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.assertForcedDeleteFailedInternally(answer, connector, "read the tokens of connection "+ids[1])
+	s.assertForcedDeleteChangedNothing(connector, ids, before)
+}
+
 // A forced delete that waits for one of the app's credential lock slots, all held by reads of
 // other connections, until its bound runs out is the wait a stuck refresh is: a 503 to try again,
 // with nothing revoked or deleted.

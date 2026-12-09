@@ -610,9 +610,10 @@ func (s *Server) readRevocableGrants(ctx context.Context, connections []store.Co
 		if errors.Is(err, store.ErrNoConnectorConnection) {
 			continue
 		}
+		// A store that fails after it read the tokens still read them, so they are kept for the
+		// callers that revoke what they could read.
 		if err != nil {
 			unread = append(unread, stack.Wrap(fmt.Errorf("api: read the tokens of connection %s: %w", connection.ID, err)))
-			continue
 		}
 		held[connection.ID] = state
 	}
