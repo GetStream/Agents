@@ -688,6 +688,70 @@ describe("loadFolder", () => {
     });
   });
 
+  it("reads a number written with an exponent or a plus sign as a number", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - {name: get_location, description: Where., parameters: {type: number, maximum: 1e3, minimum: +2, exclusiveMaximum: 2E+3}}",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools?.[0]?.definitions?.[0]?.parameters, {
+      type: "number",
+      maximum: 1000,
+      minimum: 2,
+      exclusiveMaximum: 2000,
+    });
+  });
+
+  it("refuses a definition written to the left of the one before it instead of dropping it", async () => {
+    await assert.rejects(
+      loadFolder(
+        await agentDir({
+          "agent.yaml": [
+            "tools:",
+            "  - name: device",
+            "    tools: [a, b]",
+            "    definitions:",
+            "        - name: a",
+            "          description: First.",
+            "      - name: b",
+            "        description: Second.",
+            "",
+          ].join("\n"),
+        }),
+      ),
+      (error: unknown) => {
+        assert.ok(error instanceof ConfigurationError);
+        assert.match(error.message, /\/agent\.yaml: .*"- name: b" cannot be read/);
+        return true;
+      },
+    );
+  });
+
+  it("reads a definition with no description as an empty one", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location]",
+          "    definitions:",
+          "      - name: get_location",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.equal(folder.settings?.tools?.[0]?.definitions?.[0]?.description, "");
+  });
+
   it("reads the escapes of double-quoted text and refuses one YAML has none of", async () => {
     const read = async (description: string) =>
       (
