@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -34,14 +35,11 @@ var errNoCustomConnector = notFound("the app has no custom connector with this i
 // counted. Ten keeps the message a line a person reads; it is not measured.
 const usesNamed = 10
 
-// Connector is one connector as the catalog shows it and a connection is created from: the
-// revision of its definition (store.ConnectorDefinition) the request read. It is the
-// non-secret part of the manifest: what a caller chooses between (schemes, inputs, scopes,
-// who owns the OAuth client, how it is reached). Everything the router reads to connect is left
-// out: a built-in's endpoints, vars, authorize and token parameters, capture and identity rules,
-// refresh and rate limits, the sources' endpoints, headers and tools, hooks and the operator's
-// client variables. A custom connector's endpoint is left out too: an MCP URL can carry a
-// secret in its path (AI-837), and an http API's base URL can.
+// Connector is one connector as the catalog shows it: only what a caller chooses between, never
+// what the router reads to connect. A custom connector's endpoint stays out too, since an MCP URL
+// or an http API's base URL can carry a secret in its path. A custom connector also shows the
+// protections the app set, so a client can send them back: read_only and read_only_tools come
+// back on its tool source, the others at the top level.
 type Connector struct {
 	ID          string                      `json:"id" doc:"Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does."`
 	Revision    int                         `json:"revision" readOnly:"true" doc:"The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected."`
@@ -62,15 +60,25 @@ type Connector struct {
 	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are."`
 	SyncHash    string                      `json:"sync_hash,omitempty" readOnly:"true" doc:"The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync."`
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"When this revision was stored."`
+
+	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data. Shown only on a custom connector."`
+	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector."`
+	Identity          []string                `json:"identity,omitempty" nullable:"false" doc:"The claims of the id_token that make the account id, in order. Shown only on a custom connector."`
+	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector."`
+	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" doc:"How long a refresh token lives, in seconds. Shown only on a custom connector."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector."`
 }
 
 // ConnectorSource is one source of a connector's tools, as the catalog shows it.
 type ConnectorSource struct {
-	Kind ConnectorSourceKind `json:"kind"`
+	Kind          ConnectorSourceKind `json:"kind"`
+	ReadOnly      bool                `json:"read_only,omitempty" doc:"If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector."`
+	ReadOnlyTools []string            `json:"read_only_tools,omitempty" nullable:"false" doc:"The tools of the source that only read, by name. Shown only on a custom connector."`
 }
 
 func (*ConnectorSource) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "One way a connector's tools are reached. Only its kind is shown."
+	schema.Description = "One way a connector's tools are reached: its kind, and on a custom connector which tools only read. " +
+		"Never a URL, a path or a credential."
 	schema.AdditionalProperties = false
 	return schema
 }
@@ -87,6 +95,24 @@ func (ConnectorSourceKind) Schema(registry huma.Registry) *huma.Schema {
 	// ConnectionOwnerType's constants are.
 	registry.Map()["ConnectorSourceKind"].Extensions = map[string]any{
 		"x-enum-varnames": []string{"ConnectorSourceKindMCP", "ConnectorSourceKindHTTP"},
+	}
+	return ref
+}
+
+// ConnectorRateLimitScope is what a provider's rate limit is counted per (core.RateLimitScope).
+type ConnectorRateLimitScope string
+
+func (ConnectorRateLimitScope) Schema(registry huma.Registry) *huma.Schema {
+	const name = "ConnectorRateLimitScope"
+	ref := namedEnum(registry, name,
+		"Which connections pause together after the provider answers 429. app is every connection of the app, "+
+			"tenant every connection with the same first identity claim, and user every connection to the same account. "+
+			"Without identity, tenant and user pause only the connection that got the 429.",
+		string(core.RateLimitPerApp), string(core.RateLimitPerTenant), string(core.RateLimitPerUser))
+	// Named so the Go SDK does not rename the constants of this enum and of ConnectionOwnerType,
+	// which both have app and user.
+	registry.Map()[name].Extensions = map[string]any{
+		"x-enum-varnames": []string{"ConnectorRateLimitScopeApp", "ConnectorRateLimitScopeTenant", "ConnectorRateLimitScopeUser"},
 	}
 	return ref
 }
@@ -232,6 +258,15 @@ type CustomConnectorRequest struct {
 	SyncHash    string           `json:"sync_hash,omitempty" doc:"The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one."`
 
 	CheckChanges bool `json:"check_changes,omitempty" doc:"Refuse the create, with unsynced_changes (409), when the newest revision of the id carries no sync_hash, because no sync wrote it, and says something else than this definition: a sync would write over an edit made outside it, in the dashboard, say. The same definition is not refused. Omitted, the create stores the next revision, as a sync that means to write over the edit wants."`
+
+	Sensitive         bool                    `json:"sensitive,omitempty" doc:"If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive."`
+	OwnerEmail        bool                    `json:"owner_email,omitempty" doc:"If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes."`
+	Identity          []string                `json:"identity,omitempty" uniqueItems:"true" doc:"The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes."`
+	ReadOnly          bool                    `json:"read_only,omitempty" doc:"If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write."`
+	ReadOnlyTools     []string                `json:"read_only_tools,omitempty" uniqueItems:"true" doc:"The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only."`
+	RevokeOnDelete    bool                    `json:"revoke_on_delete,omitempty" doc:"If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes."`
+	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" minimum:"1" doc:"How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires."`
+	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call."`
 }
 
 func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -248,7 +283,46 @@ func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Sch
 	properties["scopes"].Items.Pattern, properties["scopes"].Items.PatternDescription = core.ScopeTokenPattern, core.ScopeTokenDescription
 	properties["sync_hash"].MaxLength = new(store.SyncHashMaxLength)
 	properties["sync_hash"].Pattern, properties["sync_hash"].PatternDescription = store.SyncHashPattern, store.SyncHashDescription
+	identity, readOnlyTools := properties[core.CustomFieldIdentity], properties[core.CustomFieldReadOnlyTools]
+	identity.MaxItems = new(core.CustomIdentityMaxItems)
+	identity.Items.Pattern, identity.Items.PatternDescription = core.CustomClaimPattern, core.CustomClaimPatternDescription
+	readOnlyTools.MaxItems = new(core.CustomReadOnlyToolsMaxItems)
+	readOnlyTools.Items.MinLength, readOnlyTools.Items.MaxLength = new(1), new(core.CustomToolNameMaxLength)
+	properties[core.CustomFieldRefreshTTL].Maximum = new(float64(core.CustomRefreshTTLMax / core.Duration(time.Second)))
 	return schema
+}
+
+// Validate refuses a protection that depends on another field the request does not set, naming
+// it, before the manifest is built.
+func (r *CustomConnectorRequest) Validate(context.Context) error {
+	var errs []*field.Error
+	for _, refused := range r.custom().ProtectionErrors() {
+		errs = append(errs, field.Invalid(refused.Field, refused.Message, nil))
+	}
+	return field.List(errs...).Err()
+}
+
+// custom returns the request as a core.CustomConnector, without checking it.
+func (r *CustomConnectorRequest) custom() core.CustomConnector {
+	var client core.ClientPolicy
+	if r.Client != nil {
+		for _, registration := range r.Client.Registration {
+			client.Registration = append(client.Registration, core.ClientRegistrationMethod(registration))
+		}
+		client.AuthMethod = core.ClientAuthMethod(r.Client.AuthMethod)
+		client.Alg = r.Client.Alg
+	}
+	custom := core.CustomConnector{
+		ID: r.ID, Name: r.Name, Category: r.Category, Description: r.Description,
+		Endpoint: r.Endpoint, Schemes: r.Schemes, Scopes: r.Scopes, Client: client,
+		Sensitive: r.Sensitive, OwnerEmail: r.OwnerEmail, Identity: r.Identity, ReadOnly: r.ReadOnly,
+		ReadOnlyTools: r.ReadOnlyTools, RevokeOnDelete: r.RevokeOnDelete,
+		RefreshTTL: core.Duration(time.Duration(r.RefreshTTLSeconds) * time.Second), RateLimitPer: core.RateLimitScope(r.RateLimitPer),
+	}
+	if r.HTTP != nil {
+		custom.BaseURL, custom.Tools = r.HTTP.BaseURL, httpTools(r.HTTP.Tools)
+	}
+	return custom
 }
 
 // CustomHTTPAPI is an http connector's API and its tools (core.CustomConnector's BaseURL and
@@ -367,9 +441,10 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 		OperationID: "createConnector",
 		Summary:     "Add a custom connector",
 		Description: "Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an " +
-			"id the app already has stores its next revision, which connections pick up when " +
-			"they reconnect; sending the same definition again changes nothing. A built-in " +
-			"cannot be changed this way.\n\n" +
+			"id the app already has stores its next revision; sending the same definition again " +
+			"changes nothing. New sessions read sensitive, read_only and read_only_tools from the " +
+			"new revision at once, and so does the catalog for category and description. A connection " +
+			"reads the other fields when it reconnects. A built-in cannot be changed this way.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connector as stored"}},
@@ -384,12 +459,20 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"connector a live connection was made from, or an agent config binds, is refused " +
 			"with a 409 naming them, unless force is set: then its connections are deleted as a " +
 			"forced connection delete deletes one, credentials dropped at once, and the " +
-			"bindings are left in place. The same id may be created again, from revision 1.\n\n" +
+			"bindings are left in place. With revoke_on_delete, a forced delete first revokes " +
+			"each connection's grant at the provider. Every forced delete first reads which " +
+			"grants to revoke. If that read fails, it changes nothing and answers 500, even when " +
+			"no revision sets revoke_on_delete. If it cannot read every grant in time, it " +
+			"changes nothing and answers 503: try again. A connection whose tokens cannot be read " +
+			"blocks it with a 500: delete that connection first, then the connector. That delete " +
+			"revokes nothing, so the provider keeps the grant. If an agent config binds the " +
+			"connection, delete it with force=true. The same id may be created again, from " +
+			"revision 1.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The connector is deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
-			http.StatusNotFound, http.StatusConflict},
+			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.deleteConnector))
 }
 
@@ -567,6 +650,30 @@ func (a *mcpAnswer) answered() bool {
 	return a.mcp
 }
 
+// forcedDeleteWait bounds a forced delete's reads of its grants, which go on after the caller
+// hangs up and wait for each grant's credential lock without a limit of their own. It holds one
+// wait behind a refresh that keeps the lock for its whole bound (the resolver's retrieveTimeout,
+// 30 s), with room for the reads around it. Each revoke has its own bound (revokeTimeout), and
+// the store's delete gives up on a lock after the connection's lock_timeout.
+const forcedDeleteWait = time.Minute
+
+// forcedDeleteRanOut notes whether the bound of a forced delete's reads has passed, and logs it.
+func (s *Server) forcedDeleteRanOut(ctx, reads context.Context, connector string) bool {
+	deadline, _ := reads.Deadline()
+	if time.Now().Before(deadline) {
+		return false
+	}
+	s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
+		"connector", connector, "wait", s.forcedDeleteWait)
+	return true
+}
+
+// errForcedDeleteWait is the answer to a forced delete whose reads ran out of time, before it
+// changed anything.
+func errForcedDeleteWait(connector string) APIError {
+	return unavailable(fmt.Sprintf("the connections of the connector with ID %q could not all be read just now: try again", connector))
+}
+
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
 // it unless forced (store.ConnectorDefinitions.Delete).
 func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRequest) (*struct{}, error) {
@@ -577,7 +684,48 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	if s.store == nil {
 		return nil, errNoConnectors
 	}
+	// A forced delete also removes the definitions and the OAuth client that a revoke reads,
+	// so the grants it drops are revoked before it.
+	var revoked []store.ConnectorConnection
+	var held map[string]core.CredentialState
+	if request.Force {
+		detached := context.WithoutCancel(ctx)
+		reads, cancel := context.WithTimeout(detached, s.forcedDeleteWait)
+		defer cancel()
+		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(reads, customerID, request.ID)
+		if err != nil {
+			// A read that fails once the bound ran out is the same wait as one that ends late.
+			if s.forcedDeleteRanOut(detached, reads, request.ID) {
+				return nil, errForcedDeleteWait(request.ID)
+			}
+			return nil, err
+		}
+		// With no grant to revoke, the delete stays on the caller's context, so a caller who
+		// hangs up still stops it.
+		if len(granted) > 0 {
+			// A forced delete that revokes runs to the end once it starts, even when the caller
+			// hangs up. If it stopped part way, some grants would stay live at the provider after
+			// the delete dropped their tokens.
+			ctx = detached
+			var unread error
+			held, unread = s.readRevocableGrants(reads, granted)
+			// A grant left unread would lose its tokens to the delete and stay live at the
+			// provider, so the delete is refused before it revokes anything.
+			// The driver can fail a read at the deadline before reads says it is done.
+			if s.forcedDeleteRanOut(ctx, reads, request.ID) {
+				return nil, errForcedDeleteWait(request.ID)
+			}
+			if unread != nil {
+				return nil, unread
+			}
+			revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
+		}
+	}
 	deleted, err := s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, request.Force)
+	if err != nil {
+		// The connections stay, so each one whose grant was just revoked must say so.
+		s.markRevoked(ctx, revoked, held)
+	}
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil, errNoCustomConnector
 	}
@@ -644,26 +792,13 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 				scheme, strings.Join(known, ", ")))
 		}
 	}
-	var client core.ClientPolicy
-	if sent.Client != nil {
-		for _, registration := range sent.Client.Registration {
-			client.Registration = append(client.Registration, core.ClientRegistrationMethod(registration))
-		}
-		client.AuthMethod = core.ClientAuthMethod(sent.Client.AuthMethod)
-		client.Alg = sent.Client.Alg
-	}
-	custom := core.CustomConnector{
-		ID: sent.ID, Name: sent.Name, Category: sent.Category, Description: sent.Description,
-		Endpoint: sent.Endpoint, Schemes: sent.Schemes, Scopes: sent.Scopes, Client: client,
-	}
 	if sent.HTTP != nil {
 		// Before the manifest's rules, so every base_url refused gets one answer.
 		if err := core.CheckBaseURL(ctx, sent.HTTP.BaseURL); err != nil {
 			return core.Manifest{}, err
 		}
-		custom.BaseURL, custom.Tools = sent.HTTP.BaseURL, httpTools(sent.HTTP.Tools)
 	}
-	manifest, err := core.CustomManifest(custom)
+	manifest, err := core.CustomManifest(sent.custom())
 	if err != nil {
 		return core.Manifest{}, err
 	}
@@ -723,7 +858,11 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 	}
 	sources := make([]ConnectorSource, 0, len(manifest.ToolSources))
 	for _, source := range manifest.ToolSources {
-		sources = append(sources, ConnectorSource{Kind: ConnectorSourceKind(source.Kind)})
+		shown := ConnectorSource{Kind: ConnectorSourceKind(source.Kind)}
+		if custom {
+			shown.ReadOnly, shown.ReadOnlyTools = !source.SendsOut(), slices.Clone(source.ReadOnlyTools)
+		}
+		sources = append(sources, shown)
 	}
 	var sandbox *ConnectorSandbox
 	if manifest.Sandbox != nil {
@@ -741,7 +880,7 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 			providerApp.EventsURLPrefix = providerAppEventsURLPrefix(publicURL, definition.ID)
 		}
 	}
-	return Connector{
+	shown := Connector{
 		Sandbox:     sandbox,
 		ProviderApp: providerApp,
 		Setup:       setup,
@@ -766,4 +905,11 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 		SyncHash:  definition.SyncHash,
 		CreatedAt: definition.CreatedAt,
 	}
+	// A built-in's protections stay with the router, as its capture rules and limits do.
+	if custom {
+		shown.Sensitive, shown.OwnerEmail, shown.Identity = manifest.Sensitive, manifest.OwnerEmail, slices.Clone(manifest.Identity)
+		shown.RevokeOnDelete, shown.RateLimitPer = manifest.RevokeOnDelete, ConnectorRateLimitScope(manifest.RateLimit.Per)
+		shown.RefreshTTLSeconds = int(time.Duration(manifest.Refresh.RefreshTTL) / time.Second)
+	}
+	return shown
 }

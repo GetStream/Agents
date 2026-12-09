@@ -9,12 +9,18 @@ namespace GetStream\VisionAgents\Generated;
 use GetStream\VisionAgents\Json;
 
 /**
- * One way a connector's tools are reached. Only its kind is shown.
+ * One way a connector's tools are reached: its kind, and on a custom connector which tools
+ * only read. Never a URL, a path or a credential.
  */
 final readonly class ConnectorSource
 {
     public function __construct(
         public ConnectorSourceKind|string $kind,
+        // If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only o...
+        public ?bool $readOnly = null,
+        // The tools of the source that only read, by name. Shown only on a custom connector.
+        /** @var list<string>|null */
+        public ?array $readOnlyTools = null,
     ) {
     }
 
@@ -25,6 +31,8 @@ final readonly class ConnectorSource
     {
         return new self(
             kind: Json::enum($data, 'kind', ConnectorSourceKind::class),
+            readOnly: array_key_exists('read_only', $data) && $data['read_only'] !== null ? Json::bool($data, 'read_only') : null,
+            readOnlyTools: array_key_exists('read_only_tools', $data) && $data['read_only_tools'] !== null ? Json::strings($data, 'read_only_tools') : null,
         );
     }
 
@@ -37,6 +45,12 @@ final readonly class ConnectorSource
     {
         $out = [];
         $out['kind'] = Json::enumValue($this->kind);
+        if ($this->readOnly !== null) {
+            $out['read_only'] = $this->readOnly;
+        }
+        if ($this->readOnlyTools !== null) {
+            $out['read_only_tools'] = $this->readOnlyTools;
+        }
         return $out;
     }
 }

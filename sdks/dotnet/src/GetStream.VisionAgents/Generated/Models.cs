@@ -5409,6 +5409,12 @@ namespace GetStream.VisionAgents.Models
         public string Id { get; set; } = default!;
 
         /// <summary>
+        /// The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("identity")]
+        public System.Collections.Generic.List<string>? Identity { get; set; } = default!;
+
+        /// <summary>
         /// What a connection is created with, such as a region or a shop.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("inputs")]
@@ -5418,10 +5424,22 @@ namespace GetStream.VisionAgents.Models
         public string Name { get; set; } = default!;
 
         /// <summary>
+        /// If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("owner_email")]
+        public bool? OwnerEmail { get; set; } = default!;
+
+        /// <summary>
         /// The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("provider_app")]
         public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
+
+        /// <summary>
+        /// The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("rate_limit_per")]
+        public string? RateLimitPer { get; set; } = default!;
 
         /// <summary>
         /// The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -5430,10 +5448,22 @@ namespace GetStream.VisionAgents.Models
         public System.Uri? RedirectUri { get; set; } = default!;
 
         /// <summary>
+        /// How long a refresh token lives, in seconds. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("refresh_ttl_seconds")]
+        public long? RefreshTtlSeconds { get; set; } = default!;
+
+        /// <summary>
         /// The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("revision")]
         public long Revision { get; set; } = default!;
+
+        /// <summary>
+        /// If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("revoke_on_delete")]
+        public bool? RevokeOnDelete { get; set; } = default!;
 
         /// <summary>
         /// How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access.
@@ -5452,6 +5482,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("scopes")]
         public System.Collections.Generic.List<string>? Scopes { get; set; } = default!;
+
+        /// <summary>
+        /// If true, the connector's tools read private data. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("sensitive")]
+        public bool? Sensitive { get; set; } = default!;
 
         /// <summary>
         /// What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing.
@@ -6236,7 +6272,7 @@ namespace GetStream.VisionAgents.Models
     }
 
     /// <summary>
-    /// One way a connector's tools are reached. Only its kind is shown.
+    /// One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential.
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class ConnectorSource
@@ -6244,6 +6280,18 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("kind")]
         public string Kind { get; set; } = default!;
+
+        /// <summary>
+        /// If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("read_only")]
+        public bool? ReadOnly { get; set; } = default!;
+
+        /// <summary>
+        /// The tools of the source that only read, by name. Shown only on a custom connector.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("read_only_tools")]
+        public System.Collections.Generic.List<string>? ReadOnlyTools { get; set; } = default!;
 
     }
 
@@ -7375,8 +7423,50 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("id")]
         public string Id { get; set; } = default!;
 
+        /// <summary>
+        /// The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("identity")]
+        public System.Collections.Generic.List<string>? Identity { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;
+
+        /// <summary>
+        /// If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("owner_email")]
+        public bool? OwnerEmail { get; set; } = default!;
+
+        /// <summary>
+        /// The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("rate_limit_per")]
+        public string? RateLimitPer { get; set; } = default!;
+
+        /// <summary>
+        /// If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("read_only")]
+        public bool? ReadOnly { get; set; } = default!;
+
+        /// <summary>
+        /// The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("read_only_tools")]
+        public System.Collections.Generic.List<string>? ReadOnlyTools { get; set; } = default!;
+
+        /// <summary>
+        /// How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("refresh_ttl_seconds")]
+        public long? RefreshTtlSeconds { get; set; } = default!;
+
+        /// <summary>
+        /// If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("revoke_on_delete")]
+        public bool? RevokeOnDelete { get; set; } = default!;
 
         /// <summary>
         /// How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set.
@@ -7389,6 +7479,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("scopes")]
         public System.Collections.Generic.List<string>? Scopes { get; set; } = default!;
+
+        /// <summary>
+        /// If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("sensitive")]
+        public bool? Sensitive { get; set; } = default!;
 
         /// <summary>
         /// The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one.

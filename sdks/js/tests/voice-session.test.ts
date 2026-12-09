@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
-import { CallFailedError, CameraFrames, Client, ConfigurationError, Session, StreamAgentsError, isLive } from "../src/index.js";
+import {
+  CallFailedError,
+  CameraFrames,
+  Client,
+  ConfigurationError,
+  Session,
+  StreamAgentsError,
+  isLive,
+  registerCameraTrackSampler,
+} from "../src/index.js";
 import { VoiceSession, type VoiceStatus } from "../src/video.js";
 import { inPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
@@ -351,6 +360,46 @@ describe("VoiceSession", () => {
     assert.equal(voice.state.getLatestValue().isCameraEnabled, false);
     assert.deepEqual(log.slice(-3), ["camera.back", "camera.on", "camera.off"]);
     await voice.end();
+  });
+
+  it("samples the camera through a registered track sampler where there is no DOM", async () => {
+    const sampling: {
+      id: string;
+      keep: (capturedAt: number, jpeg: () => Promise<string>) => void;
+      stopped: boolean;
+    }[] = [];
+    registerCameraTrackSampler((track, keep) => {
+      const entry = { id: track.id, keep, stopped: false };
+      sampling.push(entry);
+      return () => {
+        entry.stopped = true;
+      };
+    });
+    try {
+      const [voice] = await started();
+      await voice.join();
+      const stream = (id: string) => ({ getVideoTracks: () => [{ id }] });
+      calls[0]!.camera.state.mediaStream$.next(stream("front"));
+      assert.equal(sampling.length, 0, "nothing is sampled while the camera is off");
+
+      await voice.setCameraEnabled(true);
+      assert.deepEqual(sampling.map((entry) => entry.id), ["front"]);
+      const now = Date.now();
+      sampling[0]!.keep(now, async () => "AAAA");
+      assert.deepEqual((await framesOf(voice.session)?.read(now, 1))?.map((frame) => frame.jpeg), ["AAAA"]);
+
+      calls[0]!.camera.state.mediaStream$.next(stream("back"));
+      assert.deepEqual(sampling.map((entry) => [entry.id, entry.stopped]), [["front", true], ["back", false]]);
+
+      const late = sampling[1]!.keep;
+      await voice.setCameraEnabled(false);
+      assert.equal(sampling[1]!.stopped, true);
+      late(Date.now(), async () => "BBBB");
+      assert.equal(framesOf(voice.session), undefined);
+      await voice.end();
+    } finally {
+      registerCameraTrackSampler(undefined);
+    }
   });
 
   it("turns off a camera that came on as the call was left, and does not look through it", async () => {

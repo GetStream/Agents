@@ -474,6 +474,23 @@ func (s *FakeProviderSuite) TestAccessTokenNotRevocableRefusesAnAccessTokenAndRe
 	s.Equal(http.StatusUnauthorized, s.call(srv, first["access_token"].(string)).StatusCode, "revoking the refresh token ended the grant")
 }
 
+// BeforeRevoke runs before the revoke is answered, so it sees nothing revoked yet, and nil stops it.
+func (s *FakeProviderSuite) TestBeforeRevokeRunsBeforeEachRevokeIsAnswered() {
+	srv := fakeprovider.New(s.T())
+	first := s.connect(srv, nil)
+	var seen []int
+	srv.BeforeRevoke(func() { seen = append(seen, len(srv.Revoked())) })
+
+	status, _ := s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {first["refresh_token"].(string)}}, true)
+	s.Equal(http.StatusOK, status)
+	srv.BeforeRevoke(nil)
+	status, _ = s.post(srv, fakeprovider.PathRevoke, url.Values{"token": {first["access_token"].(string)}}, true)
+	s.Equal(http.StatusOK, status)
+
+	s.Equal([]int{0}, seen)
+	s.Equal([]string{"refresh_token", "access_token"}, srv.Revoked())
+}
+
 func (s *FakeProviderSuite) TestARefreshScopeIsRecordedAndCannotWidenTheGrant() {
 	srv := fakeprovider.New(s.T())
 	first := s.connect(srv, url.Values{"scope": {"files:read"}})

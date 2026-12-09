@@ -1,3 +1,9 @@
+import { registerCameraFrames } from "./native/cameraFrames";
+
+// The agent can look through the call's camera wherever this package is loaded, with nothing for
+// the app to set up.
+registerCameraFrames();
+
 export { VoiceGlow, type VoiceGlowProps } from "./voice/VoiceGlow";
 export { VoiceWave, type VoiceWaveProps } from "./voice/VoiceWave";
 export type { VoiceAgentState, VoiceVisualizationProps } from "./voice/types";

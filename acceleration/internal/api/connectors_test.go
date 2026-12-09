@@ -273,6 +273,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	for _, withheld := range []string{
 		"endpoints", "vars", "authorize_params", "token_params", "identity", "capture",
 		"refresh", "rate_limit", "hooks", "manifest",
+		// A custom connector shows its protections; a built-in keeps them with the router.
+		"rate_limit_per", "refresh_ttl_seconds", "owner_email", "sensitive", "revoke_on_delete",
 	} {
 		s.NotContains(shown, withheld)
 	}
@@ -287,6 +289,8 @@ func (s *ConnectorsSuite) TestWhatTheRouterReadsToConnectIsNeverShown() {
 	for _, value := range []string{"SLACK", "mcp.slack.com", "slack.com/api", "$.team.id"} {
 		s.NotContains(string(raw), value)
 	}
+	// linear.yaml names read_only_tools, which stay with the router too.
+	s.Equal([]ConnectorSource{{Kind: "mcp"}}, s.get("linear").ToolSources)
 }
 
 func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
@@ -1466,6 +1470,193 @@ func (s *ConnectorsSuite) TestAConnectorShowsItsSourceKindAndNoAddress() {
 	s.Equal([]ConnectorSource{{Kind: "http"}}, listed[httpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed[mcpID])
 	s.Equal([]ConnectorSource{{Kind: "mcp"}}, listed["slack"])
+}
+
+// protectedConnector is customConnector as an MCP server over private data that turns on every
+// protection the request takes, with the client and scopes such a server asks for.
+func (s *ConnectorsSuite) protectedConnector(id string) map[string]any {
+	sent := s.customConnector(id)
+	sent["scopes"] = []string{"mcp", "openid"}
+	sent["client"] = map[string]any{"registration": []string{"customer"}, "auth_method": "client_secret_basic"}
+	for key, value := range map[string]any{"sensitive": true, "owner_email": true, "identity": []string{"sub"}, "read_only": true,
+		"revoke_on_delete": true, "refresh_ttl_seconds": 86400, "rate_limit_per": "user"} {
+		sent[key] = value
+	}
+	return sent
+}
+
+func (s *ConnectorsSuite) TestACustomConnectorWithEveryProtectionIsStoredAndReadBack() {
+	id := s.customID()
+
+	created := s.create(s.protectedConnector(id))
+
+	s.True(created.Sensitive)
+	s.True(created.OwnerEmail)
+	s.Equal([]string{"sub"}, created.Identity)
+	s.True(created.RevokeOnDelete)
+	s.Equal(86400, created.RefreshTTLSeconds)
+	s.Equal(ConnectorRateLimitScope("user"), created.RateLimitPer)
+	s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnly: true}}, created.ToolSources)
+	s.Equal(created.ToolSources, created.Sources)
+	s.Equal(created, s.get(id), "the answer to the create is the stored row")
+	listed := slices.IndexFunc(s.list(id).Items, func(item Connector) bool { return item.ID == id })
+	s.Require().GreaterOrEqual(listed, 0)
+	s.Equal(created, s.list(id).Items[listed])
+	stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Equal(core.Duration(24*time.Hour), stored.Manifest.Refresh.RefreshTTL)
+	s.Equal(core.RateLimitPerUser, stored.Manifest.RateLimit.Per)
+	s.Equal([]string{"sub", "email", "email_verified"}, []string{stored.Manifest.Capture[0].Name, stored.Manifest.Capture[1].Name,
+		stored.Manifest.Capture[2].Name})
+	s.Equal(1, s.create(s.protectedConnector(id)).Revision, "sending it again says the same")
+}
+
+func (s *ConnectorsSuite) TestACustomConnectorsReadOnlyToolsAreReadBackOnItsSource() {
+	id := s.customID()
+	sent := s.protectedConnector(id)
+	delete(sent, "read_only")
+	sent["read_only_tools"] = []string{"lookup", "search"}
+
+	created := s.create(sent)
+
+	s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: []string{"lookup", "search"}}}, s.get(id).ToolSources)
+	s.Equal(created, s.get(id))
+}
+
+// TestAProtectionWithoutWhatItNeedsIsRefusedNamingIt: each refusal is a 400 validation_failed
+// naming the field, every refused field at once, and nothing is stored.
+func (s *ConnectorsSuite) TestAProtectionWithoutWhatItNeedsIsRefusedNamingIt() {
+	for name, test := range map[string]struct {
+		change func(sent map[string]any)
+		answer string
+	}{
+		"owner_email and identity without openid": {func(sent map[string]any) { sent["scopes"] = []string{"mcp"} },
+			"validation failed: needs oauth2_code in schemes and openid in scopes, since it reads the email from the id_token (body.owner_email); " +
+				"needs oauth2_code in schemes and openid in scopes, since it reads the claims of the id_token (body.identity)"},
+		"read_only with read_only_tools": {func(sent map[string]any) { sent["read_only_tools"] = []string{"lookup"} },
+			"validation failed: cannot be sent with read_only, since read_only already says every tool only reads: send one of them (body.read_only_tools)"},
+		"read_only on an http connector": {func(sent map[string]any) {
+			http := s.httpConnector("")
+			delete(sent, "endpoint")
+			sent["http"], sent["schemes"], sent["client"], sent["scopes"] = http["http"], http["schemes"], nil, nil
+			for _, key := range []string{"owner_email", "identity", "revoke_on_delete", "refresh_ttl_seconds"} {
+				delete(sent, key)
+			}
+		}, "validation failed: can be sent only with endpoint: for http, set read_only on each tool instead (body.read_only)"},
+		"revoke_on_delete and refresh_ttl_seconds with a bearer token": {func(sent map[string]any) {
+			sent["schemes"], sent["client"], sent["scopes"] = []string{"api_key"}, nil, nil
+			delete(sent, "owner_email")
+			delete(sent, "identity")
+		}, "validation failed: needs oauth2_code in schemes, since only an OAuth grant can be revoked (body.revoke_on_delete); " +
+			"needs oauth2_code in schemes, since only an OAuth grant has a refresh token (body.refresh_ttl_seconds)"},
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		test.change(sent)
+
+		status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, name)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(raw, &answered), name)
+		s.Equal("validation_failed", answered.Error.Code, name)
+		s.Equal(test.answer, answered.Error.Message, name)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), name)
+	}
+}
+
+// TestAProtectionTheSchemaRefusesIsAValidationFailure: the request's schema carries core's limits
+// on the protections, so a value past one is refused before any rule of the manifest.
+func (s *ConnectorsSuite) TestAProtectionTheSchemaRefusesIsAValidationFailure() {
+	many := make([]string, 129)
+	for i := range many {
+		many[i] = fmt.Sprintf("tool_%d", i)
+	}
+	for name, change := range map[string]func(sent map[string]any){
+		"an uppercase claim":       func(sent map[string]any) { sent["identity"] = []string{"Sub"} },
+		"a claim of 65 characters": func(sent map[string]any) { sent["identity"] = []string{"a" + strings.Repeat("b", 64)} },
+		"9 claims":                 func(sent map[string]any) { sent["identity"] = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"} },
+		"a claim twice":            func(sent map[string]any) { sent["identity"] = []string{"sub", "sub"} },
+		"an empty tool name":       func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{""} },
+		"a tool name of 129": func(sent map[string]any) {
+			delete(sent, "read_only")
+			sent["read_only_tools"] = []string{strings.Repeat("t", 129)}
+		},
+		"129 tools":                   func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = many },
+		"a tool twice":                func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{"a", "a"} },
+		"a refresh_ttl of 0":          func(sent map[string]any) { sent["refresh_ttl_seconds"] = 0 },
+		"a refresh_ttl over 10 years": func(sent map[string]any) { sent["refresh_ttl_seconds"] = 315360001 },
+		"a rate limit per org":        func(sent map[string]any) { sent["rate_limit_per"] = "org" },
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		change(sent)
+
+		status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, name)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(raw, &answered), name)
+		s.Equal("validation_failed", answered.Error.Code, "%s: %s", name, raw)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), name)
+	}
+}
+
+// TestEachProtectionAtItsLimitAndEachRateLimitScopeIsStored: the request's schema takes every
+// rate_limit_per value and each value at its limit, so the schema is no tighter than core.
+func (s *ConnectorsSuite) TestEachProtectionAtItsLimitAndEachRateLimitScopeIsStored() {
+	tools := make([]string, core.CustomReadOnlyToolsMaxItems)
+	for i := range tools {
+		tools[i] = fmt.Sprintf("tool_%d", i)
+	}
+	claims := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
+	longClaim, longTool := "a"+strings.Repeat("b", 63), strings.Repeat("t", core.CustomToolNameMaxLength)
+	for name, test := range map[string]struct {
+		change func(sent map[string]any)
+		stored func(created Connector, manifest core.Manifest)
+	}{
+		"rate_limit_per app": {func(sent map[string]any) { sent["rate_limit_per"] = "app" },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(ConnectorRateLimitScope("app"), created.RateLimitPer)
+				s.Equal(core.RateLimitPerApp, manifest.RateLimit.Per)
+			}},
+		"rate_limit_per tenant": {func(sent map[string]any) { sent["rate_limit_per"] = "tenant" },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(ConnectorRateLimitScope("tenant"), created.RateLimitPer)
+				s.Equal(core.RateLimitPerTenant, manifest.RateLimit.Per)
+			}},
+		"a refresh_ttl of ten years": {func(sent map[string]any) { sent["refresh_ttl_seconds"] = 315360000 },
+			func(created Connector, manifest core.Manifest) {
+				s.Equal(315360000, created.RefreshTTLSeconds)
+				s.Equal(core.CustomRefreshTTLMax, manifest.Refresh.RefreshTTL)
+			}},
+		"8 claims": {func(sent map[string]any) { sent["identity"] = claims },
+			func(created Connector, _ core.Manifest) { s.Equal(claims, created.Identity) }},
+		"a claim of 64 characters": {func(sent map[string]any) { sent["identity"] = []string{longClaim} },
+			func(created Connector, _ core.Manifest) { s.Equal([]string{longClaim}, created.Identity) }},
+		"128 tools": {func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = tools },
+			func(created Connector, _ core.Manifest) {
+				s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: tools}}, created.ToolSources)
+			}},
+		"a tool name of 128": {func(sent map[string]any) { delete(sent, "read_only"); sent["read_only_tools"] = []string{longTool} },
+			func(created Connector, _ core.Manifest) {
+				s.Equal([]ConnectorSource{{Kind: "mcp", ReadOnlyTools: []string{longTool}}}, created.ToolSources)
+			}},
+	} {
+		id := s.customID()
+		sent := s.protectedConnector(id)
+		test.change(sent)
+
+		var created Connector
+		status := s.serverClient.do(http.MethodPost, "/v1/agents/connectors", sent, &created)
+
+		if !s.Equal(http.StatusOK, status, name) {
+			continue
+		}
+		stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
+		s.Require().NoError(err, name)
+		test.stored(created, stored.Manifest)
+	}
 }
 
 // customConnector is a custom MCP connector the router accepts. Its endpoint is a public IP

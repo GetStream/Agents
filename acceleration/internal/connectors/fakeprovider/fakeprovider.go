@@ -272,6 +272,8 @@ type Server struct {
 	refreshScopeSent bool
 	// lostOnce is set when LostResponseOnce has dropped its one answer.
 	lostOnce bool
+	// beforeRevoke runs before each revoke is answered (BeforeRevoke).
+	beforeRevoke func()
 	// metadataClient fetches client metadata documents under ClientMetadataDocuments.
 	metadataClient *http.Client
 	// posts are the messages chat.postMessage took under SlackChannel.
@@ -481,6 +483,14 @@ func (s *Server) Hits(path string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.hits[path]
+}
+
+// BeforeRevoke runs fn before each later revoke is answered, outside the server's lock, so a
+// test can act while a revoke is in flight, such as cancel the request that sent it. nil stops it.
+func (s *Server) BeforeRevoke(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beforeRevoke = fn
 }
 
 // Revoked is the kind of token each request to PathRevoke named, in order: "refresh_token",

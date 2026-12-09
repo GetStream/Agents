@@ -1,4 +1,7 @@
 import AuthenticationServices
+#if canImport(StreamAgentsNativeInterfaces)
+import StreamAgentsNativeInterfaces
+#endif
 import Foundation
 import UIKit
 
@@ -124,3 +127,5 @@ private final class PresentationAnchor: NSObject, ASWebAuthenticationPresentatio
         return scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first ?? ASPresentationAnchor()
     }
 }
+
+extension StreamAgentsAgentModule: StreamAgentsAgentModuleAPI {}

@@ -1,22 +1,9 @@
 import Foundation
 import Speech
 import AVFoundation
-import React
-
-/**
- * A sink for dictation events emitted from the native module.
- *
- * Implemented by the Obj-C++ TurboModule (`StreamAgentsDictation.mm`), which forwards these
- * calls into React Native’s event system through `RCTEventEmitter`.
- *
- * All payloads are plain `NSDictionary` objects.
- */
-@objc public protocol StreamAgentsDictationEventSink {
-    func emitOnState(_ value: NSDictionary)
-    func emitOnResult(_ value: NSDictionary)
-    func emitOnError(_ value: NSDictionary)
-    func emitOnLevel(_ value: NSDictionary)
-}
+#if canImport(StreamAgentsNativeInterfaces)
+import StreamAgentsNativeInterfaces
+#endif
 
 @objc(StreamAgentsDictationModule)
 public class StreamAgentsDictationModule: NSObject {
@@ -107,8 +94,8 @@ public class StreamAgentsDictationModule: NSObject {
      * the primary `start(_:)` implementation.
      */
     @objc(startWithOptions:eventEmitter:)
-    public func startWithOptions(_ options: NSDictionary?, eventEmitter: NSObject) {
-        start(options)
+    public func startWithOptions(_ options: [AnyHashable: Any]?, eventEmitter: NSObject) {
+        start(options.map { $0 as NSDictionary })
     }
 
     // -------------------------------------------------------------------------
@@ -566,7 +553,7 @@ public class StreamAgentsDictationModule: NSObject {
      * - `isFinal` (`Bool`): `true` for final results, `false` for interim
      */
     private func emitResult(text: String, isFinal: Bool) {
-        let payload: NSDictionary = [
+        let payload: [String: Any] = [
             "text": text,
             "isFinal": isFinal
         ]
@@ -580,7 +567,7 @@ public class StreamAgentsDictationModule: NSObject {
      * - `state` (`String`): one of `"idle"`, `"starting"`, `"listening"`, `"stopping"`
      */
     private func emitState(_ state: String) {
-        let payload: NSDictionary = [
+        let payload: [String: Any] = [
             "state": state
         ]
         eventSink?.emitOnState(payload)
@@ -623,10 +610,12 @@ public class StreamAgentsDictationModule: NSObject {
      * - `message` (`String`): human-readable description for logging / debugging
      */
     private func emitError(_ code: String, message: String) {
-        let payload: NSDictionary = [
+        let payload: [String: Any] = [
             "code": code,
             "message": message
         ]
         eventSink?.emitOnError(payload)
     }
 }
+
+extension StreamAgentsDictationModule: StreamAgentsDictationModuleAPI {}

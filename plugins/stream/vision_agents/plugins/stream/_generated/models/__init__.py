@@ -213,6 +213,7 @@ from .connector_page import ConnectorPage
 from .connector_provider_app import ConnectorProviderApp
 from .connector_provider_app_fields import ConnectorProviderAppFields
 from .connector_provider_app_request import ConnectorProviderAppRequest
+from .connector_rate_limit_scope import ConnectorRateLimitScope
 from .connector_sandbox import ConnectorSandbox
 from .connector_setup import ConnectorSetup
 from .connector_setup_step import ConnectorSetupStep
@@ -915,6 +916,7 @@ __all__ = (
     "ConnectorProviderApp",
     "ConnectorProviderAppFields",
     "ConnectorProviderAppRequest",
+    "ConnectorRateLimitScope",
     "ConnectorSandbox",
     "ConnectorSetup",
     "ConnectorSetupStep",

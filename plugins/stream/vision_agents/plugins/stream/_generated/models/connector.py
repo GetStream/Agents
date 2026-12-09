@@ -8,6 +8,7 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..models.connector_rate_limit_scope import ConnectorRateLimitScope
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
@@ -61,6 +62,18 @@ class Connector:
             setup (ConnectorSetup | Unset): What a person does at the provider before the first consent.
             sync_hash (str | Unset): The fingerprint of the file the CLI last synced onto this connector. Absent on a built-
                 in, and on a connector that was never synced or was written since by anything that is not a sync.
+            identity (list[str] | Unset): The claims of the id_token that make the account id, in order. Shown only on a
+                custom connector.
+            owner_email (bool | Unset): If true, a user's first consent must sign in with the email you gave for that user.
+                Shown only on a custom connector.
+            rate_limit_per (ConnectorRateLimitScope | Unset): Which connections pause together after the provider answers
+                429. app is every connection of the app, tenant every connection with the same first identity claim, and user
+                every connection to the same account. Without identity, tenant and user pause only the connection that got the
+                429.
+            refresh_ttl_seconds (int | Unset): How long a refresh token lives, in seconds. Shown only on a custom connector.
+            revoke_on_delete (bool | Unset): If true, deleting a connection revokes its grant at the provider. Shown only on
+                a custom connector.
+            sensitive (bool | Unset): If true, the connector's tools read private data. Shown only on a custom connector.
     """
 
     channel: bool
@@ -82,6 +95,12 @@ class Connector:
     sandbox: ConnectorSandbox | Unset = UNSET
     setup: ConnectorSetup | Unset = UNSET
     sync_hash: str | Unset = UNSET
+    identity: list[str] | Unset = UNSET
+    owner_email: bool | Unset = UNSET
+    rate_limit_per: ConnectorRateLimitScope | Unset = UNSET
+    refresh_ttl_seconds: int | Unset = UNSET
+    revoke_on_delete: bool | Unset = UNSET
+    sensitive: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -155,6 +174,22 @@ class Connector:
 
         sync_hash = self.sync_hash
 
+        identity: list[str] | Unset = UNSET
+        if not isinstance(self.identity, Unset):
+            identity = self.identity
+
+        owner_email = self.owner_email
+
+        rate_limit_per: str | Unset = UNSET
+        if not isinstance(self.rate_limit_per, Unset):
+            rate_limit_per = self.rate_limit_per.value
+
+        refresh_ttl_seconds = self.refresh_ttl_seconds
+
+        revoke_on_delete = self.revoke_on_delete
+
+        sensitive = self.sensitive
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -188,6 +223,18 @@ class Connector:
             field_dict["setup"] = setup
         if sync_hash is not UNSET:
             field_dict["sync_hash"] = sync_hash
+        if identity is not UNSET:
+            field_dict["identity"] = identity
+        if owner_email is not UNSET:
+            field_dict["owner_email"] = owner_email
+        if rate_limit_per is not UNSET:
+            field_dict["rate_limit_per"] = rate_limit_per
+        if refresh_ttl_seconds is not UNSET:
+            field_dict["refresh_ttl_seconds"] = refresh_ttl_seconds
+        if revoke_on_delete is not UNSET:
+            field_dict["revoke_on_delete"] = revoke_on_delete
+        if sensitive is not UNSET:
+            field_dict["sensitive"] = sensitive
 
         return field_dict
 
@@ -312,6 +359,23 @@ class Connector:
 
         sync_hash = d.pop("sync_hash", UNSET)
 
+        identity = cast(list[str], d.pop("identity", UNSET))
+
+        owner_email = d.pop("owner_email", UNSET)
+
+        _rate_limit_per = d.pop("rate_limit_per", UNSET)
+        rate_limit_per: ConnectorRateLimitScope | Unset
+        if isinstance(_rate_limit_per, Unset):
+            rate_limit_per = UNSET
+        else:
+            rate_limit_per = ConnectorRateLimitScope._decode(_rate_limit_per)
+
+        refresh_ttl_seconds = d.pop("refresh_ttl_seconds", UNSET)
+
+        revoke_on_delete = d.pop("revoke_on_delete", UNSET)
+
+        sensitive = d.pop("sensitive", UNSET)
+
         connector = cls(
             channel=channel,
             client=client,
@@ -332,6 +396,12 @@ class Connector:
             sandbox=sandbox,
             setup=setup,
             sync_hash=sync_hash,
+            identity=identity,
+            owner_email=owner_email,
+            rate_limit_per=rate_limit_per,
+            refresh_ttl_seconds=refresh_ttl_seconds,
+            revoke_on_delete=revoke_on_delete,
+            sensitive=sensitive,
         )
 
         connector.additional_properties = d

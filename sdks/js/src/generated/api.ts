@@ -1137,7 +1137,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Add a custom connector
-         * @description Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+         * @description Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -1166,7 +1166,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Delete a custom connector
-         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -6677,11 +6677,17 @@ export type components = {
             readonly description?: string;
             /** @description Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does. */
             readonly id: string;
+            /** @description The claims of the id_token that make the account id, in order. Shown only on a custom connector. */
+            readonly identity?: readonly string[];
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
+            /** @description If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector. */
+            readonly owner_email?: boolean;
             /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
+            /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector. */
+            readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
             /**
              * Format: uri
              * @description The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -6689,15 +6695,24 @@ export type components = {
             readonly redirect_uri?: string;
             /**
              * Format: int64
+             * @description How long a refresh token lives, in seconds. Shown only on a custom connector.
+             */
+            readonly refresh_ttl_seconds?: number;
+            /**
+             * Format: int64
              * @description The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
              */
             readonly revision: number;
+            /** @description If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector. */
+            readonly revoke_on_delete?: boolean;
             /** @description How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access. */
             readonly sandbox?: components["schemas"]["ConnectorSandbox"];
             /** @description How a connection may authenticate, such as oauth2_code. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for. */
             readonly scopes: readonly string[] | null;
+            /** @description If true, the connector's tools read private data. Shown only on a custom connector. */
+            readonly sensitive?: boolean;
             /** @description What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing. */
             readonly setup?: components["schemas"]["ConnectorSetup"];
             /**
@@ -6970,6 +6985,11 @@ export type components = {
             /** @description The app's name in the customer's workspace. */
             readonly name: string;
         };
+        /**
+         * @description Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+         * @enum {string}
+         */
+        readonly ConnectorRateLimitScope: "app" | "tenant" | "user";
         /** @description How code in an agent's sandbox reaches the provider's API with a connection's credential. */
         readonly ConnectorSandbox: {
             /** @description The env var code in the sandbox reads, such as GITHUB_TOKEN. Its value is a placeholder: the sandbox's egress puts the connection's credential in its place, only in a request header and only to one of hosts. */
@@ -6992,9 +7012,13 @@ export type components = {
             readonly description: string;
             readonly title: string;
         };
-        /** @description One way a connector's tools are reached. Only its kind is shown. */
+        /** @description One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential. */
         readonly ConnectorSource: {
             readonly kind: components["schemas"]["ConnectorSourceKind"];
+            /** @description If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector. */
+            readonly read_only?: boolean;
+            /** @description The tools of the source that only read, by name. Shown only on a custom connector. */
+            readonly read_only_tools?: readonly string[];
         };
         /**
          * @description mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
@@ -7390,11 +7414,30 @@ export type components = {
             readonly http?: components["schemas"]["CustomHTTPAPI"];
             /** @description Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same. */
             readonly id: string;
+            /** @description The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes. */
+            readonly identity?: readonly string[] | null;
             readonly name: string;
+            /** @description If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes. */
+            readonly owner_email?: boolean;
+            /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call. */
+            readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
+            /** @description If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write. */
+            readonly read_only?: boolean;
+            /** @description The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only. */
+            readonly read_only_tools?: readonly string[] | null;
+            /**
+             * Format: int64
+             * @description How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+             */
+            readonly refresh_ttl_seconds?: number;
+            /** @description If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes. */
+            readonly revoke_on_delete?: boolean;
             /** @description How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for, each an RFC 6749 scope token. */
             readonly scopes?: readonly string[] | null;
+            /** @description If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive. */
+            readonly sensitive?: boolean;
             /** @description The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one. */
             readonly sync_hash?: string;
         };

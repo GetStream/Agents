@@ -413,6 +413,7 @@ type Server struct {
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	forcedDeleteWait time.Duration
 	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
 	// Field so a test need not wait out the real interval.
@@ -681,6 +682,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		forcedDeleteWait:   forcedDeleteWait,
 		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
 		exports:            make(chan struct{}, maxExports),

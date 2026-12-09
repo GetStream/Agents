@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -65,6 +66,43 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsEndsEachOfTheirGrants
 	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
 	s.assertRefusedAtTheProvider(firstStored, firstManifest)
 	s.assertRefusedAtTheProvider(secondStored, secondManifest)
+}
+
+// A grant whose tokens cannot be opened does not stop the user delete, as it stops a forced
+// delete of a connector: it is logged, and the grant that was read is still revoked.
+func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsRevokesTheGrantItCouldRead() {
+	alice := s.data.createUser()
+	first := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	firstStored, firstManifest := s.held(first)
+	s.sealUnderUnknownKey(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil))
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+second, nil, nil))
+	s.Contains(s.logged.String(), "read the tokens of connection "+second)
+}
+
+// A store that fails after it read a grant's tokens still read them, so the user delete
+// revokes that grant too.
+func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsRevokesAGrantWhoseStoreFailsAfterTheRead() {
+	alice := s.data.createUser()
+	first := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	firstStored, firstManifest := s.held(first)
+	secondStored, secondManifest := s.held(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(second)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil))
+
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.assertRefusedAtTheProvider(secondStored, secondManifest)
+	s.Contains(s.logged.String(), "read the tokens of connection "+second)
 }
 
 // A revoke the provider refuses is logged, and the user's connections are deleted all the same.
@@ -179,6 +217,24 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientEndsEachGrantIssuedToIt()
 
 	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
+	s.putClient(connector, s.provider.ClientSecret)
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.assertRefusedAtTheProvider(secondStored, secondManifest)
+}
+
+// A store that fails after it read a grant's tokens still read them, so the client removal
+// revokes that grant too.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAGrantWhoseStoreFailsAfterTheRead() {
+	connector, first := s.clientConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.clientUsersConnection(connector)
+	firstStored, firstManifest := s.held(first)
+	secondStored, secondManifest := s.held(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(second)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
 	s.putClient(connector, s.provider.ClientSecret)
 	s.assertRefusedAtTheProvider(firstStored, firstManifest)
 	s.assertRefusedAtTheProvider(secondStored, secondManifest)
@@ -316,4 +372,28 @@ func (s *AuthorizationsSuite) clientConnection(revoke, extra string) (connector,
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
 	s.connect(created.ID)
 	return connector, created.ID
+}
+
+// failingAfterTheRead is a credential store whose Update of the connections in ids runs as the
+// store's does, then fails, as a store does whose unlock fails after it read the tokens.
+type failingAfterTheRead struct {
+	core.CredentialStore
+	ids []string
+}
+
+func (f failingAfterTheRead) Update(ctx context.Context, ref core.ConnectionRef,
+	fn func(*core.CredentialState, func() error) (bool, error)) error {
+	err := f.CredentialStore.Update(ctx, ref, fn)
+	if err == nil && slices.Contains(f.ids, ref.ConnectionID) {
+		return errors.New("test: the store failed after the read")
+	}
+	return err
+}
+
+// failAfterTheRead makes the router's credential store fail after it read the tokens of each of
+// ids, until the test ends.
+func (s *AuthorizationsSuite) failAfterTheRead(ids ...string) {
+	credentials := s.router.credentials
+	s.router.credentials = failingAfterTheRead{CredentialStore: credentials, ids: ids}
+	s.T().Cleanup(func() { s.router.credentials = credentials })
 }

@@ -514,8 +514,18 @@ func (s *Server) deleteConnection(ctx context.Context, request *deleteConnection
 // heldCredentials is the credential state a connection holds, zero when it holds none or it
 // cannot be read: a delete is never refused over a log line or a revoke.
 func (s *Server) heldCredentials(ctx context.Context, connection store.ConnectorConnection) core.CredentialState {
+	held, err := s.readHeldCredentials(ctx, connection)
+	if err != nil {
+		s.logger.Warn("could not read a connection's tokens before its delete", "connection", connection.ID, "error", err)
+	}
+	return held
+}
+
+// readHeldCredentials is the credential state a connection holds, zero when it holds none, or
+// why it cannot be read.
+func (s *Server) readHeldCredentials(ctx context.Context, connection store.ConnectorConnection) (core.CredentialState, error) {
 	if len(connection.CredentialsSealed) == 0 || s.credentials == nil {
-		return core.CredentialState{}
+		return core.CredentialState{}, nil
 	}
 	var held core.CredentialState
 	err := s.credentials.Update(ctx, core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID},
@@ -523,10 +533,7 @@ func (s *Server) heldCredentials(ctx context.Context, connection store.Connector
 			held = *state
 			return false, nil
 		})
-	if err != nil {
-		s.logger.Warn("could not read a connection's tokens before its delete", "connection", connection.ID, "error", err)
-	}
-	return held
+	return held, err
 }
 
 // revokeTimeout bounds a revoke after a delete: one revoke POST, which the scheme's egress
@@ -556,34 +563,61 @@ func (s *Server) revokeAtProvider(ctx context.Context, connection store.Connecto
 
 // revocableGrants is the credential state of each of connections whose manifest revision says
 // revoke_on_delete, by connection id, read before a change drops it or the client its revoke
-// needs. A connection that does not opt in is not read, so its row is left as it was: a read
-// may write (pgsealed rewraps a blob under an old key). A definition that cannot be read
-// leaves its connection out: the change is never refused over a revoke. Each revision is read
-// once, as a client's connections are mostly of one.
+// needs. A connection whose definition or tokens cannot be read is left out and logged: the
+// change is never refused over a revoke.
 func (s *Server) revocableGrants(ctx context.Context, connections []store.ConnectorConnection) map[string]core.CredentialState {
+	held, unread := s.readRevocableGrants(ctx, connections)
+	if unread != nil {
+		s.logger.Warn("could not read whether a connection's grant is revoked", "error", unread)
+	}
+	return held
+}
+
+// readRevocableGrants is revocableGrants, and why the grants it left out could not be read. A
+// connection that does not opt in is not read, so its row is left as it was: a read may write
+// (pgsealed rewraps a blob under an old key). A connection deleted since it was listed, alone
+// or with its connector, is left out with no error: that delete revoked its grant. Each
+// revision is read once, as a client's connections are mostly of one.
+func (s *Server) readRevocableGrants(ctx context.Context, connections []store.ConnectorConnection) (map[string]core.CredentialState, error) {
 	type revision struct {
 		connector string
 		revision  int
 	}
 	optsIn := map[revision]bool{}
 	held := map[string]core.CredentialState{}
+	var unread []error
 	for _, connection := range connections {
 		key := revision{connection.ConnectorID, connection.DefinitionRevision}
 		revokes, read := optsIn[key]
 		if !read {
 			definition, err := s.store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+			// The store deletes a connector's definitions with its connections, so the
+			// connection is gone too.
+			if errors.Is(err, store.ErrNoConnectorDefinition) {
+				continue
+			}
 			if err != nil {
-				s.logger.Warn("could not read whether a connection's grant is revoked", "connection", connection.ID, "error", err)
+				unread = append(unread, stack.Wrap(fmt.Errorf("api: read whether the grant of connection %s is revoked: %w", connection.ID, err)))
 				continue
 			}
 			revokes = definition.Manifest.RevokeOnDelete
 			optsIn[key] = revokes
 		}
-		if revokes {
-			held[connection.ID] = s.heldCredentials(ctx, connection)
+		if !revokes {
+			continue
 		}
+		state, err := s.readHeldCredentials(ctx, connection)
+		if errors.Is(err, store.ErrNoConnectorConnection) {
+			continue
+		}
+		// A store that fails after it read the tokens still read them, so they are kept for the
+		// callers that revoke what they could read.
+		if err != nil {
+			unread = append(unread, stack.Wrap(fmt.Errorf("api: read the tokens of connection %s: %w", connection.ID, err)))
+		}
+		held[connection.ID] = state
 	}
-	return held
+	return held, errors.Join(unread...)
 }
 
 // revokeGrants revokes at the provider each of connections revocableGrants read, as
