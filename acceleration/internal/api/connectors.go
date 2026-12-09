@@ -647,6 +647,23 @@ func (a *mcpAnswer) answered() bool {
 // the store's delete gives up on a lock after the connection's lock_timeout.
 const forcedDeleteWait = time.Minute
 
+// forcedDeleteRanOut notes whether the bound of a forced delete's reads has passed, and logs it.
+func (s *Server) forcedDeleteRanOut(ctx, reads context.Context, connector string) bool {
+	deadline, _ := reads.Deadline()
+	if time.Now().Before(deadline) {
+		return false
+	}
+	s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
+		"connector", connector, "wait", s.forcedDeleteWait)
+	return true
+}
+
+// errForcedDeleteWait is the answer to a forced delete whose reads ran out of time, before it
+// changed anything.
+func errForcedDeleteWait(connector string) APIError {
+	return unavailable(fmt.Sprintf("the connections of the connector with ID %q could not all be read just now: try again", connector))
+}
+
 // deleteConnector deletes one of the caller's own definitions, refused while something uses
 // it unless forced (store.ConnectorDefinitions.Delete).
 func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRequest) (*struct{}, error) {
@@ -670,15 +687,17 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 		defer cancel()
 		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(reads, customerID, request.ID)
 		if err != nil {
+			// A read that fails once the bound ran out is the same wait as one that ends late.
+			if s.forcedDeleteRanOut(ctx, reads, request.ID) {
+				return nil, errForcedDeleteWait(request.ID)
+			}
 			return nil, err
 		}
 		held = s.revocableGrants(reads, granted)
 		// A grant left unread would lose its tokens to the delete and stay live at the provider.
 		// The driver can fail a read at the deadline before reads says it is done.
-		if deadline, _ := reads.Deadline(); !time.Now().Before(deadline) {
-			s.logger.WarnContext(ctx, "a forced connector delete gave up reading the connector's grants",
-				"connector", request.ID, "wait", s.forcedDeleteWait)
-			return nil, unavailable(fmt.Sprintf("the connections of the connector with ID %q could not all be read just now: try again", request.ID))
+		if s.forcedDeleteRanOut(ctx, reads, request.ID) {
+			return nil, errForcedDeleteWait(request.ID)
 		}
 		revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 	}

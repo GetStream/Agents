@@ -379,21 +379,103 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatWaitsForAGrantPastItsBoundCha
 	s.Contains(answer.Body.String(), `"code":"unavailable"`)
 	s.Contains(answer.Body.String(), "could not all be read just now: try again")
 	s.NotContains(answer.Body.String(), "internal_error")
-	cause := 0
-	for line := range strings.Lines(s.logged.String()) {
-		if strings.Contains(line, "a forced connector delete gave up reading the connector's grants") {
-			cause++
-			s.Contains(line, "level=WARN")
-			s.Contains(line, "connector="+connector)
-			s.NotContains(line, "stack")
-		}
-	}
-	s.Equal(1, cause)
+	causes := s.giveUpLines(connector)
+	s.Require().Len(causes, 1)
+	s.Contains(causes[0], "level=WARN")
+	s.NotContains(causes[0], "stack")
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
 	for _, id := range ids {
 		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
 	}
+}
+
+// A forced delete whose read of the grants is held past the bound answers like a credential wait
+// at the bound: a 503 "unavailable", with nothing revoked or deleted and the same log line.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseGrantReadIsHeldPastItsBoundIsUnavailable() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.boundForcedDelete(300 * time.Millisecond)
+	s.onGrantRead(func(ctx context.Context) context.Context {
+		<-ctx.Done()
+		return ctx
+	})
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusServiceUnavailable, answer.Code)
+	s.Contains(answer.Body.String(), `"code":"unavailable"`)
+	s.Contains(answer.Body.String(), "could not all be read just now: try again")
+	causes := s.giveUpLines(connector)
+	s.Require().Len(causes, 1)
+	s.Contains(causes[0], "level=WARN")
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.onGrantRead(nil)
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+connector, nil, nil))
+	for _, id := range ids {
+		s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status, id)
+	}
+}
+
+// A read of the grants that fails inside the bound is still a 500 with nothing of the cause in the
+// answer: only a read that ran out of time is a wait to try again.
+func (s *AuthorizationsSuite) TestAForcedDeleteWhoseGrantReadFailsInsideItsBoundIsInternal() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.onGrantRead(func(ctx context.Context) context.Context {
+		failed, cancel := context.WithCancel(ctx)
+		cancel()
+		return failed
+	})
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusInternalServerError, answer.Code)
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.NotContains(answer.Body.String(), "unavailable")
+	s.Empty(s.giveUpLines(connector))
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+}
+
+// grantReads runs act on the context of each read of a custom connector's granted connections,
+// while it is set, so a test holds that read or fails it.
+type grantReads struct {
+	act atomic.Pointer[func(context.Context) context.Context]
+}
+
+func (g *grantReads) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	act := g.act.Load()
+	if act == nil || !strings.Contains(event.Query, `cc.credentials_sealed <> ''::bytea`) {
+		return ctx
+	}
+	return (*act)(ctx)
+}
+
+func (*grantReads) AfterQuery(context.Context, *bun.QueryEvent) {}
+
+// onGrantRead sets what happens to the next reads of the grants of a custom connector, until the
+// test ends; nil lets them pass.
+func (s *AuthorizationsSuite) onGrantRead(act func(context.Context) context.Context) {
+	if act == nil {
+		s.grantReads.act.Store(nil)
+		return
+	}
+	s.grantReads.act.Store(&act)
+	s.T().Cleanup(func() { s.grantReads.act.Store(nil) })
+}
+
+// giveUpLines are the log lines that say a forced delete of connector gave up reading its grants.
+func (s *AuthorizationsSuite) giveUpLines(connector string) []string {
+	var lines []string
+	for line := range strings.Lines(s.logged.String()) {
+		if strings.Contains(line, "a forced connector delete gave up reading the connector's grants") &&
+			strings.Contains(line, "connector="+connector) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 // boundForcedDelete sets the bound of a forced delete's waits to wait for the test.

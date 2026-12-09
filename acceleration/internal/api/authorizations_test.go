@@ -61,6 +61,8 @@ type AuthorizationsSuite struct {
 	RouterSuite
 	provider *fakeprovider.Server
 	scheme   *oauth2code.Scheme
+	// grantReads holds or fails the read of a custom connector's grants, as onGrantRead says.
+	grantReads *grantReads
 	// logged is what the router logged, for the lines a consent that ends otherwise leaves.
 	logged *lockedLog
 	// endpointRefused, when set, is why the scheme refuses every endpoint.
@@ -115,7 +117,8 @@ func (s *AuthorizationsSuite) SetupSuite() {
 	s.logged = &lockedLog{}
 	s.logs = s.logged
 	s.definitionReads = &definitionReads{}
-	s.queryHooks = append(s.queryHooks, s.definitionReads)
+	s.grantReads = &grantReads{}
+	s.queryHooks = append(s.queryHooks, s.definitionReads, s.grantReads)
 	s.RouterSuite.SetupSuite()
 }
 
