@@ -1268,13 +1268,61 @@ func TestSyncSendsTheToolGroups(t *testing.T) {
 		t.Fatalf("tools went as %+v", sent)
 	}
 	booking, refunds := (*sent)[0], (*sent)[1]
-	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil {
+	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil || booking.Definitions != nil {
 		t.Errorf("a group that says nothing more went as %+v", booking)
 	}
 	if refunds.Loading == nil || *refunds.Loading != acceleration.ToolLoadingDeferred ||
 		refunds.OutputRetention == nil || *refunds.OutputRetention != "30d" ||
 		!slices.Equal(refunds.Tools, []string{"refund_booking", "void_ticket"}) {
 		t.Errorf("refunds went as %+v", refunds)
+	}
+}
+
+func TestSyncSendsAToolGroupsDefinitionsWithTheirSchemaAsWritten(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", `tools:
+  - name: device
+    tools: [get_location, list_events]
+    definitions:
+      - name: get_location
+        description: Where the person is, as a city.
+        display_title: Checking your location
+        parameters:
+          type: object
+          properties:
+            purpose:
+              type: string
+              description: Why the location is needed.
+            accuracy: {type: integer, minimum: 1}
+          required: [purpose]
+          additionalProperties: false
+        approval:
+          title: Share your location?
+          reason_argument: purpose
+      - {name: list_events, description: The person's events for a day.}
+`)
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent, err := json.Marshal((*router.syncs[0].Tools)[0].Definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"approval":{"reason_argument":"purpose","title":"Share your location?"},` +
+		`"description":"Where the person is, as a city.","display_title":"Checking your location",` +
+		`"name":"get_location","parameters":{"additionalProperties":false,"properties":{` +
+		`"accuracy":{"minimum":1,"type":"integer"},` +
+		`"purpose":{"description":"Why the location is needed.","type":"string"}},` +
+		`"required":["purpose"],"type":"object"}},` +
+		`{"description":"The person's events for a day.","name":"list_events"}]`
+	if string(sent) != want {
+		t.Errorf("the definitions went as\n%s\nnot\n%s", sent, want)
 	}
 }
 

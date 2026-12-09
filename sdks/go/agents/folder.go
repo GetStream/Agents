@@ -251,7 +251,34 @@ type ToolGroupSettings struct {
 	// given and gave back: none, or a duration such as 12h or 30d. Empty is as long as the
 	// session.
 	OutputRetention string `yaml:"output_retention"`
+	// Definitions describe functions in Tools that a device runs, at most one for each name.
+	Definitions []ToolDefinitionSettings `yaml:"definitions"`
 }
+
+// ToolDefinitionSettings is what the model is told about one function of a group.
+type ToolDefinitionSettings struct {
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	// Parameters is a JSON Schema object of the function's arguments. Nil when it takes none.
+	Parameters   map[string]any `yaml:"parameters"`
+	DisplayTitle string         `yaml:"display_title"`
+	// Approval is the question a person answers before a call runs. Nil asks nothing.
+	Approval *ToolApprovalSettings `yaml:"approval"`
+}
+
+// ToolApprovalSettings is the question a person answers before a call to a function runs.
+type ToolApprovalSettings struct {
+	Title          string `yaml:"title"`
+	Message        string `yaml:"message"`
+	ReasonArgument string `yaml:"reason_argument"`
+	AllowTitle     string `yaml:"allow_title"`
+	DeclineTitle   string `yaml:"decline_title"`
+}
+
+var (
+	toolDefinitionKeys = []string{"name", "description", "parameters", "display_title", "approval"}
+	toolApprovalKeys   = []string{"title", "message", "reason_argument", "allow_title", "decline_title"}
+)
 
 // toolLoadings are what a group's or a connector's loading may say.
 var toolLoadings = []string{"full", "summary", "deferred"}
@@ -269,7 +296,7 @@ func (t *toolGroupList) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.SequenceNode {
 		return fmt.Errorf("line %d: tools must be a list of groups", node.Line)
 	}
-	keys := []string{"name", "loading", "tools", "output_retention"}
+	keys := []string{"name", "loading", "tools", "output_retention", "definitions"}
 	groups := make(toolGroupList, 0, len(node.Content))
 	for _, item := range node.Content {
 		if item.Kind != yaml.MappingNode {
@@ -279,6 +306,11 @@ func (t *toolGroupList) UnmarshalYAML(node *yaml.Node) error {
 			if key := item.Content[index]; !slices.Contains(keys, key.Value) {
 				return fmt.Errorf("line %d: %q is not something a tool group says; %s are", key.Line, key.Value,
 					strings.Join(keys, ", "))
+			}
+		}
+		if definitions := keyValue(item, "definitions"); definitions != nil {
+			if err := checkToolDefinitions(definitions); err != nil {
+				return err
 			}
 		}
 		var group ToolGroupSettings
@@ -398,6 +430,57 @@ func (c *ConnectorSettings) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // keyLine is the line of a mapping's key, or the mapping's own line when it has none.
+// checkToolDefinitions refuses a definition with a key it does not know, or without a name, so a
+// misspelled key fails here and not after the sync.
+func checkToolDefinitions(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return fmt.Errorf("line %d: definitions must be a list, one mapping for each function", node.Line)
+	}
+	for _, item := range node.Content {
+		if item.Kind != yaml.MappingNode {
+			return fmt.Errorf("line %d: a tool definition is a mapping with a name and a description", item.Line)
+		}
+		if err := knownKeys(item, toolDefinitionKeys, "a tool definition"); err != nil {
+			return err
+		}
+		if name := keyValue(item, "name"); name == nil || name.Value == "" {
+			return fmt.Errorf("line %d: a tool definition needs a name", item.Line)
+		}
+		if parameters := keyValue(item, "parameters"); parameters != nil && parameters.Kind != yaml.MappingNode {
+			return fmt.Errorf("line %d: parameters must be a JSON Schema object, such as {type: object}", parameters.Line)
+		}
+		if approval := keyValue(item, "approval"); approval != nil {
+			if approval.Kind != yaml.MappingNode {
+				return fmt.Errorf("line %d: approval must be a mapping with a title", approval.Line)
+			}
+			if err := knownKeys(approval, toolApprovalKeys, "an approval"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func knownKeys(node *yaml.Node, keys []string, what string) error {
+	for index := 0; index < len(node.Content); index += 2 {
+		if key := node.Content[index]; !slices.Contains(keys, key.Value) {
+			return fmt.Errorf("line %d: %q is not something %s says; %s are", key.Line, key.Value, what,
+				strings.Join(keys, ", "))
+		}
+	}
+	return nil
+}
+
+// keyValue is the value of the mapping's key, or nil when the mapping does not have it.
+func keyValue(node *yaml.Node, name string) *yaml.Node {
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		if node.Content[index].Value == name {
+			return node.Content[index+1]
+		}
+	}
+	return nil
+}
+
 func keyLine(node *yaml.Node, name string) int {
 	for index := 0; index+1 < len(node.Content); index += 2 {
 		if node.Content[index].Value == name {
