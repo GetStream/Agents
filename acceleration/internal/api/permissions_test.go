@@ -180,10 +180,9 @@ func (s *PermissionsSuite) TestTheBackendActingForAUserIsRefusedNothing() {
 	s.NotEqual(http.StatusForbidden, acting.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
 }
 
-// The voice socket is served by hand, outside Huma: a check made only in Huma's operations would
-// let a guest open it and talk.
-func (s *PermissionsSuite) TestAGuestIsRefusedTheVoiceSocketBeforeTheUpgrade() {
-	connection, response, err := s.guestClient.dial("/v1/agents/socket")
+// refusedSocketHandshake dials the voice socket as client and returns the refusal that came instead of the upgrade.
+func (s *RouterSuite) refusedSocketHandshake(client *testClient) (*http.Response, ErrorResponse) {
+	connection, response, err := client.dial("/v1/agents/socket")
 	if err == nil {
 		_ = connection.Close()
 	}
@@ -193,6 +192,13 @@ func (s *PermissionsSuite) TestAGuestIsRefusedTheVoiceSocketBeforeTheUpgrade() {
 	s.Require().NoError(err)
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	return response, answered
+}
+
+// The voice socket is served by hand, outside Huma: a check made only in Huma's operations would
+// let a guest open it and talk.
+func (s *PermissionsSuite) TestAGuestIsRefusedTheVoiceSocketBeforeTheUpgrade() {
+	response, answered := s.refusedSocketHandshake(s.guestClient)
 
 	s.Equal(http.StatusForbidden, response.StatusCode)
 	s.Equal(errcode.PermissionDenied, answered.Error.Code)
@@ -762,13 +768,12 @@ func (s *ShadowPermissionsSuite) TestAFrameThatNeedsOnlyTheSocketIsNotCountedAga
 	s.Equal(0.0, testutil.ToFloat64(counted)-before)
 }
 
-// enforcingTheApp makes the router enforce for the suite's app while the mode stays shadow, as
-// ROUTER_PERMISSIONS_ENFORCE_APPS does. The sessions' own checker stays in shadow.
+// enforcingTheApp is enforcingApps for the suite's app.
 func (s *ShadowPermissionsSuite) enforcingTheApp() {
 	s.enforcingApps(s.customerID())
 }
 
-// enforcingApps is enforcingTheApp for the apps named.
+// enforcingApps puts the given apps on the enforce list while the router mode stays shadow.
 func (s *ShadowPermissionsSuite) enforcingApps(apps ...string) {
 	shadow := s.router.permissions
 	s.router.permissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow,
@@ -788,8 +793,8 @@ func (s *ShadowPermissionsSuite) TestAFrameIsRefusedInAnAppListedForEnforce() {
 	s.Equal(errcode.PermissionDenied, s.await(events, "error")["code"])
 }
 
-// An operation is checked in the mode of the caller's app: a check given another app id would only
-// count the guest in an app that is listed for enforce.
+// The router checks an operation in the mode of the caller's app. With a wrong app id, a guest in a
+// listed app is only counted.
 func (s *ShadowPermissionsSuite) TestAGuestIsRefusedAnOperationInAnAppListedForEnforce() {
 	s.enforcingTheApp()
 
@@ -800,31 +805,22 @@ func (s *ShadowPermissionsSuite) TestAGuestIsRefusedAnOperationInAnAppListedForE
 	s.Contains(message, `"search.run"`)
 }
 
-// The control: an app that is not on the list stays in shadow, so its guest is counted and let through.
+// Control: an app that is not on the enforce list stays in shadow. Its guest is counted and let through.
 func (s *ShadowPermissionsSuite) TestAGuestIsOnlyCountedInAnAppNotListedForEnforce() {
 	s.enforcingApps(s.utils.uuid())
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), "search")
 	before := testutil.ToFloat64(counted)
 
-	s.NotEqual(http.StatusForbidden, s.guestClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
+	s.Equal(http.StatusOK, s.guestClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
 
 	s.Equal(1.0, testutil.ToFloat64(counted)-before)
 }
 
-// The voice socket is served by hand, so Permitted makes its check and needs the app too.
+// The voice socket is served by hand. Its Permitted call makes the check, so it must get the app id.
 func (s *ShadowPermissionsSuite) TestAGuestIsRefusedTheVoiceSocketInAnAppListedForEnforce() {
 	s.enforcingTheApp()
 
-	connection, response, err := s.guestClient.dial("/v1/agents/socket")
-	if err == nil {
-		_ = connection.Close()
-	}
-	s.Require().Error(err, "the handshake was accepted")
-	s.Require().NotNil(response)
-	payload, err := readAll(response)
-	s.Require().NoError(err)
-	var answered ErrorResponse
-	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	response, answered := s.refusedSocketHandshake(s.guestClient)
 
 	s.Equal(http.StatusForbidden, response.StatusCode)
 	s.Equal(errcode.PermissionDenied, answered.Error.Code)
