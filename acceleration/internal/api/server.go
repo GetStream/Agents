@@ -257,7 +257,7 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
-	// CallbackURL is the public address of this region's routers, which telephony vendors call
+	// CallbackURL is the public address of this region's routers only, which telephony vendors call
 	// back on, with no trailing slash. Empty means PublicURL, and then no request is refused with
 	// wrong_region.
 	CallbackURL string
