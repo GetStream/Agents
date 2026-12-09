@@ -154,6 +154,21 @@ func (s *ConfigsSuite) TestAnAgentOfACanadaOnlyAppIsRefusedOnEveryWrite() {
 	}
 }
 
+// Catches the refusal of another policy advising canada_only, or empty, in a canada_only app: both
+// are refused next, so the only advice that works is to change the app's policy.
+func (s *ConfigsSuite) TestAnAgentPolicyOtherThanACanadaOnlyAppsIsToldToChangeTheAppFirst() {
+	stored := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid(), "region": "eu"})
+	s.setAppPolicy(shardmap.PolicyCanadaOnly)
+
+	for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": "eu_only", "region": "eu"}) {
+		message := s.refusedAt("routing_policy", answer)
+		s.Contains(message, "this app's routing_policy is canada_only, and its agents cannot use a different one: "+
+			"change the app's routing_policy first", answer.write)
+		s.NotContains(message, "set routing_policy to canada_only", answer.write)
+	}
+	s.storedPolicy(stored.Id, "")
+}
+
 // Catches check (c) missing on any write, or reading a region left out as no region: an agent
 // with none is in us.
 func (s *ConfigsSuite) TestAStrictPolicyOfAGeographyTheAgentsRegionIsOutsideIsRefusedOnEveryWrite() {
