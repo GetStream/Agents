@@ -2,8 +2,7 @@
 
 🔄 Changed
 
-- `VoiceController.leave()` no longer stops voice when the agent has already left the call, for
-  example because voice was stopped on another device.
+- `VoiceController.leave()` doesn't stop voice when the agent already left the call.
 
 ## 0.9.0
 

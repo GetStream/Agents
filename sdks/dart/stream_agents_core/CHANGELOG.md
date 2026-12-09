@@ -2,21 +2,18 @@
 
 🔄 Changed
 
-- A reply that ends while its tools are still running now stays in progress until the agent
-  continues it: `state` stays `Responding` and the turn's `isDone` stays false. Previously the
-  agent showed as `Idle` and the reply was never marked done.
-- Such a reply is also marked done when the router cancels its tool calls, when the model fails
-  while writing it (an `error` with context `llm`), or when voice stops and none of its tool calls
-  is still running.
-- `Conversation.failure` is now cleared only when the person asks something or the agent starts a
-  new reply. Heard speech and streamed UI no longer clear it.
-- A tool call that starts a turn before its `responding` event no longer leads to a duplicate turn.
-- `AgentSession.isOnCall` now also changes when voice starts or stops on another device.
+- A reply whose tools are still running stays `Responding` until the agent continues it.
+- A model failure (`error` in `llm`) or voice stopping ends the open reply.
+- `Conversation.failure` clears only on a new question or reply.
+- `AgentSession.isOnCall` follows voice started or stopped on another device.
+
+🐞 Fixed
+
+- A tool call that starts a turn early no longer leads to a duplicate turn.
 
 ✅ Added
 
-- `Conversation.isOnCall`: whether the agent is on the session's call, kept up to date from the
-  router's `joined` events.
+- `Conversation.isOnCall`: whether the agent is on the session's call.
 
 ## 0.9.0
 

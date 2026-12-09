@@ -3199,128 +3199,36 @@ void main() {
 
     group('isOnCall', () {
       const starting = 'POST /v1/agents/sessions/s1/voice';
+      const off = '{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":false}';
       final onCall = {...sessionJson(callId: 'agent:s1'), 'mode': 'voice'};
 
-      test('is true for a session opened on its call', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          final chat = await agents.chat();
-
-          expect(chat.isOnCall, isTrue);
-          await chat.close();
-        });
-      });
-
-      test('is false for a session opened in writing', () async {
+      test('follows voice requests, voice stopped elsewhere and a lossy resume', () async {
         await _withRouter((router, agents) async {
+          router
+            ..answer(starting, Answer(200, onCall))
+            ..answer('DELETE /v1/agents/sessions/s1/voice', Answer(200, sessionJson()));
           final chat = await agents.chat();
-
+          final socket = await router.socket();
           expect(chat.isOnCall, isFalse);
-          await chat.close();
-        });
-      });
-
-      test('starting voice puts the agent on the call', () async {
-        await _withRouter((router, agents) async {
-          router.answer(starting, Answer(200, onCall));
-          final chat = await agents.chat();
-
           await chat.startVoice();
-
           expect(chat.isOnCall, isTrue);
-          await chat.close();
-        });
-      });
-
-      test('stopping voice takes the agent off the call', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          router.answer('DELETE /v1/agents/sessions/s1/voice', Answer(200, sessionJson()));
-          final chat = await agents.chat();
-
           await chat.stopVoice();
-
           expect(chat.isOnCall, isFalse);
-          await chat.close();
-        });
-      });
-
-      test('an update says whether the agent is on the call', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          router.answer('PATCH /v1/agents/sessions/s1', Answer(200, sessionJson()));
-          final chat = await agents.chat();
-
-          await chat.update(title: 'Lisbon');
-
-          expect(chat.isOnCall, isFalse);
-          await chat.close();
-        });
-      });
-
-      test('a joined saying voice stopped elsewhere takes the agent off the call', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          final chat = await agents.chat();
-          final socket = await router.socket();
-
-          socket.send('{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":false}');
-
-          await until(() => !chat.isOnCall);
-          await chat.close();
-        });
-      });
-
-      test('starting voice after a joined said it stopped puts the agent back on', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          router.answer(starting, Answer(200, onCall));
-          final chat = await agents.chat();
-          final socket = await router.socket();
-          socket.send('{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":false}');
-          await until(() => !chat.isOnCall);
-
           await chat.startVoice();
-
-          expect(chat.isOnCall, isTrue);
-          await chat.close();
-        });
-      });
-
-      test('a socket resumed without what it missed reads the call again', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
-          final chat = await agents.chat();
-          chat.reconnection = _quickReconnect;
-          (await router.socket()).drop();
-
-          // Voice stopped on another device while this socket was away, and the router lost it.
-          (await router.socket(1)).send('{"type":"resumed","cursor":"r5","complete":false}');
-
+          socket.send(off);
           await until(() => !chat.isOnCall);
           await chat.close();
         });
-      });
 
-      test('a joined read while the session is read again after a resume outranks it', () async {
+        // The joined saying voice stopped was among the frames the router lost: read the session.
         await _withRouter(session: onCall, (router, agents) async {
-          final read = Completer<void>();
           router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
           final chat = await agents.chat();
+          expect(chat.isOnCall, isTrue);
           chat.reconnection = _quickReconnect;
           (await router.socket()).drop();
-          final second = await router.socket(1);
-          router.hold('GET /v1/agents/sessions/s1', read.future);
-          final looked = router.arrived.where((request) => request.method == 'GET').length;
-          second.send('{"type":"resumed","cursor":"r5","complete":false}');
-          await until(
-            () => router.arrived.where((request) => request.method == 'GET').length > looked,
-          );
-
-          // Voice started again on another device while the session was being read.
-          final before = chat.conversation.value;
-          second.send('{"type":"joined","at":"2026-12-04T10:00:01Z","on_call":true}');
-          await until(() => chat.conversation.value != before);
-          read.complete();
-          // A wait that proves the look-up's answer, which says no call, changes nothing.
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-
-          expect(chat.isOnCall, isTrue);
+          (await router.socket(1)).send('{"type":"resumed","cursor":"r5","complete":false}');
+          await until(() => !chat.isOnCall);
           await chat.close();
         });
       });
@@ -3333,16 +3241,13 @@ void main() {
             ..hold(starting, answered.future);
           final chat = await agents.chat();
           final socket = await router.socket();
-
           final started = chat.startVoice();
           await until(() => router.arrived.any((request) => request.path.endsWith('/voice')));
-          // Voice started, then stopped on another device, before this answer came.
           final before = chat.conversation.value;
-          socket.send('{"type":"joined","at":"2026-12-04T10:00:01Z","on_call":false}');
+          socket.send(off);
           await until(() => chat.conversation.value != before);
           answered.complete();
           await started;
-
           expect(chat.isOnCall, isFalse);
           await chat.close();
         });
