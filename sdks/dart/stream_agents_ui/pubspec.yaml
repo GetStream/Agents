@@ -18,6 +18,10 @@ dependencies:
     sdk: flutter
   # Pure-Dart client, socket, and conversation state layer.
   stream_agents_core: ^0.9.0
+  # ui: `clock.now()` in the generative-UI entrance, so tests can move time on with the tester.
+  clock: ^1.1.2
+  # ui: deep equality of the generative-UI contract's JSON values.
+  collection: ^1.19.0
   # Whether the device has a network, so a dropped socket is opened again once it does.
   connectivity_plus: ^7.0.0
   # ui: renders GFM markdown and LaTeX math in pure Dart.

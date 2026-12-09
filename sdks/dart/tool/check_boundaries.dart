@@ -95,6 +95,35 @@ void main() {
         'stream_core_flutter',
       },
     ),
+    ..._checkRenderer(
+      root: workspaceRoot.resolve('stream_agents_a2ui/'),
+      packageName: 'stream_agents_a2ui',
+      otherRenderer: 'stream_agents_openui',
+      owned: const {
+        'core': ['a2ui_core', 'json_schema_builder'],
+      },
+    ),
+    ..._checkRenderer(
+      root: workspaceRoot.resolve('stream_agents_openui/'),
+      packageName: 'stream_agents_openui',
+      otherRenderer: 'stream_agents_a2ui',
+      owned: const {
+        'chart': ['fl_chart'],
+      },
+      isolatedArea: 'chart',
+    ),
+    ..._checkRenderer(
+      root: workspaceRoot.resolve('stream_agents_a2ui_conformance/'),
+      packageName: 'stream_agents_a2ui_conformance',
+      otherRenderer: 'stream_agents_openui',
+      owned: const {},
+    ),
+    ..._checkRenderer(
+      root: workspaceRoot.resolve('stream_agents_openui_conformance/'),
+      packageName: 'stream_agents_openui_conformance',
+      otherRenderer: 'stream_agents_a2ui',
+      owned: const {},
+    ),
   ];
 
   if (violations.isNotEmpty) {
@@ -294,6 +323,114 @@ List<String> _checkLayeredPackage({
         final pkg = _packageOf(uri);
         if (pkg != null && forbiddenPackages.contains(pkg)) {
           violations.add('[$packageName forbidden package import] $path: $uri');
+        }
+      }
+    }
+  }
+
+  return violations;
+}
+
+// TEMPORARY: allowed while the renderers' components move to their own controls. Emptied, with
+// the dependencies removed, before the PR.
+const _stillMigrating = {'stream_core_flutter', 'stream_core'};
+
+/// Checks a generative-UI renderer package (or its conformance suite).
+///
+/// - It depends on no Stream package but the SDK's (`stream_agents_ui`, `stream_agents_core`), and
+///   neither on `stream_agents_voice` nor on the other renderer.
+/// - It reaches the SDK only through its public barrels and `internal.dart`.
+/// - A third-party package in [owned] is imported only by that area of `lib/src/`.
+/// - [isolatedArea] imports nothing else of its package, the rest of the package reaches it only
+///   through its barrel (`lib/src/<area>/<area>.dart`), and the package's barrel exports none of it.
+List<String> _checkRenderer({
+  required Uri root,
+  required String packageName,
+  required String otherRenderer,
+  required Map<String, List<String>> owned,
+  String? isolatedArea,
+}) {
+  final forbidden = {
+    'stream_chat_flutter_ai',
+    'stream_chat_flutter_ai_a2ui',
+    'stream_chat_flutter_ai_openui',
+    'stream_core_flutter',
+    'stream_core',
+    'stream_chat',
+    'stream_chat_flutter',
+    'stream_video',
+    'stream_video_flutter',
+    'stream_agents_voice',
+    otherRenderer,
+  }..removeAll(_stillMigrating);
+  const forbiddenSrc = [
+    'package:stream_agents_ui/src/',
+    'package:stream_agents_core/src/',
+  ];
+  final areaUri = RegExp('^package:$packageName/src/(\\w+)/');
+  String? areaOfPath(String path) =>
+      RegExp(r'^lib/src/(\w+)/').firstMatch(path)?[1];
+
+  final violations = <String>[..._checkPubspec(root, packageName, forbidden)];
+
+  for (final directory in const ['lib/', 'test/', 'example/']) {
+    for (final MapEntry(key: path, value: uris) in _directives(
+      root,
+      directory,
+    ).entries) {
+      for (final uri in uris) {
+        if (forbiddenSrc.any(uri.startsWith)) {
+          violations.add(
+            '[$packageName forbidden cross-package src import] $path: $uri',
+          );
+        }
+        if (_packageOf(uri) case final pkg? when forbidden.contains(pkg)) {
+          violations.add('[$packageName forbidden package import] $path: $uri');
+        }
+      }
+    }
+  }
+
+  for (final MapEntry(key: path, value: uris) in _directives(
+    root,
+    'lib/',
+  ).entries) {
+    final area = areaOfPath(path);
+    for (final uri in uris) {
+      final pkg = _packageOf(uri);
+      for (final MapEntry(key: owner, value: packages) in owned.entries) {
+        if (packages.contains(pkg) && area != owner) {
+          violations.add(
+            '[$packageName lib/$area foreign third-party package] $path: $uri',
+          );
+        }
+      }
+      if (isolatedArea == null) continue;
+      final targetsPackage = pkg == packageName || !uri.contains(':');
+      final String? target;
+      if (pkg == packageName) {
+        target = areaUri.firstMatch(uri)?[1];
+      } else if (targetsPackage) {
+        target = areaOfPath(Uri.parse(path).resolve(uri).path);
+      } else {
+        target = null;
+      }
+      if (area == isolatedArea) {
+        if (targetsPackage && target != isolatedArea) {
+          violations.add(
+            '[$packageName lib/$isolatedArea imports its package] $path: $uri',
+          );
+        }
+      } else if (target == isolatedArea) {
+        final barrel =
+            'package:$packageName/src/$isolatedArea/$isolatedArea.dart';
+        final resolved = pkg == packageName
+            ? uri
+            : 'package:$packageName/${Uri.parse(path).resolve(uri).path.substring('lib/'.length)}';
+        if (resolved != barrel || path == 'lib/$packageName.dart') {
+          violations.add(
+            '[$packageName lib/$isolatedArea reached other than through its barrel] $path: $uri',
+          );
         }
       }
     }

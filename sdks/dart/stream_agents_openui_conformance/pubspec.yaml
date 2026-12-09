@@ -1,0 +1,19 @@
+name: stream_agents_openui_conformance
+description: The OpenUI Lang conformance suites, run against stream_agents_openui's core.
+# Tests only: kept out of the published stream_agents_openui package.
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # The workspace's stream_agents_openui, the package the suites run against.
+  stream_agents_openui: any

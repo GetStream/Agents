@@ -1,0 +1,21 @@
+name: stream_agents_a2ui_conformance
+description: The A2UI conformance suites, run against stream_agents_a2ui's adapter and the a2ui_core it pins.
+# Tests only: kept out of the published stream_agents_a2ui package.
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.12.0
+  flutter: ">=3.44.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # The workspace's stream_agents_a2ui, the package the suites run against.
+  stream_agents_a2ui: any
+  # Reads the A2UI conformance suites, which are YAML.
+  yaml: ^3.1.3

@@ -1,0 +1,16 @@
+# `dart analyze` resolves the whole pub workspace in one pass, so this package
+# is analyzed alongside the others. It holds tests only, not a published API.
+include: ../stream_agents_a2ui/analysis_options.yaml
+
+analyzer:
+  errors:
+    # The suites run the adapter's `@internal` types and the test interface of
+    # `stream_agents_a2ui`, as that package's own tests do.
+    invalid_use_of_internal_member: ignore
+
+linter:
+  rules:
+    public_member_api_docs: false
+    # The suites import the adapter from `stream_agents_a2ui`'s
+    # `lib/src/`.
+    implementation_imports: false
