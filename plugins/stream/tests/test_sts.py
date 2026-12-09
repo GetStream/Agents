@@ -9,7 +9,7 @@ from vision_agents.core.llm.tool_call import (
     CallNotHeld,
     ToolCallContext,
 )
-from vision_agents.plugins import stream
+import stream_agents as stream
 
 SETTLE = 2.0
 

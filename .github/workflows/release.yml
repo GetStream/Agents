@@ -99,7 +99,7 @@ jobs:
         with:
           sync: "false"
 
-      # The quickstart's install, `vision-agents[stream]` into an empty project, and its worker.
+      # The quickstart's install, `stream-agents` into an empty project, and its worker.
       # It replaces a core-only install, which stayed green while the quickstart failed (AI-4911).
       - name: The Python quickstart installs from PyPI and its worker loads
         run: .github/scripts/quickstart-smoke.sh "${{ needs.build-core.outputs.version }}"
