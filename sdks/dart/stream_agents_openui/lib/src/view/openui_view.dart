@@ -1,5 +1,5 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Material, MaterialType;
+import 'package:flutter/material.dart' show Material, MaterialType, Theme;
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_openui/src/core/openui_runtime.dart';
 import 'package:stream_agents_openui/src/library/controls/controls.dart';
@@ -83,33 +83,45 @@ class OpenUIView extends StatelessWidget {
     final resolved = OpenUIResolvedTheme.resolve(context, override: theme);
     return OpenUITheme(
       data: data,
-      child: Material(
-        type: MaterialType.transparency,
-        child: DefaultTextStyle.merge(
-          style: resolved.body.copyWith(color: resolved.text),
-          child: IconTheme.merge(
-            data: IconThemeData(color: resolved.text),
-            child: ListenableBuilder(
-              listenable: Listenable.merge([runtime.root, runtime.streaming]),
-              builder: (context, _) {
-                final root = runtime.root.value;
-                if (root == null) return const SizedBox.shrink();
-                return OpenUIViewScope(
-                  runtime: runtime,
-                  library: library,
-                  theme: resolved,
-                  mediaUrl: mediaUrl,
-                  openLink: onOpenLink,
-                  isStreaming: runtime.isStreaming,
-                  unknownTypes: _unknownTypes[runtime] ??= {},
-                  onBuildError: onBuildError,
-                  child: _QueryLoading(
-                    isLoading: runtime.isQueryLoading,
-                    spacing: resolved.sSpacing,
-                    child: OpenUINodeView(node: root),
-                  ),
-                );
-              },
+      // The components are drawn under Material 3 even in a Material 2 app, as
+      // the Material controls they are built on, such as the checkbox, draw
+      // their look only there.
+      child: Theme(
+        // ThemeData's constructors can't keep the rest of the app's theme.
+        // ignore: deprecated_member_use
+        data: Theme.of(context).copyWith(useMaterial3: true),
+        // A Theme sets the icon theme from its data, so the one around stays.
+        child: IconTheme(
+          data: IconTheme.of(context),
+          child: Material(
+            type: MaterialType.transparency,
+            child: DefaultTextStyle.merge(
+              style: resolved.body.copyWith(color: resolved.text),
+              child: IconTheme.merge(
+                data: IconThemeData(color: resolved.text),
+                child: ListenableBuilder(
+                  listenable: Listenable.merge([runtime.root, runtime.streaming]),
+                  builder: (context, _) {
+                    final root = runtime.root.value;
+                    if (root == null) return const SizedBox.shrink();
+                    return OpenUIViewScope(
+                      runtime: runtime,
+                      library: library,
+                      theme: resolved,
+                      mediaUrl: mediaUrl,
+                      openLink: onOpenLink,
+                      isStreaming: runtime.isStreaming,
+                      unknownTypes: _unknownTypes[runtime] ??= {},
+                      onBuildError: onBuildError,
+                      child: _QueryLoading(
+                        isLoading: runtime.isQueryLoading,
+                        spacing: resolved.sSpacing,
+                        child: OpenUINodeView(node: root),
+                      ),
+                    );
+                  },
+                ),
+              ),
             ),
           ),
         ),

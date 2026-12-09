@@ -8,14 +8,14 @@ import 'package:stream_agents_openui/src/view/openui_view.dart';
 import '../../openui_test_app.dart';
 
 void main() {
-  for (final (name, stream) in [('light', ThemeData.light()), ('dark', ThemeData.dark())]) {
+  for (final (name, appTheme) in [('light', lightAppTheme), ('dark', darkAppTheme)]) {
     group('drawn with the theme ($name)', () {
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), stream);
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), appTheme);
 
       Future<void> draw(WidgetTester tester, String program, {String before = ''}) async {
         final runtime = testRuntime();
         addTearDown(runtime.dispose);
-        await pumpOpenUI(tester, runtime, stream: stream, program: '${before}root = Card([$program])');
+        await pumpOpenUI(tester, runtime, appTheme: appTheme, program: '${before}root = Card([$program])');
       }
 
       testWidgets('Tag draws a neutral pill in the subtle fill and secondary color', (tester) async {
@@ -83,7 +83,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          stream: stream,
+          appTheme: appTheme,
           theme: OpenUIThemeData(border: border),
           program:
               'root = Card([EntityList([{left: "A", right: "1"}, {left: "B", right: "2"}], "default", {left: "H", right: "R"}, {left: "F", right: "T"})])',
@@ -236,8 +236,9 @@ void main() {
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([EntityList([{left: "A", right: "1"}])])');
 
-      expect(tester.getTopRight(find.text('1')).dx, closeTo(360 - 16, 0.01));
-      expect(tester.getTopLeft(find.text('A')).dx, closeTo(16, 0.01));
+      final padding = resolvedTheme().lSpacing;
+      expect(tester.getTopRight(find.text('1')).dx, closeTo(360 - padding, 0.01));
+      expect(tester.getTopLeft(find.text('A')).dx, closeTo(padding, 0.01));
     });
 
     testWidgets('an image gallery inside a composite card does not break the card', (tester) async {
@@ -386,7 +387,7 @@ void main() {
 
       runtime.update('root = Card([Icon("zzz-qqq", "mail")])', isStreaming: false);
       await tester.pump();
-      expect(tester.widget<Icon>(find.byType(Icon)).icon, Icons.send_rounded);
+      expect(tester.widget<Icon>(find.byType(Icon)).icon, Icons.mail_rounded);
 
       runtime.update('root = Card([Icon("zzz-qqq")])', isStreaming: false);
       await tester.pump();

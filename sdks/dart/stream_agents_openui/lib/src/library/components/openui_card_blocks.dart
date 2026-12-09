@@ -1,6 +1,5 @@
 import 'dart:math' as math;
 
-import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
@@ -124,7 +123,7 @@ Widget buildOpenUIContextCardBlock(BuildContext context, OpenUIComponentScope sc
       final image = source != null && source.isNotEmpty;
       final titleNode = item.element('title');
       final body = item.scope.text('body') ?? '';
-      final onImage = image ? Colors.white : null;
+      final onImage = image ? theme.onAccent : null;
       final titleText = openUIJsonText(item.scope.value('title'));
       final title = titleNode != null
           ? item.scope.buildNode(
@@ -276,7 +275,7 @@ Widget buildOpenUIVisualCardBlock(BuildContext context, OpenUIComponentScope sco
       final body = item.scope.child('body');
       final bodyScope = body == null ? null : item.scope.scopeOf(body);
       final tag = item.element('tag');
-      const white = Colors.white;
+      final white = theme.onAccent;
       return ClipRRect(
         borderRadius: BorderRadius.circular(theme.mediumCornerRadius),
         child: Stack(

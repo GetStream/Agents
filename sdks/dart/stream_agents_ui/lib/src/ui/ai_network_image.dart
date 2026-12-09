@@ -15,6 +15,8 @@ class AINetworkImage extends StatelessWidget {
     this.height,
     this.alignment = Alignment.center,
     this.semanticLabel,
+    this.cacheWidth,
+    this.cacheHeight,
     this.loadingBuilder,
     this.errorBuilder,
   });
@@ -37,11 +39,18 @@ class AINetworkImage extends StatelessWidget {
   /// What the image shows, for screen readers.
   final String? semanticLabel;
 
+  /// The width, in device pixels, to decode the image at. With only one of [cacheWidth] and
+  /// [cacheHeight], the image keeps its proportions.
+  final int? cacheWidth;
+
+  /// The height, in device pixels, to decode the image at.
+  final int? cacheHeight;
+
   /// Shown while the image loads.
   final WidgetBuilder? loadingBuilder;
 
-  /// Shown when the image fails to load.
-  final WidgetBuilder? errorBuilder;
+  /// Shown when the image fails to load, with the error, as [Image.errorBuilder].
+  final ImageErrorWidgetBuilder? errorBuilder;
 
   @override
   Widget build(BuildContext context) => Image.network(
@@ -51,11 +60,13 @@ class AINetworkImage extends StatelessWidget {
     height: height,
     alignment: alignment,
     semanticLabel: semanticLabel,
+    cacheWidth: cacheWidth,
+    cacheHeight: cacheHeight,
     loadingBuilder: (context, child, progress) {
       if (progress == null) return child;
       return loadingBuilder?.call(context) ?? SizedBox(width: width, height: height);
     },
-    errorBuilder: (context, _, _) =>
-        errorBuilder?.call(context) ?? SizedBox(width: width, height: height),
+    errorBuilder: (context, error, stackTrace) =>
+        errorBuilder?.call(context, error, stackTrace) ?? SizedBox(width: width, height: height),
   );
 }

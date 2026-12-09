@@ -194,31 +194,33 @@ void main() {
       expect(tester.getSemantics(find.text('Two')).getSemanticsData().role, SemanticsRole.tab);
     });
 
-    testWidgets("draws the bar in the theme's subtle fill, outlined", (tester) async {
-      final runtime = testRuntime(library: _standard);
-      addTearDown(runtime.dispose);
-      await pumpOpenUI(tester, runtime, program: program, library: _standard);
-      await tester.pump();
-      final theme = _themeOf(tester);
+    for (final (name, appTheme) in [('light', lightAppTheme), ('dark', darkAppTheme)]) {
+      testWidgets("draws the bar in the theme's subtle fill, outlined, in $name mode", (tester) async {
+        final theme = resolvedTheme(appTheme);
+        final runtime = testRuntime(library: _standard);
+        addTearDown(runtime.dispose);
+        await pumpOpenUI(tester, runtime, program: program, library: _standard, appTheme: appTheme);
+        await tester.pump();
 
-      BoxDecoration decorationOf(String label, int index) =>
-          tester
-                  .widget<DecoratedBox>(
-                    find.ancestor(of: find.text(label), matching: find.byType(DecoratedBox)).at(index),
-                  )
-                  .decoration
-              as BoxDecoration;
+        BoxDecoration decorationOf(String label, int index) =>
+            tester
+                    .widget<DecoratedBox>(
+                      find.ancestor(of: find.text(label), matching: find.byType(DecoratedBox)).at(index),
+                    )
+                    .decoration
+                as BoxDecoration;
 
-      // The pill of the selected tab, then the bar around all the tabs.
-      final pill = decorationOf('One', 0);
-      final bar = decorationOf('One', 1);
-      expect(bar.color, theme.subtleFill);
-      expect(bar.border, Border.all(color: theme.border));
-      expect(pill.color, theme.surface);
-      expect(pill.border, Border.all(color: theme.border));
-      expect(decorationOf('Two', 0).color, isNull);
-      expect(bar.color, isNot(theme.sunkenSurface));
-    });
+        // The pill of the selected tab, then the bar around all the tabs.
+        final pill = decorationOf('One', 0);
+        final bar = decorationOf('One', 1);
+        expect(bar.color, theme.subtleFill);
+        expect(bar.border, Border.all(color: theme.border));
+        expect(pill.color, theme.surface);
+        expect(pill.border, Border.all(color: theme.border));
+        expect(decorationOf('Two', 0).color, isNull);
+        expect(bar.color, isNot(theme.sunkenSurface));
+      });
+    }
 
     testWidgets('follows the tab that grows while streaming, until one is tapped', (tester) async {
       final (runtime, _) = await _pump(

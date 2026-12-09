@@ -41,12 +41,13 @@ Beyond the renames the copy script makes:
 - `lib/src/library/components/openui_tables.dart`, `openui_lists.dart`, `openui_data_display.dart`,
   `openui_metrics.dart`, `openui_card_blocks.dart`, `openui_callout.dart`, `openui_card_text.dart`:
   the kit's buttons and a Material `TextField` (table pager, reset and save, cell editor), Material
-  icons, `openUIIconOf` without a `StreamIcons`, and the image cards' scrim and white text as
-  fixed colors, in place of the Stream design system.
+  icons, `openUIIconOf` without a `StreamIcons`, the image cards' text in the theme's `onAccent`
+  (the design system's `textOnAccent`) and their scrim as fixed colors (no OpenUI token matches
+  the design system's overlay colors), in place of the Stream design system.
 - `lib/src/library/components/openui_disclosures.dart`, `openui_modal.dart`, `openui_images.dart`,
   `lib/src/view/openui_view.dart`, `lib/src/library/support/openui_support.dart`: the kit's pager
-  button, sheet route and header, media viewer and spinner; `AINetworkImage` (no decode width any
-  more) and `AIMarkdownBody` drawn under an `AITheme` made from the OpenUI's tokens; no
+  button, sheet route and header, media viewer and spinner; `AINetworkImage`, still decoded at
+  `openUIDecodeWidth`, and `AIMarkdownBody` drawn under an `AITheme` made from the OpenUI's tokens; no
   `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`.
 - `lib/src/library/openui_theme.dart`, `openui_theme_ai_theme.dart` (new, a part of it),
   `openui_resolved_theme.dart`, `openui_component_scope.dart`, `lib/src/openui_renderer.dart`:
@@ -69,6 +70,19 @@ Beyond the renames the copy script makes:
   style as the chart's `defaults`, and `OpenUITranslations`' chart texts as its `strings`.
 - `lib/src/library/openui_translations.dart`: gains `unnamedChartSeries`, `unnamedChartSlice`
   and `chartLegendMore`. The chart's spoken summary stays English (`DefaultChartStrings`).
+- `lib/src/view/openui_view.dart`: draws the components under Material 3 even in a Material 2
+  app, keeping the icon theme around, as `OpenUIStreamTheme` did.
+- `lib/src/library/controls/openui_media_viewer.dart`: the viewer opens with `showGeneralDialog`,
+  as the source's gallery did, so the reply stays built under it; its top and bottom bars are as
+  tall as their content.
+- `lib/src/library/support/openui_support.dart`: `OpenUIRemoteImage` passes
+  `openUIDecodeWidth` to `AINetworkImage` as `cacheWidth`, as the source did to
+  `StreamNetworkImage`.
+- Tests: `test/flutter_test_config.dart` is `stream_chat_flutter_ai`'s; the gallery test reads the
+  example gallery from `test/fixtures/gallery/` (this package has no example app) and draws it in
+  an `AIUIView`; `tel` links are not offered (see above); the IconButton tests find the
+  `OutlinedButton` of its default `secondary` variant; spacing, icons and the image placeholder
+  come from the port's theme and icon table.
 - Tests: `test/src/openui_renderer_test.dart` (a test host that implements `AIUIHosting`, the
   link rule, `OpenUITranslations`, the conversation test on `AIUIHost` and `AIUIView`),
   `test/src/library/openui_translations_test.dart`, `test/src/library/support/openui_icon_map_test.dart`,
@@ -89,7 +103,7 @@ theme from `OpenUIViewScope.of(context).theme`. Material 3 only.
 - `typedef OpenUISheetBuilder = Widget Function(BuildContext, ScrollController)`
 - `ModalBottomSheetRoute<T> openUISheetRoute<T>(BuildContext context, {required OpenUISheetBuilder builder, bool isDismissible = true})`: captures the themes at `context`
 - `Future<T?> showOpenUISheet<T>(BuildContext context, {required OpenUISheetBuilder builder, String? title, bool isDismissible = true})`; `OpenUISheetHeader({required Widget title, VoidCallback? onClose})`
-- `Future<void> showOpenUIMediaViewer(BuildContext context, {required WidgetBuilder builder})`: full screen, root navigator, themes captured
+- `Future<void> showOpenUIMediaViewer(BuildContext context, {required WidgetBuilder builder})`: a general dialog (as the source's `showGeneralDialog`) on the root navigator, themes captured
 - `OpenUIMediaViewer({required Widget child, Widget? header, Widget? footer, bool showChrome = true})`; `OpenUIZoomableMedia({required Widget child})` (`InteractiveViewer`, up to 4x)
 - `enum OpenUISpinnerSize { xs, sm, md, lg }` (16, 20, 24, 32); `OpenUISpinner({OpenUISpinnerSize size = sm, Color? color})`
 - Network images: `AINetworkImage` from `package:stream_agents_ui/internal.dart`.

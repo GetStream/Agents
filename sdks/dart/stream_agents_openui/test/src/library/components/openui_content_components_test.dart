@@ -14,9 +14,9 @@ import '../../core/runtime/fake_tools.dart';
 import '../../openui_test_app.dart';
 
 void main() {
-  for (final (name, stream) in [('light', ThemeData.light()), ('dark', ThemeData.dark())]) {
+  for (final (name, appTheme) in [('light', lightAppTheme), ('dark', darkAppTheme)]) {
     group('drawn with the theme ($name)', () {
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), stream);
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), appTheme);
 
       testWidgets('Callout tints its surface with its variant color and draws its title and description', (
         tester,
@@ -26,7 +26,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          stream: stream,
+          appTheme: appTheme,
           program: 'root = Card([Callout("warning", "Careful", "Mind the **gap**")])',
         );
 
@@ -47,7 +47,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          stream: stream,
+          appTheme: appTheme,
           program: 'root = Card([TextCallout("danger", "Bad", "Wrong")])',
         );
 
@@ -66,7 +66,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          stream: stream,
+          appTheme: appTheme,
           program: 'root = Card([Separator(), Separator("vertical")])',
         );
 
@@ -82,7 +82,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          stream: stream,
+          appTheme: appTheme,
           program: 'root = Card([Label("Name"), InlineHeader("Head", "About")])',
         );
 
@@ -329,7 +329,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
 
     for (final (name, url, canOpen, isLink) in [
       ('a web address', 'https://a.dev', true, true),
-      ('a phone link, which the view passes on', 'tel:+1555', true, true),
+      ('a phone link, which no link rule offers', 'tel:+1555', true, false),
       ('an address that is not well formed', 'a.dev/x y', true, false),
       ('a web address when the view opens no links', 'https://a.dev', false, false),
     ]) {
@@ -431,8 +431,8 @@ root = Card([MarkDownRenderer("x", \$variant)])
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([Image("", "ftp://x/cat.png")])');
 
-      expect(find.byIcon(Icons.image_rounded), findsOneWidget);
-      expect(tester.getSemantics(find.byIcon(Icons.image_rounded)).label, isEmpty);
+      expect(find.byIcon(Icons.image_outlined), findsOneWidget);
+      expect(tester.getSemantics(find.byIcon(Icons.image_outlined)).label, isEmpty);
       handle.dispose();
     });
 

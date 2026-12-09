@@ -289,8 +289,9 @@ class OpenUIRemoteImage extends StatelessWidget {
             fit: fit,
             width: double.infinity,
             height: double.infinity,
+            cacheWidth: openUIDecodeWidth(context, extent: extent, fit: fit),
             loadingBuilder: (context) => _Placeholder(alt: label, loading: true),
-            errorBuilder: (context) => _Placeholder(alt: label),
+            errorBuilder: (context, error, stackTrace) => _Placeholder(alt: label),
           );
     if (label.isEmpty) return ExcludeSemantics(child: child);
     return Semantics(image: true, label: label, excludeSemantics: true, child: child);

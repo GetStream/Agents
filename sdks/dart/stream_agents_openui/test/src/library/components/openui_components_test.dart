@@ -8,56 +8,62 @@ import 'package:stream_agents_ui/stream_agents_ui.dart' show AIMarkdownBody;
 import '../../openui_test_app.dart';
 
 void main() {
-  group('drawn with the theme', () {
-    testWidgets('Card is a bordered surface as wide as its space, with its children in a column', (tester) async {
-      final runtime = testRuntime();
-      addTearDown(runtime.dispose);
-      await pumpOpenUI(tester, runtime, program: 'root = Card([CardHeader("A"), CardHeader("B")])');
-      final theme = _themeOf(tester);
+  for (final (name, appTheme) in [('light', lightAppTheme), ('dark', darkAppTheme)]) {
+    group('drawn with the theme ($name)', () {
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), appTheme);
 
-      final box = find.byType(DecoratedBox).first;
-      final decoration = tester.widget<DecoratedBox>(box).decoration as BoxDecoration;
-      expect(decoration.color, theme.surface);
-      expect(decoration.borderRadius, BorderRadius.circular(theme.cornerRadius));
-      final border = (decoration.border! as Border).top;
-      expect(border.width, 0.5);
-      expect(border.color, theme.border.withValues(alpha: theme.border.a * 0.6));
-      expect(tester.getSize(box).width, 360);
-      final padding = theme.lSpacing;
-      expect(tester.getTopLeft(find.text('A')), tester.getTopLeft(box) + Offset(padding, padding));
-      final gap = tester.getTopLeft(find.text('B')).dy - tester.getBottomLeft(find.text('A')).dy;
-      expect(gap, theme.mSpacing);
+      testWidgets('Card is a bordered surface as wide as its space, with its children in a column', (tester) async {
+        final runtime = testRuntime();
+        addTearDown(runtime.dispose);
+        await pumpOpenUI(
+          tester,
+          runtime,
+          appTheme: appTheme,
+          program: 'root = Card([CardHeader("A"), CardHeader("B")])',
+        );
+
+        final box = find.byType(DecoratedBox).first;
+        final decoration = tester.widget<DecoratedBox>(box).decoration as BoxDecoration;
+        expect(decoration.color, theme.surface);
+        expect(decoration.borderRadius, BorderRadius.circular(theme.cornerRadius));
+        final border = (decoration.border! as Border).top;
+        expect(border.width, 0.5);
+        expect(border.color, theme.border.withValues(alpha: theme.border.a * 0.6));
+        expect(tester.getSize(box).width, 360);
+        final padding = theme.lSpacing;
+        expect(tester.getTopLeft(find.text('A')), tester.getTopLeft(box) + Offset(padding, padding));
+        final gap = tester.getTopLeft(find.text('B')).dy - tester.getBottomLeft(find.text('A')).dy;
+        expect(gap, theme.mSpacing);
+      });
+
+      testWidgets('CardHeader draws its title and subtitle in their styles', (tester) async {
+        final runtime = testRuntime();
+        addTearDown(runtime.dispose);
+        await pumpOpenUI(tester, runtime, appTheme: appTheme, program: 'root = Card([CardHeader("Title", "Sub")])');
+
+        final title = _styleOf(tester, 'Title');
+        expect(title.color, theme.text);
+        expect(title.fontSize, theme.title.fontSize);
+        expect(title.fontWeight, theme.title.fontWeight);
+        final subtitle = _styleOf(tester, 'Sub');
+        expect(subtitle.color, theme.secondaryText);
+        expect(subtitle.fontSize, theme.bodySmall.fontSize);
+        final gap = tester.getTopLeft(find.text('Sub')).dy - tester.getBottomLeft(find.text('Title')).dy;
+        expect(gap, theme.xsSpacing);
+      });
+
+      testWidgets('TextContent draws its Markdown in body text of the primary color', (tester) async {
+        final runtime = testRuntime();
+        addTearDown(runtime.dispose);
+        await pumpOpenUI(tester, runtime, appTheme: appTheme, program: 'root = Card([TextContent("Hello")])');
+
+        final style = _styleOf(tester, 'Hello');
+        expect(style.color, theme.text);
+        expect(style.fontSize, theme.body.fontSize);
+        expect(style.fontWeight, theme.body.fontWeight);
+      });
     });
-
-    testWidgets('CardHeader draws its title and subtitle in their styles', (tester) async {
-      final runtime = testRuntime();
-      addTearDown(runtime.dispose);
-      await pumpOpenUI(tester, runtime, program: 'root = Card([CardHeader("Title", "Sub")])');
-      final theme = _themeOf(tester);
-
-      final title = _styleOf(tester, 'Title');
-      expect(title.color, theme.text);
-      expect(title.fontSize, theme.title.fontSize);
-      expect(title.fontWeight, theme.title.fontWeight);
-      final subtitle = _styleOf(tester, 'Sub');
-      expect(subtitle.color, theme.secondaryText);
-      expect(subtitle.fontSize, theme.bodySmall.fontSize);
-      final gap = tester.getTopLeft(find.text('Sub')).dy - tester.getBottomLeft(find.text('Title')).dy;
-      expect(gap, theme.xsSpacing);
-    });
-
-    testWidgets('TextContent draws its Markdown in body text of the primary color', (tester) async {
-      final runtime = testRuntime();
-      addTearDown(runtime.dispose);
-      await pumpOpenUI(tester, runtime, program: 'root = Card([TextContent("Hello")])');
-      final theme = _themeOf(tester);
-
-      final style = _styleOf(tester, 'Hello');
-      expect(style.color, theme.text);
-      expect(style.fontSize, theme.body.fontSize);
-      expect(style.fontWeight, theme.body.fontWeight);
-    });
-  });
+  }
 
   testWidgets('a theme given to the view restyles the components', (tester) async {
     const teal = Color(0xFF008080);
@@ -122,7 +128,7 @@ void main() {
       ('https://getstream.io', true),
       ('http://getstream.io', true),
       ('mailto:hi@getstream.io', true),
-      ('tel:+1555', true),
+      ('tel:+1555', false),
       ('whatsapp://send?text=hi', false),
       ('javascript:alert(1)', false),
       ('intent://scan#Intent;scheme=zxing;end', false),

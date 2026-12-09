@@ -156,9 +156,6 @@ buttons = Buttons([Button("Send", @ToAssistant("Send"))])
       await _pump(tester, _contact);
 
       final plain = tester.getSize(find.byType(TextField).first);
-      print(
-        'SIZES $plain ${tester.getSize(find.byType(TextField).last)} ${tester.getSize(find.byType(TextField).first)}',
-      );
       final password = tester.getSize(find.byType(TextField).last);
       expect(password.height, plain.height);
       expect(tester.widget<TextField>(find.byType(TextField).last).textInputAction, TextInputAction.done);
@@ -584,7 +581,7 @@ root = Stack([Buttons([Button("A very long first button label here"), Button("A 
       final (_, events) = await _pump(tester, 'root = Stack([IconButton("Refresh", Icon("refresh"))])');
 
       expect(find.bySemanticsLabel('Refresh'), findsOneWidget);
-      await tester.tap(find.byType(FilledButton));
+      await tester.tap(find.byType(OutlinedButton));
       await tester.pump();
 
       expect(events.single.label, 'Refresh');
@@ -593,7 +590,7 @@ root = Stack([Buttons([Button("A very long first button label here"), Button("A 
 
   group('IconButton shape', () {
     OutlinedBorder? shapeOf(WidgetTester tester) =>
-        tester.widget<ElevatedButton>(find.byType(ElevatedButton)).style!.shape!.resolve({});
+        tester.widget<OutlinedButton>(find.byType(OutlinedButton)).style!.shape!.resolve({});
 
     testWidgets('circle draws a circle', (tester) async {
       await _pump(
@@ -628,7 +625,7 @@ root = Stack([Buttons([Button("A very long first button label here"), Button("A 
 root = Stack([Form("f", Buttons([IconButton("Go", Icon("send"))]), [FormControl("N", Input("n", "", "text", {required: true}))])])
 ''');
 
-    await tester.tap(find.byType(FilledButton));
+    await tester.tap(find.byType(OutlinedButton));
     await tester.pump();
 
     expect(events.single.label, 'Go');

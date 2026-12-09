@@ -105,7 +105,7 @@ class MessageAttachmentsView extends StatelessWidget {
           width: 140,
           height: 140,
           fit: BoxFit.cover,
-          errorBuilder: (_) => _brokenImage(aiTheme),
+          errorBuilder: (_, _, _) => _brokenImage(aiTheme),
         );
       } else {
         image = _brokenImage(aiTheme);

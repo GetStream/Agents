@@ -19,6 +19,8 @@
 - `ohrid_prompt_example.oui` — the OpenUI Lang block of the Ohrid weekend example in the prompt the Stream agent
   backend gives its model (GetStream/Vision-Agents `accelerate` @ `3b7a53f977`,
   `examples/voice_agents/swift_assistant/openui/instructions.md`, lines 157–179), unchanged.
+- `gallery/` — the six programs of Chat AI's OpenUI example gallery (stream-chat-flutter-ai @ `01fa8b1f0a`,
+  `packages/stream_chat_flutter_ai_openui/example/assets/gallery/`), unchanged; `example_gallery_test.dart` draws each.
 - `ohrid_app_components.json` — the app components that example uses, `place_card`, `trip_map` and `calendar_check`
   (same commit, `examples/voice_agents/swift_assistant/app/SwiftAssistant/UIComponents.json`), unchanged.
 

@@ -1,23 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:meta/meta.dart';
 
-/// Shows [builder]'s content full screen over the app, on a black page that
-/// fades in, carrying the themes at [context], the OpenUI's own included.
+/// Shows [builder]'s content full screen over the app in a dialog that fades
+/// in, carrying the themes at [context], the OpenUI's own included. What it
+/// covers stays built under it, and a tap on its barrier closes it.
 ///
 /// The content is usually an [OpenUIMediaViewer].
 ///
 /// Internal to the package.
 @internal
 Future<void> showOpenUIMediaViewer(BuildContext context, {required WidgetBuilder builder}) {
-  final navigator = Navigator.of(context, rootNavigator: true);
-  final themes = InheritedTheme.capture(from: context, to: navigator.context);
-  return navigator.push(
-    PageRouteBuilder<void>(
-      fullscreenDialog: true,
-      barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      pageBuilder: (context, _, _) => themes.wrap(Builder(builder: builder)),
-      transitionsBuilder: (context, animation, _, child) => FadeTransition(opacity: animation, child: child),
-    ),
+  final themes = InheritedTheme.capture(from: context, to: Navigator.of(context, rootNavigator: true).context);
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
+    pageBuilder: (context, _, _) => themes.wrap(Builder(builder: builder)),
   );
 }
 
@@ -44,8 +42,12 @@ class OpenUIMediaViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    Widget chrome(Widget content, Alignment alignment) => Align(
-      alignment: alignment,
+    // A bar as tall as its content, across the top or the bottom.
+    Widget chrome(Widget content, Alignment alignment) => Positioned(
+      left: 0,
+      right: 0,
+      top: alignment == Alignment.topCenter ? 0 : null,
+      bottom: alignment == Alignment.bottomCenter ? 0 : null,
       child: IgnorePointer(
         ignoring: !showChrome,
         child: AnimatedOpacity(
