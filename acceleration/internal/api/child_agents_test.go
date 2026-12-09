@@ -593,11 +593,6 @@ func (o *offeringLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	return o.scriptedLLM.Create(ctx, params)
 }
 
-// chainedRounds is how many tool results chainingLLM reads before it answers of its own accord.
-const chainedRounds = 12
-
-// chainingLLM loads the policy skill again for as long as it is offered tools, up to
-// chainedRounds tool results, and then says how many it read and whether tools were offered.
 // retiringLLM is scriptedLLM that has the test delete the config it runs under before it first
 // answers.
 type retiringLLM struct {
@@ -611,6 +606,11 @@ func (r *retiringLLM) Create(ctx context.Context, params llm.ResponseParams) (*l
 	return r.scriptedLLM.Create(ctx, params)
 }
 
+// chainedRounds is how many tool results chainingLLM reads before it answers of its own accord.
+const chainedRounds = 12
+
+// chainingLLM loads the policy skill again for as long as it is offered tools, up to
+// chainedRounds tool results, and then says how many it read and whether tools were offered.
 type chainingLLM struct{ scriptedLLM }
 
 func (c *chainingLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
