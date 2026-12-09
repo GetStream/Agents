@@ -44,9 +44,9 @@ struct TableBlockView: View {
                 .allowsHitTesting(false)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: layout.radiusLg))
+        .clipShape(RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous))
         .background(
-            RoundedRectangle(cornerRadius: layout.radiusLg)
+            RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
                 .fill(card)
                 .elevation(light: layout.lightElevation1, dark: layout.darkElevation1)
         )
