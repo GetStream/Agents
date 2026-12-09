@@ -37,8 +37,8 @@ const (
 	AgentDelegate     Name = "agent.delegate"
 )
 
-// All lists every permission, in the order they are declared. Signed-in kinds do not read it,
-// so a name missing here does not affect them.
+// All lists every permission, in the order they are declared. The server gets exactly this list, so a name
+// missing here is a permission it loses. TestAllListsEveryDeclaredName fails when one is.
 var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
@@ -48,8 +48,6 @@ var All = []Name{
 
 // permissions is what one caller kind may do.
 type permissions struct {
-	// all gives every permission, so a permission added later needs no list to reach the kind.
-	all   bool
 	names map[Name]bool
 }
 
@@ -61,13 +59,24 @@ func of(names ...Name) permissions {
 	return permissions{names: set}
 }
 
+// userPermissions is written out in full, not as All, so a new permission is denied to a signed-in user until
+// someone decides to grant it. TestEveryKindHasADecisionForEveryPermission fails until that decision is made.
+var userPermissions = of(
+	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
+	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
+	SessionConnectors, SessionTools, ToolApprove, TurnCreate, TurnRewrite,
+	TaskRead, TaskManage, SearchRun, SandboxRun, ImageGenerate, AgentDelegate,
+)
+
+// guestPermissions is written out for the same reason: a new permission is denied to a guest until someone grants it.
 var guestPermissions = of(SessionCreate, SessionRead, SessionList, SessionStop, TurnCreate)
 
 // permissionsByCallerKind is the only place that gives permissions. A caller kind that is not here
 // gets nothing.
 var permissionsByCallerKind = map[auth.Kind]permissions{
-	auth.KindServer:        {all: true},
-	auth.KindAuthenticated: {all: true},
+	// The server may do everything, and the test on All keeps that list complete.
+	auth.KindServer:        of(All...),
+	auth.KindAuthenticated: userPermissions,
 	auth.KindGuest:         guestPermissions,
 	// The app chose to let anonymous devices in, so they get the guest permissions.
 	auth.KindAnonymous: guestPermissions,
@@ -104,7 +113,7 @@ func (s Set) CallerKind() auth.Kind {
 
 // Can reports whether the caller has the permission.
 func (s Set) Can(name Name) bool {
-	return s.permissions.all || s.permissions.names[name]
+	return s.permissions.names[name]
 }
 
 // Missing returns the permissions of need that the caller does not have, or nil.
