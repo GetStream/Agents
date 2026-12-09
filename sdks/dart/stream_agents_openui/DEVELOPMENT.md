@@ -39,7 +39,8 @@ Beyond the renames the copy script makes:
   `TextField`s with `openUIInputDecoration` (a password too), checkboxes, switches, helper text,
   list tiles and sheet, and Material icons, in place of the Stream design system.
 - `lib/src/library/components/openui_tables.dart`, `openui_lists.dart`, `openui_data_display.dart`,
-  `openui_metrics.dart`, `openui_card_blocks.dart`, `openui_callout.dart`, `openui_card_text.dart`:
+  `openui_metrics.dart`, `openui_card_blocks.dart`, `openui_callout.dart`, `openui_card_text.dart`,
+  `openui_text_blocks.dart`:
   the kit's buttons and a Material `TextField` (table pager, reset and save, cell editor), Material
   icons, `openUIIconOf` without a `StreamIcons`, the image cards' text in the theme's `onAccent`
   (the design system's `textOnAccent`) and their scrim as fixed colors (no OpenUI token matches

@@ -1,9 +1,9 @@
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart' show CodeBlockView;
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart' show CodeBlockView;
 
 /// Builds a `Label`: its `text` as plain, medium-weight small text.
 ///

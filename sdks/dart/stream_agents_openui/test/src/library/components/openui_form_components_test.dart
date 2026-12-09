@@ -60,11 +60,11 @@ void main() {
 
       final name = tester.getSemantics(find.byType(TextField).first);
       expect(name.label, 'Name');
-      expect(name, containsSemantics(isRequired: true));
+      expect(name, isSemantics(isRequired: true));
       // The password has an empty placeholder, so the label is all it is named by.
       final password = tester.getSemantics(find.byType(TextField).last);
       expect(password.label, 'Password');
-      expect(password, isNot(containsSemantics(isRequired: true)));
+      expect(password, isNot(isSemantics(isRequired: true)));
       handle.dispose();
     });
 
