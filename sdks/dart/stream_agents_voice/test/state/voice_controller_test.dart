@@ -120,6 +120,22 @@ void main() {
       },
     );
 
+    test('leaving after voice stopped on another device does not stop voice again', () async {
+      final chat = await agents.chat();
+      final controller = VoiceController.attached(openSession: () async => chat);
+      addTearDown(controller.dispose);
+      await controller.start();
+      await waitUntil(() => router.sockets.isNotEmpty);
+
+      // Stopping it again would end a call started since on that device.
+      router.latestSocket.send({'type': 'joined', 'at': '2026-12-04T10:00:00Z', 'on_call': false});
+      await waitUntil(() => !chat.isOnCall);
+      await controller.leave();
+
+      expect(router.voiceStoppedIds, isEmpty);
+      expect(chat.isConnected.value, isTrue);
+    });
+
     test(
       'maps AgentEventKind.error to ReportedException and auto-clears on heard/responding/spoke',
       () async {

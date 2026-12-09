@@ -14,6 +14,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.getstream.agents.android.ui.AIUIAction
 import io.getstream.agents.android.ui.AIUIComponent
 import io.getstream.agents.android.ui.AIUIComponentContext
+import io.getstream.agents.android.ui.AIUIComponentDefinition
 import io.getstream.agents.android.ui.AIUIDocument
 import io.getstream.agents.android.ui.AIUIEngine
 import io.getstream.agents.android.ui.AIUIEntrance
@@ -59,6 +60,10 @@ internal class OpenUIEngine(
 
     private val runtimes = mutableMapOf<String, OpenUIRuntime>()
 
+    // The problems with each reply's program the app was told of. A runtime tells all of them
+    // each time they change, and a reply's runtime can start again, so each is told once.
+    private val reported = mutableMapOf<String, MutableSet<OpenUIError>>()
+
     // The person's message for a control without a label, from the app's resources once a reply shows.
     private var untitledLabel: String = ""
 
@@ -78,6 +83,7 @@ internal class OpenUIEngine(
 
     // A reply that left the conversation stops its runtime, with its queries' refreshes.
     override fun remove(messageId: String) {
+        reported.remove(messageId)
         dispose(messageId)
     }
 
@@ -131,7 +137,7 @@ internal class OpenUIEngine(
         val state = (host.state(messageId) as? Map<*, *>)?.let(::openUIObject)
         val runtime = OpenUIRuntime(library.schema, scope, toolProvider, state)
         runtime.onAction = { event -> handle(event, messageId) }
-        runtime.onError = { errors -> errors.forEach { onError(it, messageId) } }
+        runtime.onError = { errors -> report(errors, messageId) }
         // What password fields hold stays on the device.
         runtime.onStateUpdate = { snapshot -> host.setState(messageId, snapshot.withoutSecrets.plainValue) }
         runtimes[messageId] = runtime
@@ -142,10 +148,38 @@ internal class OpenUIEngine(
         return runtime
     }
 
-    // The OpenUI component that shows one of the app's, with the app's view as it is.
+    // The problems with a reply's program the app wasn't told of yet, for the app.
+    private fun report(errors: List<OpenUIError>, messageId: String) {
+        val known = reported.getOrPut(messageId) { mutableSetOf() }
+        errors.filter(known::add).forEach { onError(it, messageId) }
+    }
+
+    /**
+     * Tells the app, once, that [component] in the finished reply [messageId] shows nothing, as the
+     * arguments the agent wrote don't fit its parameters.
+     */
+    fun reportMisfit(component: String, messageId: String) {
+        val error = OpenUIError(
+            source = OpenUIError.Source.Parser,
+            code = "type-mismatch",
+            message = "The arguments of $component don't fit its parameters: a required one is " +
+                "missing, or one has the wrong type or format.",
+            component = component,
+        )
+        report(listOf(error), messageId)
+    }
+
+    // The OpenUI component that shows one of the app's, with the app's view as it is. It shows
+    // nothing while the arguments don't fit its parameters, such as while they are still streaming
+    // in; once the reply is finished, that is reported.
     private fun definition(component: AIUIComponent, schema: ComponentSchema) = DefinedComponent(schema) { context ->
         val reply = LocalReply.current
-        if (reply != null) {
+        val arguments = context.props.values.plainValue
+        val fitting = fits(arguments, component.definition)
+        if (reply != null && !fitting && !context.isStreaming) {
+            SideEffect { reportMisfit(component.name, reply.messageId) }
+        }
+        if (reply != null && fitting) {
             val componentContext = AIUIComponentContext(
                 messageId = reply.messageId,
                 isStreaming = context.isStreaming,
@@ -155,7 +189,7 @@ internal class OpenUIEngine(
                 val details = payload + (ComponentKey to component.name)
                 host.send(AIUIAction(reply.messageId, AIUIFormat.OpenUI, event, label, details))
             }
-            AIUIEntrance { component.Content(context.props.values.plainValue, componentContext) }
+            AIUIEntrance { component.Content(arguments, componentContext) }
         }
     }
 
@@ -214,6 +248,68 @@ internal fun refreshWhileShown(runtime: OpenUIRuntime, state: Lifecycle.State) {
     } else {
         runtime.queryManager.pauseRefreshes()
     }
+}
+
+/**
+ * Whether [arguments] fit the parameters of [definition]: each required one is there, and each one
+ * there has its parameter's type.
+ */
+internal fun fits(arguments: Map<String, Any?>, definition: AIUIComponentDefinition): Boolean =
+    fitsObject(arguments, definition.parametersSchema)
+
+// Whether [value] has the JSON Schema type of [schema]. A type it doesn't know fits anything.
+private fun fits(value: Any?, schema: Map<*, *>): Boolean = when (schema["type"]) {
+    "string" -> value is String && (schema["enum"] as? List<*>)?.any { it == value } != false &&
+        (schema["format"] !in DateFormats || isDate(value))
+    "number" -> value is Number && value.toDouble().isFinite()
+    "integer" -> value is Number && value.toDouble().let { it.isFinite() && it % 1.0 == 0.0 }
+    "boolean" -> value is Boolean
+    "array" -> value is List<*> &&
+        value.all { item -> fits(item, schema["items"] as? Map<*, *> ?: emptyMap<Any, Any>()) }
+    "object" -> value is Map<*, *> && fitsObject(value, schema)
+    else -> true
+}
+
+private fun fitsObject(value: Map<*, *>, schema: Map<*, *>): Boolean {
+    val required = (schema["required"] as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+    return (schema["properties"] as? Map<*, *>).orEmpty().all { (key, property) ->
+        val name = key as? String ?: return@all true
+        val item = value[name] ?: return@all name !in required
+        fits(item, property as? Map<*, *> ?: emptyMap<Any, Any>())
+    }
+}
+
+// The formats whose strings are dates.
+private val DateFormats = setOf("date", "date-time")
+
+private val Rfc3339 =
+    Regex("""(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))""")
+private val Day = Regex("""(\d{4})-(\d{2})-(\d{2})""")
+
+/**
+ * Whether [text] is a date the agent can write: an RFC 3339 moment, or a whole day as
+ * `yyyy-MM-dd`, each a day the calendar has.
+ */
+internal fun isDate(text: String): Boolean {
+    Rfc3339.matchEntire(text)?.let { match ->
+        val g = match.groupValues.map { it.toIntOrNull() }
+        val offsetFits = match.groupValues[8].length < 2 || (g[9]!! <= 23 && g[10]!! <= 59)
+        return isDay(g[1]!!, g[2]!!, g[3]!!) && g[4]!! <= 23 && g[5]!! <= 59 && g[6]!! <= 59 && offsetFits
+    }
+    val day = Day.matchEntire(text) ?: return false
+    val (year, month, date) = day.destructured
+    return isDay(year.toInt(), month.toInt(), date.toInt())
+}
+
+private fun isDay(year: Int, month: Int, day: Int): Boolean {
+    if (month !in 1..12 || day < 1) return false
+    val leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    val days = when (month) {
+        2 -> if (leap) 29 else 28
+        4, 6, 9, 11 -> 30
+        else -> 31
+    }
+    return day <= days
 }
 
 // The payload key that names the app's component an event came from.

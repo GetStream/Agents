@@ -1,6 +1,7 @@
 package io.getstream.agents.android.a2ui.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -184,6 +185,38 @@ internal class JsonAndStreamTest {
 
         assertTrue(A2UIStream.messages(partial).isEmpty())
         assertEquals(1, A2UIStream.messages("$partial\"}}").size)
+    }
+
+    @Test
+    fun `the stream read as it grows finds what reading it whole does`() {
+        val text = """
+            Here you go:
+            {"version": "1.0", "createSurface": {"surfaceId": "a", "note": "a } in a string"}}
+            {"version": "1.0", "updateComponents": {"surfaceId": "a", "text">x"}}
+            {"version": "1.0", "createSurface": {"surfaceId": "b"}}
+            {"version": "1.0", "updateComponents": {"surfaceId": "b", "components": [
+        """.trimIndent()
+        val scanner = A2UIStream.Scanner()
+
+        for (length in 0..text.length) {
+            val prefix = text.take(length)
+            assertTrue(scanner.scan(prefix))
+            assertEquals(A2UIStream.messages(prefix), scanner.messages)
+        }
+        assertEquals(3, scanner.messages.size)
+        assertTrue(scanner.hasOpenMessage)
+    }
+
+    @Test
+    fun `the stream reads text that doesn't carry on from the last again`() {
+        val first = """{"version": "1.0", "createSurface": {"surfaceId": "a"}}"""
+        val second = """{"version": "1.0", "createSurface": {"surfaceId": "b"}}"""
+        val scanner = A2UIStream.Scanner()
+        scanner.scan(first + "\n" + """{"version": "1.0"""")
+
+        assertFalse(scanner.scan(second))
+        assertEquals(listOf(second), scanner.messages)
+        assertFalse(scanner.hasOpenMessage)
     }
 
     private fun surfaceId(message: String): Any? =

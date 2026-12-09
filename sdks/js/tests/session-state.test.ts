@@ -631,6 +631,66 @@ describe("SessionFold", () => {
       assert.equal(into.state.isOnCall, true);
     });
 
+    it("ends a spoken reply still owed once voice stops, since on a call every reply is owed while it is spoken", () => {
+      // A call that ends sends nothing more for it: the conversation carried on in writing would
+      // show the agent still answering.
+      const into = fold({ call_id: "agent:s1" });
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1", prompt: "what time is it" } }, 1000);
+      into.apply({ type: "frame", frame: { type: "responded", turn_id: "t1", text: "It is five.", pending_work: true } }, 1001);
+      assert.equal(into.state.activity.kind, "responding");
+
+      into.apply({ type: "frame", frame: { type: "joined", on_call: false } }, 1002);
+      assert.equal(into.state.isOnCall, false);
+      assert.equal(into.state.activity.kind, "idle");
+      assert.equal(into.state.turns.at(-1)!.done, true);
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t2", prompt: "" } }, 1003);
+      assert.deepEqual(
+        into.state.turns.map((turn) => [turn.id, turn.done]),
+        [["t1", true], ["t2", undefined]],
+        "nothing was owed to end",
+      );
+    });
+
+    it("leaves a reply still owed when a text agent joins off a call, as each one's joined says", () => {
+      const into = fold({});
+      into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1", prompt: "book a table" } }, 1000);
+      into.apply({ type: "frame", frame: { type: "responded", turn_id: "t1", text: "Booking it.", pending_work: true } }, 1001);
+      assert.equal(into.state.activity.kind, "responding");
+
+      into.apply({ type: "frame", frame: { type: "joined", on_call: false } }, 1002);
+      assert.equal(into.state.activity.kind, "responding");
+      assert.equal(into.state.turns.at(-1)!.done, undefined);
+    });
+
+    it("leaves a reply whose call is running owed when voice starts or stops, the router's to settle", () => {
+      const call = { tool_call_id: "c1", tool: "search", turn_id: "t1", started_at: "2026-01-01T00:00:00Z" };
+      const running = (): SessionFold => {
+        const into = fold({ call_id: "agent:s1" });
+        into.apply({ type: "frame", frame: { type: "responding", turn_id: "t1" } }, 1000);
+        into.apply({ type: "frame", frame: { type: "tool_call.started", ...call, status: "in_progress" } }, 1001);
+        into.apply({ type: "frame", frame: { type: "responded", turn_id: "t1", text: "One moment.", pending_work: true } }, 1002);
+        return into;
+      };
+
+      const on = running();
+      on.apply({ type: "frame", frame: { type: "joined", on_call: true } }, 1003);
+      assert.equal(on.state.activity.kind, "responding");
+      assert.equal(on.state.turns.at(-1)!.done, undefined);
+
+      const off = running();
+      off.apply({ type: "frame", frame: { type: "joined", on_call: false } }, 1003);
+      assert.equal(off.state.activity.kind, "responding");
+      assert.equal(off.state.turns.at(-1)!.done, undefined);
+
+      off.apply({ type: "frame", frame: { type: "tool_call.finished", ...call, status: "success" } }, 1004);
+      off.apply({ type: "frame", frame: { type: "responding", turn_id: "t2", prompt: "" } }, 1005);
+      assert.deepEqual(
+        off.state.turns.map((turn) => [turn.id, turn.done]),
+        [["t1", true], ["t2", undefined]],
+        "the turn after carries it on",
+      );
+    });
+
     it("does not take an agent joining or leaving for the call starting or stopping", () => {
       // An agent in writing sends `joined` too, and starting voice sends the new agent's
       // `joined` before the old one's `left`: read as the call, that order ends with the
