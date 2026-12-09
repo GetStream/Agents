@@ -59,7 +59,7 @@ public struct VoiceToolApprovalCard: View {
         .padding(layout.spacingSm)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(colors.toolApprovalBackground), in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous))
-        .elevation(light: layout.lightElevation1, dark: layout.darkElevation1)
+        .modifier(VoiceCardElevation())
         .accessibilityElement(children: .contain)
     }
 

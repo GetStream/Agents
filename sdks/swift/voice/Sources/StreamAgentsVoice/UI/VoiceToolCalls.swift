@@ -79,7 +79,7 @@ private struct VoiceToolCallRow: View {
             Color(tokenColors.backgroundCoreElevation1),
             in: RoundedRectangle(cornerRadius: layout.radiusLg, style: .continuous)
         )
-        .elevation(light: layout.lightElevation1, dark: layout.darkElevation1)
+        .modifier(VoiceCardElevation())
         .accessibilityElement(children: .combine)
     }
 
@@ -123,6 +123,19 @@ extension ToolCall {
         case .cancelled: detail ?? L10n.ToolCall.cancelled
         default: detail
         }
+    }
+}
+
+/// The first elevation's shadow, the light or the dark one for the color scheme, which raises the
+/// voice screen's tool rows and approval card as StreamAgentsUI raises its cards.
+@available(iOS 15.0, macOS 12.0, *)
+struct VoiceCardElevation: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+    @Injected(\.aiAppearance.tokens.layout) private var layout
+
+    func body(content: Content) -> some View {
+        let shadow = colorScheme == .dark ? layout.darkElevation1 : layout.lightElevation1
+        content.shadow(color: Color(shadow.color), radius: shadow.blur / 2, x: shadow.x, y: shadow.y)
     }
 }
 
