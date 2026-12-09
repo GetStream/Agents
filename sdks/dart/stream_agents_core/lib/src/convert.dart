@@ -1,5 +1,7 @@
 // Between the generated wire types and the hand-written public ones. Not exported.
 
+import 'dart:math';
+
 import 'audio_notes.dart';
 import 'errors.dart';
 import 'generated/api.dart' as api;
@@ -94,6 +96,9 @@ api.CreateSessionRequest createRequestOf(
   tools: !(watch ?? options.watch) || options.tools.isEmpty
       ? null
       : [for (final tool in options.tools) sessionToolOf(tool)],
+  // The router keeps it as a 32-bit integer, so a longer time is the longest one holds, as
+  // Kotlin and Swift send.
+  toolTimeoutMs: _millis(options.toolTimeout)?.clamp(-0x80000000, 0x7FFFFFFF),
   returnUrl: _set(options.returnUrl),
   // The router keeps a device's memories under the user in its token, so a device sends no user id.
   memory: switch (options.memory) {
@@ -140,6 +145,7 @@ api.SessionTool sessionToolOf(AgentTool tool) => api.SessionTool(
       declineTitle: approval.declineTitle,
     ),
   },
+  timeoutMs: _millis(tool.timeout),
 );
 
 /// Converts [images] into wire [api.ImageSource] entries, or null when empty.
@@ -153,6 +159,14 @@ api.AudioSource? audioOf(AgentAudio? audio) =>
 
 /// A name the caller left empty, which means the same as leaving it out.
 String? _set(String? value) => value == null || value.isEmpty ? null : value;
+
+/// [duration] as the router's whole milliseconds. Any time above zero is at least 1, since 0 is
+/// the router's default.
+int? _millis(Duration? duration) => switch (duration) {
+  null => null,
+  final duration when duration > Duration.zero => max(1, duration.inMilliseconds),
+  final duration => duration.inMilliseconds,
+};
 
 /// Converts a wire [api.ScheduledTask] to the public [ScheduledTask] model.
 ScheduledTask scheduledTaskOf(api.ScheduledTask wire) => ScheduledTask(

@@ -203,9 +203,16 @@ void main() {
         final chat = await agents.chat(SessionOptions(tools: [tool]));
         addTearDown(chat.close);
 
-        // Emit a UI turn BEFORE voice starts.
+        // Emit a UI turn and a tool call BEFORE voice starts.
         router.latestSocket
           ..send({'type': 'responding', 'turn_id': 'pre-voice-turn'})
+          ..send({
+            'type': 'tool_call.started',
+            'turn_id': 'pre-voice-turn',
+            'tool_call_id': 'pre-voice-call',
+            'tool': 'lookup_order',
+            'status': 'in_progress',
+          })
           ..send({
             'type': 'ui_completed',
             'turn_id': 'pre-voice-turn',
@@ -219,6 +226,8 @@ void main() {
 
         await controller.start();
         expect(controller.liveUITurn.value, isNull);
+        // The chat's call before the call is not the call's.
+        expect(controller.toolCalls.value, isEmpty);
 
         // Emit a new UI turn AFTER voice started.
         router.latestSocket
@@ -230,6 +239,15 @@ void main() {
             'content': 'root = Card("During voice")',
           });
         await waitUntil(() => controller.liveUITurn.value?.id == 'voice-turn-1');
+        router.latestSocket.send({
+          'type': 'tool_call.started',
+          'turn_id': 'voice-turn-1',
+          'tool_call_id': 'voice-call',
+          'tool': 'get_weather',
+          'status': 'in_progress',
+        });
+        await waitUntil(() => controller.toolCalls.value.isNotEmpty);
+        expect(controller.toolCalls.value.map((call) => call.id), ['voice-call']);
         expect(controller.liveUITurn.value?.ui?.content, 'root = Card("During voice")');
 
         // First approval request -> approve.
@@ -299,8 +317,10 @@ void main() {
         );
 
         router.socketGate!.complete();
+        expect(controller.toolCalls.value, isNotEmpty);
         await controller.leave();
         expect(controller.liveUITurn.value, isNull);
+        expect(controller.toolCalls.value, isEmpty);
       },
     );
 
