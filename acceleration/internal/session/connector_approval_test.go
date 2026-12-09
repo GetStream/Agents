@@ -370,6 +370,49 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	}
 }
 
+// chatChannelSession is the router's session for a Chat channel whose writer, bob, is of kind, with a binding
+// that gained approval after it opened. The session has no caller: bob's kind comes only from ForPerson, and the
+// approval asks bob, as the writer of the message the reply answers.
+func (s *ConnectorApprovalSuite) chatChannelSession(kind auth.Kind) *dispatcher {
+	d, _ := s.approvalAddedAfterOpen("", testPermissions)
+	d.spec.Caller, d.spec.CallerKind, d.spec.Origin = routing.Caller{}, "", OriginRouter
+	d.spec.ForPerson(kind)
+	asks := d.approvals.await
+	d.approvals.await = func(_, callID, arguments string, approval persistent.ToolApproval) (string, string, bool) {
+		command, _, asked := asks("alice", callID, arguments, approval)
+		return command, "bob", asked
+	}
+	return d
+}
+
+// A Chat guest or anonymous writer cannot answer approvals, so their call is answered at once and nobody is asked.
+func (s *ConnectorApprovalSuite) TestAChatWriterThatMayNotApproveIsAnsweredAtOnce() {
+	for _, kind := range []auth.Kind{auth.KindGuest, auth.KindAnonymous} {
+		s.Run(string(kind), func() {
+			d := s.chatChannelSession(kind)
+			d.approvals.wait = time.Minute
+
+			parts, err := d.Run(s.ctx, llm.ToolCall{ID: "call-" + string(kind), Name: "crm__whoami", Arguments: "{}"})
+
+			s.Require().NoError(err)
+			s.Contains(llm.TextOf(parts), "this user may not allow it")
+			s.Empty(s.questionOfAny(), "nobody was asked")
+			s.Zero(s.provider.calls("primary"))
+		})
+	}
+}
+
+// A signed-in Chat writer can answer, so they are asked, and the call runs once they allow it.
+func (s *ConnectorApprovalSuite) TestASignedInChatWriterIsAskedAndTheCallRunsOnceTheyAllowIt() {
+	d := s.chatChannelSession(auth.KindAuthenticated)
+
+	answer := s.callInBackground(s.ctx, d, "call-bob", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-bob") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-bob", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+}
+
 // backendsSession is the session alice's backend opened for her, whose binding needed approval
 // when it opened, with its permissions checked by checker.
 func (s *ConnectorApprovalSuite) backendsSession(checker *permission.Checker) *dispatcher {
