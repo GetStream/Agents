@@ -1,6 +1,6 @@
 // Package agent runs a voice conversation over the three routed modalities.
 //
-// It is the Go counterpart of the Python Agent in sdks/python: audio from the edge is
+// It is the Go counterpart of the Python Agent in stream_agents.core: audio from the edge is
 // transcribed, settled turns are answered by a model, and the reply is spoken back. What
 // makes it worth having in this service is that it is built from the routers rather than
 // from provider instances, so every turn is routed, failed over and billed by the same
