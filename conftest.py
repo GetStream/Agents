@@ -15,7 +15,7 @@ import pytest
 from blockbuster import BlockBuster, blockbuster_ctx
 from dotenv import load_dotenv
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.edge.types import Participant
 
 load_dotenv()
 
@@ -114,7 +114,7 @@ def blockbuster(request) -> Iterator[BlockBuster | None]:
     else:
         # Always allow blocking calls inside "Agent.__init__".
         # Agent.__init__ is called once before any processing, so it's ok for it to be blocking.
-        from vision_agents.core import Agent
+        from stream_agents.core import Agent
 
         agent_cls_file = Agent.__module__.replace(".", "/") + ".py"
 
