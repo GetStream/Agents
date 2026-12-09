@@ -311,6 +311,26 @@ describe("loadFolder", () => {
     assert.deepEqual(folder.settings?.tools, [{ name: "booking", loading: "summary", tools: ["lookup_booking"] }]);
   });
 
+  it("reads the definitions of groups written as one flow list, each with its own", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml":
+          "name: jean\ntools: [{name: booking, tools: [lookup_booking]}, " +
+          "{name: device, tools: [get_location], definitions: [{name: get_location, description: Where., " +
+          "parameters: {type: object, maxProperties: 1}}]}]\n",
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools, [
+      { name: "booking", tools: ["lookup_booking"] },
+      {
+        name: "device",
+        tools: ["get_location"],
+        definitions: [{ name: "get_location", description: "Where.", parameters: { type: "object", maxProperties: 1 } }],
+      },
+    ]);
+  });
+
   it("tells an empty tools list from none, since one removes the stored groups and the other keeps them", async () => {
     const without = await loadFolder(await agentDir({ "agent.yaml": "name: jean\n" }));
     const bare = await loadFolder(await agentDir({ "agent.yaml": "name: jean\ntools:\n" }));
@@ -373,6 +393,7 @@ describe("loadFolder", () => {
           "      - name: list_events",
           "        description: |",
           "          The person's events for a day.",
+          "",
           "          # Not a comment: this line is text.",
           "        parameters:",
           "          type: object",
@@ -413,7 +434,7 @@ describe("loadFolder", () => {
           },
           {
             name: "list_events",
-            description: "The person's events for a day.\n# Not a comment: this line is text.\n",
+            description: "The person's events for a day.\n\n# Not a comment: this line is text.\n",
             parameters: { type: "object", properties: { day: { type: "string", enum: ["today", "tomorrow"] } } },
           },
           { name: "add_reminder", description: "Adds a reminder.", approval: { title: "Add it?" } },

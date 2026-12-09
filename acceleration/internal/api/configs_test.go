@@ -677,6 +677,15 @@ func (s *ConfigsSuite) TestADefinitionWithoutADescriptionIsRefused() {
 	}
 }
 
+func (s *ConfigsSuite) TestADefinitionWithADisplayTitleLongerThan80CharactersIsRefused() {
+	status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "get_location", "description": "Where the person is.", "display_title": strings.Repeat("a", 81)})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", failure.Code)
+	s.Contains(failure.ExceptionFields, "tools.0.definitions.0.display_title")
+}
+
 func (s *ConfigsSuite) TestAToolInTwoGroupsIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "support", "tools": []any{
