@@ -3,6 +3,8 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput } from "react-native
 
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 
+import { a2uiBasicCatalogDocument } from "@stream-io/stream-agents/react/a2ui";
+
 import { ohridLines, uiComponents } from "./a2ui-ohrid";
 
 import {
@@ -11,12 +13,8 @@ import {
   type A2UIRendererOptions,
   createA2UIRenderer,
 } from "../src/a2ui";
-import { a2uiMessagesIn, normalizeA2UIMessage, supportsA2UIVersion } from "../src/a2ui/A2UIStream";
-import basicCatalogJSON from "../src/a2ui/basicCatalog.json";
-import { a2uiAppCatalogDocument, a2uiTypeName } from "../src/a2ui/catalogDocument";
 import { formatMoment, parseMoment } from "../src/a2ui/components/DateTimeInput";
 import { A2UI_ICON_PATHS } from "../src/a2ui/components/iconPaths";
-import { withoutPaths, withoutSecrets } from "../src/a2ui/secrets";
 import {
   type AIUIAction,
   type AIUIClientTool,
@@ -115,173 +113,7 @@ const surfaceOf = (components: Record<string, unknown>[], dataModel?: Record<str
   line({ updateComponents: { components, surfaceId: "s" } }),
 ];
 
-describe("a2uiMessagesIn", () => {
-  it("reads the messages one per line, in an array, pretty-printed, or among words", () => {
-    const one = '{"version":"1.0","deleteSurface":{"surfaceId":"a"}}';
-    const two = '{"version":"1.0","deleteSurface":{"surfaceId":"b"}}';
-    expect(a2uiMessagesIn(`${one}\n${two}`)).toEqual([one, two]);
-    expect(a2uiMessagesIn(`[${one},${two}]`)).toEqual([one, two]);
-    expect(a2uiMessagesIn(`Here it is:\n${one}\nand more.`)).toEqual([one]);
-    expect(
-      a2uiMessagesIn('{\n  "version": "1.0",\n  "deleteSurface": {"surfaceId": "a"}\n}'),
-    ).toHaveLength(1);
-  });
-
-  it("leaves out a message still being written", () => {
-    expect(a2uiMessagesIn('{"version":"1.0"}\n{"version":"1.0","updateComp')).toEqual([
-      '{"version":"1.0"}',
-    ]);
-  });
-
-  it("is not misled by braces and quotes inside strings", () => {
-    const tricky = '{"text":"a } and a \\" and a {"}';
-    expect(a2uiMessagesIn(tricky)).toEqual([tricky]);
-  });
-
-  const parsed = (message: string): unknown => {
-    try {
-      return JSON.parse(message);
-    } catch {
-      return undefined;
-    }
-  };
-
-  const surfaceIdOf = (message: string) =>
-    (parsed(message) as { createSurface: { surfaceId: string } }).createSurface.surfaceId;
-
-  it("reads a pretty-printed message across its lines", () => {
-    const text = [
-      "{",
-      '  "version": "1.0",',
-      '  "updateComponents": {',
-      '    "surfaceId": "s",',
-      '    "components": [',
-      '      {"id": "root", "component": "Column", "children": ["a"]},',
-      "      {",
-      '        "id": "a", "component": "Text", "text": "{ not a brace }"',
-      "      }",
-      "    ]",
-      "  }",
-      "}",
-      '{"version": "1.0", "deleteSurface": {"surfaceId": "s"}}',
-    ].join("\n");
-    const messages = a2uiMessagesIn(text);
-    expect(messages).toHaveLength(2);
-    expect(messages.map(parsed)).toEqual([expect.any(Object), expect.any(Object)]);
-  });
-
-  it("ends a message with a stray quote at its line, and the messages after it still count", () => {
-    const lines = [
-      '{"version": "1.0", "createSurface": {"surfaceId": "a"}}',
-      '{"version": "1.0", "updateComponents": {"surfaceId": "a", "components": [{"id": "t", "text">Day 1"}]}}',
-      '{"version": "1.0", "createSurface": {"surfaceId": "b"}}',
-      '{"version": "1.0", "createSurface": {"surfaceId": "c", "note": "a } and a \\" in a string"}}',
-    ];
-    const messages = a2uiMessagesIn(lines.join("\n"));
-    expect(messages).toEqual(lines);
-    expect(parsed(messages[1]!)).toBeUndefined();
-    expect([0, 2, 3].map((index) => surfaceIdOf(messages[index]!))).toEqual(["a", "b", "c"]);
-  });
-
-  it("ends a message missing a brace where the next one starts", () => {
-    const lines = [
-      '{"version": "1.0", "createSurface": {"surfaceId": "a"}',
-      '{"version": "1.0", "createSurface": {"surfaceId": "b"}}',
-      '{"version": "1.0", "createSurface": {"surfaceId": "c"}}',
-    ];
-    const messages = a2uiMessagesIn(lines.join("\n"));
-    expect(messages).toEqual(lines);
-    expect(parsed(messages[0]!)).toBeUndefined();
-    expect(messages.slice(1).map(surfaceIdOf)).toEqual(["b", "c"]);
-  });
-
-  it("skips the rest of a broken pretty-printed message instead of reading it as messages", () => {
-    const broken = [
-      '{"version": "1.0", "updateComponents": {"surfaceId": "a", "components": [',
-      '  {"id": "t", "text">Day 1"},',
-      '  {"id": "u", "component": "Text"},',
-      '  {"id": "w", "component": "Text"}',
-      "]}}",
-    ].join("\n");
-    const newline = [
-      '{"version": "1.0", "updateComponents": {"surfaceId": "a", "components": [',
-      '  {"id": "t", "component": "Text", "text": "Day 1',
-      'Use {name} here"}',
-      "]}}",
-    ].join("\n");
-    const next = '{"version": "1.0", "createSurface": {"surfaceId": "b"}}';
-    for (const text of [broken, newline]) {
-      const messages = a2uiMessagesIn(`${text}\n${next}`);
-      expect(messages).toHaveLength(2);
-      expect(parsed(messages[0]!)).toBeUndefined();
-      expect(surfaceIdOf(messages[1]!)).toBe("b");
-    }
-  });
-
-  it("keeps a missing comma between indented objects inside its message", () => {
-    const text = [
-      '{"version": "1.0", "updateComponents": {"surfaceId": "a", "components": [',
-      '  {"id": "t", "component": "Text"}',
-      '  {"id": "u", "component": "Text"}',
-      "]}}",
-      '{"version": "1.0", "createSurface": {"surfaceId": "b"}}',
-    ].join("\n");
-    const messages = a2uiMessagesIn(text);
-    expect(messages).toHaveLength(2);
-    expect(parsed(messages[0]!)).toBeUndefined();
-    expect(surfaceIdOf(messages[1]!)).toBe("b");
-  });
-
-  it("leaves out the line still being written after a broken message", () => {
-    const broken = '{"version": "1.0", "updateComponents": {"surfaceId": "a", "text">x"}}';
-    const next = '{"version": "1.0", "createSurface": {"surfaceId": "b"}}';
-    for (let length = 0; length < next.length; length++) {
-      expect(a2uiMessagesIn(`${broken}\n${next.slice(0, length)}`)).toEqual([broken]);
-    }
-    expect(a2uiMessagesIn(`${broken}\n${next}`)).toEqual([broken, next]);
-  });
-
-  it("lets a string still being written hold braces and quotes", () => {
-    const partial =
-      '{"version": "1.0", "createSurface": {"surfaceId": "s", "note": "a { and a \\" so far';
-    expect(a2uiMessagesIn(partial)).toEqual([]);
-    expect(a2uiMessagesIn(`${partial}"}}`)).toHaveLength(1);
-  });
-});
-
 describe("the A2UI versions and catalog it reads", () => {
-  it("reads 1.0 in the spellings an agent writes, and no other version", () => {
-    for (const version of [undefined, "1", "1.0", "1.0.0", "v1", "v1.0"]) {
-      expect(supportsA2UIVersion(version)).toBe(true);
-    }
-    for (const version of ["0.9", "2.0", "v0.8"]) {
-      expect(supportsA2UIVersion(version)).toBe(false);
-    }
-  });
-
-  it("writes every message as 1.0, and names the app’s catalog for a surface naming none", () => {
-    expect(normalizeA2UIMessage({ version: "v1.0" }, "app").version).toBe("1.0");
-    expect(
-      normalizeA2UIMessage({ createSurface: { surfaceId: "s" }, version: "1.0" }, "app"),
-    ).toEqual({ createSurface: { catalogId: "app", surfaceId: "s" }, version: "1.0" });
-    expect(
-      normalizeA2UIMessage(
-        { createSurface: { catalogId: "other", surfaceId: "s" }, version: "1.0" },
-        "app",
-      ).createSurface,
-    ).toEqual({ catalogId: "other", surfaceId: "s" });
-  });
-
-  it("describes the app’s components to the agent", () => {
-    expect(a2uiTypeName("place_card")).toBe("PlaceCard");
-    const document = a2uiAppCatalogDocument(A2UI_DEFAULT_CATALOG_ID, [placeCard]);
-    expect(document.components.PlaceCard).toMatchObject({
-      description:
-        "One place of a plan, with its photo and a short summary, which the phone loads from Wikipedia, so it needs no image URL. Use one per sight, beach, monastery, village or day trip. Tapping the card asks you about the place.",
-      required: ["component", "title"],
-    });
-  });
-
   it("tells the agent’s backend its fence, catalog and instructions", async () => {
     const { ui } = setup();
     const { renderers } = await ui.capabilities();
@@ -807,30 +639,6 @@ describe("parseMoment and formatMoment", () => {
   });
 });
 
-describe("withoutSecrets and withoutPaths", () => {
-  it("cut a secret out of every string, in objects and lists", () => {
-    expect(
-      withoutSecrets({ a: "hunter22", b: ["x", "my hunter22"], c: { d: "keep", e: 1 } }, [
-        "hunter22",
-        "",
-      ]),
-    ).toEqual({ a: "", b: ["x", "my "], c: { d: "keep", e: 1 } });
-    expect(withoutSecrets("Signing in with abc", ["abc"])).toBe("Signing in with ");
-    expect(withoutSecrets({ a: 1 }, [])).toEqual({ a: 1 });
-  });
-
-  it("remove what is at JSON Pointers, escaped segments and list items included", () => {
-    expect(
-      withoutPaths({ "a/b": 1, list: [1, 2, 3], nested: { keep: true, secret: "s" } }, [
-        "/a~1b",
-        "/list/1",
-        "/nested/secret",
-        "/missing/path",
-      ]),
-    ).toEqual({ list: [1, 3], nested: { keep: true } });
-  });
-});
-
 describe("the app’s tools in a reply’s UI", () => {
   const weather: AIUIClientToolDefinition = {
     description: "The weather in a city today.",
@@ -985,7 +793,7 @@ describe("the basic catalog’s icons", () => {
       .d as string | undefined;
 
   it("draws every icon name the catalog has", () => {
-    const document = basicCatalogJSON.components.Icon as unknown as Record<string, unknown>;
+    const document = a2uiBasicCatalogDocument.components.Icon as unknown as Record<string, unknown>;
     const enumOf = (value: unknown): string[] | undefined => {
       if (Array.isArray(value)) {
         for (const item of value) {

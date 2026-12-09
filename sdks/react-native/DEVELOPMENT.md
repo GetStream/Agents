@@ -89,6 +89,18 @@ yarn test                    # Jest with @react-native/jest-preset and React Nat
 yarn build                   # dist/: the declarations
 ```
 
+### What lives in the core
+
+What the web and React Native views share, and draw differently, is the core's, in
+`sdks/js/src/react/` (the `@stream-io/stream-agents/react` entry) and `sdks/js/src/react/a2ui/`
+(`@stream-io/stream-agents/react/a2ui`): the rows of a conversation and what its list offers,
+streaming text and reasoning, tool calls and sign-ins, the generated UI's host, the composer's
+state and send, voice presence, the strings both platforms show, and the A2UI runtime. This
+package keeps the markup, the styling and the native glue (dictation, sign-in, the keyboard, the list's scrolling, Reanimated), and re-exports what it takes from the core
+through `src/shared/<area>.ts`, so an app's imports name only this package. A change both platforms
+should have goes in the core, with its test in `sdks/js/tests/`; this package's tests cover how it
+draws.
+
 Nothing here builds the native code: an app does, with `pod install` and Gradle, or an Expo
 development build.
 
