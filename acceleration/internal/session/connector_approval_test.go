@@ -304,22 +304,27 @@ func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker 
 
 // A guest cannot answer approvals, so a tool that gains approval after its session opened is answered at once
 // and never waits out approvalWait, whatever kind of device the caller is. This holds for a guest the router
-// minted, which has an account's kind, and for a scheduled run of a guest's task, whose turn has a server-side sender.
+// minted, which has an account's kind, for a scheduled run of a guest's task, whose turn has a server-side sender, and
+// for the router's session for a person on a texting line, which names them as its caller.
 func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() {
 	for name, caller := range map[string]struct {
-		kind              auth.Kind
-		guest, serverSide bool
-		sender            *routing.Caller
+		kind                      auth.Kind
+		guest, serverSide, router bool
+		sender                    *routing.Caller
 	}{
 		"guest": {kind: auth.KindGuest}, "anonymous": {kind: auth.KindAnonymous},
 		"minted guest": {kind: auth.KindAuthenticated, guest: true}, "run of a guest's task": {kind: auth.KindGuest, serverSide: true},
 		"turn of a run of a guest's task": {kind: auth.KindGuest, serverSide: true,
 			sender: &routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
+		"the router's session for a guest on a texting line": {kind: auth.KindGuest, router: true},
 	} {
 		s.Run(name, func() {
 			d, connection := s.approvalAddedAfterOpen(caller.kind, testPermissions)
 			d.spec.Caller.Guest, d.spec.Caller.ServerSide = caller.guest, caller.serverSide
 			d.spec.Origin = OriginOf(caller.serverSide, caller.kind)
+			if caller.router {
+				d.spec.Origin = OriginRouter
+			}
 			d.approvals.wait = time.Minute
 			ctx := s.ctx
 			if caller.sender != nil {
@@ -339,8 +344,8 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() 
 	}
 }
 
-// A signed-in user, the backend, a scheduled run of a signed-in user's task and a session the router opened (no caller
-// kind) can answer, so their call waits for the answer.
+// A signed-in user, the backend, a scheduled run of a signed-in user's task, a session the router opened (no caller
+// kind) and the router's session for a signed-in person can answer, so their call waits for the answer.
 func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	for name, caller := range map[string]struct {
 		kind       auth.Kind
@@ -349,6 +354,7 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	}{
 		"signed in": {auth.KindAuthenticated, false, OriginDevice}, "backend": {auth.KindServer, true, OriginBackend},
 		"run of a signed-in user's task": {auth.KindAuthenticated, true, OriginScheduledRun}, "router": {"", false, OriginRouter},
+		"the router's session for a signed-in person on a texting line": {auth.KindAuthenticated, false, OriginRouter},
 	} {
 		s.Run(name, func() {
 			d, _ := s.approvalAddedAfterOpen(caller.kind, testPermissions)
