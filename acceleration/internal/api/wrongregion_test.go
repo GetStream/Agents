@@ -8,8 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,7 +78,12 @@ func (s *wrongRegionHarness) servedThrough(gateway string) {
 // refusedThrough asserts that client is refused through gateway with wrong_region, and sent to
 // the suite's region.
 func (s *wrongRegionHarness) refusedThrough(client *testClient, gateway string) {
-	answer := s.through(client, gateway)
+	s.requireWrongRegion(s.through(client, gateway))
+}
+
+// requireWrongRegion asserts that answer is the 403 wrong_region refusal, with this region's
+// address in its message and in the Stream-Region-URL header.
+func (s *wrongRegionHarness) requireWrongRegion(answer *http.Response) {
 	s.Require().Equal(http.StatusForbidden, answer.StatusCode)
 	var refused ErrorResponse
 	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&refused))
@@ -131,20 +134,21 @@ func (s *WrongRegionSuite) TestAUSOnlyAppsNewSessionThroughAnEUGatewayIsRefused(
 
 	answer := s.serverClient.with(wireEdgeRegionHeader, euShard).raw(http.MethodPost, "/v1/agents/sessions", policySession(nil))
 
-	s.Require().Equal(http.StatusForbidden, answer.StatusCode)
-	var refused ErrorResponse
-	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&refused))
-	s.Equal(wireWrongRegionCode, refused.Error.Code)
+	s.requireWrongRegion(answer)
 }
 
 // A socket is refused at the handshake, before the upgrade.
 func (s *WrongRegionSuite) TestAUSOnlyAppsSocketThroughAnEUGatewayIsRefusedAtTheHandshake() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 
-	status, message := s.serverClient.with(wireEdgeRegionHeader, euShard).refusal("/v1/agents/socket")
+	connection, response, err := s.serverClient.with(wireEdgeRegionHeader, euShard).dial("/v1/agents/socket")
+	if err == nil {
+		_ = connection.Close()
+		s.Require().FailNow("the handshake was accepted")
+	}
+	s.Require().NotNil(response, "dialling the socket: %v", err)
 
-	s.Equal(http.StatusForbidden, status)
-	s.Contains(message, `"`+regionURL+`"`, "another refusal of the handshake passed for the wrong_region one")
+	s.requireWrongRegion(response)
 }
 
 // The refusal gets an access log line and a count, with the request id the caller was sent.
@@ -206,10 +210,8 @@ func (s *WrongRegionSuite) TestARequestThroughAForeignGatewayWhosePolicyCannotBe
 	s.Equal(errPolicyUnread.Code, refused.Error.Code)
 	s.Equal(errPolicyUnread.Message, refused.Error.Message)
 	s.Empty(answer.Header.Get(wireRegionURLHeader))
-	s.True(slices.ContainsFunc(strings.Split(s.logged.String(), "\n"), func(line string) bool {
-		return strings.Contains(line, `msg="served a request"`) && strings.Contains(line, "status=503") &&
-			strings.Contains(line, "request_id="+answer.Header.Get(RequestIDHeader))
-	}), "the refusal has its access line")
+	s.NotEmpty(linesWith(s.logged, `msg="served a request"`, "status=503", "request_id="+answer.Header.Get(RequestIDHeader)),
+		"the refusal has its access line")
 }
 
 // A store that is down fails every request of the app through a foreign gateway, and says so once.
@@ -367,9 +369,9 @@ func (s *WrongRegionPeerSuite) TestARequestAboutAPeersSessionThroughAnEUGatewayI
 	opened := s.serverClient.on(s.peer).createSession(policySession(nil))
 	s.Require().Equal(s.peer.Listener.Addr().String(), s.runningOn(opened.Id))
 
-	status, answer := s.serverClient.with(wireEdgeRegionHeader, euShard).call(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
+	answer := s.serverClient.with(wireEdgeRegionHeader, euShard).raw(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
 
-	s.Require().Equal(http.StatusForbidden, status, string(answer))
+	s.requireWrongRegion(answer)
 }
 
 // A node with no store cannot read the app's policy, so it serves the request as if no gateway sent it.
