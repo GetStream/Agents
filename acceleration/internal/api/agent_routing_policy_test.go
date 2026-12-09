@@ -321,8 +321,17 @@ func (s *RouterSuite) setAppPolicy(policy shardmap.Policy) {
 func (s *RoutingPolicySuite) TestAStrictPolicyIsRefusedOnARouterOutsideItsGeography() {
 	written := s.agentInEU()
 
-	for _, refused := range []struct{ policy, region, place string }{{"eu_only", "eu", "the EU"}, {"us_only", "us", "the US"}} {
-		for _, answer := range s.everyWrite(s.serverClient, s.agentIn(refused.region),
+	inUSElsewhere, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
+		o.ShardRouting = shardmap.Map{Home: "there", Residency: map[string][]string{shardmap.GeographyUS: {nowhere}}}
+	})
+	for _, refused := range []struct {
+		policy, region, place string
+		client                *testClient
+	}{
+		{"eu_only", "eu", "the EU", s.serverClient},
+		{"us_only", "us", "the US", s.serverClient.on(inUSElsewhere)},
+	} {
+		for _, answer := range s.everyWrite(refused.client, s.agentIn(refused.region),
 			map[string]any{"routing_policy": refused.policy, "region": refused.region}) {
 			message := s.refusedAt("routing_policy", answer)
 			s.Contains(message, "routing_policy "+refused.policy+" keeps this agent's work in "+refused.place+
