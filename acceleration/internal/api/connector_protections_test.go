@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"testing/fstest"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -235,17 +236,23 @@ func (s *AuthorizationsSuite) TestAForcedDeleteThatTheStoreFailsAfterTheRevokesM
 }
 
 // A forced delete of a built-in is refused before it revokes anything, even for a built-in whose
-// manifest sets revoke_on_delete, and its connection keeps its grant.
+// manifest sets revoke_on_delete, and its connection keeps its grant. The connection's own delete
+// then revokes it, so the built-in can revoke.
 func (s *AuthorizationsSuite) TestAForcedDeleteOfABuiltinWithRevokeOnDeleteRevokesNothing() {
 	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	s.builtinAtFake(connector, 1, "revoke_on_delete: true\n")
-	ids := s.connectedAppConnections(connector, 1)
+	manifest := strings.Replace(s.fakeManifest(connector, 1, "operator", optInRevoke),
+		"endpoints:\n", "endpoints:\n  revoke: "+s.provider.URL+fakeprovider.PathRevoke+"\n", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+		fstest.MapFS{connector + ".yaml": {Data: []byte(manifest)}}))
+	id := s.connectedAppConnections(connector, 1)[0]
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
 	s.Require().Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
 
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(ids[0]).Status)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connections/"+id, nil, nil))
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
 
 // connectedAppConnections is n app-owned connections to connector, each connected by a consent.
