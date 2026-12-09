@@ -165,16 +165,26 @@ func (s *SettingsSuite) TestARoutingPolicyThatIsNoneIsRefusedAndTheStoredOneStay
 // onShardedNode is the app's backend on a node of a sharded deployment that runs a shard in the
 // EU and none in the US.
 func (s *RouterSuite) onShardedNode() *testClient {
+	return s.onNodeWithShardIn(shardmap.GeographyEU)
+}
+
+// onNodeWithShardIn is the app's backend on a node of a sharded deployment that runs a shard in
+// geography and none elsewhere.
+func (s *RouterSuite) onNodeWithShardIn(geography string) *testClient {
 	other, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) {
-		o.ShardRouting = shardmap.Map{Home: "there", Residency: map[string][]string{shardmap.GeographyEU: {"there"}}}
+		o.ShardRouting = shardmap.Map{Home: "there", Residency: map[string][]string{geography: {"there"}}}
 	})
 	return s.serverClient.on(other)
 }
 
 // Catches a policy whose work every request would refuse, and no shard would claim, stored.
 func (s *SettingsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnAShardedDeployment() {
-	for _, refused := range []struct{ policy, place string }{{"canada_only", "Canada"}, {"us_only", "the US"}} {
-		status, body := s.onShardedNode().call(http.MethodPatch, "/v1/settings/app",
+	for _, refused := range []struct{ policy, place, shardIn string }{
+		{"canada_only", "Canada", shardmap.GeographyEU},
+		{"us_only", "the US", shardmap.GeographyEU},
+		{"eu_only", "the EU", shardmap.GeographyUS},
+	} {
+		status, body := s.onNodeWithShardIn(refused.shardIn).call(http.MethodPatch, "/v1/settings/app",
 			map[string]any{"routing_policy": refused.policy})
 
 		s.Equal(http.StatusBadRequest, status, string(body))
