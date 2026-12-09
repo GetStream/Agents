@@ -163,10 +163,8 @@ func (s *Server) updateAppSettings(ctx context.Context, request *updateAppSettin
 	return s.getAppSettings(ctx, nil)
 }
 
-// residencyRefusal refuses a residency policy whose geography this sharded deployment runs no
-// shard in (shardmap.Map.Allowed): its work would be refused wherever it landed, and its
-// reminders and campaign dials claimed by no shard. An unsharded deployment allows any. Every
-// write answers it as a 400 validation_failed at routing_policy.
+// residencyRefusal refuses a routing policy that keeps work in a geography where this deployment has
+// no shard, since no shard could serve that work. An unsharded deployment allows every policy.
 func (s *Server) residencyRefusal(policy *RoutingPolicy) (APIError, bool) {
 	if policy == nil {
 		return APIError{}, true

@@ -268,8 +268,7 @@ func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefus
 	}
 }
 
-// Control: every write of a policy whose geography the sharded deployment has a region in is
-// taken, as before.
+// Control: every write accepts a policy whose geography has a region in this deployment, as before.
 func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithARegionIsTakenOnEveryWrite() {
 	stored := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid(), "region": "eu"})
 

@@ -3117,8 +3117,8 @@ func (s *ConfigsSuite) TestAPatchSetsAnAgentsRoutingPolicy() {
 	s.Equal("us_only", stored.RoutingPolicy)
 }
 
-// Catches a policy whose work every request would refuse, and no shard would claim, stored by
-// any of the three writes, or refused with invalid_request and no field, as the sync names routing_policy.
+// Catches a create, update or patch that stores canada_only or us_only where the deployment has no region
+// there, or refuses it with invalid_request and no field. The sync already names routing_policy.
 func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnEveryWriteOnAShardedDeployment() {
 	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid()})
 	sharded := s.onShardedNode()
