@@ -456,7 +456,7 @@ func (s *Server) registerResponses(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponses))
 	route.Post("/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
-		OperationID:     "createResponse",
+		OperationID:     permission.CreateResponse,
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Ask the agent something and get a handle on the answer",

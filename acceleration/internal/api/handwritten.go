@@ -181,7 +181,13 @@ func documentHandWritten(api huma.API) {
 			"The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, " +
 			"`interrupt` (optionally naming a `request_id`) or `close` to act on the session. `say` " +
 			"is server-side only. From an end user's device the socket answers with an `error` " +
-			"(`context` `command`), says nothing and stays open. A " +
+			"(`context` `command`), says nothing and stays open. " +
+			"From an end user's device, `respond` and `interrupt` need the permissions of `createResponse`, " +
+			"`close` those of `stopSession`, and `tool_approval` those of `answerConversationToolApproval`. " +
+			"A frame whose permissions the user lacks is answered with an `error` with the code `permission_denied`, " +
+			"and the socket stays open. " +
+			"A user who may not read the session is refused the handshake with 403 and the code " +
+			"`permission_denied`. A " +
 			"session's instructions are its agent config's, so there is no command to change them. " +
 			"A `tool_call` is the only frame that must be answered: everything else is a " +
 			"report. It carries `id`, `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` " +
@@ -303,6 +309,7 @@ func documentHandWritten(api huma.API) {
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
+			"403": {Ref: "#/components/responses/Forbidden"},
 			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
@@ -336,7 +343,9 @@ func documentHandWritten(api huma.API) {
 			"money is `account_suspended` (`permission`), or `insufficient_credits`, " +
 			"`system_limit_reached` or `spend_limit_reached` (`payment_required`).\n" +
 			"A caller who has spent their daily quota is refused the handshake with 429 and " +
-			"`Retry-After`, and a speech-to-speech conversation that spends it closes.\n" +
+			"`Retry-After`, and a speech-to-speech conversation that spends it closes. " +
+			"A user who may not open a voice session, such as a guest, is refused the handshake with " +
+			"403 and the code `permission_denied`.\n" +
 			"The session lasts as long as the socket. Closing the socket, or sending `stop`, ends " +
 			"the conversation. A conversation that ends closes the socket.",
 		Responses: map[string]*huma.Response{

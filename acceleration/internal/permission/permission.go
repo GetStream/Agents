@@ -147,12 +147,15 @@ func deniedCaller(kind auth.Kind) string {
 	}
 }
 
-// These operations do not go through Huma, so the router checks them by id: two sockets served by
-// hand, and the tool_approval frame on the events socket. Their declarations and checks share these constants.
+// The router checks these operations by id outside Huma: two sockets are served by hand, and each frame of
+// the events socket uses the id of the HTTP operation that does the same. The declarations and the checks
+// use the same constants.
 const (
 	WatchSession                   = "watchSession"
 	OpenSocketSession              = "openSocketSession"
 	AnswerConversationToolApproval = "answerConversationToolApproval"
+	CreateResponse                 = "createResponse"
+	StopSession                    = "stopSession"
 )
 
 // Operations lists the permissions a device needs for each client-accessible operation. The
@@ -167,14 +170,14 @@ var Operations = map[string][]Name{
 	WatchSession:                   {SessionRead},
 	"querySessions":                {SessionList},
 	"updateSession":                {SessionUpdate},
-	"stopSession":                  {SessionStop},
+	StopSession:                    {SessionStop},
 	"deleteSession":                {SessionDelete},
 	"startSessionVoice":            {SessionUpdate, SessionVoice},
 	"stopSessionVoice":             {SessionUpdate},
 	"addSessionTools":              {SessionTools},
 	"removeSessionTool":            {SessionTools},
 	AnswerConversationToolApproval: {ToolApprove},
-	"createResponse":               {TurnCreate},
+	CreateResponse:                 {TurnCreate},
 	"activateResponse":             {TurnRewrite},
 	"rewindSession":                {TurnRewrite},
 	"listResponses":                {SessionRead},

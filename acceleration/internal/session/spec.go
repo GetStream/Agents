@@ -145,8 +145,8 @@ type Spec struct {
 	// A carry-on keeps the value. It is false unless set, so a path that does not set it checks
 	// the carry-on in full.
 	BackendOpened bool
-	// inheritedPermissions are the permissions the ended session used, which a carry-on does not
-	// check again.
+	// inheritedPermissions are the permissions Create does not check again. A carry-on inherits those the
+	// ended session used, and CheckedBefore adds those the route checked.
 	inheritedPermissions []permission.Name
 	// inheritedTools are the tools of the carried-on session. CarriedOn keeps them only when the new
 	// caller is of the same kind, and inherited() compares them with the current tools.
@@ -1181,6 +1181,12 @@ func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 		}
 	}
 	s.Caller, s.CallerKind = caller, kind
+}
+
+// CheckedBefore marks permissions that the route checked before it made the spec. Create does not
+// check them again, so shadow mode counts a missing one once.
+func (s *Spec) CheckedBefore(names []permission.Name) {
+	s.inheritedPermissions = slices.Concat(s.inheritedPermissions, names)
 }
 
 // inherited returns inheritedPermissions without session.tools when the carry-on changed the tools, so the new tools are checked.

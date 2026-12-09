@@ -444,11 +444,8 @@ func (s *Server) readCommands(
 		if json.Unmarshal(payload, &command) != nil {
 			return errUnreadableFrame
 		}
-		if command.Type == "close" {
-			closing.Store(s.closesSession(found, seat.Owner))
-		}
 
-		if !s.applyCommand(ctx, found, seat, sender, command) {
+		if !s.applyCommand(ctx, found, seat, sender, command, closing) {
 			return nil
 		}
 	}
@@ -533,7 +530,11 @@ func refuseUnreadable(connection *websocket.Conn) {
 //
 // seat is who the socket's caller is and what it runs; sender is the same caller, whose day
 // a turn it sends is counted on. What a command starts outlives the socket that sent it.
-func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand) bool {
+// closing tells the socket that the client's own close ended the session. It is set before the close is applied.
+func (s *Server) applyCommand(
+	ctx context.Context, found *session.Session, seat session.Seat, sender routing.Caller, command watcherCommand,
+	closing *atomic.Bool,
+) bool {
 	ctx = context.WithoutCancel(ctx)
 	owner := seat.Owner
 	if command.CommandID == "" {
@@ -541,6 +542,20 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 	}
 	if command.ToolCallID == "" {
 		command.ToolCallID = stringID(command.ID)
+	}
+	check, known := frameChecks[command.Type]
+	if !known {
+		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
+		return true
+	}
+	// The socket opened with watchSession's permissions, so a frame that needs only those is not
+	// checked again: in shadow it would be counted once more for every frame.
+	if check.operation != permission.WatchSession {
+		set := permission.For(owner.Kind, sender)
+		if refusal, refused := s.permissionRefusal(ctx, set, check.operation, owner.CustomerID); refused {
+			found.Report(refusal, check.context)
+			return true
+		}
 	}
 	switch command.Type {
 	case "tool_result":
@@ -592,14 +607,6 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 	case "tool_approval":
 		if command.Allowed == nil {
 			found.Report(invalidRequest("tool_approval needs allowed"), "tool")
-			return true
-		}
-		// The socket was opened with session.read only, so each tool_approval frame is checked on
-		// its own. It answers the same approvals as answerConversationToolApproval, so it needs the
-		// same permission.
-		set := permission.For(owner.Kind, sender)
-		if refusal, refused := s.permissionRefusal(ctx, set, permission.AnswerConversationToolApproval, owner.CustomerID); refused {
-			found.Report(refusal, "tool")
 			return true
 		}
 		// A connector call the router holds for the person's approval is sent only once they
@@ -687,15 +694,41 @@ func (s *Server) applyCommand(ctx context.Context, found *session.Session, seat 
 		// when it is holding one, so that was every conversation, and the resource
 		// surface made it visible — a query returns live sessions ahead of the rows,
 		// so conversations that were over came back as running ones.
+		if s.closesSession(found, owner) {
+			closing.Store(true)
+		}
 		if _, err := s.sessions.Close(found.ID(), owner); err != nil {
 			s.logger.Debug("could not close the session", "session", found.ID(), "error", err)
 		}
 		return false
-
-	default:
-		found.Report(invalidRequest(fmt.Sprintf("unknown command %q", echoedID(command.Type))), "command")
 	}
 	return true
+}
+
+// frameCheck is the permission check of one frame type a watcher sends.
+type frameCheck struct {
+	// operation is the operation whose permissions the frame needs: the one that does the same
+	// over HTTP, or watchSession for a frame that needs no more than the socket.
+	operation string
+	// context is the context of the error frame that refuses the frame.
+	context string
+}
+
+// frameChecks has a row for every frame type applyCommand takes. applyCommand answers a type with
+// no row as unknown, so a new frame type cannot skip the check.
+var frameChecks = map[string]frameCheck{
+	// These frames answer a tool call, and a watcher answers only the calls its seat runs, so the socket's permissions are enough.
+	"tool_result": {operation: permission.WatchSession},
+	"tool_hold":   {operation: permission.WatchSession},
+	"tool_update": {operation: permission.WatchSession},
+	// say is refused for every device in its own case, so this table needs no more than the socket's permissions.
+	"say":           {operation: permission.WatchSession},
+	"tool_approval": {operation: permission.AnswerConversationToolApproval, context: "tool"},
+	// A refused respond is reported as a failed reply, so a client stops waiting for one.
+	"respond": {operation: permission.CreateResponse, context: "llm"},
+	// interrupt stops the agent's reply, so it needs what starting one needs.
+	"interrupt": {operation: permission.CreateResponse, context: "command"},
+	"close":     {operation: permission.StopSession, context: "command"},
 }
 
 // stringID is raw as a string, or empty when it is not one.
