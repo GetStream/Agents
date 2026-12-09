@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -2254,7 +2255,11 @@ func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
 
 func parametersErrors(at string, parameters map[string]any) field.Errors {
 	var errs field.Errors
-	if encoded, err := json.Marshal(parameters); err == nil && len(encoded) > maxToolParametersBytes {
+	// The encoder's default writes <, > and & as six bytes, so a schema would count more than it holds.
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(parameters); err == nil && encoded.Len()-1 > maxToolParametersBytes {
 		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be at most %d bytes as JSON", maxToolParametersBytes), nil))
 	}
 	if jsonDepth(parameters) > maxToolParametersDepth {

@@ -771,6 +771,22 @@ func (s *ConfigsSuite) TestADefinitionHoldsParametersOf64KiBAndNoMore() {
 	}
 }
 
+func (s *ConfigsSuite) TestADefinitionCountsAngleBracketsAndAmpersandsAsOneByteEach() {
+	// {"a":"<x>"} is 8 bytes plus the text; the text is made of the three characters JSON may escape.
+	for size, accepted := range map[int]bool{65528: true, 65529: false} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", map[string]any{
+			"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"a": strings.Repeat("<>&", size/3+1)[:size]}})
+
+		if accepted {
+			s.Equal(http.StatusCreated, status, size)
+			continue
+		}
+		s.Equal(http.StatusBadRequest, status, size)
+		s.Equal("must be at most 65536 bytes as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
+	}
+}
+
 func (s *ConfigsSuite) TestADefinitionHoldsParametersNested32LevelsAndNoMore() {
 	for _, arrays := range []bool{false, true} {
 		for depth, accepted := range map[int]bool{32: true, 33: false} {
