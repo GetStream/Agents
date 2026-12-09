@@ -1,3 +1,9 @@
+## Upcoming
+
+🔄 Changed
+
+- Finished tool calls go once the agent writes; a reply keeps its failures.
+
 ## 0.9.0
 
 Released with the repository's `v0.9.0`. Replaces the legacy monolithic `stream_agents` package for
