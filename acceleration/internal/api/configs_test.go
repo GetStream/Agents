@@ -549,6 +549,134 @@ func (s *ConfigsSuite) TestAConfigNamesItsToolsInGroups() {
 	s.Len(*saved.Tools, 2)
 }
 
+// locationDefinition is a definition of get_location with every field a definition has.
+func locationDefinition() map[string]any {
+	return map[string]any{
+		"name":          "get_location",
+		"description":   "Where the person is, as a city.",
+		"display_title": "Checking your location",
+		"parameters": map[string]any{
+			"type": "object", "required": []any{"purpose"}, "additionalProperties": false,
+			"properties": map[string]any{"purpose": map[string]any{"type": "string", "maxLength": 160}},
+		},
+		"approval": map[string]any{
+			"title": "Share your location?", "message": "Only your city is shared.", "reason_argument": "purpose",
+			"allow_title": "Share", "decline_title": "Not now",
+		},
+	}
+}
+
+// readToolGroups is a config's tool groups as GET answers them.
+func (s *ConfigsSuite) readToolGroups(id string) string {
+	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/configs/"+id, nil)
+	s.Require().Equal(http.StatusOK, status)
+	var read struct {
+		Tools json.RawMessage `json:"tools"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &read))
+	return string(read.Tools)
+}
+
+func (s *ConfigsSuite) TestAToolGroupKeepsTheDefinitionsOfItsFunctionsAsTheyWereWritten() {
+	device := map[string]any{"name": "device", "loading": "full", "tools": []any{"get_location", "list_events"},
+		"definitions": []any{locationDefinition(), map[string]any{"name": "list_events", "description": "The person's events."}}}
+	created := s.createConfig(map[string]any{"name": "assistant", "tools": []any{device}})
+
+	written, err := json.Marshal([]any{device})
+	s.Require().NoError(err)
+	s.JSONEq(string(written), s.readToolGroups(created.Id))
+
+	var saved AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut,
+		"/v1/agents/configs/"+created.Id, map[string]any{"name": "assistant"}, &saved))
+	s.JSONEq(string(written), s.readToolGroups(created.Id), "an update that leaves tools out keeps the definitions")
+}
+
+// A group of names alone reads back as it did before groups had definitions.
+func (s *ConfigsSuite) TestAToolGroupOfNamesAloneReadsBackWithoutDefinitions() {
+	created := s.createConfig(map[string]any{"name": "support", "tools": []any{
+		map[string]any{"name": "booking", "tools": []any{"lookup_booking"}},
+	}})
+
+	s.JSONEq(`[{"name":"booking","loading":"full","tools":["lookup_booking"]}]`, s.readToolGroups(created.Id))
+}
+
+func (s *ConfigsSuite) TestAPatchReplacesTheDefinitionsOfAToolGroup() {
+	created := s.createConfig(map[string]any{"name": "assistant", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{locationDefinition()}},
+	}})
+
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "get_location", "description": "Where the person is."}}}}}, nil))
+
+	s.JSONEq(`[{"name":"device","loading":"full","tools":["get_location"],`+
+		`"definitions":[{"name":"get_location","description":"Where the person is."}]}]`, s.readToolGroups(created.Id))
+}
+
+// definitionRefusal is the refusal of a config whose one group defines what definitions say.
+func (s *ConfigsSuite) definitionRefusal(method, path string, definitions ...any) (int, ErrorDetail) {
+	body := map[string]any{"name": "assistant-" + s.utils.uuid(), "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location", "list_events"}, "definitions": definitions},
+	}}
+	return s.serverClient.failureDetail(method, path, body)
+}
+
+func (s *ConfigsSuite) TestADefinitionOfAFunctionTheGroupDoesNotNameIsRefused() {
+	defined := map[string]any{"name": "send_email", "description": "Sends an email."}
+	created := s.createConfig(map[string]any{"name": "assistant"})
+
+	for method, path := range map[string]string{
+		http.MethodPost:  "/v1/agents/configs",
+		http.MethodPut:   "/v1/agents/configs/" + created.Id,
+		http.MethodPatch: "/v1/agents/configs/" + created.Id,
+	} {
+		status, failure := s.definitionRefusal(method, path, defined)
+
+		s.Equal(http.StatusBadRequest, status, method)
+		s.Equal("validation_failed", failure.Code, method)
+		s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the group's tools"},
+			failure.ExceptionFields, method)
+	}
+	s.JSONEq(`[]`, s.readToolGroups(created.Id), "nothing was stored")
+}
+
+func (s *ConfigsSuite) TestTwoDefinitionsOfOneFunctionAreRefused() {
+	status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "list_events", "description": "The person's events."},
+		map[string]any{"name": "get_location", "description": "Where the person is."},
+		map[string]any{"name": "list_events", "description": "The events again."})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", failure.Code)
+	s.Equal(map[string]string{"tools.0.definitions.2.name": "is defined twice in the group: keep one definition"},
+		failure.ExceptionFields)
+}
+
+func (s *ConfigsSuite) TestADefinitionWhoseParametersAreNotAnObjectIsRefused() {
+	for _, parameters := range []any{"object", []any{map[string]any{"type": "object"}}, 3} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "get_location", "description": "Where the person is.", "parameters": parameters})
+
+		s.Equal(http.StatusBadRequest, status, parameters)
+		s.Equal("validation_failed", failure.Code, parameters)
+		s.Contains(failure.ExceptionFields, "tools.0.definitions.0.parameters", parameters)
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionWithoutADescriptionIsRefused() {
+	for _, definition := range []map[string]any{
+		{"name": "get_location", "description": " \t"},
+		{"name": "get_location"},
+	} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", definition)
+
+		s.Equal(http.StatusBadRequest, status, definition)
+		s.Equal("validation_failed", failure.Code, definition)
+		s.Contains(failure.ExceptionFields, "tools.0.definitions.0.description", definition)
+	}
+}
+
 func (s *ConfigsSuite) TestAToolInTwoGroupsIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "support", "tools": []any{

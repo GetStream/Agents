@@ -160,6 +160,35 @@ func (s *SyncSuite) TestSyncingAnAgentStoresItsToolGroups() {
 	s.Equal([]string{"lookup_booking"}, (*again.Config.Tools)[0].Tools)
 }
 
+func (s *SyncSuite) TestSyncingAnAgentStoresTheDefinitionsOfItsToolGroups() {
+	device := map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
+		map[string]any{"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}}},
+			"approval":   map[string]any{"title": "Share your location?"}},
+	}}
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{device}})
+
+	s.Require().NotNil(result.Config.Tools)
+	definitions := value((*result.Config.Tools)[0].Definitions)
+	s.Require().Len(definitions, 1)
+	s.Equal("Where the person is.", definitions[0].Description)
+	s.Equal("Share your location?", definitions[0].Approval.Title)
+	s.Equal(map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}}},
+		value(definitions[0].Parameters))
+}
+
+func (s *SyncSuite) TestSyncingADefinitionOfAFunctionTheGroupDoesNotNameIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "send_email", "description": "Sends an email."}}}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the group's tools"},
+		failure.ExceptionFields)
+	s.Empty(s.configsNamed("concierge"))
+}
+
 func (s *SyncSuite) TestSyncingTheToolSettingsOfBeforeGroupsIsRefused() {
 	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "concierge", "hash": "v1", "tools": map[string]any{"progressive": true}})
