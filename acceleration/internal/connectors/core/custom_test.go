@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -563,4 +564,55 @@ func (s *ProtectionsSuite) TestAPerUserLimitIsKeyedByTheAccountTheIdentityNames(
 	s.NotEmpty(first)
 	s.Equal(first, resolved.RateLimitKey("customer-1", Connection{ID: "c2", AccountID: "u1"}))
 	s.NotEqual(first, resolved.RateLimitKey("customer-1", Connection{ID: "c3", AccountID: "u2"}))
+}
+
+// What rate_limit_per holds on a custom connector, from the account a consent finds: alice
+// consents twice and bob once, each with an id_token naming them. app holds all three. With
+// identity, tenant and user hold alice's two connections and not bob's. Without identity a
+// consent finds no account, so tenant and user hold only the connection that got the 429.
+func (s *ProtectionsSuite) TestRateLimitPerHoldsTheConnectionsTheConsentsFound() {
+	for _, c := range []struct {
+		per      RateLimitScope
+		identity []string
+		// alice is whether alice's two connections share a hold, and bob whether bob's shares it with them.
+		alice, bob bool
+	}{
+		{RateLimitPerApp, nil, true, true},
+		{RateLimitPerApp, []string{"sub"}, true, true},
+		{RateLimitPerTenant, []string{"sub"}, true, false},
+		{RateLimitPerUser, []string{"sub"}, true, false},
+		{RateLimitPerTenant, nil, false, false},
+		{RateLimitPerUser, nil, false, false},
+	} {
+		custom := protected()
+		custom.OwnerEmail, custom.Identity, custom.RateLimitPer = false, c.identity, c.per
+		m, err := CustomManifest(custom)
+		s.Require().NoError(err)
+		consented := func(id, sub string) (Connection, string) {
+			resolved, err := m.Resolve("oauth2_code", nil, nil)
+			s.Require().NoError(err)
+			found, err := resolved.Apply(nil, s.tokenResponseFor(sub))
+			s.Require().NoError(err)
+			connection := Connection{ID: id, AccountID: found.AccountID, Metadata: found.Metadata}
+			return connection, resolved.RateLimitKey("customer-1", connection)
+		}
+		_, first := consented("c1", "alice")
+		_, again := consented("c2", "alice")
+		_, bob := consented("c3", "bob")
+
+		s.NotEmpty(first)
+		s.Equal(c.alice, first == again, "%s %v alice", c.per, c.identity)
+		s.Equal(c.bob, first == bob, "%s %v bob", c.per, c.identity)
+	}
+}
+
+// tokenResponseFor is an oauth2_code token response whose synthetic, unsigned id_token names sub.
+func (s *ProtectionsSuite) tokenResponseFor(sub string) json.RawMessage {
+	claims, err := json.Marshal(map[string]any{"sub": sub, "email": sub + "@records.example"})
+	s.Require().NoError(err)
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`))
+	body, err := json.Marshal(map[string]any{"access_token": "at", "token_type": "Bearer",
+		"id_token": header + "." + base64.RawURLEncoding.EncodeToString(claims) + "."})
+	s.Require().NoError(err)
+	return body
 }

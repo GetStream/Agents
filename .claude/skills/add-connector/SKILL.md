@@ -54,8 +54,10 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
     connection, its user, the app's OAuth client or the connector is deleted. `refresh_ttl_seconds`
     is how long a refresh token lives. Both need `oauth2_code`.
   - `rate_limit_per` says which calls pause after the provider answers 429: `app` pauses every
-    connection of the app, `tenant` every connection with the same first `identity` claim, `user`
-    every connection of the same account. They stay paused until the `Retry-After` time passes.
+    connection of the app, `tenant` every connection with the same first `identity` claim, and
+    `user` every connection to the same account, which `identity` names. Without `identity`, a
+    consent finds no account, so `tenant` and `user` pause only the connection that got the 429.
+    Calls stay paused until the `Retry-After` time passes.
   - A protection added in a later revision reaches an existing connection only once the
     connection moves to that revision, at its next consent or credentials write: until then it
     reads the revision it connected on. `sensitive` is the exception, since its check reads the

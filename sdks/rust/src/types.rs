@@ -4098,7 +4098,7 @@ pub struct Connector {
     ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
-    ///Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. Shown only on a custom connector.
+    ///The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
     ///The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -5550,7 +5550,7 @@ pub struct CustomConnectorRequest {
     ///If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner_email: ::std::option::Option<bool>,
-    ///Which calls pause after the provider answers 429: app pauses every connection of the app, tenant every connection with the same first identity claim (or the same account when the connector has no identity), user every connection of the same account. They stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
+    ///The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub rate_limit_per: ::std::option::Option<ConnectorRateLimitScope>,
     ///If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write.
