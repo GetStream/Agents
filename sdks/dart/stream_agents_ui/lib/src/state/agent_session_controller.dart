@@ -257,8 +257,8 @@ final class AgentSessionController extends ChangeNotifier {
   /// for the person's approval ([pendingApprovals]) shows as awaiting approval.
   ValueListenable<List<AIToolCallPart>> get activeToolCalls => _activeToolCalls;
 
-  /// When each call of [activeToolCalls] began, keyed by its id: when it was first seen, less how
-  /// long it had run by then, on this device's clock.
+  /// When the calls seen in the agent's answers began, keyed by id: when each was first seen, less
+  /// how long it had run by then, on this device's clock.
   ValueListenable<Map<String, DateTime>> get toolCallStartTimes => _toolCallStartTimes;
 
   /// Whether the user can send a message right now.

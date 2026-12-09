@@ -305,8 +305,8 @@ final class VoiceController extends ChangeNotifier {
         voice.dispose();
         voice = null;
       }
-      // A session kept from a join that failed is still followed: show its answer again.
-      if (voice != null) _onConversationChanged(voice.session.conversation.value);
+      // A session kept from a join that failed: what was said before this try is not the call's.
+      if (voice != null) _turnsBeforeVoice = {for (final turn in voice.session.turns) turn.id};
 
       if (voice == null) {
         final creating = _createVoiceSession(generation);
