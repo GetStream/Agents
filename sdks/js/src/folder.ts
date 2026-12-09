@@ -990,13 +990,7 @@ function toolGroupOf(item: Tree, where: string, definitions?: Tree<Leaf>): Schem
   if (!(item instanceof Map)) {
     throw new ConfigurationError(`${where}: a tool group is a mapping with a name and its tools`);
   }
-  for (const key of item.keys()) {
-    if (!TOOL_GROUP_KEYS.includes(key)) {
-      throw new ConfigurationError(
-        `${where}: ${JSON.stringify(key)} is not something a tool group says; ${TOOL_GROUP_KEYS.join(", ")} are`,
-      );
-    }
-  }
+  knownKeys(item, TOOL_GROUP_KEYS, "a tool group", where);
   const one = (key: string): string | undefined => {
     const value = item.get(key);
     if (value !== undefined && typeof value !== "string") {

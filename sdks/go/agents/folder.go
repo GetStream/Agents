@@ -302,11 +302,8 @@ func (t *toolGroupList) UnmarshalYAML(node *yaml.Node) error {
 		if item.Kind != yaml.MappingNode {
 			return fmt.Errorf("line %d: a tool group is a mapping with a name and its tools", item.Line)
 		}
-		for index := 0; index < len(item.Content); index += 2 {
-			if key := item.Content[index]; !slices.Contains(keys, key.Value) {
-				return fmt.Errorf("line %d: %q is not something a tool group says; %s are", key.Line, key.Value,
-					strings.Join(keys, ", "))
-			}
+		if err := knownKeys(item, keys, "a tool group"); err != nil {
+			return err
 		}
 		if definitions := keyValue(item, "definitions"); definitions != nil {
 			if err := checkToolDefinitions(definitions); err != nil {
@@ -394,12 +391,8 @@ func (c *ConnectorSettings) UnmarshalYAML(node *yaml.Node) error {
 		// A node decodes without its decoder's KnownFields, so a key it does not know is
 		// refused here. The node keeps its lines in the file, which its errors name.
 		if node.Kind == yaml.MappingNode {
-			for index := 0; index < len(node.Content); index += 2 {
-				key := node.Content[index]
-				if !slices.Contains(connectorKeys, key.Value) {
-					return fmt.Errorf("line %d: %q is not something a connector says; %s are", key.Line, key.Value,
-						strings.Join(connectorKeys, ", "))
-				}
+			if err := knownKeys(node, connectorKeys, "a connector"); err != nil {
+				return err
 			}
 		}
 		type plain ConnectorSettings

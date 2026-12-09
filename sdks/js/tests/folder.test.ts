@@ -488,6 +488,35 @@ describe("loadFolder", () => {
     assert.equal(folder.settings?.llm, "openai/gpt-5.6");
   });
 
+  it("refuses an unknown key with the keys the entry takes, in the words of the Go reader", async () => {
+    const definition = "tools:\n  - name: device\n    tools: [get_location]\n    definitions:\n";
+    for (const [declaration, says] of [
+      [
+        "tools:\n  - name: booking\n    progressive: true\n    tools: [a]\n",
+        '"progressive" is not something a tool group says; name, loading, tools, output_retention, definitions are',
+      ],
+      [
+        definition + "      - {name: get_location, summary: Where.}\n",
+        '"summary" is not something a tool definition says; name, description, parameters, display_title, approval are',
+      ],
+      [
+        definition + "      - {name: get_location, approval: {button: Yes}}\n",
+        '"button" is not something an approval says; title, message, reason_argument, allow_title, decline_title are',
+      ],
+    ] as const) {
+      await assert.rejects(
+        async () => loadFolder(await agentDir({ "agent.yaml": declaration })),
+        (error: unknown) => {
+          assert.ok(error instanceof ConfigurationError);
+          assert.match(error.message, /\/agent\.yaml: /);
+          assert.ok(error.message.endsWith(says), error.message);
+          return true;
+        },
+        declaration,
+      );
+    }
+  });
+
   it("refuses a tool definition it would otherwise have to guess at, as Go does", async () => {
     const group = "tools:\n  - name: device\n    tools: [get_location]\n    definitions:\n";
     for (const [declaration, reason] of [
