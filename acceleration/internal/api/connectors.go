@@ -608,18 +608,19 @@ type mcpAnswer struct {
 
 func (a *mcpAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 	response, err := a.base.RoundTrip(request)
+	if request.Method == http.MethodDelete {
+		return response, err
+	}
 	if err != nil {
 		a.mu.Lock()
 		a.failed = err
 		a.mu.Unlock()
 		return response, err
 	}
-	if request.Method != http.MethodDelete {
-		// An answer after a failure is the later word, as lastAnswer keeps it.
-		a.mu.Lock()
-		a.failed = nil
-		a.mu.Unlock()
-	}
+	// An answer after a failure is the later word, as lastAnswer keeps it.
+	a.mu.Lock()
+	a.failed = nil
+	a.mu.Unlock()
 	media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 	if response.StatusCode >= http.StatusOK && response.StatusCode < http.StatusMultipleChoices &&
 		(media == "application/json" || media == "text/event-stream") {

@@ -78,3 +78,33 @@ func (s *TransientFailureSuite) TestOnly500To504ButNot501AreTransient() {
 		s.False(transient, status)
 	}
 }
+
+// roundTrip is a transport that answers with what answer gives for each request.
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
+// The DELETE that ends a session is not the server's last word on the try: one that fails after
+// a 405 leaves the 405, a URL that is no MCP server, to decide.
+func (s *TransientFailureSuite) TestAFailedSessionDeleteIsNotTheLastFailure() {
+	answer := &mcpAnswer{base: roundTrip(func(request *http.Request) (*http.Response, error) {
+		if request.Method == http.MethodDelete {
+			return nil, dialFailed(syscall.ECONNRESET)
+		}
+		return &http.Response{StatusCode: http.StatusMethodNotAllowed, Header: http.Header{}, Body: http.NoBody}, nil
+	})}
+
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		request, err := http.NewRequestWithContext(s.T().Context(), method, "https://8.8.8.8/mcp", nil)
+		s.Require().NoError(err)
+		if response, err := answer.RoundTrip(request); err == nil {
+			s.Require().NoError(response.Body.Close())
+		}
+	}
+
+	s.NoError(answer.failure())
+	_, transient := transientFailure(errors.New("discover"), answer.failure(), http.StatusMethodNotAllowed)
+	s.False(transient)
+}
