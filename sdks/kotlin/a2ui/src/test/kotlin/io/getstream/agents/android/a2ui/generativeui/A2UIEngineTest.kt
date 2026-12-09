@@ -117,4 +117,41 @@ internal class A2UIEngineTest {
         assertFalse(PortableComponents.fits(mapOf("title" to "Ohrid", "tags" to listOf("old", 2L)), definition))
         assertTrue(PortableComponents.fits(mapOf("title" to "Ohrid", "tags" to listOf("old")), definition))
     }
+
+    @Test
+    fun `a date parameter fits only a day or a moment the calendar has`() {
+        val definition = AIUIComponentDefinition(
+            name = "trip",
+            description = "A trip.",
+            parameters = listOf(
+                AIUIParameter.required("day", AIUIParameterType.Date),
+                AIUIParameter.optional("leaves", AIUIParameterType.DateTime),
+            ),
+        )
+        fun fits(day: String, leaves: String? = null) =
+            PortableComponents.fits(mapOf("day" to day, "leaves" to leaves), definition)
+
+        assertTrue(fits("2026-12-09"))
+        assertTrue(fits("2028-02-29", leaves = "2026-12-09T08:30:00Z"))
+        assertTrue(fits("2026-12-09", leaves = "2026-12-09 08:30:00.250+01:00"))
+        assertFalse(fits("tomorrow"))
+        assertFalse(fits("2026-02-29"))
+        assertFalse(fits("2026-13-01"))
+        assertFalse(fits("2026-12-9"))
+        assertFalse(fits("2026-12-09", leaves = "2026-12-09T24:00:00Z"))
+        assertFalse(fits("2026-12-09", leaves = "2026-12-09T08:30:00"))
+    }
+
+    @Test
+    fun `an app component that doesn't fit a finished reply is reported once`() {
+        engine.content(document(surfaceLine("a") + "\n"), "m1")
+        val reply = engine.reply("m1")!!
+
+        reply.report(A2UIEngine.misfit("PlaceCard", "card", "a"))
+        reply.report(A2UIEngine.misfit("PlaceCard", "card", "a"))
+        reply.report(A2UIEngine.misfit("PlaceCard", "other", "a"))
+
+        assertEquals(listOf("card", "other"), errors.map { it.message.substringAfter("'").substringBefore("'") })
+        assertTrue(errors.all { it.code == RendererError.VALIDATION_FAILED && it.surfaceId == "a" })
+    }
 }

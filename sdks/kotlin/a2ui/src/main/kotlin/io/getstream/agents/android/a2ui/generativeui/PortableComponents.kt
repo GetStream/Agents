@@ -66,7 +66,8 @@ internal object PortableComponents {
 
     // Whether [value] has the JSON Schema type of [schema]. A type it doesn't know fits anything.
     private fun fits(value: Any?, schema: Map<*, *>): Boolean = when (schema["type"]) {
-        "string" -> value is String && (schema["enum"] as? List<*>)?.any { it == value } != false
+        "string" -> value is String && (schema["enum"] as? List<*>)?.any { it == value } != false &&
+            (schema["format"] !in DATE_FORMATS || isDate(value))
         "number" -> value is Number && value.toDouble().isFinite()
         "integer" -> value is Number && value.toDouble().let { it.isFinite() && it % 1.0 == 0.0 }
         "boolean" -> value is Boolean
@@ -84,6 +85,39 @@ internal object PortableComponents {
     }
 
     private const val TYPE_KEY = "component"
+
+    // The formats whose strings are dates.
+    private val DATE_FORMATS = setOf("date", "date-time")
+
+    private val RFC_3339 =
+        Regex("""(\d{4})-(\d{2})-(\d{2})[Tt ](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))""")
+    private val DAY = Regex("""(\d{4})-(\d{2})-(\d{2})""")
+
+    /**
+     * Whether [text] is a date the agent can write: an RFC 3339 moment, or a whole day as
+     * `yyyy-MM-dd`, each a day the calendar has.
+     */
+    fun isDate(text: String): Boolean {
+        RFC_3339.matchEntire(text)?.let { match ->
+            val g = match.groupValues.map { it.toIntOrNull() }
+            val offsetFits = match.groupValues[8].length < 2 || (g[9]!! <= 23 && g[10]!! <= 59)
+            return isDay(g[1]!!, g[2]!!, g[3]!!) && g[4]!! <= 23 && g[5]!! <= 59 && g[6]!! <= 59 && offsetFits
+        }
+        val day = DAY.matchEntire(text) ?: return false
+        val (year, month, date) = day.destructured
+        return isDay(year.toInt(), month.toInt(), date.toInt())
+    }
+
+    private fun isDay(year: Int, month: Int, day: Int): Boolean {
+        if (month !in 1..12 || day < 1) return false
+        val leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        val days = when (month) {
+            2 -> if (leap) 29 else 28
+            4, 6, 9, 11 -> 30
+            else -> 31
+        }
+        return day <= days
+    }
 
     private fun sentence(text: String): String {
         val trimmed = text.trim()

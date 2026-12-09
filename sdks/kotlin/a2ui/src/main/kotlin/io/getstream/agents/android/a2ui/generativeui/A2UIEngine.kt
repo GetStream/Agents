@@ -136,13 +136,19 @@ internal class A2UIEngine(
     }
 
     // One of the app's components in [reply], with the arguments the agent wrote for its parameters.
-    // It shows nothing while they don't fit its parameters, such as while they are still streaming in.
+    // It shows nothing while they don't fit its parameters, such as while they are still streaming
+    // in; once the reply is finished, that is reported.
     @Composable
     private fun AppComponent(component: AIUIComponent, scope: A2UIComponentScope, reply: A2UIReply) {
         val arguments = component.definition.parameters.mapNotNull { parameter ->
             scope.value(parameter.name)?.let { parameter.name to it }
         }.toMap()
-        if (!PortableComponents.fits(arguments, component.definition)) return
+        if (!PortableComponents.fits(arguments, component.definition)) {
+            if (!reply.isStreaming) {
+                SideEffect { reply.report(misfit(scope.type, scope.id, scope.context.surface.surfaceId)) }
+            }
+            return
+        }
         val context = AIUIComponentContext(
             messageId = reply.messageId,
             isStreaming = reply.isStreaming,
@@ -340,6 +346,14 @@ internal class A2UIEngine(
 
     internal companion object {
         private const val COMPONENT_KEY = "component"
+
+        /** The error for app component [id] of [type], whose arguments don't fit its parameters. */
+        fun misfit(type: String, id: String, surfaceId: String): A2UIError = A2UIError(
+            code = RendererError.VALIDATION_FAILED,
+            message = "The arguments of $type '$id' don't fit its parameters: a required one is " +
+                "missing, or one has the wrong type or format.",
+            surfaceId = surfaceId,
+        )
         private val SurfaceSpacing = 12.dp
         private val MainHandler by lazy { Handler(Looper.getMainLooper()) }
 

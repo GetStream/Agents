@@ -106,4 +106,47 @@ internal class OpenUIEngineTest {
         assertFalse(fits(mapOf("title" to "Ohrid", "rating" to "high"), definition))
         assertFalse(fits(mapOf("title" to "Ohrid", "place" to emptyMap<String, Any?>()), definition))
     }
+
+    @Test
+    fun `a date parameter fits only a day or a moment the calendar has`() {
+        val definition = AIUIComponentDefinition(
+            name = "trip",
+            description = "A trip.",
+            parameters = listOf(
+                AIUIParameter.required("day", AIUIParameterType.Date),
+                AIUIParameter.optional("leaves", AIUIParameterType.DateTime),
+            ),
+        )
+        fun fitsTrip(day: String, leaves: String? = null) = fits(mapOf("day" to day, "leaves" to leaves), definition)
+
+        assertTrue(fitsTrip("2026-12-09"))
+        assertTrue(fitsTrip("2028-02-29", leaves = "2026-12-09T08:30:00Z"))
+        assertTrue(fitsTrip("2026-12-09", leaves = "2026-12-09 08:30:00.250+01:00"))
+        assertFalse(fitsTrip("tomorrow"))
+        assertFalse(fitsTrip("2026-02-29"))
+        assertFalse(fitsTrip("2026-13-01"))
+        assertFalse(fitsTrip("2026-12-9"))
+        assertFalse(fitsTrip("2026-12-09", leaves = "2026-12-09T24:00:00Z"))
+        assertFalse(fitsTrip("2026-12-09", leaves = "2026-12-09T08:30:00"))
+    }
+
+    @Test
+    fun `an app component that doesn't fit a finished reply is reported once`() = runTest {
+        val reported = mutableListOf<Pair<OpenUIError, String>>()
+        val host = AIUIHost(listOf(OpenUIRenderer())) {}
+        val engine = OpenUIEngine(
+            openuiChatLibrary,
+            host,
+            FunctionToolProvider(emptyMap()),
+            onError = { error, messageId -> reported += error to messageId },
+            scope = backgroundScope,
+        )
+
+        engine.reportMisfit("place_card", "m1")
+        engine.reportMisfit("place_card", "m1")
+        engine.reportMisfit("place_card", "m2")
+
+        assertEquals(listOf("m1", "m2"), reported.map { it.second })
+        assertTrue(reported.all { it.first.code == "type-mismatch" && it.first.component == "place_card" })
+    }
 }
