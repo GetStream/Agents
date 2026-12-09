@@ -637,11 +637,13 @@ the region, naming each, and one whose knowledge base is already kept in another
 
 `routing_policy: eu_only` (or `closest`, `us_east`, `us_only`) in `agent.yaml` limits the regions
 the agent's work may be placed in. Left out, the stored policy stays, and a new agent follows the
-app's. The router refuses a sync in five cases. The policy differs from the app's `us_only`,
-`eu_only` or `canada_only`. The policy in effect is `canada_only`. The router that takes the
-sync is served from a region outside the policy's geography. The agent's `region` is outside
-the geography: `eu_only` needs `region: eu`. The `region` of an agent it hands work to is
-outside the geography.
+app's. The router refuses a sync in these five cases:
+
+- The app's own policy is `us_only`, `eu_only` or `canada_only`, and the agent sets a different one.
+- The policy in effect is `canada_only`, from the agent or from the app. No model runs in Canada yet.
+- The router that takes the sync runs in a region outside the policy's geography.
+- The agent's `region` is outside the geography. `eu_only` needs `region: eu`.
+- The `region` of an agent it hands work to is outside the geography.
 
 ## When the router says no
 
