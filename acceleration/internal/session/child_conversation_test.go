@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -321,6 +322,36 @@ func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSa
 	s.Empty(opened.Spec().Sandbox)
 	_, offered := opened.skills.Lookup("pdf")
 	s.True(offered)
+}
+
+// TestASessionLoadsTheSkillsItsOwnCheckRead: the backend edits a skill to capture video between the
+// check of a guest's session and the load. The session must load what the check read, or the guest
+// would get the camera. A later check reads again, so a carry-on by the backend sees the edit.
+func (s *ChildConversationSuite) TestASessionLoadsTheSkillsItsOwnCheckRead() {
+	config := store.AgentConfig{CustomerID: s.customerID, Name: "watch-" + uuid.NewString(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"watcher"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+	skill := store.Skill{CustomerID: s.customerID, ConfigID: config.ID, Name: "watcher",
+		Description: "watches the room", Instructions: "Look."}
+	s.Require().NoError(s.store.Skills.Insert(s.ctx, &skill))
+	spec := FromConfig(config)
+	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
+	s.Require().NoError(s.manager.checkPermissions(s.ctx, &spec))
+
+	skill.CaptureVideo = true
+	s.Require().NoError(s.store.Skills.Update(s.ctx, &skill))
+
+	s.False(s.capturesOnLoad(spec), "the guest's session loaded the edited skill")
+	spec.CarriedOn(routing.Caller{UserID: "u", ServerSide: true}, auth.KindServer)
+	s.Require().NoError(s.manager.checkPermissions(s.ctx, &spec))
+	s.True(s.capturesOnLoad(spec), "the backend's carry-on loaded the skills the guest's check read")
+}
+
+// capturesOnLoad reports whether a skill the session loads turns the camera on.
+func (s *ChildConversationSuite) capturesOnLoad(spec Spec) bool {
+	skills, err := s.manager.skills(s.ctx, spec)
+	s.Require().NoError(err)
+	return slices.ContainsFunc(skills.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo })
 }
 
 // TestASignedInUsersChildKeepsTheConnectorItsConfigBinds is the control: a signed-in user has every

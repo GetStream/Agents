@@ -414,6 +414,9 @@ type Spec struct {
 	// configCaptures is true when a skill the config names captures video. The check looks it up
 	// only for a device that may lose session.video, so it is false for everyone else.
 	configCaptures bool
+	// checkedSkills are the skills the check read. The session loads these, so a skill edited after
+	// the check cannot turn the camera on for a device that lost it.
+	checkedSkills *harness.Skills
 
 	// Memory scopes what the session recalls and remembers. Without it the agent starts
 	// the call knowing nothing but its instructions.

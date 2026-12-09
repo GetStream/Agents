@@ -3092,6 +3092,7 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// A permission the carried-on session already used is not checked again. Permissions are not
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
+	spec.checkedSkills = nil
 	caller, run := spec.Caller, spec.runForDevice()
 	if run {
 		caller.ServerSide = false
@@ -3100,7 +3101,7 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// Reading the skills costs a store query, so only a device that may lose session.video pays it. A
 	// device that carries on a backend's session keeps what its config turned on (CarriedOn).
 	if endUserKind(*spec) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
-		spec.configCaptures = m.capturing(ctx, *spec)
+		spec.configCaptures, spec.checkedSkills = m.capturing(ctx, *spec)
 	}
 	served := slices.DeleteFunc(slices.Clone(table), func(feature guardedFeature) bool {
 		return feature.served != nil && !feature.served(m, *spec)
