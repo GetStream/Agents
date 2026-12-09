@@ -327,7 +327,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, invalidRequest(message)
 	}
 	if message, ok := s.residencyComplaint(body.RoutingPolicy); !ok {
-		return nil, invalidRequest(message)
+		return nil, bodyFieldRefusal("routing_policy", message, string(*body.RoutingPolicy))
 	}
 	config := existing
 	var stored *savedSandbox
