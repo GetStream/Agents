@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -81,4 +82,21 @@ func (s *SocketTransportSuite) TestASocketOpenedDuringTheFirstRequestDoesNotRace
 		s.Require().NoError(requestErr)
 		s.Require().NoError(openErr)
 	}
+}
+
+func (s *SocketTransportSuite) TestASocketOpensOnATransportWithNoTLSConfig() {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		connection, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = connection.Close()
+	}))
+	s.T().Cleanup(plain.Close)
+	client := &http.Client{Transport: &http.Transport{DialContext: (&net.Dialer{}).DialContext}}
+
+	socket := NewSocket("ws://"+strings.TrimPrefix(plain.URL, "http://")+"/x", nil, client, discarded())
+	s.T().Cleanup(func() { _ = socket.Close() })
+
+	s.NoError(socket.Open(s.T().Context()))
 }
