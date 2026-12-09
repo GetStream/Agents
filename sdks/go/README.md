@@ -635,6 +635,12 @@ its knowledge base and its sandbox are there and nowhere else. Left out, the sto
 stays, and a new agent is in `us`. The router refuses a sync naming a model with no instance in
 the region, naming each, and one whose knowledge base is already kept in another region.
 
+`routing_policy: eu_only` (or `closest`, `us_east`, `us_only`) in `agent.yaml` limits the regions
+the agent's work may be placed in. Left out, the stored policy stays, and a new agent follows the
+app's. The router refuses a sync in three cases. The policy loosens the app's `us_only` or
+`eu_only`. The policy is `canada_only`. The agent's `region` is outside the policy's geography:
+`eu_only` needs `region: eu`.
+
 ## When the router says no
 
 A request or a socket the router refuses comes back as a `*stream.RouterError`, whichever of

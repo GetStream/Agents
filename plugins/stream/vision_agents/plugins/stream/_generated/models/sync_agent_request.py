@@ -11,6 +11,7 @@ from ..models.agent_mode import AgentMode
 from ..models.agent_role import AgentRole
 from ..models.harness import Harness
 from ..models.prompt_cache_ttl import PromptCacheTtl
+from ..models.routing_policy import RoutingPolicy
 from ..models.sandbox import Sandbox
 from ..types import UNSET, Unset
 
@@ -166,6 +167,13 @@ class SyncAgentRequest:
                 between requests, on providers that let a request choose. 1h suits an agent with a long shared prefix whose
                 sessions or turns are minutes apart; its cache writes bill at a higher rate (at Anthropic, twice the input rate
                 rather than 1.25 times) and are metered as cache_write_1h_input_tokens.
+            routing_policy (RoutingPolicy | Unset): Which regions work may be placed in. With closest or us_east, the work
+                is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls,
+                runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it
+                is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in
+                the region holding the configs whatever the policy: configs, the global index of sessions, inbound message
+                bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the
+                app.
     """
 
     hash_: str
@@ -212,6 +220,7 @@ class SyncAgentRequest:
     image: str | Unset = UNSET
     ui_instructions: str | Unset = UNSET
     prompt_cache_ttl: PromptCacheTtl | Unset = UNSET
+    routing_policy: RoutingPolicy | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -403,6 +412,10 @@ class SyncAgentRequest:
         if not isinstance(self.prompt_cache_ttl, Unset):
             prompt_cache_ttl = self.prompt_cache_ttl.value
 
+        routing_policy: str | Unset = UNSET
+        if not isinstance(self.routing_policy, Unset):
+            routing_policy = self.routing_policy.value
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -495,6 +508,8 @@ class SyncAgentRequest:
             field_dict["ui_instructions"] = ui_instructions
         if prompt_cache_ttl is not UNSET:
             field_dict["prompt_cache_ttl"] = prompt_cache_ttl
+        if routing_policy is not UNSET:
+            field_dict["routing_policy"] = routing_policy
 
         return field_dict
 
@@ -803,6 +818,13 @@ class SyncAgentRequest:
         else:
             prompt_cache_ttl = PromptCacheTtl._decode(_prompt_cache_ttl)
 
+        _routing_policy = d.pop("routing_policy", UNSET)
+        routing_policy: RoutingPolicy | Unset
+        if isinstance(_routing_policy, Unset):
+            routing_policy = UNSET
+        else:
+            routing_policy = RoutingPolicy._decode(_routing_policy)
+
         sync_agent_request = cls(
             hash_=hash_,
             name=name,
@@ -848,6 +870,7 @@ class SyncAgentRequest:
             image=image,
             ui_instructions=ui_instructions,
             prompt_cache_ttl=prompt_cache_ttl,
+            routing_policy=routing_policy,
         )
 
         sync_agent_request.additional_properties = d

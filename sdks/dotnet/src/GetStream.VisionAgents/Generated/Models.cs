@@ -1007,7 +1007,7 @@ namespace GetStream.VisionAgents.Models
         public string? Role { get; set; } = default!;
 
         /// <summary>
-        /// Which regions the agent's work may be placed in, over the app's own routing_policy. Absent when the agent follows the app's.
+        /// The regions the agent's work may be placed in. A strict policy of the app wins over it. Absent when the agent follows the app's.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;
@@ -1226,7 +1226,7 @@ namespace GetStream.VisionAgents.Models
         public string? Role { get; set; } = default!;
 
         /// <summary>
-        /// Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's.
+        /// The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;
@@ -1457,7 +1457,7 @@ namespace GetStream.VisionAgents.Models
         public string? Role { get; set; } = default!;
 
         /// <summary>
-        /// Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy.
+        /// The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;
@@ -2212,7 +2212,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Which regions the app's work may be placed in, unless its agent config sets its own routing_policy. closest when the app never set one.
+        /// Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. closest when the app never set one.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string RoutingPolicy { get; set; } = default!;
@@ -16331,6 +16331,12 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("role")]
         public string? Role { get; set; } = default!;
 
+        /// <summary>
+        /// agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, or when the agent's region is outside that geography: eu_only needs region eu. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
+        public string? RoutingPolicy { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("sandbox")]
         public string? Sandbox { get; set; } = default!;
 
@@ -17819,7 +17825,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Which regions the app's work may be placed in, unless its agent config sets its own. Empty is closest.
+        /// Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. Empty is closest.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;

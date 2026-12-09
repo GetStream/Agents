@@ -18,12 +18,12 @@ import (
 // AppSettings is what the router does for the calling app, as far as the app can see it.
 type AppSettings struct {
 	Stream        StreamSettings `json:"stream"`
-	RoutingPolicy RoutingPolicy  `json:"routing_policy" doc:"Which regions the app's work may be placed in, unless its agent config sets its own routing_policy. closest when the app never set one."`
+	RoutingPolicy RoutingPolicy  `json:"routing_policy" doc:"Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. closest when the app never set one."`
 }
 
 // UpdateAppSettings is what the calling app changes of its settings. A field left out stays.
 type UpdateAppSettings struct {
-	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty" doc:"Which regions the app's work may be placed in, unless its agent config sets its own. Empty is closest."`
+	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty" doc:"Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. Empty is closest."`
 }
 
 // RoutingPolicy is which regions an app's or an agent's work may be placed in (shardmap.Policy).
@@ -177,8 +177,8 @@ func (s *Server) residencyComplaint(policy *RoutingPolicy) (string, bool) {
 		return "", true
 	}
 	geography := shardmap.Policy(*policy).Residency()
-	return fmt.Sprintf("routing_policy %s keeps work in the %s geography, which this deployment runs no region in: "+
-		"shard_routing.residency lists no shard for %s", *policy, geography, geography), false
+	return fmt.Sprintf("routing_policy %s keeps work in %s, and this deployment has no region there: "+
+		"choose another routing_policy", *policy, geography), false
 }
 
 // getAppSettings reports which Stream app the calling app's work goes into, and whether it
