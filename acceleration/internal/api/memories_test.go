@@ -200,6 +200,35 @@ func (s *MemoriesSuite) TestACursorKeepsItsPageSize() {
 		"/v1/agents/users/"+user+"/memories?limit=2&cursor="+*first.NextCursor, nil, nil), "another size would skip memories")
 }
 
+func (s *MemoriesSuite) TestACursorOutsideTheListsPagesIsRefused() {
+	user := s.utils.uuid()
+	for _, position := range []memoryCursor{{Page: 0, Size: 50}, {Page: -1, Size: 50}, {Page: 2, Size: 0}, {Page: 2, Size: 201}} {
+		s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
+			"/v1/agents/users/"+user+"/memories?cursor="+*encodeCursor(position), nil, nil), "%+v", position)
+	}
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
+		"/v1/agents/users/"+user+"/memories?cursor="+*encodeCursor(memoryCursor{Page: 2, Size: 200}), nil, nil))
+}
+
+func (s *MemoriesSuite) TestNoUserIdHoldingTheWildcardIsListedOrForgotten() {
+	// The memory store reads "*" as any user, so it would list or delete every user's.
+	kept := s.remembered(s.utils.uuid())
+	for _, user := range []string{"*", "ali*", "%2A"} {
+		s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet, "/v1/agents/users/"+user+"/memories", nil, nil), user)
+		s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+user+"/memories", nil, nil), user)
+	}
+
+	s.True(s.isRemembered(kept))
+}
+
+func (s *MemoriesSuite) TestACallerNamingTheWildcardListsNoneOfItsSessionsMemories() {
+	wild := s.data.claiming("*")
+	opened := wild.createSession(textSession(nil))
+	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.utils.uuid(), RunID: opened.Id})
+
+	s.Equal(http.StatusBadRequest, wild.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
+}
+
 func (s *MemoriesSuite) TestACursorTheListDidNotHandOutIsRefused() {
 	s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
 		"/v1/agents/users/"+s.utils.uuid()+"/memories?cursor=not-a-cursor", nil, nil))

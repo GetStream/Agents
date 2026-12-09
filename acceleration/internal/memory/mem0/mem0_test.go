@@ -398,6 +398,21 @@ func (s *Mem0Suite) TestATimestampInAnotherFormDoesNotStopADeletion() {
 	s.Equal(1, forgot.Deleted)
 }
 
+// mem0 reads "*" in a filter as any value, so an id holding it would reach every user's memories.
+func (s *Mem0Suite) TestAnIdHoldingTheWildcardIsRefusedBeforeTheNetwork() {
+	_, err := s.store.List(s.ctx, "acme", memory.Of{UserID: "*"}, memory.Page{Number: 1, Size: 50})
+	s.ErrorContains(err, "wildcard")
+	_, err = s.store.Truncate(s.ctx, "acme", "ali*")
+	s.ErrorContains(err, "wildcard")
+	_, err = s.store.ForgetRun(s.ctx, "acme", "*")
+	s.ErrorContains(err, "wildcard")
+	s.scope.UserID = "*"
+	_, err = s.store.Recall(s.ctx, memory.Query{Scope: s.scope, Text: "where do they live"})
+	s.ErrorContains(err, "wildcard")
+
+	s.Empty(s.platform.requests)
+}
+
 func (s *Mem0Suite) TestAMemoryStillListedAfterDeletingStopsTheLoop() {
 	s.platform.replies = []string{`{"results":[{"id":"m1"}]}`, `{"message":"ok"}`}
 	s.platform.respond = `{"results":[{"id":"m1"}]}`

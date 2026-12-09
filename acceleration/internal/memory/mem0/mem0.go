@@ -863,6 +863,19 @@ func (s *Store) Close() error { return nil }
 // failure is not logged here: every caller logs the error returned, which carries what mem0
 // answered.
 func (s *Store) call(ctx context.Context, op string, who memory.Scope, method, path string, body, into any) error {
+	// Why: mem0's filters read "*" as any value, so an id holding one, such as a user id an
+	// app or a caller chose, would reach every user's memories, to list or to delete.
+	var filters map[string]any
+	switch request := body.(type) {
+	case listRequest:
+		filters = request.Filters
+	case searchRequest:
+		filters = request.Filters
+	}
+	if err := refuseWildcards(filters); err != nil {
+		return err
+	}
+
 	// A read sends no body.
 	var encoded []byte
 	if body != nil {
@@ -1047,6 +1060,16 @@ type searchResponse struct {
 		Memory string  `json:"memory"`
 		Score  float64 `json:"score"`
 	} `json:"results"`
+}
+
+// refuseWildcards refuses filters with an id holding mem0's wildcard, "*".
+func refuseWildcards(filters map[string]any) error {
+	for key, value := range filters {
+		if id, ok := value.(string); ok && strings.Contains(id, memory.Wildcard) {
+			return stack.Wrap(fmt.Errorf("mem0: %s %q holds the wildcard %q, which would match every id", key, id, memory.Wildcard))
+		}
+	}
+	return nil
 }
 
 type listRequest struct {

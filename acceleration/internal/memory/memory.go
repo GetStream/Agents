@@ -94,6 +94,10 @@ type Memory struct {
 	Score float64
 }
 
+// Wildcard is what the memory store's filters read as any value, so it can be part of no id
+// memories are kept or found under.
+const Wildcard = "*"
+
 // Of names whose memories a listing reads: one user's, what one session (run) taught, or,
 // with both, what one session taught about one user. At least one is set.
 type Of struct {

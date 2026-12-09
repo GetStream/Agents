@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -31,10 +32,15 @@ var (
 	// signed-in user's id would read that user's.
 	errOthersMemories = invalidRequest("a device lists only the memories of the signed-in user its token names; " +
 		"another user's, or a guest's, are listed with a server-side token")
+	errWildcardUser    = invalidRequest(`a user id with "*" in it names every user to the memory store, so memories cannot be kept under it`)
+	errBadMemoryCursor = invalidRequest("the cursor is not one a memory list handed out")
 )
 
 // memoryPageSize is how many memories a page holds when the caller names no limit.
 const memoryPageSize = 50
+
+// maxMemoryPageSize is the largest page a list reads, the limit's maximum.
+const maxMemoryPageSize = 200
 
 type truncateMemoriesRequest struct {
 	UserID string `path:"user_id" minLength:"1" doc:"The memory user id sessions were opened with, memory.user_id on a session."`
@@ -154,6 +160,9 @@ func (s *Server) truncateMemories(ctx context.Context, request *truncateMemories
 	if s.sessions == nil {
 		return nil, errNoMemory
 	}
+	if strings.Contains(request.UserID, memory.Wildcard) {
+		return nil, errWildcardUser
+	}
 	deleted, err := s.sessions.TruncateMemories(ctx, customerID, request.UserID)
 	if err != nil {
 		return nil, memoryFailure(ctx, err, errMemoryUnavailable)
@@ -188,6 +197,9 @@ func (s *Server) listUserMemories(ctx context.Context, request *listUserMemories
 		(kind != auth.KindAuthenticated || request.UserID != CallerFrom(ctx).UserID) {
 		return nil, errOthersMemories
 	}
+	if strings.Contains(request.UserID, memory.Wildcard) {
+		return nil, errWildcardUser
+	}
 	return s.listMemories(ctx, customerID, memory.Of{UserID: request.UserID}, request.Limit, request.Cursor)
 }
 
@@ -210,6 +222,10 @@ func (s *Server) listSessionMemories(ctx context.Context, request *listSessionMe
 		if of.UserID == "" {
 			return &memoryPageResponse{Body: MemoryPage{Items: []UserMemory{}}}, nil
 		}
+		// An anonymous caller names itself, so it may name every user.
+		if strings.Contains(of.UserID, memory.Wildcard) {
+			return nil, errWildcardUser
+		}
 	}
 	return s.listMemories(ctx, customerID, of, request.Limit, request.Cursor)
 }
@@ -230,6 +246,11 @@ func (s *Server) listMemories(ctx context.Context, customerID string, of memory.
 	if position != nil {
 		if limit > 0 && limit != position.Size {
 			return nil, invalidRequest("limit must be the one the cursor was handed out with, or omitted")
+		}
+		// Why: a cursor is base64 JSON a caller can write, and a page the memory store clamps
+		// would be followed by a next cursor that pages from somewhere else.
+		if position.Page < 1 || position.Size < 1 || position.Size > maxMemoryPageSize {
+			return nil, errBadMemoryCursor
 		}
 		page = memory.Page{Number: position.Page, Size: position.Size}
 	}
