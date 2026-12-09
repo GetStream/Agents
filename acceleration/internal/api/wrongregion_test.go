@@ -151,7 +151,7 @@ func (s *WrongRegionSuite) TestAUSOnlyAppsSocketThroughAnEUGatewayIsRefusedAtThe
 	s.requireWrongRegion(response)
 }
 
-// The refusal gets an access log line and a count, with the request id the caller was sent.
+// The refusal gets an access log line with the request id the caller was sent.
 func (s *WrongRegionSuite) TestTheRefusalOfAForeignGatewayHasItsAccessLine() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 
