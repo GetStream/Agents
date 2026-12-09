@@ -565,7 +565,7 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	asked, configured := spec.features()
 	dropped := checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop()
 	s.Require().Equal([]permission.Name{permission.AgentDelegate, permission.ImageGenerate, permission.SandboxRun,
-		permission.SearchRun, permission.SessionConnectors, permission.SessionVideo, permission.TaskManage}, dropped)
+		permission.SearchRun, permission.SessionConnectors, permission.SessionVideo, permission.TaskManage, permission.ToolApprove}, dropped)
 
 	s.Require().NoError(spec.dropIn(guardedFeatures, dropped))
 
@@ -816,6 +816,60 @@ func (s *SpecSuite) TestACarryOnIsCheckedInFullUnlessTheBackendOpenedTheSession(
 	s.Contains(backends.inheritedPermissions, permission.SessionIncognito)
 }
 
+// A guest's carry-on of the backend's session keeps the connectors the backend chose, but not the
+// approvals: the guest itself would have to answer them. A carry-on that inherited them would let the
+// guest keep every binding that needs approval.
+func (s *SpecSuite) TestACarryOnOfTheBackendsSessionDoesNotInheritApprovals() {
+	spec := Spec{Text: true, BackendOpened: true, ConnectorBindings: []store.ConnectorBinding{heldBinding}}
+
+	spec.CarriedOn(routing.Caller{Guest: true}, auth.KindGuest)
+
+	s.Contains(spec.inheritedPermissions, permission.SessionConnectors)
+	s.NotContains(spec.inheritedPermissions, permission.ToolApprove)
+}
+
+// The approval row takes out only the bindings that need approval, with the connections chosen for
+// them. A chosen connection left behind would fail the session, since its binding is gone. The fork
+// shares its slices with its parent, so the parent must keep its own.
+func (s *SpecSuite) TestDroppingApprovalsTakesOutOnlyTheBindingsThatNeedOne() {
+	open := store.ConnectorBinding{Name: "open"}
+	bindings := []store.ConnectorBinding{heldBinding, open}
+	selections := []ConnectorSelection{{Name: heldBinding.Name, ConnectionID: "c1"}, {Name: "open", ConnectionID: "c2"}}
+	spec := Spec{ConnectorBindings: bindings, ConnectorSelections: selections}
+
+	s.Require().NoError(spec.dropIn(guardedFeatures, []permission.Name{permission.ToolApprove}))
+
+	s.Equal([]store.ConnectorBinding{open}, spec.ConnectorBindings)
+	s.Equal([]ConnectorSelection{{Name: "open", ConnectionID: "c2"}}, spec.ConnectorSelections)
+	s.Equal(heldBinding.Name, bindings[0].Name, "the parent's bindings changed")
+	s.Equal(heldBinding.Name, selections[0].Name, "the parent's selections changed")
+}
+
+// In enforce a guest's carry-on loses the binding that needs approval. In shadow it keeps both and
+// the drop is counted: a shadow that dropped it would answer differently from main.
+func (s *SpecSuite) TestShadowKeepsTheBindingThatNeedsApprovalAndCountsIt() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest),
+		string(permission.ToolApprove))
+	carriedOn := func() Spec {
+		spec := Spec{Text: true, SearchTarget: noSearch, BackendOpened: true,
+			ConnectorBindings: []store.ConnectorBinding{heldBinding, {Name: "open"}}}
+		spec.CarriedOn(routing.Caller{UserID: "g", Guest: true}, auth.KindGuest)
+		return spec
+	}
+	enforced, shadowed := carriedOn(), carriedOn()
+	before := testutil.ToFloat64(counted)
+
+	s.Require().NoError((&Manager{options: ManagerOptions{Permissions: testPermissions}}).checkPermissions(s.T().Context(), &enforced))
+	s.Require().NoError((&Manager{options: ManagerOptions{Permissions: shadowPermissions}}).checkPermissions(s.T().Context(), &shadowed))
+
+	s.Equal([]store.ConnectorBinding{{Name: "open"}}, enforced.ConnectorBindings)
+	s.Len(shadowed.ConnectorBindings, 2)
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
+}
+
+// heldBinding is a connector binding whose every call of echo waits for a person to allow it.
+var heldBinding = store.ConnectorBinding{Name: "held", RequireApproval: []string{"echo"}}
+
 // A row the config, a fork or a run can turn on but with no drop would be counted as dropped and stay on.
 // A row with a drop that nothing turns on is a drop no test reaches.
 func (s *SpecSuite) TestAGuardedFeatureHasADropExactlyWhenTheConfigAForkOrARunCanTurnItOn() {
@@ -862,9 +916,12 @@ func (s *SpecSuite) eachDropTurnsOffItsOwnFeature(full Spec, counted func(guarde
 		spec := full
 		s.Require().NoError(spec.dropIn(guardedFeatures, []permission.Name{name}))
 
+		// The bindings that need approval are connector bindings, so dropping the connectors drops them too.
+		gone := func(n permission.Name) bool {
+			return n == name || name == permission.SessionConnectors && n == permission.ToolApprove
+		}
 		_, left := spec.features()
-		s.ElementsMatch(slices.DeleteFunc(slices.Clone(droppable), func(n permission.Name) bool { return n == name }),
-			left, name)
+		s.ElementsMatch(slices.DeleteFunc(slices.Clone(droppable), gone), left, name)
 	}
 }
 
@@ -905,6 +962,26 @@ func (s *SpecSuite) TestShadowCountsNoSearchOnAManagerThatRoutesNone() {
 
 	s.GreaterOrEqual(testutil.ToFloat64(scheduling)-schedulingBefore, 1.0)
 	s.Equal(searchBefore, testutil.ToFloat64(search))
+}
+
+// The session check runs in the mode of the session's app. With a wrong app id, a guest in an app on the
+// enforce list would only be counted.
+func (s *SpecSuite) TestAGuestIsRefusedASessionFeatureInAnAppListedForEnforce() {
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{"listed"}},
+		slog.New(slog.DiscardHandler))
+	manager := &Manager{options: ManagerOptions{Permissions: checker}}
+	voice := permission.WouldRefuse.WithLabelValues(permission.CheckSessionRefuse, string(auth.KindGuest), string(permission.SessionVoice))
+	before := testutil.ToFloat64(voice)
+	guest := func(app string) Spec {
+		return Spec{CustomerID: app, Caller: routing.Caller{UserID: "g"}, CallerKind: auth.KindGuest}
+	}
+
+	listed, other := guest("listed"), guest("other")
+
+	s.Require().Error(manager.checkPermissions(s.T().Context(), &listed))
+	s.Equal(0.0, testutil.ToFloat64(voice)-before, "the refusal of a listed app is not only counted")
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &other), "control: an app not on the list stays in shadow")
+	s.Equal(1.0, testutil.ToFloat64(voice)-before)
 }
 
 // configFeature is a feature that only the agent config turns on, and that a device without its
@@ -1219,7 +1296,7 @@ func TestAManagerNeedsAPermissionChecker(t *testing.T) {
 // everyConfiguredFeature is an agent config that turns on every feature a permission can take out of
 // a text session.
 var everyConfiguredFeature = store.AgentConfig{
-	Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}},
+	Video: store.AgentVideo{Source: "camera"}, Connectors: []store.ConnectorBinding{{Name: "crm"}, heldBinding},
 	Scheduling: store.AgentScheduling{Enabled: true}, Sandbox: store.AgentSandbox{Provider: "daytona"},
 	Models: store.AgentModels{Image: "image-fast"}, Agents: []store.ChildAgent{{Config: "kid", Tool: "ask"}},
 }

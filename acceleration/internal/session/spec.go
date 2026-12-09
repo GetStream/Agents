@@ -1041,6 +1041,10 @@ type guardedFeature struct {
 	// forkCopies is true for a feature a fork copies from its parent. In a fork of a backend's
 	// session, the backend chose it, so it counts as configured.
 	forkCopies bool
+	// callerActs is true for a feature that only works if the caller can answer something, such as
+	// approvals. A carry-on does not copy it from the backend, because the new caller must pass that
+	// check itself.
+	callerActs bool
 	// runCopies is true for a feature that only a scheduled run for a device's task counts as
 	// configured: the run carries it on from the session it continues, and it needs a drop.
 	runCopies bool
@@ -1083,6 +1087,14 @@ var guardedFeatures = []guardedFeature{
 		forkCopies: true,
 	},
 	{
+		// A caller who may not approve would wait out every call that needs approval, so it gets
+		// none of the bindings that ask for it.
+		name:       permission.ToolApprove,
+		configured: func(s Spec) bool { return slices.ContainsFunc(s.ConnectorBindings, needsApproval) },
+		drop:       (*Spec).dropApprovalBindings,
+		callerActs: true,
+	},
+	{
 		// An empty SearchTarget means the default search, so it counts as on.
 		name:       permission.SearchRun,
 		configured: func(s Spec) bool { return s.SearchTarget != noSearch },
@@ -1112,6 +1124,28 @@ var guardedFeatures = []guardedFeature{
 		configured: func(s Spec) bool { return s.Text && len(s.Agents) > 0 },
 		drop:       func(s *Spec) { s.Agents = nil },
 	},
+}
+
+// needsApproval reports whether some call of the binding waits for a person to allow it.
+func needsApproval(binding store.ConnectorBinding) bool {
+	return len(binding.RequireApproval) > 0
+}
+
+// dropApprovalBindings takes out the bindings that need approval and the connections chosen for
+// them. A chosen connection whose binding is gone would fail the session. The slices are new,
+// because a fork shares its slices with its parent.
+func (s *Spec) dropApprovalBindings() {
+	var gone []string
+	s.ConnectorBindings = slices.DeleteFunc(slices.Clone(s.ConnectorBindings), func(binding store.ConnectorBinding) bool {
+		if needsApproval(binding) {
+			gone = append(gone, binding.Name)
+			return true
+		}
+		return false
+	})
+	s.ConnectorSelections = slices.DeleteFunc(slices.Clone(s.ConnectorSelections), func(selection ConnectorSelection) bool {
+		return slices.Contains(gone, selection.Name)
+	})
 }
 
 // on reports whether side turns the feature on. A nil side never does.
@@ -1168,19 +1202,26 @@ func (s *Spec) Forked(backendOpened bool) {
 	s.backendChose = backendOpened
 }
 
-// CarriedOn prepares an ended session's spec to continue under a new caller. A session a device
-// opened is checked in full. A session the backend opened is checked only for what the carry-on
-// adds. A scheduled run uses the permissions of its task's device.
+// CarriedOn sets the new caller of an ended session. A session a device opened is checked in full.
+// When the backend opened it, the permissions it already used are not checked again, except those
+// that need the caller to answer. A scheduled run uses the permissions of its task's device.
 func (s *Spec) CarriedOn(caller routing.Caller, kind auth.Kind) {
 	// Delete this if to check every carry-on in full.
 	if s.BackendOpened {
 		asked, configured := s.features()
-		s.inheritedPermissions = slices.Concat(asked, configured)
+		s.inheritedPermissions = slices.DeleteFunc(slices.Concat(asked, configured), callerActs)
 		if s.CallerKind == kind {
 			s.inheritedTools = s.Tools
 		}
 	}
 	s.Caller, s.CallerKind = caller, kind
+}
+
+// callerActs reports whether the feature called name is marked callerActs.
+func callerActs(name permission.Name) bool {
+	return slices.ContainsFunc(guardedFeatures, func(feature guardedFeature) bool {
+		return feature.name == name && feature.callerActs
+	})
 }
 
 // CheckedBefore marks permissions that the route checked before it made the spec. Create does not

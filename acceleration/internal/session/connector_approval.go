@@ -13,6 +13,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -40,6 +42,9 @@ type approvals struct {
 	wait time.Duration
 	// poll is how often a held call checks whether its reply still waits, loginPoll when zero.
 	poll time.Duration
+	// permissions decides whether the person behind a call may answer approvals (mayApprove). Nil
+	// allows everyone.
+	permissions *permission.Checker
 
 	mu   sync.Mutex
 	held map[string]heldCall
@@ -84,6 +89,71 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 	unavailable := fmt.Sprintf("%s runs only once the user allows it, and nobody can be "+
 		"asked here, so it was not run. Tell the user it needs their approval in a chat of their own.", call.Name)
 	return d.approvals.hold(ctx, d.spec, title, unavailable, call)
+}
+
+// mayApprove reports whether the person behind call may answer approvals. A person who may not would
+// wait the whole approvalWait for an answer nobody can give, so the call is answered at once
+// (cannotApprove). In shadow it counts the refusal and returns true. checkedAtOpen is true for a call
+// whose binding needed approval when the session opened: that check already decided for the
+// session's caller, and a second count would overstate what enforce takes out.
+func (a *approvals) mayApprove(ctx context.Context, spec Spec, checkedAtOpen bool) bool {
+	if a.permissions == nil {
+		return true
+	}
+	set, check := approver(ctx, spec, checkedAtOpen)
+	if !check {
+		return true
+	}
+	// An incognito session's id is never written down, so the log line leaves it out too.
+	sessionID := spec.ID
+	if spec.Incognito {
+		sessionID = ""
+	}
+	result := a.permissions.Session(ctx, set, nil, permission.Features{permission.ToolApprove}, nil, spec.CustomerID, sessionID)
+	return len(result.Drop()) == 0
+}
+
+// approver returns the permissions of the person who must answer the call's approval, and false
+// when nothing needs checking. Whoever sent a typed turn decides, because a guest can send turns
+// into a session its backend opened. A turn that was heard, or sent by the session's own device,
+// is decided by the session's caller, as when the session opened.
+func approver(ctx context.Context, spec Spec, checkedAtOpen bool) (permission.Set, bool) {
+	if sender, ok := agent.SenderFrom(ctx); ok && !sentByOwnDevice(spec, sender) {
+		kind := auth.KindAnonymous
+		if sender.Verified {
+			kind = auth.KindAuthenticated
+		}
+		return permission.For(kind, sender), true
+	}
+	if checkedAtOpen {
+		return permission.Set{}, false
+	}
+	caller := spec.Caller
+	switch {
+	case spec.runForDevice():
+		// A scheduled run acts for its task's device, which must answer the approval itself.
+		caller.ServerSide = false
+	case !endUserKind(spec):
+		return permission.Set{}, false
+	}
+	return permission.For(spec.CallerKind, caller), true
+}
+
+// sentByOwnDevice reports whether the device that opened the session sent the turn. The backend
+// sends for the same user id but is not that device, except in a scheduled run, which acts for it.
+func sentByOwnDevice(spec Spec, sender routing.Caller) bool {
+	if sender.ServerSide && !spec.runForDevice() {
+		return false
+	}
+	return DeviceKind(spec.CallerKind) && sender.UserID == spec.Caller.UserID
+}
+
+// cannotApprove is what the model reads, and how the call is recorded, when the person behind the
+// call may not answer approvals.
+func cannotApprove(call llm.ToolCall) ([]llm.ContentPart, failure) {
+	return approvalText("unavailable", fmt.Sprintf("%s runs only once the user allows it, and this user may not allow "+
+			"it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat.", call.Name)),
+		failure{kind: store.InvocationDenied, message: "declined: the caller may not approve"}
 }
 
 // hold waits until spec's user, or the writer of the message the reply answers in a channel of

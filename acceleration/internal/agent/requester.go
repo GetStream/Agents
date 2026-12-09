@@ -1,6 +1,10 @@
 package agent
 
-import "context"
+import (
+	"context"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+)
 
 // Requester is the person a tool call was made for: whoever spoke the turn the model was
 // answering on a call, or sent the command it was answering in writing.
@@ -20,6 +24,20 @@ func WithRequester(ctx context.Context, requester Requester) context.Context {
 func RequesterFrom(ctx context.Context) (Requester, bool) {
 	requester, ok := ctx.Value(requesterKey{}).(Requester)
 	return requester, ok
+}
+
+type senderKey struct{}
+
+// WithSender says who sent the typed turn that the tool call ctx runs answers. A turn that was
+// heard on a call has no sender.
+func WithSender(ctx context.Context, sender routing.Caller) context.Context {
+	return context.WithValue(ctx, senderKey{}, sender)
+}
+
+// SenderFrom is who sent the typed turn that the tool call ctx runs answers, if one did.
+func SenderFrom(ctx context.Context) (routing.Caller, bool) {
+	sender, ok := ctx.Value(senderKey{}).(routing.Caller)
+	return sender, ok
 }
 
 type scheduledCallKey struct{}
