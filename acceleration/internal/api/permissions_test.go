@@ -827,15 +827,15 @@ func (s *ShadowPermissionsSuite) TestAFrameThatNeedsOnlyTheSocketIsNotCountedAga
 	s.Equal(0.0, testutil.ToFloat64(counted)-before)
 }
 
-// enforcingTheApp is enforcingApps for the suite's app.
+// enforcingTheApp is enforcingApps in shadow for the suite's app.
 func (s *ShadowPermissionsSuite) enforcingTheApp() {
-	s.enforcingApps(s.customerID())
+	s.enforcingApps(config.PermissionsShadow, s.customerID())
 }
 
-// enforcingApps puts the given apps on the enforce list while the router mode stays shadow.
-func (s *ShadowPermissionsSuite) enforcingApps(apps ...string) {
+// enforcingApps puts the given apps on the enforce list while the router runs in mode.
+func (s *ShadowPermissionsSuite) enforcingApps(mode config.PermissionsMode, apps ...string) {
 	shadow := s.router.permissions
-	s.router.permissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow,
+	s.router.permissions = permission.NewChecker(config.Permissions{Mode: mode,
 		EnforceApps: apps}, slog.New(slog.DiscardHandler))
 	s.T().Cleanup(func() { s.router.permissions = shadow })
 }
@@ -865,7 +865,7 @@ func (s *ShadowPermissionsSuite) TestAGuestIsRefusedAnOperationInAnAppListedForE
 
 // Control: an app that is not on the enforce list stays in shadow. Its guest is counted and let through.
 func (s *ShadowPermissionsSuite) TestAGuestIsOnlyCountedInAnAppNotListedForEnforce() {
-	s.enforcingApps(s.utils.uuid())
+	s.enforcingApps(config.PermissionsShadow, s.utils.uuid())
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), "search")
 	before := testutil.ToFloat64(counted)
 
@@ -886,7 +886,7 @@ func (s *ShadowPermissionsSuite) TestAGuestIsRefusedTheVoiceSocketInAnAppListedF
 
 // The control: the voice socket of an app that is not on the list opens in shadow.
 func (s *ShadowPermissionsSuite) TestAGuestsVoiceSocketOpensInAnAppNotListedForEnforce() {
-	s.enforcingApps(s.utils.uuid())
+	s.enforcingApps(config.PermissionsShadow, s.utils.uuid())
 
 	connection := s.guestClient.opens("/v1/agents/socket")
 
@@ -1060,10 +1060,7 @@ func (s *ShadowPermissionsSuite) TestTheSessionLineNamesTheAppOnce() {
 // Off is the switch for an incident, so it refuses nothing, not even in an app on the enforce list.
 // Off lists no operation, so a router that read that as "not open to devices" would refuse every request.
 func (s *ShadowPermissionsSuite) TestOffRefusesNothingInAnAppListedForEnforce() {
-	shadow := s.router.permissions
-	s.router.permissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsOff,
-		EnforceApps: []string{s.customerID()}}, slog.New(slog.DiscardHandler))
-	s.T().Cleanup(func() { s.router.permissions = shadow })
+	s.enforcingApps(config.PermissionsOff, s.customerID())
 
 	s.Equal(http.StatusOK, s.guestClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
 	events := s.guestClient.opens("/v1/agents/sessions/" + s.guestClient.createSession(CreateSessionRequest{}).Id + "/events")
