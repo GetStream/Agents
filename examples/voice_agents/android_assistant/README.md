@@ -12,9 +12,10 @@ app/                  the phone half: Compose over stream-agents-android-core an
 
 ## Run it
 
-Start the router in proxy mode, as in the [Swift demo](../swift_demo/README.md#run-it), so it
-trusts the customer and user ids the phone sends. Then store the agent and leave its backend
-running, both from swift_assistant, as [its README](../swift_assistant/README.md#run-it) says:
+Start the router in noauth mode (`ROUTER_AUTH_MODE=noauth` and `DEVELOPMENT=true`), as in the
+[Swift demo](../swift_demo/README.md#run-it), so it trusts the unsigned token naming the app and
+user that the phone sends. Then store the agent and leave its backend running, both from
+swift_assistant, as [its README](../swift_assistant/README.md#run-it) says:
 
 ```bash
 cd examples/voice_agents/swift_assistant
@@ -55,51 +56,88 @@ To reach the Mac over the network instead, add `assistant.routerUrl` and
 `http://192.168.1.20:8098`. From Android 17 that is the local network, which the app then asks
 for when it opens.
 
-The chat asks for `xai/grok-4.7`, a model that streams its reasoning, so the router needs
-`XAI_API_KEY`. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
-Stream Chat is on `https://stream-io-repo.com` rather than Maven Central, which
-`settings.gradle.kts` adds. The sign-in card and `AIConversation`'s `contentPadding` need 7.17.0
-or newer, generated UI replies 7.18.0, and `AIConversationState` 7.19.0: `stream-chat-android-ai-compose`,
-`stream-chat-android-ai-a2ui` and `stream-chat-android-ai-openui` all take `streamChatAi` in
-`gradle/libs.versions.toml`.
+The chat runs on the agent's own model, as a call does: which model a session runs on is the
+backend's to choose, and the router refuses a device that names one. Web search needs one of `EXA_API_KEY`, `TAVILY_API_KEY` or `PERPLEXITY_API_KEY`.
+Stream's Android SDKs are on `https://stream-io-repo.com` rather than Maven Central, which
+`settings.gradle.kts` adds. The app builds against the Agents SDK in this checkout
+(`sdks/kotlin`): `stream-agents-android-core`, `-ui`, `-voice`, `-openui` and `-a2ui` are
+substituted with its projects.
 
 ## What the app shows
 
 - **Conversations** are the router's, in the drawer the menu button opens: `sessions.query()`
   lists this user's, `sessions.search` finds them by title, and the router titles each one as it
   goes. They are under Today, Yesterday, This week and then their month, by when they started.
-  Pull the list down to read it again; hold one to delete it. A new chat has no session until
-  its first message is written, and one opened but never sent is deleted again on leaving it.
+  Pull the list down to read it again; hold one to delete it. A new chat opens its session as it
+  shows, and one never sent to is deleted again on leaving it.
   One that ended carries on when it is next asked something.
-- **Chat** is Stream's AI components (`stream-chat-android-ai-compose`) over the session's
-  channel. `AIConversation` lays it out in turns: a question moves to the top and shows at once,
-  and its reply writes itself out below it, with the model's reasoning as it thinks
-  (reassembled from the live updates by `LiveReasoning`), each tool call as it runs, and the
-  answer streaming in. Older messages load as you scroll up. Under a finished reply you can
-  copy, share and rate it; ratings stay on the phone, as the router takes none yet. The composer
-  floats over the bottom of the conversation, which fades away under it.
+- **Chat** is the Agents SDK's own UI (`stream-agents-android-ui`): `AgentSessionScreen` on an
+  `AgentSessionState` over the session, with the model's reasoning as it thinks, each tool call
+  as it runs, approval and sign-in cards, photos from the composer, and the answer streaming in.
+  Older messages load as you scroll up. A `AgentSessionComponentFactory` gives it Juno's welcome and
+  the waveform button beside the composer.
+- **Incognito chat** is the eye at the top right of a new chat. Its session is created with
+  `incognito = true`, so it has no channel, isn't listed, and Juno learns nothing from it;
+  `AgentSessionState` shows it from the session's socket. Leaving it, or picking another conversation, ends it for good. The photos sent
+  with a question go to the agent but don't show on the question once it is sent.
 - **Interactive replies**: the gear at the top right of the drawer, beside New chat, opens
   Settings, where Reply format chooses how Juno answers: in Markdown, or with interactive UI in
   [A2UI](https://a2ui.org) or [OpenUI](https://openui.com). It is the agent's instructions, kept by
   swift_assistant's backend (`GET`/`PUT /reply-format`), so every app answers the same way, from
   the next new conversation on. The app reads it on opening and keeps the last choice on the
   phone. With A2UI or OpenUI, "Plan a weekend in Ohrid" answers with UI in place of the reply's
-  words, which `AIConversation` draws with `stream-chat-android-ai-a2ui`'s `A2UIRenderer` or
-  `stream-chat-android-ai-openui`'s `OpenUIRenderer`. One `AIUIHost` holds both for the screen's
+  words, which `AgentSessionScreen` draws with `stream-agents-android-a2ui`'s `A2UIRenderer` or
+  `stream-agents-android-openui`'s `OpenUIRenderer`. One `AIUIHost` holds both for the screen's
   life, whatever the format, so earlier replies keep their UI and its state when the format
   changes, Markdown included; a Markdown reply simply has no UI. Tapping in the UI or sending its form is the person's
   next question, the action's label as their words and the action as `Responses.create`'s
   `uiAction`, so the agent answers again.
+- **The trip's own components**: the map, the place cards and the calendar, `trip_map`,
+  `place_card` and `calendar_check`, are the app's own views (`components/TripComponents.kt`),
+  described once in swift_assistant's `app/SwiftAssistant/UIComponents.json`, which the build
+  copies into the app's assets, so "Plan a weekend in Ohrid" places them in either format as on
+  iOS. They load what they show on the phone: a place's photo and summary from Wikipedia
+  (`PlaceCard.kt`), and the person's own calendar for the plan's days (`CalendarCheck.kt`),
+  which the agent never sees, read through `CalendarContract` once `READ_CALENDAR` is granted,
+  asked for when the card first appears. The map (`TripMap.kt`) is MapLibre's OpenGL ES build
+  (`android-sdk-opengl`, since the default `android-sdk` requires Vulkan) with OpenFreeMap's
+  liberty style, or its dark one in dark mode, on OpenStreetMap's data, which needs no API key; its pins drop one after another
+  while the reply streams in. Tapping a place card or a pin asks about the place. Ask "Where should we eat in
+  Ohrid tonight?" for the other kind of card (`Booking.kt`): `restaurant_card` per venue, which
+  asks for its menu when tapped, `availability_gauge` of how full the first one is and
+  `seat_selector` of its tables. Tapping a free table asks to reserve it. Each reads the brand
+  from `OpenUITheme.current`.
+- **The UI streams in over the socket.** The router sends a reply's UI on the session's socket
+  as the model writes it (`ui_delta`, then `ui_completed`), apart from the words people read or
+  hear, and writes it on the reply's message in Chat later, on a slower tick. `AgentSessionState`
+  gives each change of the session's conversation to the SDK's `LiveUI` (`observe`), which reads
+  each turn's UI (`Turn.ui`), and draws each reply with the custom data `overlay` answers for it,
+  until the message's own `ai_ui` is complete. While OpenUI streams, a card grows a statement at
+  a time.
+- **A change to the last card is a patch.** Asked to change the card it just wrote, such as the
+  party size, the agent writes only the statements that change, in an ```` ```openui-patch ````
+  block. The router merges them into that card before it writes the message, and the SDK does
+  the same with what streams in, so the reply shows the whole card, changed.
+- **The UI shows on a call too.** In voice mode the agent says a sentence or two and writes the
+  same UI, which the router keeps out of what is spoken. Voice mode shows the newest of it under
+  the glow, from the call's session, with a host of its own (`callUiHost`), in a card that
+  scrolls past 300dp. Tapping it asks the agent as in the chat.
+- **Settings › Brand** chooses the accent and corners the UI wears: Stream Default, Ember
+  Hospitality or Nordic Mobility (`Brand.kt`). The chat and the call show it at once, in
+  `ProvideOpenUITheme` with the brand's `OpenUITheme`, which OpenUI's parts and the app's
+  components read, and the phone keeps the choice. The agent
+  writes the same UI whichever is chosen.
 - **Photos** from the composer's button, which opens the system photo picker, go with the
-  question, shrunk to 1280 pixels across and inline as JPEG data URIs (`Photos.kt`). The question
-  shows them at once; the router uploads them to the conversation's channel and writes them on
-  the person's message, where the chat shows them, and the model sees them with that question's
-  reply. From Android 9 a photo is turned the way the camera held it; before, it goes as stored.
+  question, shrunk to 1280 pixels across and inline as JPEG data URIs, which the SDK's transport
+  does. The question shows them at once; the router uploads them to the conversation's channel
+  and writes them on the person's message, where the chat shows them, and the model sees them
+  with that question's reply. From Android 9 a photo is turned the way the camera held it; before,
+  it goes as stored.
 - **Voice mode** is the waveform beside the composer. It starts voice on the open conversation,
   so the agent joins its call with the chat so far, and everything said on the call lands back in
   the chat. The chat's socket stays open and runs the tools, and a tool that asks first asks on a
   card over the call; the call is followed by a second session with none. The agent is Stream's
-  voice glow (`AIVoiceGlow`), moving with its voice in Stream's colors and with yours in red, with
+  voice glow (`VoiceGlow`, from `stream-agents-android-voice`), moving with its voice in Stream's colors and with yours in red, with
   a word for what it is doing and captions two lines at a time, as in the
   [Android demo](../android_demo/README.md#what-the-app-shows), whose `Captions.kt` and
   `VoiceMeter.kt` these are. The microphone is asked for as voice mode opens. Hang up, the close
@@ -144,8 +182,12 @@ URLs, the customer id, the Stream key, the agent's name and the user.
 
 ## What is not here yet
 
-- The trip's own components, the map, the place cards and the calendar that swift_assistant's
-  `UIComponents.json` describes: the app gives its renderers none, so a reply has only its
-  format's own.
+- The brand on A2UI's own parts: an A2UI reply's components from the app wear it, but its
+  other parts keep the Material look, since the A2UI renderer reads Material's theme, not
+  OpenUI's.
+- An animation as the card appears on a call: it shows at once.
 - Think harder, which iOS offers in the composer's options: Stream's Android composer has no
   options sheet.
+- A seat selector that brings its own `reserve_table` tool while it is shown, as iOS's does: the
+  Kotlin SDK has `AgentSession.addTools` and `removeTool` (#2050), but this sample doesn't use them
+  yet.

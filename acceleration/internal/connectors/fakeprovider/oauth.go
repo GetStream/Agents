@@ -612,6 +612,12 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
+	before := s.beforeRevoke
+	s.mu.Unlock()
+	if before != nil {
+		before()
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, _ := s.authenticate(r)
 	if c == nil {

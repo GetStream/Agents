@@ -155,6 +155,21 @@ func (c *Clients) Pin(ctx context.Context, customer string) (int64, error) {
 	return bound.Identity.StreamApp, err
 }
 
+// Placed is the pin new work for a customer is given, as For answers it, read without acting
+// for the customer, so one customer's request can ask where another's work goes: app mode's
+// source refreshes no token and counts no use of the fallback for it (Stored.Placed). Any other
+// source is asked For, which for deployment mode's acts on nothing. Nothing is kept: For's
+// answer moves with the customer's app.
+func (c *Clients) Placed(ctx context.Context, customer string) (int64, error) {
+	if placer, ok := c.source.(interface {
+		Placed(context.Context, string) (int64, error)
+	}); ok {
+		return placer.Placed(ctx, customer)
+	}
+	identity, err := c.source.For(ctx, customer)
+	return identity.StreamApp, err
+}
+
 // HTTPClient is the transport every Stream client shares, for anything else that talks to
 // Stream on the router's behalf, such as a voice edge.
 func (c *Clients) HTTPClient() *http.Client { return c.http }
@@ -168,6 +183,31 @@ func (c *Clients) For(ctx context.Context, customer string) (Bound, error) {
 		return Bound{}, err
 	}
 	return c.bind(identity)
+}
+
+// OptionalFor resolves the customer's Stream app, returning ok=false when c is nil
+// or the customer has no Stream identity.
+func (c *Clients) OptionalFor(ctx context.Context, customer string) (Bound, bool, error) {
+	if c == nil {
+		return Bound{}, false, nil
+	}
+	bound, err := c.For(ctx, customer)
+	if errors.Is(err, ErrNoIdentity) {
+		return Bound{}, false, nil
+	}
+	if err != nil {
+		return Bound{}, false, err
+	}
+	return bound, true, nil
+}
+
+// OwnsApp reports whether app is the customer's own Stream app (streamapp.Own).
+func (c *Clients) OwnsApp(customer string, app int64) bool {
+	var deployment int64
+	if c != nil {
+		deployment = c.DeploymentApp()
+	}
+	return Own(customer, app, deployment)
 }
 
 // ForApp is the identity and client work pinned to an app is finished with.
@@ -361,5 +401,12 @@ func newStreamClient(identity Identity, httpClient *http.Client) (*getstream.Str
 		secret = hex.EncodeToString(placeholder)
 		options = append(options, getstream.WithAuthToken(identity.Token.Reveal()))
 	}
-	return getstream.NewClient(identity.APIKey, secret, options...)
+	client, err := getstream.NewClient(identity.APIKey, secret, options...)
+	if err != nil {
+		return nil, err
+	}
+	// The SDK makes its video client on first use without a lock, and one client is shared by
+	// every call of its app at once: it is made here, before anything can use it.
+	client.Video()
+	return client, nil
 }

@@ -4,6 +4,11 @@ package core
 // what a scheme reads instead of switching on a connector id. Manifest.Resolve builds one.
 type ResolvedManifest struct {
 	ConnectorID string
+	// Builtin says the definition is one the router ships rather than a customer's own, read
+	// from whose the stored definition is, never from the manifest, which a customer writes
+	// for its own. Only a built-in gets the operator's client. Manifest.Resolve leaves it
+	// false; the store's ConnectorDefinition.Resolve sets it.
+	Builtin bool
 	// Revision is the definition revision the connection pinned, so a manifest change
 	// reaches a connection only through a reconnect.
 	Revision int
@@ -33,9 +38,9 @@ type ResolvedManifest struct {
 	// OwnerEmail is the manifest's owner_email: a user-owned connection's first consent must
 	// sign in as the email its app said the owner has.
 	OwnerEmail bool
-	// Sources are the tool sources the connector offers. A ToolSource finds its own by Kind
+	// ToolSources are the tool sources the connector offers. A ToolSource finds its own by Kind
 	// and reads its endpoint from Endpoints under the role the rule names.
-	Sources []SourceRule
+	ToolSources []SourceRule
 	// Channel is the manifest's channel block, or nil when the connector is no inbound
 	// channel. It is the Manifest's own, not a copy, as Client and Scopes are: Reply only reads
 	// it.

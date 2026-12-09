@@ -246,6 +246,8 @@ type Server struct {
 	RealmID     string
 	Shop        string
 	IdentityURL string
+	// APIKey is the key the HTTP API (PathAPI) takes in APIKeyHeader. Synthetic.
+	APIKey string
 
 	t      testing.TB
 	server *httptest.Server
@@ -270,6 +272,8 @@ type Server struct {
 	refreshScopeSent bool
 	// lostOnce is set when LostResponseOnce has dropped its one answer.
 	lostOnce bool
+	// beforeRevoke runs before each revoke is answered (BeforeRevoke).
+	beforeRevoke func()
 	// metadataClient fetches client metadata documents under ClientMetadataDocuments.
 	metadataClient *http.Client
 	// posts are the messages chat.postMessage took under SlackChannel.
@@ -291,6 +295,8 @@ type Server struct {
 	// mcpHeaders are the headers of every request that reached the MCP endpoint, in order
 	// (MCPHeader).
 	mcpHeaders []http.Header
+	// apiRequests are the requests that reached the HTTP API, in order (APIRequests).
+	apiRequests []APIRequest
 
 	// The fake Slack (slack.go): configuration tokens by token, refresh tokens with whether
 	// they were spent, successful rotations, and apps by id in the order they were made.
@@ -368,6 +374,7 @@ func New(t testing.TB, personalities ...Personality) *Server {
 		// Nothing dials it; a manifest only captures it.
 		IdentityURL: "https://login.salesforce.com/id/00D" + strings.ToUpper(synthetic("org")[4:19]) +
 			"/005" + strings.ToUpper(synthetic("user")[5:20]),
+		APIKey:        synthetic("key"),
 		t:             t,
 		personalities: map[Personality]bool{},
 		clients:       map[string]*client{},
@@ -478,6 +485,14 @@ func (s *Server) Hits(path string) int {
 	return s.hits[path]
 }
 
+// BeforeRevoke runs fn before each later revoke is answered, outside the server's lock, so a
+// test can act while a revoke is in flight, such as cancel the request that sent it. nil stops it.
+func (s *Server) BeforeRevoke(fn func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beforeRevoke = fn
+}
+
 // Revoked is the kind of token each request to PathRevoke named, in order: "refresh_token",
 // "access_token", or "" for a token the fake did not issue.
 func (s *Server) Revoked() []string {
@@ -552,6 +567,7 @@ func (s *Server) routes() http.Handler {
 	// Streamable HTTP Revisions»).
 	mux.HandleFunc("POST "+PathMCP, s.mcp)
 	mux.HandleFunc("POST "+PathChatPostMessage, s.chatPostMessage)
+	mux.HandleFunc(PathAPI+"/", s.api)
 	s.slackRoutes(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()

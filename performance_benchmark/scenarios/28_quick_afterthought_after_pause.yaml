@@ -1,0 +1,22 @@
+name: quick-afterthought-after-pause
+description: "Caller finishes a sentence, pauses right in the pause-check RTT window (~320 ms), and adds a short afterthought constraint. The afterthought must not be dropped during the in-flight check."
+agent:
+  instructions: "You are a concise cooking assistant. Never use web search, delegate, or pause to look anything up. Recommend one dish in one short sentence that strictly follows every dietary constraint the caller mentions."
+  greeting: "Hi! What would you like to cook?"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: request_with_quick_afterthought
+    segments:
+      - speak: "Recommend a classic Italian pasta dish."
+        pause_after_ms: 320
+      - speak: "Make it vegetarian with no cheese."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["vegetarian", "cheese"]
+      responded: true
+      response_any_of: ["marinara", "arrabbiata", "aglio", "olio", "pomodoro", "puttanesca", "vegetarian", "cheese", "olive oil", "tomato"]
+      floor_active: true

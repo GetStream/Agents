@@ -11,6 +11,7 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -43,11 +44,21 @@ type hookOrigin struct {
 	// the worker records it once it has ended.
 	queued bool
 	// queuedMessage is a queued delivery's Stream message id, here or on the peer it was handed
-	// to, whose answer settles its row first (answerOnce). Empty for a hook.
+	// to, whose answer settles it first (answerOnce). Empty for a hook.
 	queuedMessage string
-	// heard is what a queued delivery's voice recording said, kept on its row by a try before
+	// heard is what a queued delivery's voice recording said, kept by a try before
 	// (heardText). Nil until it was heard, and for a hook.
 	heard *string
+	// refusal, given for a hook, is set to what to answer it with when its work is done nowhere,
+	// such as work kept in a geography no shard of which took it, for Stream to deliver it again.
+	refusal *APIError
+}
+
+// refuse answers the work with failure rather than doing it, where refusal is given.
+func (o hookOrigin) refuse(failure APIError) {
+	if o.refusal != nil {
+		*o.refusal = failure
+	}
 }
 
 // answer runs an answer: in line for a queued delivery, and off the request for a hook,
@@ -63,9 +74,10 @@ func (o hookOrigin) answer(answer func()) {
 // replayed hands a hook to a peer whole, signature and all, because the node answering it
 // verifies the delivery for itself rather than taking this node's word that it came from
 // Stream. A hook a peer handed here goes nowhere further: two nodes each believing the other
-// answers would pass it back and forth.
+// answers would pass it back and forth. One handed to this node's shard was answered by
+// nothing yet, so it may go on once more, unmarked (node.HandedToShard).
 func (s *Server) replayed(r *http.Request, body []byte) func(ctx context.Context, address string) (*node.ForwardResponse, error) {
-	if r.Header.Get(node.ForwardedHeader) != "" {
+	if r.Header.Get(node.ForwardedHeader) != "" && !node.HandedToShard(r.Context()) {
 		return nil
 	}
 	return func(ctx context.Context, address string) (*node.ForwardResponse, error) {
@@ -95,6 +107,7 @@ func (s *Server) verifyHook(w http.ResponseWriter, r *http.Request, payload []by
 	if named := r.PathValue("app"); named != "" {
 		app, ok := streamapp.ParseAppID(named)
 		if !ok {
+			noteAnswered(w, http.StatusNotFound)
 			http.NotFound(w, r)
 			return hookOrigin{}, false
 		}
@@ -108,7 +121,7 @@ func (s *Server) verifyHook(w http.ResponseWriter, r *http.Request, payload []by
 		return origin, true
 	}
 
-	verifiers, err := s.stream.Verifiers(r.Context(), strings.TrimSpace(r.Header.Get(auth.APIKeyHeader)), pathApp)
+	verifiers, err := s.stream.Verifiers(r.Context(), strings.TrimSpace(r.Header.Get("X-Api-Key")), pathApp)
 	if errors.Is(err, streamapp.ErrDeploymentAppUnknown) {
 		// Stream retries, and by then the deployment will know which app is its own.
 		writeStreamWaiting(w)
@@ -131,12 +144,27 @@ func (s *Server) verifyHook(w http.ResponseWriter, r *http.Request, payload []by
 	return hookOrigin{}, false
 }
 
-// vouchedHook is a hook the proxy checked the signature of with its app's secret, which the
-// router acting with forwarded tokens holds none of. The token the proxy forwarded beside it
-// is kept, so the hook's work is done with it. The deployment's own app is still checked
-// here, with the secret the router holds for it.
+// noteHook counts a hook Stream signed under the app it came from, once verifyHook or
+// chatInboundOrigin has checked it. A hook signed with the deployment's own secret in
+// deployment mode is no one customer's until what it names is read.
+func (s *Server) noteHook(ctx context.Context, origin hookOrigin) {
+	if customer, scoped := s.resolveConfigOwner(origin); scoped {
+		activity.NoteCustomer(ctx, customer, activity.AreaHooksIn)
+	}
+}
+
+// noteMessageCustomer counts a message hook under customerID, the customer the message is for,
+// when noteHook could not. In shared deployment mode every customer writes in the deployment's
+// app, so only the message's thread, session or channel owner says whose message it is.
+func (s *Server) noteMessageCustomer(ctx context.Context, origin hookOrigin, customerID string) {
+	if _, scoped := s.resolveConfigOwner(origin); !scoped {
+		activity.NoteCustomer(ctx, customerID, activity.AreaHooksIn)
+	}
+}
+
+// vouchedHook is a hook the proxy checked the signature of with its app's secret.
 func (s *Server) vouchedHook(r *http.Request, pathApp int64) (hookOrigin, bool) {
-	if _, forwarded := s.stream.Forwarded(); !forwarded || s.authMode != auth.Proxy || !s.proxyDeclaresKind {
+	if _, forwarded := s.stream.Forwarded(); !forwarded || s.authMode != auth.Proxy {
 		return hookOrigin{}, false
 	}
 	app, ok := streamapp.ParseAppID(strings.TrimSpace(r.Header.Get(auth.HookAppHeader)))
@@ -144,11 +172,7 @@ func (s *Server) vouchedHook(r *http.Request, pathApp int64) (hookOrigin, bool) 
 		return hookOrigin{}, false
 	}
 	customer := streamapp.CustomerOf(app)
-	apiKey := strings.TrimSpace(r.Header.Get(auth.ServerTokenKeyHeader))
-	if err := s.stream.KeepToken(r.Context(), customer, apiKey, strings.TrimSpace(r.Header.Get(auth.ServerTokenHeader))); err != nil {
-		s.logger.Warn("stream: could not keep the server token the proxy forwarded with a hook", "stream_app", app, "error", err)
-	}
-	return hookOrigin{customer: customer, app: app, apiKey: apiKey}, true
+	return hookOrigin{customer: customer, app: app}, true
 }
 
 // verifyDeploymentHook checks a hook in deployment mode, where every hook is the
@@ -159,6 +183,7 @@ func (s *Server) verifyDeploymentHook(w http.ResponseWriter, r *http.Request, pa
 		own = s.stream.DeploymentApp()
 	}
 	if pathApp != 0 && pathApp != own {
+		noteAnswered(w, http.StatusNotFound)
 		http.NotFound(w, r)
 		return hookOrigin{}, false
 	}
@@ -225,7 +250,7 @@ func (s *Server) firstDelivery(ctx context.Context, origin hookOrigin, eventType
 	if s.store == nil || key == "" {
 		return true
 	}
-	first, err := s.store.FirstDelivery(ctx, key)
+	first, err := s.store.DeliveriesSeen.First(ctx, store.DeliveryScopeHook, key)
 	if err != nil {
 		// Answering twice is the lesser harm than answering never.
 		s.logger.Warn("could not record a hook delivery", "error", err)
@@ -234,7 +259,26 @@ func (s *Server) firstDelivery(ctx context.Context, origin hookOrigin, eventType
 	return first
 }
 
-// deliveryKey is what a delivery is recorded under (store.FirstDelivery): one key for every
+// unrecord forgets a delivery acting recorded, for one answered for Stream to deliver again
+// without being acted on: the delivery made again is then the first.
+func (s *Server) unrecord(ctx context.Context, origin hookOrigin, eventType string, payload []byte) {
+	if !s.recorded(eventType) || node.Forwarded(ctx) || s.store == nil {
+		return
+	}
+	var stamp hookStamp
+	if err := json.Unmarshal(payload, &stamp); err != nil {
+		return
+	}
+	key := deliveryKey(origin, eventType, stamp)
+	if key == "" {
+		return
+	}
+	if err := s.store.DeliveriesSeen.Forget(ctx, store.DeliveryScopeHook, key); err != nil {
+		s.logger.Error("could not forget a hook delivery; Stream delivering it again is dropped", "type", eventType, "error", err)
+	}
+}
+
+// deliveryKey is what a delivery is recorded under (store.DeliveriesSeen.First): one key for every
 // delivery of the same event in the same app, whether the webhook or Stream Chat's endpoint
 // (receiveChatInbound) brought it. Empty for an event no key tells apart.
 func deliveryKey(origin hookOrigin, eventType string, stamp hookStamp) string {

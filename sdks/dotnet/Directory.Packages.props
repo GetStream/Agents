@@ -4,6 +4,7 @@
     <!-- The SDK itself. -->
     <PackageVersion Include="getstream-net" Version="16.0.1" />
     <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.0" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.401" />
 
     <!-- Generation. -->

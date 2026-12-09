@@ -29,6 +29,7 @@ type AttachConnectorsSuite struct {
 }
 
 func TestAttachConnectorsSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(AttachConnectorsSuite))
 }
 
@@ -74,7 +75,7 @@ func (s *AttachConnectorsSuite) TestAConnectorDeletedBeforeThePinnedReadLeavesTh
 	id := s.connection("", "primary")
 	optional := s.config(s.fixed("crm", id, "whoami"))
 	needed := s.config(required(s.fixed("crm", id, "whoami")))
-	_, err := s.store.DB().NewDelete().Model((*store.ConnectorDefinition)(nil)).
+	_, err := s.store.GlobalDB().NewDelete().Model((*store.ConnectorDefinition)(nil)).
 		Where("customer_id = ?", s.customerID).Where("id = ?", s.connectorID).Exec(s.ctx)
 	s.Require().NoError(err)
 
@@ -94,7 +95,7 @@ func (s *AttachConnectorsSuite) TestAConnectorDeletedBeforeThePinnedReadLeavesTh
 func (s *AttachConnectorsSuite) TestAStoreFailureOtherThanNotFoundOnThePinnedReadStillFailsTheOpen() {
 	id := s.connection("", "primary")
 	optional := s.config(s.fixed("crm", id, "whoami"))
-	_, err := s.store.DB().ExecContext(s.ctx, "UPDATE connector_definitions SET manifest = '[]'::jsonb WHERE customer_id = ? AND id = ?",
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_definitions SET manifest = '[]'::jsonb WHERE customer_id = ? AND id = ?",
 		s.customerID, s.connectorID)
 	s.Require().NoError(err)
 
@@ -119,6 +120,11 @@ func (s *AttachConnectorsSuite) TestAnAnonymousCallerOrAGuestChoosesNoConnection
 
 		s.ErrorContains(err, "caller_unverified", string(kind))
 	}
+
+	minted := s.spec(config, "alice", map[string]string{"crm": alice})
+	minted.Caller.Guest = true
+	_, _, _, err := s.attach(minted)
+	s.ErrorContains(err, "caller_unverified", "a guest the router minted")
 }
 
 func (s *AttachConnectorsSuite) TestTheAppsBackendActingForAliceMayChooseHerConnection() {
@@ -239,20 +245,22 @@ func (s *AttachConnectorsSuite) TestNoSelectionNeverImpliesAnotherUsersOrAnother
 
 // TestNoSelectionImpliesNothingForAnUnverifiedCallerOrASharedConversation: Alice's one
 // connected connection is not used by a guest or an anonymous caller going by her name, nor in
-// a conversation more than one person writes in.
+// a conversation more than one person writes in: a thread channel or one open to its members.
 func (s *AttachConnectorsSuite) TestNoSelectionImpliesNothingForAnUnverifiedCallerOrASharedConversation() {
 	s.connection("alice", "primary")
 	config := s.config(s.chosen("crm", "whoami"))
 	shared := s.spec(config, "alice", nil)
 	shared.ConversationID = "agent:" + persistent.ThreadChannelPrefix + "0199"
 	shared.Thread = true
+	members := s.spec(config, "alice", nil)
+	members.ConversationID, members.MembersShared = "agent:support-0199", true
 	guest, anonymous := s.spec(config, "alice", nil), s.spec(config, "alice", nil)
 	guest.CallerKind, anonymous.CallerKind = auth.KindGuest, auth.KindAnonymous
 
 	for name, c := range map[string]struct {
 		spec   Spec
 		reason string
-	}{"shared": {shared, unavailableShared}, "guest": {guest, unavailableUnverified}, "anonymous": {anonymous, unavailableUnverified}} {
+	}{"shared": {shared, unavailableShared}, "members": {members, unavailableShared}, "guest": {guest, unavailableUnverified}, "anonymous": {anonymous, unavailableUnverified}} {
 		_, tools, unavailable, err := s.attach(c.spec)
 
 		s.Require().NoError(err, name)
@@ -260,6 +268,20 @@ func (s *AttachConnectorsSuite) TestNoSelectionImpliesNothingForAnUnverifiedCall
 		s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: c.reason}}, unavailable, name)
 	}
 	s.Empty(s.provider.sent("primary"))
+}
+
+// TestNoSelectionLooksUpNoConnectionInAMembersSharedConversation: the caller's own connections
+// are not even looked up there, though openBinding would refuse the one found.
+func (s *AttachConnectorsSuite) TestNoSelectionLooksUpNoConnectionInAMembersSharedConversation() {
+	s.connection("alice", "primary")
+	config := s.config(s.chosen("crm", "whoami"))
+	members := s.spec(config, "alice", nil)
+	members.ConversationID, members.MembersShared = "agent:support-0199", true
+
+	implied, err := s.managerWith(fixtureRequestTimeout).impliedSelection(s.ctx, members, config.Connectors[0])
+
+	s.Require().NoError(err)
+	s.Empty(implied)
 }
 
 // TestAConnectionNamedAtSessionCreateWinsOverTheImpliedOne: one named is checked as before,
@@ -370,11 +392,11 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderNoLongerListsIsNotLef
 // fails with a reason that names that, not a provider that stopped offering it.
 func (s *AttachConnectorsSuite) TestAGrantedToolTheConnectorLeavesOutSaysSo() {
 	s.connectorID = "custom_crm_scoped"
-	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "sources:",
-		"scopes:\n  list: [read]\nsources:", 1) + "    tools:\n      - name: whoami\n        needs_scopes: [write]\n"
+	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "tool_sources:",
+		"scopes:\n  list: [read]\ntool_sources:", 1) + "    tools:\n      - name: whoami\n        needs_scopes: [write]\n"
 	manifest, err := core.ParseManifest([]byte(scoped))
 	s.Require().NoError(err)
-	definition, err := s.store.CreateConnectorDefinition(s.ctx, s.customerID, manifest)
+	definition, err := s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
 	s.Require().NoError(err)
 	s.revision = definition.Revision
 	app := s.connection("", "primary")
@@ -591,7 +613,7 @@ func (s *AttachConnectorsSuite) TestAFixedBindingNeverPinsAToolGrantedByName() {
 	s.Empty(tools)
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
 	var pins int
-	s.Require().NoError(s.store.DB().QueryRowContext(s.ctx,
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT count(*) FROM connector_tool_pins WHERE connection_id = ?", app).Scan(&pins))
 	s.Zero(pins)
 }
@@ -617,9 +639,10 @@ func (s *AttachConnectorsSuite) TestAGrantWithADigestOpensAsBeforeAndPinsNothing
 	s.Nil(none)
 	s.Empty(noTools)
 	s.Empty(noneUnavailable)
+	// The server's instructions are pinned too, and no tool is, as on base.
 	var pins int
-	s.Require().NoError(s.store.DB().QueryRowContext(s.ctx,
-		"SELECT count(*) FROM connector_tool_pins WHERE connection_id = ?", alice).Scan(&pins))
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT count(*) FROM connector_tool_pins WHERE connection_id = ? AND tool_name <> ?", alice, core.InstructionsPin).Scan(&pins))
 	s.Zero(pins)
 }
 
@@ -843,9 +866,10 @@ func (s *AttachConnectorsSuite) TestABindingWithOnlyToolsOpensAsOnBase() {
 	s.Nil(none)
 	s.Empty(noTools)
 	s.Empty(noneUnavailable)
+	// The server's instructions are pinned too, and no tool is, as on base.
 	var pins int
-	s.Require().NoError(s.store.DB().QueryRowContext(s.ctx,
-		"SELECT count(*) FROM connector_tool_pins WHERE connection_id = ?", alice).Scan(&pins))
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.ctx,
+		"SELECT count(*) FROM connector_tool_pins WHERE connection_id = ? AND tool_name <> ?", alice, core.InstructionsPin).Scan(&pins))
 	s.Zero(pins)
 }
 
@@ -870,7 +894,7 @@ func (s *AttachConnectorsSuite) TestABindingWhoseToolsAllMatchWarnsNothing() {
 // pinOf is connection's pin of tool, as stored.
 func (s *AttachConnectorsSuite) pinOf(connection, tool string) store.ConnectorToolPin {
 	var pin store.ConnectorToolPin
-	s.Require().NoError(s.store.DB().NewSelect().Model(&pin).
+	s.Require().NoError(s.store.GlobalDB().NewSelect().Model(&pin).
 		Where("connection_id = ?", connection).Where("tool_name = ?", tool).Scan(s.ctx))
 	return pin
 }

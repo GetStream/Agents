@@ -1,0 +1,336 @@
+name: CI (SDKs)
+# Server SDKs share one runner, one after another, and every run checks all of them.
+# Feature branches run through pull_request; a push of the same commit would be a second,
+# uncancellable copy of every job. A push to main runs it on the same paths as a pull request.
+# A pull request that changes none of them never starts this workflow, so its check must not
+# be made required: it would wait forever on such a pull request.
+on:
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'sdks/go/**'
+      - 'sdks/js/**'
+      - 'sdks/react/**'
+      - 'sdks/react-native/**'
+      # The example built on the React views, checked against them.
+      - 'examples/voice_agents/react_assistant/**'
+      # The root Yarn workspace the JS SDK is installed from.
+      - 'package.json'
+      - 'yarn.lock'
+      - '.yarnrc.yml'
+      - '.yarn/releases/**'
+      - 'sdks/dotnet/**'
+      - 'sdks/php/**'
+      - 'sdks/rust/**'
+      - 'sdks/ruby/**'
+      - 'acceleration/api/openapi.yaml'
+      - '.github/workflows/ci-sdks.yml'
+      - 'sdks/testdata/ui/**'
+      - 'examples/voice_agents/swift_assistant/a2ui/prompt.json'
+      - 'examples/voice_agents/swift_assistant/app/SwiftAssistant/UIComponents.json'
+      - '!**/*.md'
+      # A Markdown file the Go SDK's ui_test.go reads: it must stay after the *.md exclusion,
+      # which would otherwise drop it.
+      - 'examples/voice_agents/swift_assistant/a2ui/instructions.md'
+  pull_request:
+    branches: [ "**" ]
+    # A draft runs nothing: CI starts when the pull request is marked ready (ready_for_review)
+    # and runs on every push after that. The default types leave out ready_for_review.
+    types: [ opened, synchronize, reopened, ready_for_review ]
+    paths:
+      - 'sdks/go/**'
+      - 'sdks/js/**'
+      - 'sdks/react/**'
+      - 'sdks/react-native/**'
+      # The example built on the React views, checked against them.
+      - 'examples/voice_agents/react_assistant/**'
+      # The root Yarn workspace the JS SDK is installed from.
+      - 'package.json'
+      - 'yarn.lock'
+      - '.yarnrc.yml'
+      - '.yarn/releases/**'
+      - 'sdks/dotnet/**'
+      - 'sdks/php/**'
+      - 'sdks/rust/**'
+      - 'sdks/ruby/**'
+      - 'acceleration/api/openapi.yaml'
+      - '.github/workflows/ci-sdks.yml'
+      - 'sdks/testdata/ui/**'
+      - 'examples/voice_agents/swift_assistant/a2ui/prompt.json'
+      - 'examples/voice_agents/swift_assistant/app/SwiftAssistant/UIComponents.json'
+      - '!**/*.md'
+      # A Markdown file the Go SDK's ui_test.go reads: it must stay after the *.md exclusion,
+      # which would otherwise drop it.
+      - 'examples/voice_agents/swift_assistant/a2ui/instructions.md'
+
+permissions:
+  contents: read
+  pull-requests: read
+
+# Cancel in-flight runs for the same branch/PR when new commits arrive
+concurrency:
+  group: ci-sdks-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  # Every step runs after a failure (`!cancelled()`), so each SDK reports its result.
+  sdks:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    # For the Go SDK, the only Go here: it is installed on its own, with no go.work, by Go as
+    # old as its go directive, so it is checked that way too. GOTOOLCHAIN=local keeps 1.25
+    # from switching to a newer toolchain, which would prove nothing about 1.25.
+    env:
+      GOWORK: 'off'
+      GOTOOLCHAIN: local
+      GOFLAGS: ''
+    steps:
+      # Anonymous checkout: the org IP allow list refuses only signed-in requests, and this job
+      # makes no other GitHub call, so it runs on a free standard runner.
+      - name: Check out the commit anonymously
+        run: |
+          git init -q .
+          git remote add origin "https://github.com/$REPOSITORY"
+          git fetch -q --depth=1 --no-tags origin "$SHA"
+          git checkout -q FETCH_HEAD
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+
+      - name: 'Go SDK: set up Go 1.25.0'
+        if: ${{ !cancelled() }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.0'
+          cache-dependency-path: sdks/go/go.sum
+
+      - name: 'Go SDK: check formatting'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/go
+        run: test -z "$(gofmt -l .)"
+
+      - name: 'Go SDK: check go.mod and go.sum are tidy and verified'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/go
+        run: |
+          go mod tidy -diff
+          go mod verify
+
+      - name: 'Go SDK: vet, the end-to-end suite included'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/go
+        run: |
+          go vet ./...
+          go vet -tags e2e .
+
+      - name: 'Go SDK: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/go
+        run: go test -race ./...
+
+      # The JS SDK is a workspace of the repository's Yarn workspace (package.json at the root),
+      # installed from the root yarn.lock. Yarn is the release committed under .yarn/releases:
+      # the runner's own `yarn` reads .yarnrc.yml's yarnPath and runs that, without Corepack.
+      - name: 'JS: set up Node 24'
+        if: ${{ !cancelled() }}
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: yarn
+          cache-dependency-path: yarn.lock
+
+      # Only the SDK, its React and React Native views, the example built on the React views and
+      # what they need: the other example apps in the workspace are not installed. The workspace
+      # root is, for the release tooling the release plugin's tests run.
+      - name: 'JS: install'
+        if: ${{ !cancelled() }}
+        run: yarn workspaces focus @stream-io/stream-agents-root @stream-io/stream-agents @stream-io/stream-agents-react @stream-io/stream-agents-react-native react-assistant
+
+      # The generated types are committed so that installing the package needs no code
+      # generation, which only holds while they are the ones the spec describes.
+      - name: 'JS: check the generated types are in step with the spec'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: yarn types --check
+
+      - name: 'JS: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: yarn test
+
+      # Which commits release the JS SDK and its views (release-commits.mjs), on real git history.
+      - name: 'JS: test the release plugin'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: node --test release-commits.test.mjs
+
+      - name: 'JS: build'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: yarn build
+
+      # The React views read the core through its package exports, so they run after its build.
+      - name: 'React: typecheck'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react
+        run: yarn typecheck
+
+      - name: 'React: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react
+        run: yarn test
+
+      - name: 'React: build'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react
+        run: yarn build
+
+      # The example reads both packages' builds, so it runs after them.
+      - name: 'React example: typecheck and test'
+        if: ${{ !cancelled() }}
+        working-directory: examples/voice_agents/react_assistant
+        run: |
+          yarn typecheck
+          yarn test
+
+      # The React Native views read the core's source, as Metro does, and build only their
+      # declarations. Nothing native is built here: no Xcode or Android toolchain runs.
+      - name: 'React Native: typecheck'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react-native
+        run: yarn typecheck
+
+      - name: 'React Native: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react-native
+        run: yarn test
+
+      - name: 'React Native: build'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/react-native
+        run: yarn build
+
+      # The same suite again with stream-chat 9 in place of the 10 the lockfile has: an app may
+      # hand either to the SDK, and the SDK reads both by shape. Then with the newest 10, rather
+      # than the one the lockfile pins: an app installing the SDK today gets the newest, so a 10
+      # release that breaks the SDK shows here before the lockfile moves. Both run last, after
+      # the build, because they change node_modules; the log says which version ran.
+      - name: 'JS: install stream-chat 9'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: scripts/use-stream-chat.sh 9
+
+      - name: 'JS: test with stream-chat 9'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: yarn test
+
+      - name: 'JS: install the newest stream-chat 10'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: scripts/use-stream-chat.sh 10
+
+      - name: 'JS: test with the newest stream-chat 10'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: yarn test
+
+      - name: '.NET: set up .NET'
+        if: ${{ !cancelled() }}
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: sdks/dotnet/global.json
+
+      - name: '.NET: check the generated models are in step with the spec'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/dotnet
+        run: dotnet run --project tools/Generate -- --check
+
+      - name: '.NET: check formatting'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/dotnet
+        run: dotnet format --verify-no-changes
+
+      - name: '.NET: build'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/dotnet
+        run: dotnet build -warnaserror
+
+      - name: '.NET: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/dotnet
+        run: dotnet test --no-build
+
+      - name: 'PHP: set up PHP 8.4'
+        if: ${{ !cancelled() }}
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          tools: composer
+
+      - name: 'PHP: install'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/php
+        run: composer install --no-interaction --no-progress
+
+      - name: 'PHP: check the generated classes are in step with the spec'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/php
+        run: composer generate-check
+
+      - name: 'PHP: analyse'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/php
+        run: composer stan
+
+      - name: 'PHP: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/php
+        run: composer test
+
+      - name: 'Rust: set up the stable toolchain'
+        if: ${{ !cancelled() }}
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: 'Rust: restore the build cache'
+        if: ${{ !cancelled() }}
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: sdks/rust
+
+      - name: 'Rust: check the generated types are in step with the spec'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/rust
+        run: cargo run -p generate -- --check
+
+      - name: 'Rust: check formatting'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/rust
+        run: cargo fmt --check
+
+      - name: 'Rust: lint'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/rust
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: 'Rust: test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/rust
+        run: cargo test
+
+      - name: 'Ruby: set up Ruby 3.3'
+        if: ${{ !cancelled() }}
+        uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1.335.0
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: sdks/ruby
+
+      # The default task checks the generated spec table against the spec, then runs the tests.
+      - name: 'Ruby: check and test'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/ruby
+        run: bundle exec rake

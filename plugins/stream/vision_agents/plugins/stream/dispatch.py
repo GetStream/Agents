@@ -1,11 +1,13 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional, Union
 from urllib.parse import urlencode
 
@@ -30,7 +32,7 @@ from .responses import RouterError, _create_response
 from .sessions import _tools
 
 if TYPE_CHECKING:
-    from . import client
+    from .client import Client
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +43,12 @@ DISPATCH_PATH = "/v1/dispatch"
 FIRST_RETRY = 1.0
 LAST_RETRY = 30.0
 STEADY_AFTER = 60.0
+# TOOLS_LOGGER is where a client's worker writes what it does with hosted tools, unless the
+# client was given a logger of the app's own. TIMINGS_KEPT is how many of the latest hosted
+# calls the p99 in its summary is taken over.
+TOOLS_LOGGER = "vision_agents.plugins.stream.tools"
+DEFAULT_LOG_EVERY = 60.0
+TIMINGS_KEPT = 1000
 
 Handler = Callable[[InboundCall], Awaitable[None]]
 MessageHandler = Callable[[InboundMessage], Awaitable[None]]
@@ -49,11 +57,11 @@ AgentFactory = Callable[[], Union[Agent, Awaitable[Agent]]]
 
 @dataclass
 class _Hosting:
-    """One set of functions this worker runs for every session under an agent id."""
+    """One set of functions this worker runs for every agent of the app."""
 
-    agent_id: str
     functions: FunctionRegistry
     tool_timeout: float
+    client: "Client"
 
 
 class Dispatch:
@@ -98,6 +106,8 @@ class Dispatch:
         customer_id: Optional[str] = None,
         capacity: int = 4,
         report_every: float = 15.0,
+        backend: Optional[Backend] = None,
+        log_every: float = DEFAULT_LOG_EVERY,
     ):
         """Wait for one customer's calls on a router.
 
@@ -110,6 +120,10 @@ class Dispatch:
                 process can actually answer.
             report_every: How often to tell the router how this process is doing, in
                 seconds.
+            backend: A backend to use as it is, such as a client's, instead of building one
+                from `url` and `customer_id`.
+            log_every: How often the hosting client's log sums up the hosted tool calls
+                handled so far, in seconds, when any arrived since it last did.
 
         Raises:
             ValueError: If capacity is not a number of calls.
@@ -117,9 +131,10 @@ class Dispatch:
         if capacity < 1:
             raise ValueError("a worker that can hold no calls cannot answer any")
 
-        self.backend = Backend(url=url, customer_id=customer_id)
+        self.backend = backend or Backend(url=url, customer_id=customer_id)
         self.capacity = capacity
         self.report_every = report_every
+        self.log_every = log_every
 
         self._handler: Optional[Handler] = None
         self._message_handler: Optional[MessageHandler] = None
@@ -129,6 +144,7 @@ class Dispatch:
         self._running: set[asyncio.Task[None]] = set()
         # The hosted calls running, by session and id, which is what tool_cancel names.
         self._hosted_calls: dict[str, asyncio.Task[None]] = {}
+        self._tool_calls = _ToolCallStats()
         self._holds = Holds()
         # The calls and messages alone, which is what the router counts against this
         # worker's capacity. A hosted tool call is not one of them.
@@ -200,35 +216,38 @@ class Dispatch:
 
         return register
 
-    def host(self, agent: "client.Agent", tool_timeout: float = 0.0) -> None:
-        """Run an agent's functions for every session opened under it, whoever opened it.
+    def host(self, client: "Client", tool_timeout: float = 0.0) -> None:
+        """Run the app's tools for every session that is offered them, whoever opened it.
 
-        A session's own functions run in the process that opened it, which is no use to a
-        conversation opened from a browser. Hosting is the other direction: the router offers
-        these functions to each session naming the agent and sends every call to a worker
-        hosting them. Call before `run`.
+        The tools are registered once on the client, for every agent: the router offers one
+        to a session only where a tool group of its agent's agent.yaml names it, and sends
+        every call of it to a worker hosting it. `Client.run_dispatch` does this alone, for
+        a worker with no calls or messages to answer. Call before `run`.
 
         Example:
             ```python
-            agent = stream.Client().agent("stream-support")
+            client = stream.Client()
 
 
-            @agent.register(description="Read the SDK's source")
+            @client.tools.register(description="Read the SDK's source")
             async def investigate_sdk(sdk: str) -> str:
                 return await read_source(sdk)
 
 
-            dispatch.host(agent, tool_timeout=60)
+            dispatch.host(client, tool_timeout=60)
             ```
 
         Args:
-            agent: The agent whose sessions are offered its functions, hosted under its
-                name.
+            client: The client whose tools every agent may be offered.
             tool_timeout: How long the router waits for one tool call to be answered, in
                 seconds, before telling the model it failed. Not how long the worker runs.
                 Zero takes the router's default of 30 seconds.
+
+        The worker logs as the first client hosted says (``Client.log``): the tools it runs
+        as it starts, a tool that raises, and every ``log_every`` that saw calls, how many
+        it has handled, how long they took and how many failed.
         """
-        self._hosted.append(_Hosting(agent.name, agent.functions, tool_timeout))
+        self._hosted.append(_Hosting(client.tools, tool_timeout, client))
 
     async def get_or_create_agent(
         self, message: InboundMessage, create_agent: AgentFactory
@@ -320,10 +339,19 @@ class Dispatch:
                 "before running"
             )
 
+        hosted_names = [
+            name for offer in self._hosted for name in offer.functions.list_functions()
+        ]
+        if hosted_names:
+            self._log(
+                logging.INFO,
+                f"running tool dispatch for tools: [{', '.join(hosted_names)}]",
+            )
         socket = await self._connect()
         logger.info("waiting for work on %s", self.backend.url)
 
         reporter = asyncio.create_task(self._report())
+        summing = asyncio.create_task(self._sum_up()) if hosted_names else None
         try:
             retry = self._first_retry
             while True:
@@ -347,9 +375,12 @@ class Dispatch:
                             exc,
                         )
         finally:
-            reporter.cancel()
-            await asyncio.gather(reporter, return_exceptions=True)
+            timers = [reporter] if summing is None else [reporter, summing]
+            for timer in timers:
+                timer.cancel()
+            await asyncio.gather(*timers, return_exceptions=True)
             await self._drain()
+            self._log_tool_calls()
             await self._started.aclose()
             self._agents.clear()
 
@@ -359,7 +390,7 @@ class Dispatch:
         A token signed when the worker started would have expired by the time a
         long-running one reconnects.
         """
-        address = f"{self.backend.socket(DISPATCH_PATH)}?{urlencode(self._waiting())}"
+        address = self.backend.socket(f"{DISPATCH_PATH}?{urlencode(self._waiting())}")
         socket = Socket(address, self.backend.headers)
         try:
             await socket.connect()
@@ -428,14 +459,13 @@ class Dispatch:
                 cancel(call_id, self._holds, self._hosted_calls.get(key))
             elif kind == "hosting":
                 logger.info(
-                    "the router sends the tools of %s here", frame.get("agent_id", "")
+                    "the router sends the calls of %s here", frame.get("tools", [])
                 )
             elif kind == "hosting_refused":
                 # Not worth reconnecting: a worker whose tools were refused is one nobody
                 # will call, and saying so beats sitting connected looking healthy.
                 raise RouterError(
-                    f"the router refused to host tools for agent "
-                    f"{frame.get('agent_id', '')}: {frame.get('reason', '')}"
+                    f"the router refused to host tools: {frame.get('reason', '')}"
                 )
             elif kind == "pong":
                 self._latency_ms = (
@@ -451,7 +481,7 @@ class Dispatch:
             await self._tell(
                 {
                     "type": "host_tools",
-                    "agent_id": offer.agent_id,
+                    "every_agent": True,
                     "tools": [tool.to_dict() for tool in _tools(offer.functions)],
                     "timeout_ms": int(offer.tool_timeout * 1000),
                 }
@@ -468,6 +498,10 @@ class Dispatch:
             if offer.functions.get_function(name) is not None:
                 break
         else:
+            self._log(
+                logging.WARNING,
+                f"the router sent a call of {name}, which this worker does not run",
+            )
             await self._tell(
                 {
                     "type": "tool_result",
@@ -496,7 +530,8 @@ class Dispatch:
         """Run one hosted tool and answer the router with what it said.
 
         A failure is reported rather than raised, so the model can say something useful
-        about a tool that did not work.
+        about a tool that did not work. A call the router cancelled has no answer to give,
+        and is left out of the log's summary with it.
         """
         name = str(frame.get("name", ""))
         # id is tool_call_id under the name a router from before it reads.
@@ -508,6 +543,8 @@ class Dispatch:
         tool_call_context = tool_call_context_of(
             frame, "", SocketLine(self._tell, self._holds)
         )
+        started = time.monotonic()
+        failed = False
         try:
             arguments = json.loads(frame.get("arguments") or "{}")
             output = await run_with_tool_call_context(
@@ -517,8 +554,11 @@ class Dispatch:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            logger.exception("the hosted tool %s failed", name)
+            failed = True
+            logger.debug("the hosted tool %s failed", name, exc_info=True)
+            self._log(logging.WARNING, f"tool {name} failed: {exc}")
             result["error"] = str(exc)
+        self._tool_calls.add((time.monotonic() - started) * 1000, failed)
         await self._tell(result)
 
     async def _answer(self, work_id: str, call: InboundCall) -> None:
@@ -667,6 +707,104 @@ class Dispatch:
             return
         logger.info("waiting for %d already being answered", len(running))
         await asyncio.gather(*running, return_exceptions=True)
+
+    def _log(self, level: int, line: str) -> None:
+        """Write one line to the hosting client's log, read each time so turning it off
+        takes effect at once."""
+        if not self._hosted:
+            return
+        log = self._hosted[0].client.log
+        if log is False:
+            return
+        (_tools_logger() if log is True else log).log(level, "%s", line)
+
+    async def _sum_up(self) -> None:
+        """Sum up the hosted calls in the log, on a timer."""
+        while True:
+            await asyncio.sleep(self.log_every)
+            self._log_tool_calls()
+
+    def _log_tool_calls(self) -> None:
+        """Sum up the hosted calls handled so far, unless none arrived since the last one."""
+        summary = self._tool_calls.summary()
+        if summary:
+            self._log(logging.INFO, summary)
+
+
+class _ToolCallStats:
+    """How the hosted calls answered so far went, for the log."""
+
+    def __init__(self) -> None:
+        self._handled = 0
+        self._errors = 0
+        self._total_ms = 0.0
+        # The latest TIMINGS_KEPT durations, oldest overwritten first.
+        self._recent_ms: list[float] = []
+        self._oldest = 0
+        # _handled when the last summary was written, so a quiet worker repeats nothing.
+        self._summarized = 0
+
+    def add(self, ms: float, failed: bool) -> None:
+        self._handled += 1
+        self._total_ms += ms
+        if failed:
+            self._errors += 1
+        if len(self._recent_ms) < TIMINGS_KEPT:
+            self._recent_ms.append(ms)
+        else:
+            self._recent_ms[self._oldest] = ms
+            self._oldest = (self._oldest + 1) % TIMINGS_KEPT
+
+    def summary(self) -> Optional[str]:
+        """One line on every call so far, or None when none arrived since the last one."""
+        if self._handled == self._summarized:
+            return None
+        self._summarized = self._handled
+        ordered = sorted(self._recent_ms)
+        p99 = ordered[math.ceil(len(ordered) * 0.99) - 1]
+        # Rounded down, so a worker with one failure in a thousand never reads 100%.
+        success = math.floor((self._handled - self._errors) / self._handled * 1000) / 10
+        return (
+            f"so far handled {_counted(self._handled, 'tool call')}: "
+            f"{_duration(self._total_ms / self._handled)} average, {_duration(p99)} p99, "
+            f"{success:g}% success rate, {_counted(self._errors, 'error')}"
+        )
+
+
+_TENTH = Decimal("0.1")
+
+
+def _counted(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+def _duration(ms: float) -> str:
+    # Half up, as every SDK's log reads, where Python's own rounding goes to the even one.
+    if ms >= 1000:
+        return f"{Decimal(ms / 1000).quantize(_TENTH, ROUND_HALF_UP)} s"
+    if ms < 10:
+        return f"{Decimal(ms).quantize(_TENTH, ROUND_HALF_UP)} ms"
+    return f"{math.floor(ms + 0.5)} ms"
+
+
+def _tools_logger() -> logging.Logger:
+    """The logger a client's worker writes to when not given one of the app's own.
+
+    Python shows nothing below WARNING until logging is configured, and a worker whose
+    start line nobody sees looks like one that did not start. So when nothing would handle
+    the line, this logger is given a handler of its own, to stderr, once; an app that
+    configured logging keeps the say over where it goes and from what level.
+    """
+    log = logging.getLogger(TOOLS_LOGGER)
+    if not log.hasHandlers():
+        handler = logging.StreamHandler()
+        handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+        )
+        log.addHandler(handler)
+        if log.level == logging.NOTSET:
+            log.setLevel(logging.INFO)
+    return log
 
 
 def _custom_of(frame: dict[str, object]) -> dict[str, str]:

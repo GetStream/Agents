@@ -42,9 +42,17 @@ class Socket:
         status and the request id but not what the body said.
         """
         self._session = aiohttp.ClientSession()
+        protocols: tuple[str, ...] = ()
+        auth = self._headers.get("Authorization", "")
+        if auth.startswith("Bearer ") and auth[len("Bearer ") :]:
+            tok = auth[len("Bearer ") :]
+            protocols = ("stream-agents.v1", f"stream-auth.{tok}")
         try:
             self._connection = await self._session.ws_connect(
-                self._url, headers=self._headers, autoping=True
+                self._url,
+                headers=self._headers,
+                protocols=protocols,
+                autoping=True,
             )
         except aiohttp.WSServerHandshakeError as refused:
             await self.close()

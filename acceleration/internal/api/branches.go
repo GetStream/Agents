@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -80,11 +81,13 @@ func branchRefused(err error) error {
 	case errors.Is(err, session.ErrBranchGone):
 		return errBranchGone
 	case errors.Is(err, conversation.ErrBranchUnavailable):
-		return notConfigured("regenerate and edit are not enabled for this app: its Stream Chat app needs the agent rewind feature")
+		return notConfigured("branches", "regenerate and edit are not enabled for this app: its Stream Chat app needs the agent rewind feature")
 	case errors.Is(err, conversation.ErrBranchConflict):
 		return conflict("the conversation changed while it was being switched; read it again and retry")
 	case errors.Is(err, conversation.ErrCommandConflict):
 		return conflict(conversation.ErrCommandConflict.Error())
+	case errors.Is(err, store.ErrIDTaken):
+		return conflict("this switch's id is already in use; send it again with another request id")
 	case errors.Is(err, conversation.ErrCommandNotFound):
 		// The conversation is not the caller's: they are told it does not exist.
 		return errUnknownSession
@@ -110,7 +113,7 @@ func (s *Server) listResponseSiblings(ctx context.Context, request *listResponse
 		return nil, invalidRequest(err.Error())
 	}
 	customer := OwnerFrom(ctx).CustomerID
-	siblings, err := s.store.Siblings(ctx, customer, found.ID(), request.ResponseId, of)
+	siblings, err := s.store.Responses.Siblings(ctx, customer, found.ID(), request.ResponseId, of)
 	if errors.Is(err, store.ErrUnknownResponse) {
 		return nil, errUnknownResponse
 	}
@@ -128,7 +131,7 @@ func (s *Server) listResponseSiblings(ctx context.Context, request *listResponse
 			}
 		}
 	}
-	rows, more := page(siblings[start:], clampLimit(value(request.Limit.ptr()), defaultSiblingLimit, maxSiblingLimit))
+	rows, more := page(siblings[start:], store.ClampLimit(value(request.Limit.ptr()), defaultSiblingLimit, maxSiblingLimit))
 	listed := ResponseSiblingPage{Items: make([]ResponseSibling, 0, len(rows)), HasMore: more}
 	for i, row := range rows {
 		active, err := s.siblingActive(ctx, customer, found.ID(), row, of)
@@ -154,7 +157,7 @@ func (s *Server) siblingActive(ctx context.Context, customer, sessionID string, 
 	if sibling.RewoundAt == nil || of == store.SiblingsOfReply {
 		return sibling.RewoundAt == nil, nil
 	}
-	answers, err := s.store.Siblings(ctx, customer, sessionID, sibling.ID, store.SiblingsOfReply)
+	answers, err := s.store.Responses.Siblings(ctx, customer, sessionID, sibling.ID, store.SiblingsOfReply)
 	if err != nil {
 		return false, err
 	}
@@ -184,10 +187,10 @@ func (s *Server) getResponseBranch(ctx context.Context, request *getResponseBran
 		return &getResponseBranchResponse{Body: listed}, nil
 	}
 
-	rows, more := page(shown[branchFrom(shown, after):], clampLimit(value(request.Limit.ptr()), defaultBranchLimit, maxBranchLimit))
+	rows, more := page(shown[branchFrom(shown, after):], store.ClampLimit(value(request.Limit.ptr()), defaultBranchLimit, maxBranchLimit))
 	listed.HasMore = more
 	for _, row := range rows {
-		listed.Items = append(listed.Items, branchMessageOf(row))
+		listed.Items = append(listed.Items, toBranchMessage(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -263,22 +266,14 @@ func positionAfter(at time.Time, id string, afterAt time.Time, afterID string) b
 	return cmp.Or(at.Compare(afterAt), strings.Compare(id, afterID)) > 0
 }
 
-// clampLimit is the page size for the limit asked for: fallback when none was, at most most.
-func clampLimit(asked, fallback, most int) int {
-	if asked <= 0 {
-		return fallback
-	}
-	return min(asked, most)
-}
-
 // branchPosition is the last message of a branch page.
 type branchPosition struct {
 	At time.Time `json:"t"`
 	ID string    `json:"id"`
 }
 
-// branchMessageOf renders a copy of a hidden message as Chat would show it.
-func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
+// toBranchMessage renders a copy of a hidden message as Chat would show it.
+func toBranchMessage(row store.AgentBranchMessage) BranchMessage {
 	rendered := BranchMessage{Id: row.OriginalMessageID, CreatedAt: row.ChatCreatedAt, UserId: row.AuthorID,
 		Attachments: []map[string]any{}, Custom: map[string]any{}}
 	rendered.Text, _ = row.Message["text"].(string)
@@ -300,11 +295,9 @@ func branchMessageOf(row store.AgentBranchMessage) BranchMessage {
 }
 
 // registerBranches declares the operations served in branches.go.
-func (s *Server) registerBranches(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerBranches(route *apirouting.Router) {
+	route.Get("/agents/sessions/{id}/responses/{response_id}/siblings", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listResponseSiblings",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/siblings",
 		Summary:     "The alternatives to one response: its regenerations, or the edits of its question",
 		Description: "What a ‹ i/n › control pages through. of=reply lists every answer to the response's " +
 			"question, the response's own included; of=question lists the questions asked at the same " +
@@ -318,11 +311,9 @@ func (s *Server) registerBranches(api huma.API) {
 			"200": {Description: "The response's siblings, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listResponseSiblings)
-	huma.Register(api, huma.Operation{
+	}, s.listResponseSiblings))
+	route.Get("/agents/sessions/{id}/responses/{response_id}/branch", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getResponseBranch",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/branch",
 		Summary:     "The messages of a hidden branch, to show in place of the conversation's",
 		Description: "A regenerate or an edit hides the conversation from that point on in Stream Chat " +
 			"and keeps what it hid as a branch. This reads a branch back: its messages from where it " +
@@ -338,11 +329,9 @@ func (s *Server) registerBranches(api huma.API) {
 			"410": errorResponse("The branch's copies were deleted"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getResponseBranch)
-	huma.Register(api, huma.Operation{
+	}, s.getResponseBranch))
+	route.Post("/agents/sessions/{id}/responses/{response_id}/activate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "activateResponse",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/sessions/{id}/responses/{response_id}/activate",
 		Summary:     "Make a hidden branch the conversation again",
 		Description: "The conversation from where the branch leaves it is hidden in Stream Chat and kept as " +
 			"a branch of its own, and the branch ending at the newest response under the one named is " +
@@ -362,7 +351,7 @@ func (s *Server) registerBranches(api huma.API) {
 			"503": errorResponse("The conversation's queued messages cannot be written to Stream Chat now"),
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.activateResponse)
+	}, s.activateResponse))
 }
 
 type listResponseSiblingsRequest struct {

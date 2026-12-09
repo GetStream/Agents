@@ -35,7 +35,7 @@ func agentRegionComplaint(region *string) (string, bool) {
 // stored before the check stays editable, as liveSTTComplaint leaves it. A target this
 // deployment does not route at all is left to the session to refuse, as before regions. A read
 // that fails is the error, and the caller tries again.
-func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (string, bool, error) {
+func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (APIError, bool, error) {
 	region := cmp.Or(config.Region, pricing.DefaultRegion)
 	moved := was == nil || cmp.Or(was.Region, pricing.DefaultRegion) != region
 	if was == nil {
@@ -44,7 +44,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 
 	keyed, err := s.keyedIn(ctx, config.CustomerID, region)
 	if err != nil {
-		return "", false, err
+		return APIError{}, false, err
 	}
 	var unmet []string
 	// billed is the work in the region the agent's save asks about, each named by its setting,
@@ -56,17 +56,17 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 		target, stood string
 	}
 	models := []setting{
-		{"llm", routing.LLM, config.LLM, was.LLM},
-		{"stt", routing.STT, config.STT, was.STT},
-		{"tts", routing.TTS, config.TTS, was.TTS},
-		{"sts", routing.STS, config.STS, was.STS},
-		{"subagent", routing.LLM, config.Subagent, was.Subagent},
-		{"search", routing.Search, config.Search, was.Search},
-		{"image", routing.Image, config.Image, was.Image},
+		{"llm", routing.LLM, config.Models.LLM, was.Models.LLM},
+		{"stt", routing.STT, config.Models.STT, was.Models.STT},
+		{"tts", routing.TTS, config.Models.TTS, was.Models.TTS},
+		{"sts", routing.STS, config.Models.STS, was.Models.STS},
+		{"subagent", routing.LLM, config.Models.Subagent, was.Models.Subagent},
+		{"search", routing.Search, config.Models.Search, was.Models.Search},
+		{"image", routing.Image, config.Models.Image, was.Models.Image},
 	}
-	for _, target := range config.LLMFallbacks {
+	for _, target := range config.Models.LLMFallbacks {
 		var stood string
-		if slices.Contains(was.LLMFallbacks, target) {
+		if slices.Contains(was.Models.LLMFallbacks, target) {
 			stood = target
 		}
 		models = append(models, setting{"llm_fallbacks", routing.LLM, target, stood})
@@ -90,7 +90,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 			continue
 		case err != nil:
 			// Whether the target routes could not be told, which is no fault of the save's.
-			return "", false, err
+			return APIError{}, false, err
 		}
 		if !served {
 			unmet = append(unmet, fmt.Sprintf("%s: no instance of %s in region %s", model.setting, model.target, region))
@@ -103,7 +103,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	if s.knowledge != nil && namespace != "" && (moved || namespace != strings.TrimSpace(was.KnowledgeNamespace)) {
 		place, kept, err := s.knowledge.Place(ctx, config.CustomerID, namespace)
 		if err != nil {
-			return "", false, err
+			return APIError{}, false, err
 		}
 		switch {
 		case kept && place.Region != region:
@@ -117,7 +117,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 		}
 	}
 
-	if s.sessions != nil && config.Sandbox != "" && (moved || was.Sandbox == "") {
+	if s.sessions != nil && config.Sandbox.Provider != "" && (moved || was.Sandbox.Provider == "") {
 		if s.sessions.SandboxesIn(region) {
 			billed = append(billed, vendorWorkIn("sandbox", routing.Sandbox, providerkeys.Daytona, region, keyed,
 				metered.SandboxRunning, metered.SandboxStopped)...)
@@ -135,9 +135,11 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	}
 
 	if len(unmet) == 0 {
-		return "", true, nil
+		return APIError{}, true, nil
 	}
-	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
+	parts := strings.Join(unmet, "; ")
+	return invalidRequest(fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, parts)).
+		WithExceptionFields(map[string]string{"region": parts}), false, nil
 }
 
 // settingItem is a piece of work an agent's setting asks for.
@@ -192,14 +194,14 @@ func vendorWorkIn(setting string, modality routing.Modality, vendor, region stri
 	return billed
 }
 
-// keyedIn is the vendors the customer keeps a key for in region, read through appconfig. A key
+// keyedIn is the vendors the customer keeps a key for in region, read through the store's cache. A key
 // is not opened: that one is kept is what bills its work under the BYOK twin.
 func (s *Server) keyedIn(ctx context.Context, customerID, region string) (map[string]bool, error) {
 	keyed := map[string]bool{}
-	if s.configs == nil || customerID == "" {
+	if s.store == nil || customerID == "" {
 		return keyed, nil
 	}
-	keys, err := s.configs.ProviderKeys(ctx, customerID)
+	keys, err := s.store.ProviderKeys.SelectAll(ctx, customerID)
 	if err != nil {
 		return nil, err
 	}

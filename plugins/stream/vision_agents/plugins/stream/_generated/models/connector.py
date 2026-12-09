@@ -8,13 +8,16 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..models.connector_rate_limit_scope import ConnectorRateLimitScope
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.connector_client import ConnectorClient
     from ..models.connector_input import ConnectorInput
+    from ..models.connector_provider_app_fields import ConnectorProviderAppFields
     from ..models.connector_sandbox import ConnectorSandbox
     from ..models.connector_setup import ConnectorSetup
+    from ..models.connector_source import ConnectorSource
 
 
 T = TypeVar("T", bound="Connector")
@@ -41,8 +44,15 @@ class Connector:
                 it is reconnected.
             schemes (list[str] | None): How a connection may authenticate, such as oauth2_code.
             scopes (list[str] | None): The scopes a consent asks for.
+            sources (list[ConnectorSource]): Deprecated: use tool_sources, which has the same value. This old name will be
+                removed.
+            tool_sources (list[ConnectorSource] | Unset): How the connector's tools are reached, one entry per source, by
+                kind only: never a URL, a path or a credential. A custom connector made from an endpoint is mcp, one made from
+                http is http.
             category (str | Unset):
             description (str | Unset):
+            provider_app (ConnectorProviderAppFields | Unset): The customer's own provider app a channel's events are
+                verified with.
             redirect_uri (str | Unset): The redirect URI an OAuth client registered for this connector has to list: where
                 every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by
                 /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when
@@ -50,6 +60,20 @@ class Connector:
             sandbox (ConnectorSandbox | Unset): How code in an agent's sandbox reaches the provider's API with a
                 connection's credential.
             setup (ConnectorSetup | Unset): What a person does at the provider before the first consent.
+            sync_hash (str | Unset): The fingerprint of the file the CLI last synced onto this connector. Absent on a built-
+                in, and on a connector that was never synced or was written since by anything that is not a sync.
+            identity (list[str] | Unset): The claims of the id_token that make the account id, in order. Shown only on a
+                custom connector.
+            owner_email (bool | Unset): If true, a user's first consent must sign in with the email you gave for that user.
+                Shown only on a custom connector.
+            rate_limit_per (ConnectorRateLimitScope | Unset): Which connections pause together after the provider answers
+                429. app is every connection of the app, tenant every connection with the same first identity claim, and user
+                every connection to the same account. Without identity, tenant and user pause only the connection that got the
+                429.
+            refresh_ttl_seconds (int | Unset): How long a refresh token lives, in seconds. Shown only on a custom connector.
+            revoke_on_delete (bool | Unset): If true, deleting a connection revokes its grant at the provider. Shown only on
+                a custom connector.
+            sensitive (bool | Unset): If true, the connector's tools read private data. Shown only on a custom connector.
     """
 
     channel: bool
@@ -62,11 +86,21 @@ class Connector:
     revision: int
     schemes: list[str] | None
     scopes: list[str] | None
+    sources: list[ConnectorSource]
+    tool_sources: list[ConnectorSource] | Unset = UNSET
     category: str | Unset = UNSET
     description: str | Unset = UNSET
+    provider_app: ConnectorProviderAppFields | Unset = UNSET
     redirect_uri: str | Unset = UNSET
     sandbox: ConnectorSandbox | Unset = UNSET
     setup: ConnectorSetup | Unset = UNSET
+    sync_hash: str | Unset = UNSET
+    identity: list[str] | Unset = UNSET
+    owner_email: bool | Unset = UNSET
+    rate_limit_per: ConnectorRateLimitScope | Unset = UNSET
+    refresh_ttl_seconds: int | Unset = UNSET
+    revoke_on_delete: bool | Unset = UNSET
+    sensitive: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,9 +142,25 @@ class Connector:
         else:
             scopes = self.scopes
 
+        sources = []
+        for sources_item_data in self.sources:
+            sources_item = sources_item_data.to_dict()
+            sources.append(sources_item)
+
+        tool_sources: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.tool_sources, Unset):
+            tool_sources = []
+            for tool_sources_item_data in self.tool_sources:
+                tool_sources_item = tool_sources_item_data.to_dict()
+                tool_sources.append(tool_sources_item)
+
         category = self.category
 
         description = self.description
+
+        provider_app: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.provider_app, Unset):
+            provider_app = self.provider_app.to_dict()
 
         redirect_uri = self.redirect_uri
 
@@ -121,6 +171,24 @@ class Connector:
         setup: dict[str, Any] | Unset = UNSET
         if not isinstance(self.setup, Unset):
             setup = self.setup.to_dict()
+
+        sync_hash = self.sync_hash
+
+        identity: list[str] | Unset = UNSET
+        if not isinstance(self.identity, Unset):
+            identity = self.identity
+
+        owner_email = self.owner_email
+
+        rate_limit_per: str | Unset = UNSET
+        if not isinstance(self.rate_limit_per, Unset):
+            rate_limit_per = self.rate_limit_per.value
+
+        refresh_ttl_seconds = self.refresh_ttl_seconds
+
+        revoke_on_delete = self.revoke_on_delete
+
+        sensitive = self.sensitive
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -136,18 +204,37 @@ class Connector:
                 "revision": revision,
                 "schemes": schemes,
                 "scopes": scopes,
+                "sources": sources,
             }
         )
+        if tool_sources is not UNSET:
+            field_dict["tool_sources"] = tool_sources
         if category is not UNSET:
             field_dict["category"] = category
         if description is not UNSET:
             field_dict["description"] = description
+        if provider_app is not UNSET:
+            field_dict["provider_app"] = provider_app
         if redirect_uri is not UNSET:
             field_dict["redirect_uri"] = redirect_uri
         if sandbox is not UNSET:
             field_dict["sandbox"] = sandbox
         if setup is not UNSET:
             field_dict["setup"] = setup
+        if sync_hash is not UNSET:
+            field_dict["sync_hash"] = sync_hash
+        if identity is not UNSET:
+            field_dict["identity"] = identity
+        if owner_email is not UNSET:
+            field_dict["owner_email"] = owner_email
+        if rate_limit_per is not UNSET:
+            field_dict["rate_limit_per"] = rate_limit_per
+        if refresh_ttl_seconds is not UNSET:
+            field_dict["refresh_ttl_seconds"] = refresh_ttl_seconds
+        if revoke_on_delete is not UNSET:
+            field_dict["revoke_on_delete"] = revoke_on_delete
+        if sensitive is not UNSET:
+            field_dict["sensitive"] = sensitive
 
         return field_dict
 
@@ -155,8 +242,10 @@ class Connector:
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.connector_client import ConnectorClient
         from ..models.connector_input import ConnectorInput
+        from ..models.connector_provider_app_fields import ConnectorProviderAppFields
         from ..models.connector_sandbox import ConnectorSandbox
         from ..models.connector_setup import ConnectorSetup
+        from ..models.connector_source import ConnectorSource
 
         d = dict(src_dict)
         channel = d.pop("channel")
@@ -225,9 +314,32 @@ class Connector:
 
         scopes = _parse_scopes(d.pop("scopes"))
 
+        sources = []
+        _sources = d.pop("sources")
+        for sources_item_data in _sources:
+            sources_item = ConnectorSource.from_dict(sources_item_data)
+
+            sources.append(sources_item)
+
+        _tool_sources = d.pop("tool_sources", UNSET)
+        tool_sources: list[ConnectorSource] | Unset = UNSET
+        if _tool_sources is not UNSET:
+            tool_sources = []
+            for tool_sources_item_data in _tool_sources:
+                tool_sources_item = ConnectorSource.from_dict(tool_sources_item_data)
+
+                tool_sources.append(tool_sources_item)
+
         category = d.pop("category", UNSET)
 
         description = d.pop("description", UNSET)
+
+        _provider_app = d.pop("provider_app", UNSET)
+        provider_app: ConnectorProviderAppFields | Unset
+        if isinstance(_provider_app, Unset):
+            provider_app = UNSET
+        else:
+            provider_app = ConnectorProviderAppFields.from_dict(_provider_app)
 
         redirect_uri = d.pop("redirect_uri", UNSET)
 
@@ -245,6 +357,25 @@ class Connector:
         else:
             setup = ConnectorSetup.from_dict(_setup)
 
+        sync_hash = d.pop("sync_hash", UNSET)
+
+        identity = cast(list[str], d.pop("identity", UNSET))
+
+        owner_email = d.pop("owner_email", UNSET)
+
+        _rate_limit_per = d.pop("rate_limit_per", UNSET)
+        rate_limit_per: ConnectorRateLimitScope | Unset
+        if isinstance(_rate_limit_per, Unset):
+            rate_limit_per = UNSET
+        else:
+            rate_limit_per = ConnectorRateLimitScope._decode(_rate_limit_per)
+
+        refresh_ttl_seconds = d.pop("refresh_ttl_seconds", UNSET)
+
+        revoke_on_delete = d.pop("revoke_on_delete", UNSET)
+
+        sensitive = d.pop("sensitive", UNSET)
+
         connector = cls(
             channel=channel,
             client=client,
@@ -256,11 +387,21 @@ class Connector:
             revision=revision,
             schemes=schemes,
             scopes=scopes,
+            sources=sources,
+            tool_sources=tool_sources,
             category=category,
             description=description,
+            provider_app=provider_app,
             redirect_uri=redirect_uri,
             sandbox=sandbox,
             setup=setup,
+            sync_hash=sync_hash,
+            identity=identity,
+            owner_email=owner_email,
+            rate_limit_per=rate_limit_per,
+            refresh_ttl_seconds=refresh_ttl_seconds,
+            revoke_on_delete=revoke_on_delete,
+            sensitive=sensitive,
         )
 
         connector.additional_properties = d

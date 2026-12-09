@@ -14,15 +14,25 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/nyaruka/phonenumbers"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-var errUnknownContact = APIError{
-	Type: ErrorTypeNotFound, Code: codeContactNotFound,
-	Message: "no such contact",
-}
+var (
+	errUnknownContact   = notFound("no such contact")
+	errDuplicateContact = APIError{
+		Type: ErrorTypeConflict, Code: codeContactDuplicate,
+		Message: "another contact of the campaign has this number",
+	}.WithExceptionFields(map[string]string{"to_number": "another contact of the campaign has this number"})
+	// errContactsFixed is a change to one contact once the campaign has launched, when calls may
+	// already have been made to them.
+	errContactsFixed = APIError{
+		Type: ErrorTypeConflict, Code: codeCampaignLocked,
+		Message: "a contact can only be changed or removed while the campaign is a draft: stop them instead",
+	}
+)
 
 const (
 	defaultContactPage = 50
@@ -51,12 +61,12 @@ func (s *Server) listCampaignContacts(ctx context.Context, request *listCampaign
 	}
 	limit := cmp.Or(request.Limit, defaultContactPage)
 	filter.Limit = limit + 1
-	found, err := s.store.QueryContacts(ctx, current.ID, filter)
+	found, err := s.store.CampaignContacts.Select(ctx, current.ID, filter)
 	if err != nil {
 		return nil, err
 	}
 	kept, more := page(found, limit)
-	items, err := s.contactsOf(ctx, current, kept)
+	items, err := s.loadCampaignContacts(ctx, current, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -67,18 +77,12 @@ func (s *Server) listCampaignContacts(ctx context.Context, request *listCampaign
 	return &listCampaignContactsResponse{Body: rendered}, nil
 }
 
-// addCampaignContacts adds people to ring to a draft. A row that cannot be rung is refused and
-// the rest are added.
+// addCampaignContacts adds people to ring to a draft, or to an auto-enroll campaign that has not
+// ended. A row that cannot be rung is refused and the rest are added.
 func (s *Server) addCampaignContacts(ctx context.Context, request *addCampaignContactsRequest) (*addCampaignContactsResponse, error) {
 	_, current, err := s.campaign(ctx, request.Id)
 	if err != nil {
 		return nil, err
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if current.State != store.Draft {
-		return nil, errCampaignLocked
 	}
 	country := strings.ToUpper(cmp.Or(value(request.Body.DefaultCountry), current.DefaultCountry, "US"))
 	if phonenumbers.GetCountryCodeForRegion(country) == 0 {
@@ -100,9 +104,13 @@ func (s *Server) addCampaignContacts(ctx context.Context, request *addCampaignCo
 		sentAt = append(sentAt, index)
 	}
 
+	// The store checks again under its lock; this covers a request with no row to store.
+	if !current.TakesContacts() {
+		return nil, errCampaignLocked
+	}
 	answer := AddContactsResponse{Refused: refused}
 	if len(contacts) > 0 {
-		added, duplicates, err := s.store.AddContacts(ctx, current.ID, contacts)
+		added, duplicates, err := s.store.CampaignContacts.InsertMany(ctx, current.ID, contacts)
 		if errors.Is(err, store.ErrCampaignLocked) {
 			return nil, errCampaignLocked
 		}
@@ -152,13 +160,87 @@ func contactFrom(input ContactInput, country string) (store.Contact, RefusedReas
 	}, ""
 }
 
+// updateCampaignContact changes one contact of a draft. A field left out keeps its value.
+func (s *Server) updateCampaignContact(ctx context.Context, request *updateCampaignContactRequest) (*campaignContactResponse, error) {
+	_, current, err := s.campaign(ctx, request.Id)
+	if err != nil {
+		return nil, err
+	}
+	if current.State != store.Draft {
+		return nil, errContactsFixed
+	}
+	body := request.Body
+	country := strings.ToUpper(cmp.Or(current.DefaultCountry, "US"))
+	changed, err := s.store.CampaignContacts.Update(ctx, current.ID, request.ContactId, func(found store.Contact) (store.Contact, error) {
+		input := ContactInput{
+			ToNumber:     found.ToNumber,
+			Variables:    found.Variables,
+			TimeZone:     &found.TimeZone,
+			Instructions: &found.Instructions,
+		}
+		if body.ToNumber != nil {
+			input.ToNumber = *body.ToNumber
+		}
+		if body.Variables != nil {
+			input.Variables = body.Variables
+		}
+		if body.TimeZone != nil {
+			input.TimeZone = body.TimeZone
+		}
+		if body.Instructions != nil {
+			input.Instructions = body.Instructions
+		}
+		contact, reason := contactFrom(input, country)
+		if reason != "" {
+			message := "the contact was not changed: " + string(reason)
+			return store.Contact{}, invalidRequest(message).WithExceptionFields(map[string]string{refusedFields[reason]: message})
+		}
+		return contact, nil
+	})
+	var refused APIError
+	switch {
+	case errors.As(err, &refused):
+		return nil, refused
+	case errors.Is(err, store.ErrDuplicateContact):
+		return nil, errDuplicateContact
+	case errors.Is(err, store.ErrCampaignLocked):
+		return nil, errContactsFixed
+	case errors.Is(err, store.ErrNoCampaignContact):
+		return nil, errUnknownContact
+	case err != nil:
+		return nil, err
+	}
+	return s.contactAnswer(ctx, current, changed.ID)
+}
+
+// deleteCampaignContact removes one contact of a draft.
+func (s *Server) deleteCampaignContact(ctx context.Context, request *campaignContactRequest) (*struct{}, error) {
+	_, current, err := s.campaign(ctx, request.Id)
+	if err != nil {
+		return nil, err
+	}
+	if current.State != store.Draft {
+		return nil, errContactsFixed
+	}
+	err = s.store.CampaignContacts.Delete(ctx, current.ID, request.ContactId)
+	switch {
+	case errors.Is(err, store.ErrNoCampaignContact):
+		return nil, errUnknownContact
+	case errors.Is(err, store.ErrCampaignLocked):
+		return nil, errContactsFixed
+	case err != nil:
+		return nil, err
+	}
+	return nil, nil
+}
+
 // deleteCampaignContacts removes every contact of a draft.
 func (s *Server) deleteCampaignContacts(ctx context.Context, request *campaignRequest) (*struct{}, error) {
 	_, current, err := s.campaign(ctx, request.Id)
 	if err != nil {
 		return nil, err
 	}
-	err = s.store.DeleteContacts(ctx, current.ID)
+	err = s.store.CampaignContacts.DeleteAll(ctx, current.ID)
 	if errors.Is(err, store.ErrCampaignLocked) {
 		return nil, errCampaignLocked
 	}
@@ -183,7 +265,7 @@ func (s *Server) stopCampaignContact(ctx context.Context, request *campaignConta
 	if err != nil {
 		return nil, err
 	}
-	err = s.store.StopContact(ctx, current.ID, request.ContactId)
+	err = s.store.CampaignContacts.Stop(ctx, current.ID, request.ContactId)
 	if errors.Is(err, store.ErrNoCampaignContact) {
 		return nil, errUnknownContact
 	}
@@ -195,14 +277,14 @@ func (s *Server) stopCampaignContact(ctx context.Context, request *campaignConta
 
 // contactAnswer renders one contact of a campaign with every dial made to them.
 func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, contactID string) (*campaignContactResponse, error) {
-	contact, attempts, err := s.store.CampaignContact(ctx, current.ID, contactID)
+	contact, attempts, err := s.store.CampaignContacts.Get(ctx, current.ID, contactID)
 	if errors.Is(err, store.ErrNoCampaignContact) {
 		return nil, errUnknownContact
 	}
 	if err != nil {
 		return nil, err
 	}
-	rendered, err := s.contactsOf(ctx, current, []store.Contact{contact})
+	rendered, err := s.loadCampaignContacts(ctx, current, []store.Contact{contact})
 	if err != nil {
 		return nil, err
 	}
@@ -227,9 +309,9 @@ func (s *Server) contactAnswer(ctx context.Context, current store.Campaign, cont
 	return &campaignContactResponse{Body: answer}, nil
 }
 
-// contactsOf renders a campaign's contacts for the wire, counting the attempts of all of them
+// loadCampaignContacts renders a campaign's contacts for the wire, counting the attempts of all of them
 // at once.
-func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
+func (s *Server) loadCampaignContacts(ctx context.Context, current store.Campaign, contacts []store.Contact) ([]Contact, error) {
 	hours, err := campaign.ParseCallingHours(current.CallingHours)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("api: campaign %s calling hours: %w", current.ID, err))
@@ -242,7 +324,7 @@ func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contact
 	for _, contact := range contacts {
 		ids = append(ids, contact.ID)
 	}
-	made, err := s.store.AttemptsMade(ctx, ids)
+	made, err := s.store.CampaignAttempts.Made(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -284,25 +366,24 @@ func (s *Server) contactsOf(ctx context.Context, current store.Campaign, contact
 }
 
 // registerCampaignContacts declares the operations served in campaign_contacts.go.
-func (s *Server) registerCampaignContacts(api huma.API) {
+func (s *Server) registerCampaignContacts(route *apirouting.Router) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	route.Get("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCampaignContacts",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}/contacts",
 		Summary:     "Who a campaign rings, and how far it has got",
 		Description: "In the order they are rung.\n" + serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "A page of the campaign's contacts"},
 		},
 		Errors: failures,
-	}, s.listCampaignContacts)
-	huma.Register(api, huma.Operation{
+	}, s.listCampaignContacts))
+	route.Post("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addCampaignContacts",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/contacts",
 		Summary:     "Add people to ring",
-		Description: "A draft only: once launched, the list is fixed (409 campaign_locked). Up to 1,000 a " +
+		Description: "A draft, or an auto_enroll campaign that is scheduled, running or paused: there they " +
+			"start on the first step at the next calling hours, or at start_at when it has not come. Any " +
+			"other campaign is refused with 409 campaign_locked. Contacts who opted out of calls are added " +
+			"as rejected, without a call, once the campaign has launched. Up to 1,000 a " +
 			"request. Each number is stored in E.164, read in default_country when it has no country code. " +
 			"A row that cannot be rung, or repeats a number the campaign holds, is refused and the rest " +
 			"are added: refused says which and why.\n" + serverSideOnly,
@@ -311,11 +392,9 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"201": {Description: "How many were added, and which were refused"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.addCampaignContacts)
-	huma.Register(api, huma.Operation{
+	}, s.addCampaignContacts))
+	route.Delete("/agents/campaigns/{id}/contacts", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaignContacts",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/campaigns/{id}/contacts",
 		Summary:       "Remove every contact of a draft",
 		Description:   "A draft only: once launched, the list is fixed (409 campaign_locked).\n" + serverSideOnly,
 		DefaultStatus: http.StatusNoContent,
@@ -323,22 +402,41 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"204": {Description: "The campaign has no contacts"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.deleteCampaignContacts)
-	huma.Register(api, huma.Operation{
+	}, s.deleteCampaignContacts))
+	route.Get("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaignContact",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}",
 		Summary:     "One contact, with every dial made to them",
 		Description: serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The contact"},
 		},
 		Errors: failures,
-	}, s.getCampaignContact)
-	huma.Register(api, huma.Operation{
+	}, s.getCampaignContact))
+	route.Patch("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "updateCampaignContact",
+		Summary:     "Change one contact of a draft",
+		Description: "A field left out keeps its value; variables, when sent, replace them all, and an empty " +
+			"time_zone or instructions clears it. A number without a country code is read in the campaign's " +
+			"default_country. A value that would be refused on add is refused with 400, saying the reason. " +
+			"A number another contact of the campaign has is refused with 409 contact_duplicate. Once the " +
+			"campaign has launched, 409 campaign_locked: stop the contact instead.\n" + serverSideOnly,
+		Responses: map[string]*huma.Response{
+			"200": {Description: "The contact"},
+		},
+		Errors: append(failures, http.StatusConflict),
+	}, s.updateCampaignContact))
+	route.Delete("/agents/campaigns/{id}/contacts/{contact_id}", apirouting.LegacyHumaController(huma.Operation{
+		OperationID:   "deleteCampaignContact",
+		Summary:       "Remove one contact of a draft",
+		Description:   "Once the campaign has launched, 409 campaign_locked: stop the contact instead.\n" + serverSideOnly,
+		DefaultStatus: http.StatusNoContent,
+		Responses: map[string]*huma.Response{
+			"204": {Description: "The contact is gone"},
+		},
+		Errors: append(failures, http.StatusConflict),
+	}, s.deleteCampaignContact))
+	route.Post("/agents/campaigns/{id}/contacts/{contact_id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopCampaignContact",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/contacts/{contact_id}/stop",
 		Summary:     "Ring a contact no more",
 		Description: "One waiting for their next attempt is stopped now. One on a call is not cut off: they " +
 			"are stopped when the call ends. One the sequence is done with is left as it is.\n" + serverSideOnly,
@@ -346,7 +444,7 @@ func (s *Server) registerCampaignContacts(api huma.API) {
 			"200": {Description: "The contact"},
 		},
 		Errors: failures,
-	}, s.stopCampaignContact)
+	}, s.stopCampaignContact))
 }
 
 type listCampaignContactsRequest struct {
@@ -362,8 +460,8 @@ type listCampaignContactsResponse struct {
 }
 
 type addCampaignContactsRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *AddContactsRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body AddContactsRequest
 }
 
 type addCampaignContactsResponse struct {
@@ -373,6 +471,20 @@ type addCampaignContactsResponse struct {
 type campaignContactRequest struct {
 	Id        string `path:"id" doc:"The campaign."`
 	ContactId string `path:"contact_id" doc:"The contact, as the campaign's contacts list it."`
+}
+
+type updateCampaignContactRequest struct {
+	Id        string `path:"id" doc:"The campaign."`
+	ContactId string `path:"contact_id" doc:"The contact, as the campaign's contacts list it."`
+	Body      ContactUpdateRequest
+}
+
+// ContactUpdateRequest is what changes about one contact. A field left out keeps its value.
+type ContactUpdateRequest struct {
+	ToNumber     *string           `json:"to_number,omitempty" doc:"With or without a country code."`
+	Variables    map[string]string `json:"variables,omitempty" doc:"Replace all of the contact's variables. Same rules as on add."`
+	TimeZone     *string           `json:"time_zone,omitempty" doc:"An IANA zone. Empty clears it."`
+	Instructions *string           `json:"instructions,omitempty" maxLength:"2000" doc:"What to say to this person. Empty clears it."`
 }
 
 type campaignContactResponse struct {
@@ -409,7 +521,7 @@ type ContactAttempt struct {
 	Attempt     int          `json:"attempt" doc:"Which attempt of the sequence, from 1."`
 	Dial        int          `json:"dial" doc:"1, or 2 for the second call of a double dial."`
 	CallId      *string      `json:"call_id,omitempty"`
-	Result      string       `json:"result" doc:"Why the dial placed no call: invalid_number, refused, deferred, paused or not_placed (the router stopped before the call went out). voicemail for a call an answering machine took. Empty for any other call, whose end call_outcome says."`
+	Result      string       `json:"result" doc:"Why the dial placed no call: invalid_number, refused, deferred, paused, not_placed (the router stopped before the call went out) or dial_failed (it failed before anything rang, and is tried again shortly). voicemail for a call an answering machine took. Empty for any other call, whose end call_outcome says."`
 	CallOutcome *CallOutcome `json:"call_outcome,omitempty" doc:"How the call the dial placed ended, as the phone says. Absent while it is happening and for a dial that placed none."`
 	Outcome     *string      `json:"outcome,omitempty" doc:"The outcome an answered call was read as: no_response when nobody but the agent spoke."`
 	StartedAt   time.Time    `json:"started_at"`
@@ -496,6 +608,14 @@ const (
 	RefusedReasonInvalidVariable RefusedReason = "invalid_variable"
 	RefusedReasonInvalidTimeZone RefusedReason = "invalid_time_zone"
 )
+
+// refusedFields maps each refusal reason of contactFrom to the contact field that the reason is
+// about.
+var refusedFields = map[RefusedReason]string{
+	RefusedReasonInvalidNumber:   "to_number",
+	RefusedReasonInvalidVariable: "variables",
+	RefusedReasonInvalidTimeZone: "time_zone",
+}
 
 func (RefusedReason) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "RefusedReason", "Why a contact was not added: invalid_number is a number "+

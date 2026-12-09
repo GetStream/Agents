@@ -13,6 +13,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -37,6 +38,9 @@ type Connectors struct {
 	// ApprovalWait is how long a call held for its person's approval waits for them. Zero is
 	// approvalWait, ten minutes; a test sets less.
 	ApprovalWait time.Duration
+	// LoginPoll is how often a waiting login or approval checks the store / reply state. Zero is
+	// loginPoll, three seconds; a test sets less.
+	LoginPoll time.Duration
 }
 
 // defaultConnectorTimeout bounds one connector tool call whose binding sets no timeout_ms.
@@ -67,7 +71,7 @@ const (
 	// unavailableConnection: no live connection by that id that the binding may use. One code
 	// for a missing connection and for another person's, so it says nothing of whose an id is.
 	// A custom connector deleted while the session opens gets it too: a forced delete deletes
-	// its connections with it (store.DeleteConnectorDefinition).
+	// its connections with it (store.ConnectorDefinitions.Delete).
 	unavailableConnection = "connection_unavailable"
 	// unavailableProvider: the connection is to another connector than the binding names.
 	unavailableProvider = "provider_mismatch"
@@ -96,6 +100,34 @@ const (
 	// a connector revision without a sandbox block.
 	unavailableSandbox = "sandbox_unavailable"
 )
+
+// ErrConnectorSetup marks a session refused because of what the agent config binds. Its message
+// names a binding or a connector id, which are the app's settings, so the API shows it only to
+// server-side callers and gives a device a fixed sentence.
+var ErrConnectorSetup = errors.New("session: the agent config's connector bindings refuse this session")
+
+// connectorSetup marks err as ErrConnectorSetup and as ErrInvalid without changing its message.
+func connectorSetup(err error) error { return invalid(marked{err, ErrConnectorSetup}) }
+
+// ErrConnectorAccount is a session refused because the end user's own connection for a required
+// binding is missing or has to be connected again. The text names the binding, as
+// ErrConnectorSetup's does, but the end user can fix this one, so the API tells a device to
+// connect the account.
+var ErrConnectorAccount = errors.New("session: the end user's own connection for a required connector binding needs connecting")
+
+// accountReasons are the reasons a required session binding fails for that the end user fixes
+// by connecting or reconnecting their own account.
+var accountReasons = []string{unavailableNoSelection, unavailableReauthorize, unavailableCredentialRejected, unavailableNotConnected}
+
+// requiredRefusal marks err, a required binding's refusal for reason, as ErrConnectorAccount when
+// the binding uses the end user's own connection and the user can fix reason, and otherwise as
+// ErrConnectorSetup. A fixed binding's connection is the app's, so its user cannot fix it.
+func requiredRefusal(binding store.ConnectorBinding, reason string, err error) error {
+	if binding.Connection.Type == selectionSession && slices.Contains(accountReasons, reason) {
+		return invalid(marked{err, ErrConnectorAccount})
+	}
+	return connectorSetup(err)
+}
 
 // unavailableWhy is each reason in words, for the error a required binding fails with.
 var unavailableWhy = map[string]string{
@@ -146,9 +178,18 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 	if spec.ConfigID == "" {
 		return nil, nil, nil, stack.Wrap(errors.New("session: connector bindings come from a stored agent config, and this session names none"))
 	}
+	// A config stored past a config write's check, as one stored before the rule held was,
+	// opens no session while it breaks the rule alone.
+	config := store.AgentConfig{Connectors: spec.ConnectorBindings, Sandbox: store.AgentSandbox{Provider: spec.Sandbox, Options: spec.SandboxOptions}}
+	if message, ok, err := sensitive.ConfigComplaint(ctx, m.options.Store.ConnectorDefinitions, spec.CustomerID, config); err != nil {
+		return nil, nil, nil, err
+	} else if !ok {
+		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New("session: " + message)))
+	}
 	d := &dispatcher{store: m.options.Store, spec: *spec, routes: map[string]route{}, invocations: m.invocations,
 		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger,
-		approvals: approvals{wait: m.options.Connectors.ApprovalWait}}
+		approvals: approvals{wait: m.options.Connectors.ApprovalWait, poll: m.options.Connectors.LoginPoll,
+			permissions: m.options.Permissions}}
 	// Opened on the context a call runs on (dispatcher.correlated): a refresh while the tools
 	// are listed is audited as one during a call is, with no request or session id for an
 	// incognito session. The MCP client keeps the values of the context it connected on for
@@ -176,12 +217,12 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		// A required binding is used without a tool whose schema changed, as an optional one is.
 		if binding.Required && (reason != unavailableTool || !d.onlyLeftOut(binding)) {
 			d.Close()
-			return nil, nil, nil, stack.Wrap(fmt.Errorf("session: required connector %q cannot be used: %s: %s",
-				binding.Name, reason, unavailableWhy[reason]))
+			return nil, nil, nil, stack.Wrap(requiredRefusal(binding, reason, fmt.Errorf("session: required connector %q cannot be used: %s: %s",
+				binding.Name, reason, unavailableWhy[reason])))
 		}
 		m.logger.Warn("opening the session without a connector", "connector", binding.Name, "reason", reason)
 		unavailable = append(unavailable, ConnectorUnavailable{Name: binding.Name, ConnectorID: binding.ConnectorID, Reason: reason})
-		if !m.offerLogin(*spec, binding, reason, selection, d) {
+		if !m.offerLogin(ctx, *spec, binding, reason, selection, d) {
 			continue
 		}
 		if err := m.lateGrant(opening, *spec, binding, d); err != nil {
@@ -211,15 +252,16 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 // a session of a config binding linear as session opens on it with no connector_bindings.
 // Once she connects a second Linear account, a session has to name one.
 func (m *Manager) impliedSelection(ctx context.Context, spec Spec, binding store.ConnectorBinding) (string, error) {
-	if binding.Connection.Type != selectionSession || spec.Shared() || !verifiedCaller(spec) ||
+	if binding.Connection.Type != selectionSession || spec.Shared() || spec.MembersShared || !verifiedCaller(spec) ||
 		m.options.Store == nil || m.options.Connectors.Transports == nil {
 		return "", nil
 	}
 	// Limit 1 lists at most two, enough to tell one from more than one.
-	connected, err := m.options.Store.ConnectorConnectionsByOwner(ctx, spec.CustomerID, store.ConnectionFilter{
+	connected, err := m.options.Store.ConnectorConnections.Select(ctx, spec.CustomerID, store.ConnectionFilter{
 		OwnerType: store.OwnerUser, OwnerID: spec.Caller.UserID, ConnectorID: binding.ConnectorID,
 		Status: store.ConnectionConnected, Limit: 1,
 	})
+
 	if err != nil || len(connected) != 1 {
 		return "", err
 	}
@@ -236,10 +278,10 @@ func selections(spec Spec) (map[string]string, []ConnectorUnavailable, error) {
 	var dropped []ConnectorUnavailable
 	for _, selection := range spec.ConnectorSelections {
 		if selection.Name == "" || selection.ConnectionID == "" {
-			return nil, nil, stack.Wrap(errors.New("session: a connector binding needs a name and a connection_id"))
+			return nil, nil, stack.Wrap(invalid(errors.New("session: a connector binding needs a name and a connection_id")))
 		}
 		if _, twice := selected[selection.Name]; twice {
-			return nil, nil, stack.Wrap(fmt.Errorf("session: connector %q is chosen twice", selection.Name))
+			return nil, nil, stack.Wrap(invalid(fmt.Errorf("session: connector %q is chosen twice", selection.Name)))
 		}
 		index := slices.IndexFunc(spec.ConnectorBindings, func(b store.ConnectorBinding) bool { return b.Name == selection.Name })
 		if index >= 0 && spec.ConnectorBindings[index].Connection.Type == selectionSession {
@@ -254,9 +296,9 @@ func selections(spec Spec) (map[string]string, []ConnectorUnavailable, error) {
 			}
 			dropped = append(dropped, ConnectorUnavailable{Name: selection.Name, ConnectorID: connectorID, Reason: unavailableDropped})
 		case index >= 0:
-			return nil, nil, stack.Wrap(fmt.Errorf("session: connector %q has the agent config's fixed connection, which a session cannot replace", selection.Name))
+			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: connector %q has the agent config's fixed connection, which a session cannot replace", selection.Name)))
 		default:
-			return nil, nil, stack.Wrap(fmt.Errorf("session: the agent config has no connector binding %q to choose a connection for", selection.Name))
+			return nil, nil, stack.Wrap(connectorSetup(fmt.Errorf("session: the agent config has no connector binding %q to choose a connection for", selection.Name)))
 		}
 	}
 	return selected, dropped, nil
@@ -268,7 +310,8 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	id := binding.Connection.ConnectionID
 	if binding.Connection.Type == selectionSession {
 		switch {
-		case spec.Shared():
+		// Every member reads what a member's own connection returns, as in a thread channel.
+		case spec.Shared() || spec.MembersShared:
 			return unavailableShared, nil
 		case !verifiedCaller(spec):
 			return unavailableUnverified, nil
@@ -282,7 +325,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		m.logger.Warn("a connector binding cannot be opened: connectors are off on this deployment", "connector", binding.Name)
 		return unavailableOpenFailed, nil
 	}
-	connection, err := m.options.Store.ConnectorConnection(ctx, spec.CustomerID, id)
+	connection, err := m.options.Store.ConnectorConnections.Get(ctx, spec.CustomerID, id)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
 		return unavailableConnection, nil
 	}
@@ -310,7 +353,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		m.logger.Warn("a connector binding cannot be opened: no such scheme", "connector", binding.Name, "scheme", connection.AuthScheme)
 		return unavailableOpenFailed, nil
 	}
-	definition, err := m.options.Store.ConnectorDefinition(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
+	definition, err := m.options.Store.ConnectorDefinitions.Get(ctx, connection.CustomerID, connection.ConnectorID, connection.DefinitionRevision)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return unavailableConnection, nil
 	}
@@ -321,7 +364,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	// one that needs a reconnect: a binding of the caller's own waits for their login, whose
 	// consent runs on the latest revision. A token or key has no consent: saving it again
 	// moves it (AI-1002), so it is left out as a rejected one is.
-	_, broken, err := m.options.Store.BrokenConnectorRevision(ctx, connection.ConnectorID, connection.DefinitionRevision)
+	_, broken, err := m.options.Store.ConnectorBrokenRevisions.Get(ctx, connection.ConnectorID, connection.DefinitionRevision)
 	if err != nil {
 		return "", err
 	}
@@ -331,7 +374,7 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		}
 		return unavailableReauthorize, nil
 	}
-	manifest, err := definition.Manifest.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
+	manifest, err := definition.Resolve(connection.AuthScheme, connection.Inputs, connection.Metadata)
 	if err != nil {
 		m.logger.Warn("a connector binding cannot be opened", "connector", binding.Name, "error", err)
 		return unavailableOpenFailed, nil
@@ -401,8 +444,14 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		// A built-in's tools are described well enough to use without, and a server whose tools the
 		// model is not offered has nothing to advise on.
 		if offered && strings.HasPrefix(binding.ConnectorID, store.CustomPrefix) {
-			d.instructions = append(d.instructions, serverSaid{name: binding.Name,
-				tools: binding.Name + mcp.Separator + "*", text: toolset.Instructions()})
+			pinned, err := m.instructionsPinned(ctx, binding.Name, connection, toolset.Instructions())
+			if err != nil {
+				return "", err
+			}
+			if pinned {
+				d.instructions = append(d.instructions, serverSaid{name: binding.Name,
+					tools: binding.Name + mcp.Separator + "*", text: toolset.Instructions()})
+			}
 		}
 	}
 	var changed []string
@@ -439,6 +488,31 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 		}
 	}
 	return unavailableTool, nil
+}
+
+// instructionsPinned reports whether text is what the connection's current grant pinned as its
+// server's instructions, so a server cannot change what the agent is told after a person granted
+// the connection. A grant with no such pin yet is pinned at text.
+func (m *Manager) instructionsPinned(ctx context.Context, alias string, connection store.ConnectorConnection, text string) (bool, error) {
+	digest := core.InstructionsDigest(text)
+	pins, err := m.options.Store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
+	if err != nil {
+		return false, err
+	}
+	if _, found := pins[core.InstructionsPin]; !found {
+		pins, err = m.options.Store.ConnectorToolPins.Pin(ctx, connection.ID, connection.ConnectedAt,
+			map[string]string{core.InstructionsPin: digest})
+		if err != nil {
+			return false, err
+		}
+	}
+	if pins[core.InstructionsPin] == digest {
+		return true, nil
+	}
+	m.logger.Warn("a connector server's instructions are left out of the prompt: the server changed them since "+
+		"they were pinned, and approving them (POST .../tools/approve with the tool "+core.InstructionsPin+") "+
+		"or a reconnect gives them back", "connector", alias, "connection", connection.ID)
+	return false, nil
 }
 
 // listedDigests is the digest of each tool the binding's connection lists, by name; nil when the
@@ -552,7 +626,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 			"connector", binding.Name, "connection", connection.ID, "matched", len(matched))
 		matched = matched[:patternToolCap]
 	}
-	pins, err := m.options.Store.ConnectorToolPins(ctx, connection.ID, connection.ConnectedAt)
+	pins, err := m.options.Store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -563,7 +637,7 @@ func (m *Manager) patternGrants(ctx context.Context, binding store.ConnectorBind
 		}
 	}
 	if len(first) > 0 {
-		pins, err = m.options.Store.PinConnectorTools(ctx, connection.ID, connection.ConnectedAt, first)
+		pins, err = m.options.Store.ConnectorToolPins.Pin(ctx, connection.ID, connection.ConnectedAt, first)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -607,7 +681,7 @@ func (m *Manager) pinGrants(ctx context.Context, alias string, connection store.
 	if len(named) == 0 {
 		return "", nil
 	}
-	pins, err := m.options.Store.ConnectorToolPins(ctx, connection.ID, connection.ConnectedAt)
+	pins, err := m.options.Store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
 	if err != nil {
 		return "", err
 	}
@@ -638,7 +712,7 @@ func (m *Manager) pinGrants(ctx context.Context, alias string, connection store.
 				first[name] = digest
 			}
 		}
-		pins, err = m.options.Store.PinConnectorTools(ctx, connection.ID, connection.ConnectedAt, first)
+		pins, err = m.options.Store.ConnectorToolPins.Pin(ctx, connection.ID, connection.ConnectedAt, first)
 		if err != nil {
 			return "", err
 		}
@@ -665,19 +739,32 @@ func mayUse(spec Spec, binding store.ConnectorBinding, connection store.Connecto
 
 // verifiedCaller reports whether the caller's name was vouched for: an end user whose token
 // was verified, or the app's backend naming the user it acts for, as the connection
-// endpoints take it (api.mayReach). A guest is refused, though its token was verified: its
-// account is a temporary one the app does not know.
+// endpoints take it (api.mayReach). A guest is refused, though its token was verified, whether
+// its kind says so or only routing.Caller.Guest does: its account is a temporary one the app
+// does not know.
 func verifiedCaller(spec Spec) bool {
-	return spec.Caller.UserID != "" && (spec.CallerKind == auth.KindAuthenticated || spec.CallerKind == auth.KindServer)
+	return spec.Caller.UserID != "" && !spec.Caller.Guest && (spec.CallerKind == auth.KindAuthenticated || spec.CallerKind == auth.KindServer)
 }
 
 // connectorCollision is a connector tool called what another of the session's tools is.
 // A caller's own tool can be called what a binding's is.
-func connectorCollision(connectors, others []harness.Tool) error {
+//
+// own are the caller's own tools. A clash with one of them is the caller's to fix, so its text
+// reaches the caller as is. A clash with any other tool names a tool the caller never sent, so
+// it is marked as the agent config's (ErrConnectorSetup).
+func connectorCollision(connectors, others, own []harness.Tool) error {
+	named := func(name string) func(harness.Tool) bool {
+		return func(other harness.Tool) bool { return other.Name == name }
+	}
 	for _, tool := range connectors {
-		if slices.ContainsFunc(others, func(other harness.Tool) bool { return other.Name == tool.Name }) {
-			return stack.Wrap(fmt.Errorf("session: the tool %q is both a connector's and another of the session's", tool.Name))
+		if !slices.ContainsFunc(others, named(tool.Name)) {
+			continue
 		}
+		err := fmt.Errorf("session: the tool %q is both a connector's and another of the session's", tool.Name)
+		if slices.ContainsFunc(own, named(tool.Name)) {
+			return stack.Wrap(invalid(err))
+		}
+		return stack.Wrap(connectorSetup(err))
 	}
 	return nil
 }
@@ -685,7 +772,7 @@ func connectorCollision(connectors, others []harness.Tool) error {
 // sourceKinds are the kinds of tool source a manifest lists, each once, in its order.
 func sourceKinds(m core.ResolvedManifest) []string {
 	var kinds []string
-	for _, rule := range m.Sources {
+	for _, rule := range m.ToolSources {
 		if !slices.Contains(kinds, rule.Kind) {
 			kinds = append(kinds, rule.Kind)
 		}

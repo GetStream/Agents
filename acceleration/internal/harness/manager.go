@@ -13,7 +13,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -43,6 +46,9 @@ type manager struct {
 	// retired are subagents a swap replaced, kept open for the tasks still running on them.
 	retired []*opening
 	capture func(context.Context, CaptureRequest) ([]llm.ContentPart, error)
+	// call is the context of the call (Options.Call). The tasks and the subagent start under
+	// it.
+	call context.Context
 	// load reads a skill that was offered by name alone.
 	load    func(context.Context, string) (Loaded, error)
 	ctx     context.Context
@@ -104,6 +110,7 @@ type task struct {
 	// captures for itself.
 	attached  bool
 	id        string
+	seq       int64
 	skill     string
 	turnID    string
 	private   bool
@@ -129,8 +136,10 @@ type task struct {
 	bundle map[string]string
 	// rounds is how many times this task has run code.
 	rounds int
-	// broken is what went wrong with the last code it ran, empty once code runs cleanly.
-	broken string
+	// broken is what went wrong with the last code it ran, nil once code runs cleanly. It
+	// becomes the task's error, which watchers are sent, so it never holds the sandbox's text.
+	// Only code that exited badly is the model's to correct.
+	broken error
 	// files are what its code handed back and was published, the latest of each name.
 	files []sandbox.Attachment
 	// stream is what the subagent is answering on, and closing it is what abandons the
@@ -206,14 +215,16 @@ func (m *manager) Create(
 	if m.liveLocked() >= m.limit {
 		m.mu.Unlock()
 		m.abandon(superseded)
-		return "", stack.Wrap(fmt.Errorf("harness: %d tasks are already running", m.limit))
+		return "", stack.Wrap(Correctable(fmt.Errorf("harness: %d tasks are already running", m.limit)))
 	}
 
 	messages := append(append([]llm.Message(nil), history...), llm.Message{Role: llm.User, Content: prompt})
 	ctx, cancel := context.WithCancel(chargedAs(m.ctx, ctx))
+	seq := m.sequence.Add(1)
 	created := &task{
 		ctx: ctx, cancel: cancel, capture: skill.CaptureVideo,
-		id:           fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), m.sequence.Add(1)),
+		seq:          seq,
+		id:           fmt.Sprintf("task-%d-%d", time.Now().UnixNano(), seq),
 		skill:        skill.Name,
 		turnID:       turnID,
 		private:      private,
@@ -243,14 +254,18 @@ func (m *manager) Create(
 
 	m.abandon(superseded)
 
-	go m.start(created)
+	goroutine.Go(m.call, func() { m.start(created) })
 	return created.id, nil
 }
 
 // chargedAs returns ctx marked with who sent the turn asked, and as scheduled when a
-// scheduled task fired it (llmrouter Session.charged). Nothing else of asked is kept, its
-// cancellation least of all: delegated work outlives the turn that asked for it.
+// scheduled task fired it (llmrouter Session.charged), traced under the turn's span. Nothing
+// else of asked is kept, its cancellation least of all: delegated work outlives the turn that
+// asked for it.
 func chargedAs(ctx, asked context.Context) context.Context {
+	if span := trace.SpanFromContext(asked); span.SpanContext().IsValid() {
+		ctx = trace.ContextWithSpan(ctx, span)
+	}
 	if sender, ok := routing.CallerFrom(asked); ok {
 		ctx = routing.WithCaller(ctx, sender)
 	}
@@ -405,15 +420,20 @@ func (m *manager) abandon(taskID string) {
 	}
 }
 
-// CancelSkill abandons whatever a skill is working on.
-func (m *manager) CancelSkill(skill, reason string) {
+// CancelSkill abandons whatever a skill is working on and returns the latest task sequence
+// created up to this point so the harness can prune settled or racing results from before
+// the drop without affecting a newer delegation for the same skill.
+func (m *manager) CancelSkill(skill, reason string) int64 {
 	m.mu.Lock()
+	cutoff := m.sequence.Load()
 	taskID, ok := m.bySkill[skill]
+	abandoned := ok && m.cancelLocked(taskID, reason)
 	m.mu.Unlock()
 
-	if ok {
-		m.Cancel(taskID, reason)
+	if abandoned {
+		m.abandon(taskID)
 	}
+	return cutoff
 }
 
 // CancelAll abandons every task in flight.
@@ -527,21 +547,6 @@ func (m *manager) liveLocked() int {
 		}
 	}
 	return live
-}
-
-// forget drops a task that never reached the provider, so nothing waits on a completion
-// that will not arrive.
-func (m *manager) forget(taskID string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if running, ok := m.running[taskID]; ok {
-		running.deadline.Stop()
-		if m.bySkill[running.skill] == taskID {
-			delete(m.bySkill, running.skill)
-		}
-		delete(m.running, taskID)
-	}
 }
 
 // drain follows one task for the whole of its life, code it runs included, and reports what
@@ -687,11 +692,11 @@ func (m *manager) advance(running *task, response llm.Response) (*llm.Stream, bo
 	if result.State == Done && result.Question == "" && (result.Text == "" || len(response.ToolCalls) > 0) {
 		result.State = Failed
 		result.Err = fmt.Errorf("harness: %s did not finish", running.skill)
-		if broken != "" {
-			result.Err = fmt.Errorf("harness: %s did not finish: %s", running.skill, broken)
+		if broken != nil {
+			result.Err = fmt.Errorf("harness: %s did not finish: %w", running.skill, broken)
 		}
-	} else if result.State == Done && broken != "" {
-		result.Err = errors.New(broken)
+	} else if result.State == Done && broken != nil {
+		result.Err = broken
 	}
 
 	m.report(running, result)
@@ -721,6 +726,7 @@ func (m *manager) report(finished *task, result Result) {
 	}
 	result.Evidence = finished.evidence
 	result.TaskID = finished.id
+	result.seq = finished.seq
 	result.TurnID = finished.turnID
 	result.Skill = finished.skill
 	result.ElapsedMs = float64(time.Since(finished.startedAt).Microseconds()) / 1000
@@ -788,7 +794,7 @@ func (m *manager) ran(running *task, call llm.ToolCall) string {
 		}
 		content, err := bundled(running.bundle, arguments.Path)
 		if err != nil {
-			return err.Error()
+			return ToolFailure(err)
 		}
 		return content
 	}
@@ -802,7 +808,7 @@ func (m *manager) ran(running *task, call llm.ToolCall) string {
 		said, err := ask(running.ctx, running.turnID, arguments.Query)
 		if err != nil {
 			m.logger.Warn("the subagent could not look something up", "tool", call.Name, "error", err)
-			return "That did not work: " + err.Error()
+			return "That did not work: " + ToolFailure(err)
 		}
 		return said
 	}
@@ -820,18 +826,18 @@ func (m *manager) ran(running *task, call llm.ToolCall) string {
 
 	if err := m.writeBundle(running); err != nil {
 		m.logger.Error("could not put the skill's files in the sandbox", "skill", running.skill, "error", err)
-		m.setBroken(running, "the skill's files could not be put in the sandbox: "+err.Error())
-		return "The skill's files could not be put in the sandbox: " + err.Error()
+		m.setBroken(running, errors.New("the skill's files could not be put in the sandbox"))
+		return "The skill's files could not be put in the sandbox."
 	}
 	result, err := m.box.Run(running.ctx, arguments.Code, arguments.Files)
 	if err != nil {
 		m.logger.Error("could not run code", "error", err)
-		m.setBroken(running, "the code could not be run: "+err.Error())
-		return "The code could not be run: " + err.Error()
+		m.setBroken(running, errors.New("the code could not be run"))
+		return "The code could not be run."
 	}
-	m.setBroken(running, "")
+	m.setBroken(running, nil)
 	if result.ExitCode != 0 {
-		m.setBroken(running, fmt.Sprintf("the code exited with %d", result.ExitCode))
+		m.setBroken(running, Correctable(fmt.Errorf("the code exited with %d", result.ExitCode)))
 	}
 	said, files := HandBack(running.ctx, m.publish, result, m.logger)
 	m.mu.Lock()
@@ -885,7 +891,7 @@ func (m *manager) writeBundle(running *task) error {
 	return nil
 }
 
-func (m *manager) setBroken(running *task, broken string) {
+func (m *manager) setBroken(running *task, broken error) {
 	m.mu.Lock()
 	running.broken = broken
 	m.mu.Unlock()
@@ -945,6 +951,9 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	for _, binding := range result.Connected {
 		said += "\n\n" + binding + justConnected
 	}
+	if result.Refused != nil {
+		said += "\n\n" + refusedLine
+	}
 	for _, grant := range result.Reconnect {
 		said += fmt.Sprintf("\n\nIf this code got 401 from %s, the user's %s connection is on an older version of its connector, which gives code no access: "+
 			"ask the user to reconnect %s. The reconnect takes effect only from their next session, "+
@@ -953,6 +962,14 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	}
 	return said, published
 }
+
+// refusedLine is what HandBack tells the model of a run whose output suggests the sandbox's
+// proxy refused a connection (sandbox.Result.Refused). The person the model talks to may be the
+// customer's end user, and the code may have fetched a page written to make it ask, so it names
+// no host, no setting and no command. The main agent's run_code puts those in the developer's
+// agent log row (agent.ToolRan.Refused); a skill's run_code emits no ToolRan, so it has no row.
+const refusedLine = "The output suggests the sandbox refused a connection this code opened: that host or port " +
+	"is not one this agent's code may reach. Use another way, or answer without it."
 
 // unconnectedLine and justConnected begin and end the lines HandBack adds for a late grant,
 // each of which tells the model to run the same code again once the user has connected

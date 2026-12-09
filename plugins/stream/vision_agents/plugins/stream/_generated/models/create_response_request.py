@@ -24,16 +24,17 @@ T = TypeVar("T", bound="CreateResponseRequest")
 class CreateResponseRequest:
     """
     Attributes:
-        text (str): What to answer, as though it had been said. May be empty when images or audio carry the question.
-            Images with no text are shown on the person's message in a session kept in Stream Chat, so they are then data
-            URIs, at most 8, with or without a request_id.
+        text (str): What to answer, as though it had been said. May be empty when images or audio carry the question, or
+            with replaces to answer the replaced response's question again. Images with no text are shown on the person's
+            message in a session kept in Stream Chat, so they are then data URIs, at most 8, with or without a request_id.
         audio (AudioSource | Unset):
         images (list[ImageSource] | Unset):
         max_output_tokens (int | Unset): Caps this answer, reasoning included, and the replies that finish it after its
-            tools. Omitted keeps the session's.
+            tools. Omitted keeps the session's. A device without the turn.settings permission is refused with a 403.
         reasoning_effort (str | Unset): How long the model may think before this answer, and the replies that finish it
             after its tools. One of the efforts the session's model accepts, such as none, minimal, low, medium, high or
-            max; any other is a 400. Omitted keeps the session's.
+            max; any other is a 400. Omitted keeps the session's. A device without the turn.settings permission is refused
+            with a 403.
         request_id (str | Unset): Generated and sent by the SDKs, one per question, so a retry of the same question is
             answered once. Required for personal persistent text conversations, and ignored by a session not kept in Stream
             Chat. With one, images are data URIs, at most 8, uploaded to the conversation's channel and shown on the
@@ -48,7 +49,8 @@ class CreateResponseRequest:
             Their message carries it as custom.ai_ui_action, and the model is told it after the text.
         videos (list[VideoSource] | Unset): Recorded clips to show the agent. The router samples evenly spaced frames
             from each and hands them to the vision skill with their timestamps, which is how every vision model is shown a
-            video, since none of the ones routed here take one whole.
+            video, since none of the ones routed here take one whole. A device without the session.video permission is
+            refused with a 403.
         files (list[FileSource] | Unset): A file to answer questions about: a PDF or a Word document. The router reads
             it as text before the turn starts, and the agent answers from it on this turn and on every turn of the
             conversation after it, including a conversation carried on later or forked by the same person. In a conversation
@@ -56,10 +58,11 @@ class CreateResponseRequest:
             text together with the files the conversation already holds, or a quarter of what the model reads at once. Only
             in a person's own conversation: refused in a thread, in a channel others write in, in a session a worker opened
             for a channel's message, and by a speech-to-speech session. Not with a voice note. Refused before any turn
-            starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy.
-        replaces (str | Unset): An earlier response of a conversation kept in Stream Chat to regenerate or edit. With no
-            text its question is answered again; with text, the text is asked in its place. Requires request_id, and takes
-            no images, audio, videos, files or ui_action.
+            starts when it cannot be read, is too large, or reads as a prompt injection under the organization's policy. A
+            device without the turn.files permission is refused with a 403.
+        replaces (str | Unset): An earlier response of a conversation kept in Stream Chat to regenerate or edit. With
+            text sent empty, as "", its question is answered again: text is required, so it is sent even then. With text,
+            the text is asked in its place. Requires request_id, and takes no images, audio, videos, files or ui_action.
     """
 
     text: str

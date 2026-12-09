@@ -3,6 +3,8 @@ package phone
 import (
 	"context"
 	"errors"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 )
 
 // trunkProvider stands in for the sip_trunk provider. Methods it does not override panic
@@ -91,4 +93,21 @@ func (s *PhoneSuite) TestClosingWithoutATrunkProviderDoesNothing() {
 	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
 	s.Require().NoError(err)
 	s.NoError(service.Close(s.ctx))
+}
+
+func (s *PhoneSuite) TestTheCountersOfSIPTrunkPasswordsAreServedFromTheStart() {
+	s.True(appkeystest.Served(s.T(), "sip_trunk"))
+}
+
+func (s *PhoneSuite) TestEachReasonOfARefusedTrunkIsAtItsField() {
+	password := "s3cret"
+	settings := SIPTrunkSettings{Name: "main", Transport: "udp", Username: "agent", Password: &password, Codecs: []string{"PCMU", "xyz"}}
+
+	fields := InvalidFields(settings.validate(true))
+
+	s.Equal(map[string]string{
+		"host":     "host is required",
+		"port":     "port 0 must be 1..65535",
+		"codecs.1": `codec "xyz" is not supported, use PCMU, PCMA or G722`,
+	}, fields)
 }

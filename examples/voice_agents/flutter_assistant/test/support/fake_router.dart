@@ -16,12 +16,19 @@ final class FakeRouter {
   final _answers = <String, (int, Object?)>{};
   final _holds = <String, Future<void>>{};
   final _sockets = <WebSocket>[];
+  var _created = 0;
 
   /// The requests that arrived, each as `METHOD /path`, oldest first.
   final arrived = <String>[];
 
   /// What the sessions' sockets sent, oldest first.
   final said = <String>[];
+
+  /// Session ids deleted via `DELETE /v1/agents/sessions/:id`.
+  final deleted = <String>[];
+
+  /// JSON bodies posted to `/responses`, oldest first.
+  final askedBodies = <Map<String, Object?>>[];
 
   Uri get url => Uri.parse('http://127.0.0.1:${_server.port}');
 
@@ -30,6 +37,16 @@ final class FakeRouter {
 
   /// Holds the answer to `METHOD /path` back until [until] completes.
   void hold(String route, Future<void> until) => _holds[route] = until;
+
+  /// Holds each socket upgrade back until it completes, as the router does while it carries
+  /// an ended conversation on.
+  Future<void>? socketsHeld;
+
+  /// Answers each socket upgrade with a 404, as a router that cannot carry the session on does.
+  bool refuseSockets = false;
+
+  /// How many socket upgrades were refused.
+  var refused = 0;
 
   /// The socket of the session opened [index]th, from the router's end, once it is open.
   Future<WebSocket> socket([int index = 0]) async {
@@ -44,9 +61,53 @@ final class FakeRouter {
     await _server.close(force: true);
   }
 
+  (int, Object?) _defaultAnswer(String method, List<String> segments) {
+    if (segments.length == 3 &&
+        segments[0] == 'v1' &&
+        segments[1] == 'agents' &&
+        segments[2] == 'sessions' &&
+        method == 'POST') {
+      return (201, sessionJson('s${++_created}'));
+    }
+    if (segments.length >= 4 &&
+        segments[0] == 'v1' &&
+        segments[1] == 'agents' &&
+        segments[2] == 'sessions') {
+      final id = segments[3];
+      if (segments.length == 4 && method == 'GET') {
+        return (200, sessionJson(id));
+      }
+      if (segments.length == 4 && method == 'DELETE') {
+        deleted.add(id);
+        return (204, null);
+      }
+      if (segments.length == 5 && segments[4] == 'responses' && method == 'POST') {
+        return (202, responseJson(id));
+      }
+      if (segments.length == 5 && segments[4] == 'tools' && method == 'POST') {
+        return (204, null);
+      }
+      if (segments.length == 6 && segments[4] == 'tools' && method == 'DELETE') {
+        return (204, null);
+      }
+    }
+    return (404, _error('not_found', 'no route'));
+  }
+
   Future<void> _handle(HttpRequest request) async {
     if (WebSocketTransformer.isUpgradeRequest(request)) {
-      final socket = await WebSocketTransformer.upgrade(request);
+      await socketsHeld;
+      if (refuseSockets) {
+        request.response.statusCode = 404;
+        await request.response.close();
+        refused++;
+        return;
+      }
+      final socket = await WebSocketTransformer.upgrade(
+        request,
+        protocolSelector: (protocols) =>
+            protocols.contains('stream-agents.v1') ? 'stream-agents.v1' : null,
+      );
       // Read, which also lets the socket notice the app closing its end.
       socket.listen((message) {
         said.add('$message');
@@ -58,11 +119,15 @@ final class FakeRouter {
       _sockets.add(socket);
       return;
     }
-    await request.drain<void>();
+    final rawBody = await utf8.decodeStream(request);
     final route = '${request.method} ${request.uri.path}';
     arrived.add(route);
+    if (request.method == 'POST' && request.uri.path.endsWith('/responses') && rawBody.isNotEmpty) {
+      askedBodies.add(jsonDecode(rawBody) as Map<String, Object?>);
+    }
     await _holds[route];
-    final (status, body) = _answers[route] ?? (404, _error('not_found', 'no route'));
+    final (status, body) =
+        _answers[route] ?? _defaultAnswer(request.method, request.uri.pathSegments);
     request.response.statusCode = status;
     if (body != null) {
       request.response.headers.contentType = ContentType.json;
@@ -72,14 +137,14 @@ final class FakeRouter {
   }
 }
 
-/// A session as the router writes one.
+/// A session as the router writes one, incognito so unit/widget tests need no Stream Chat server.
 Map<String, Object?> sessionJson(String id) => {
   'agent': 'docs',
   'agent_id': 'a1',
   'call_id': '',
   'call_type': 'agent',
   'config_id': 'c1',
-  'conversation_id': 'messaging:$id',
+  'conversation_id': '',
   'created_at': '2026-09-24T09:54:56.038055123-06:00',
   'id': id,
   'instructions': 'Be brief.',

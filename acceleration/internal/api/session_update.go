@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 )
 
@@ -17,15 +18,15 @@ type UpdateSessionRequest struct {
 	Description     *string         `json:"description,omitempty"`
 	Custom          *map[string]any `json:"custom,omitempty" doc:"Replaces the caller's labels whole. An empty object clears them."`
 	Pinned          *bool           `json:"pinned,omitempty" doc:"true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included."`
-	Llm             *string         `json:"llm,omitempty" doc:"The conversation model, a provider/model or a capability shortcut."`
-	Stt             *string         `json:"stt,omitempty"`
-	Tts             *string         `json:"tts,omitempty"`
-	Sts             *string         `json:"sts,omitempty" doc:"A speech-to-speech target, which makes the session native. Empty makes it a cascade again."`
-	Voice           *string         `json:"voice,omitempty" doc:"The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Empty returns to the provider's default."`
-	Thinking        *string         `json:"thinking,omitempty" enum:"none,minimal,low,medium,high"`
-	Temperature     *float64        `json:"temperature,omitempty"`
-	MaxOutputTokens *int            `json:"max_output_tokens,omitempty"`
-	Verbosity       *string         `json:"verbosity,omitempty" enum:"low,medium,high"`
+	Llm             *string         `json:"llm,omitempty" doc:"The conversation model, a provider/model or a capability shortcut." serverside:"true"`
+	Stt             *string         `json:"stt,omitempty" serverside:"true"`
+	Tts             *string         `json:"tts,omitempty" serverside:"true"`
+	Sts             *string         `json:"sts,omitempty" doc:"A speech-to-speech target, which makes the session native. Empty makes it a cascade again." serverside:"true"`
+	Voice           *string         `json:"voice,omitempty" doc:"The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Empty returns to the provider's default." serverside:"true"`
+	Thinking        *string         `json:"thinking,omitempty" enum:"none,minimal,low,medium,high" serverside:"true"`
+	Temperature     *float64        `json:"temperature,omitempty" serverside:"true"`
+	MaxOutputTokens *int            `json:"max_output_tokens,omitempty" serverside:"true"`
+	Verbosity       *string         `json:"verbosity,omitempty" enum:"low,medium,high" serverside:"true"`
 }
 
 func (*UpdateSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -46,11 +47,9 @@ type sessionResponse struct {
 	Body Session
 }
 
-func (s *Server) registerSessionUpdate(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerSessionUpdate(route *apirouting.Router) {
+	route.Patch("/agents/sessions/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateSession",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/sessions/{id}",
 		Summary:     "Change a session",
 		Description: "Renames a session, relabels it or moves it onto other models, for this session " +
 			"only: the agent config it started from is untouched. A field left out is left as it is. " +
@@ -77,7 +76,7 @@ func (s *Server) registerSessionUpdate(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.updateSession)
+	}, s.updateSession))
 }
 
 // updateSession renames, relabels or moves one session onto other models. A session that
@@ -92,11 +91,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	}
 
 	body := request.Body
-	settings, moving := settingsOf(body)
-	if moving && !ServerSideFrom(ctx) {
-		return nil, forbidden("a device may only change a session's title, " +
-			"description, custom and pinned; its models and voice are changed server-side")
-	}
+	settings, moving := toSessionSettings(body)
 	// Refused before anything is changed, so a request that cannot be pinned changes nothing.
 	if body.Pinned != nil && found.Live != nil && (s.store == nil || !found.Live.Recorded()) {
 		return nil, errUnrecordedPin
@@ -115,34 +110,35 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 			row.Title = override(row.Title, body.Title)
 			row.Description = override(row.Description, body.Description)
 			row.Custom = override(row.Custom, body.Custom)
-			if err := s.store.DescribeSession(ctx, row.CustomerID, row.ID, row.Title, row.Description,
+			if err := s.store.Sessions.Describe(ctx, row.CustomerID, row.ID, row.Title, row.Description,
 				value(body.Custom)); err != nil {
 				return nil, err
 			}
 		}
 		if body.Pinned != nil {
-			pinnedAt, err := s.store.PinSession(ctx, row.CustomerID, row.ID, *body.Pinned, time.Now().UTC())
+			pinnedAt, err := s.store.Sessions.Pin(ctx, row.CustomerID, row.ID, *body.Pinned, time.Now().UTC())
 			if err != nil {
 				return nil, err
 			}
 			row.PinnedAt = pinnedAt
 		}
-		return &sessionResponse{Body: storedSessionOf(row)}, nil
+		call, err := s.latestCall(ctx, row)
+		if err != nil {
+			return nil, err
+		}
+		return &sessionResponse{Body: renderStoredSession(row, call)}, nil
 	}
 
 	live := found.Live
 	if moving {
 		if err := live.SetSettings(ctx, settings); err != nil {
-			if errors.Is(err, session.ErrCardedToNative) {
-				return nil, errCardedSessionToNative
-			}
-			return nil, invalidRequest(err.Error())
+			return nil, settingsRefused(ctx, err)
 		}
 	}
 	if labels.Title != nil || labels.Description != nil || labels.Custom != nil {
 		live.Describe(ctx, labels)
 	}
-	rendered := sessionOf(ctx, live)
+	rendered := renderSession(ctx, live)
 	if body.Pinned != nil {
 		pinnedAt, err := s.sessions.Pin(ctx, live, *body.Pinned)
 		if errors.Is(err, session.ErrNotRecorded) {
@@ -169,16 +165,16 @@ func (s *Server) livePinnedAt(ctx context.Context, live *session.Session) *time.
 	if s.store == nil || !live.Recorded() {
 		return nil
 	}
-	row, err := s.store.StoredSession(ctx, live.Spec().CustomerID, live.ID())
+	row, err := s.store.Sessions.Get(ctx, live.Spec().CustomerID, live.ID())
 	if err != nil {
 		return nil
 	}
 	return row.PinnedAt
 }
 
-// settingsOf reads the models and voice an update asks for, and reports whether it asks
+// toSessionSettings reads the models and voice an update asks for, and reports whether it asks
 // for any.
-func settingsOf(body UpdateSessionRequest) (session.Settings, bool) {
+func toSessionSettings(body UpdateSessionRequest) (session.Settings, bool) {
 	settings := session.Settings{
 		LLM: body.Llm, STT: body.Stt, TTS: body.Tts, STS: body.Sts,
 		Voice: body.Voice, Temperature: body.Temperature, MaxOutputTokens: body.MaxOutputTokens,

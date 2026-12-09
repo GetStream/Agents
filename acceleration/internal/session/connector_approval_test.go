@@ -3,17 +3,23 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -34,6 +40,7 @@ type ConnectorApprovalSuite struct {
 }
 
 func TestConnectorApprovalSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConnectorApprovalSuite))
 }
 
@@ -91,6 +98,39 @@ func (s *ConnectorApprovalSuite) TestADeclinedCallIsNotSentAndTheModelIsTold() {
 	row := s.rows(connection)[0]
 	s.Equal(store.InvocationDenied, row.ErrorType)
 	s.Equal("declined by the person", row.ErrorMessage)
+}
+
+// The line of a call the user declined names its connector and says it failed: the report
+// is kept on the call's own context.
+func (s *ConnectorApprovalSuite) TestADeclinedCallIsReportedToTheAgent() {
+	d, _ := s.holding("whoami")
+	ctx, report := agent.WithToolReport(s.ctx)
+
+	answer := s.callInBackground(ctx, d, "call-1", "crm__whoami", "{}")
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, false, "Not now"))
+	s.answerOf(answer)
+
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: "declined by the person"}, *report)
+}
+
+// A call allowed after its connector was unbound is refused at the recheck, and its line
+// says so under the connector it was meant for.
+func (s *ConnectorApprovalSuite) TestACallUnboundWhileItWaitsIsReportedToTheAgent() {
+	d, _ := s.holding("whoami")
+	config, err := s.store.AgentConfigs.Get(s.ctx, s.customerID, d.spec.ConfigID)
+	s.Require().NoError(err)
+	ctx, report := agent.WithToolReport(s.ctx)
+
+	answer := s.callInBackground(ctx, d, "call-1", "crm__whoami", "{}")
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.rebind(config)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.answerOf(answer)
+
+	s.Equal(s.connectorID, report.Connector)
+	s.Equal(store.InvocationDenied, report.ErrorCode)
+	s.Contains(report.Error, "the agent config no longer binds it")
 }
 
 // An answer is matched on the call and on the command its reply answers, so an answer for
@@ -248,6 +288,217 @@ func (s *ConnectorApprovalSuite) TestApprovalAddedToTheConfigHoldsTheNextCall() 
 	s.Contains(s.answerOf(answer).said, `"status":"declined"`)
 }
 
+// approvalAddedAfterOpen is alice's session of a config whose binding has no approval when it
+// opens and gains it after, with the caller's kind set to kind and permissions to checker.
+func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker *permission.Checker) (*dispatcher, string) {
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	config := s.config(binding)
+	d := s.asking(config, "alice")
+	d.spec.CallerKind, d.approvals.permissions = kind, checker
+	binding.RequireApproval = []string{"whoami"}
+	s.rebind(config, binding)
+	return d, connection
+}
+
+// A guest cannot answer approvals, so a tool that gains approval after its session opened is answered at once
+// and never waits out approvalWait, whatever kind of device the caller is. This holds for a guest the router
+// minted, which has an account's kind, and for a scheduled run of a guest's task, whose turn has a server-side sender.
+func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() {
+	for name, caller := range map[string]struct {
+		kind              auth.Kind
+		guest, serverSide bool
+		sender            *routing.Caller
+	}{
+		"guest": {kind: auth.KindGuest}, "anonymous": {kind: auth.KindAnonymous},
+		"minted guest": {kind: auth.KindAuthenticated, guest: true}, "run of a guest's task": {kind: auth.KindGuest, serverSide: true},
+		"turn of a run of a guest's task": {kind: auth.KindGuest, serverSide: true,
+			sender: &routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
+	} {
+		s.Run(name, func() {
+			d, connection := s.approvalAddedAfterOpen(caller.kind, testPermissions)
+			d.spec.Caller.Guest, d.spec.Caller.ServerSide = caller.guest, caller.serverSide
+			d.approvals.wait = time.Minute
+			ctx := s.ctx
+			if caller.sender != nil {
+				ctx = agent.WithSender(ctx, *caller.sender)
+			}
+
+			parts, err := d.Run(ctx, llm.ToolCall{ID: "call-" + name, Name: "crm__whoami", Arguments: "{}"})
+
+			s.Require().NoError(err)
+			s.JSONEq(`{"status":"unavailable","message":"crm__whoami runs only once the user allows it, and this user may not allow it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat."}`, llm.TextOf(parts))
+			s.Empty(s.questionOfAny(), "nobody was asked")
+			s.Zero(s.provider.calls("primary"))
+			row := s.rows(connection)[0]
+			s.Equal(store.InvocationDenied, row.ErrorType)
+			s.Equal("declined: the caller may not approve", row.ErrorMessage)
+		})
+	}
+}
+
+// A signed-in user, the backend, a scheduled run of a signed-in user's task and a session the router opened (no caller
+// kind) can answer, so their call waits for the answer.
+func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
+	for name, caller := range map[string]struct {
+		kind       auth.Kind
+		serverSide bool
+	}{
+		"signed in": {auth.KindAuthenticated, false}, "backend": {auth.KindServer, true},
+		"run of a signed-in user's task": {auth.KindAuthenticated, true}, "router": {"", false},
+	} {
+		s.Run(name, func() {
+			d, _ := s.approvalAddedAfterOpen(caller.kind, testPermissions)
+			d.spec.Caller.ServerSide = caller.serverSide
+			callID := "call-" + name
+
+			answer := s.callInBackground(s.ctx, d, callID, "crm__whoami", "{}")
+
+			s.Require().Eventually(func() bool { return s.questionOf(callID) != nil }, 5*time.Second, 10*time.Millisecond)
+			s.NoError(d.answerApproval(callID, "command-1", anyone, true, ""))
+			s.Equal("primary", s.answerOf(answer).said)
+		})
+	}
+}
+
+// backendsSession is the session alice's backend opened for her, whose binding needed approval
+// when it opened, with its permissions checked by checker.
+func (s *ConnectorApprovalSuite) backendsSession(checker *permission.Checker) *dispatcher {
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	binding.RequireApproval = []string{"whoami"}
+	d := s.asking(s.config(binding), "alice")
+	d.spec.CallerKind, d.spec.Caller.ServerSide, d.approvals.permissions = auth.KindServer, true, checker
+	return d
+}
+
+// A guest can send a turn into a session its backend opened for its user id. The guest cannot
+// answer approvals, so a call of that turn is answered at once, though the session's caller could
+// answer.
+func (s *ConnectorApprovalSuite) TestAGuestsTurnOnItsBackendsSessionIsAnsweredAtOnce() {
+	for name, sender := range map[string]routing.Caller{
+		"guest":     {UserID: "alice", Verified: true, Guest: true},
+		"anonymous": {UserID: "alice"},
+	} {
+		s.Run(name, func() {
+			d := s.backendsSession(testPermissions)
+			d.approvals.wait = time.Minute
+
+			parts, err := d.Run(agent.WithSender(s.ctx, sender), llm.ToolCall{ID: "call-" + name, Name: "crm__whoami", Arguments: "{}"})
+
+			s.Require().NoError(err)
+			s.Contains(llm.TextOf(parts), "this user may not allow it")
+			s.Empty(s.questionOfAny(), "nobody was asked")
+			s.Zero(s.provider.calls("primary"))
+		})
+	}
+}
+
+// The control: on the same session the backend's own turn, a scheduled turn and a signed-in
+// user's turn still wait, since each of them can answer. The backend's turn waits on a session its
+// guest opened too: the backend sends for the guest's user id, but it can answer.
+func (s *ConnectorApprovalSuite) TestOtherTurnsOnTheBackendsSessionStillWait() {
+	for name, turn := range map[string]struct {
+		sender      routing.Caller
+		guestOpened bool
+	}{
+		"backend":                        {sender: routing.Caller{UserID: "alice", ServerSide: true, Verified: true}},
+		"scheduled":                      {sender: routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
+		"signed in":                      {sender: routing.Caller{UserID: "alice", Verified: true}},
+		"backend on its guest's session": {sender: routing.Caller{UserID: "alice", ServerSide: true, Verified: true}, guestOpened: true},
+	} {
+		s.Run(name, func() {
+			d := s.backendsSession(testPermissions)
+			if turn.guestOpened {
+				d, _ = s.approvalAddedAfterOpen(auth.KindGuest, testPermissions)
+			}
+			callID := "call-" + name
+
+			answer := s.callInBackground(agent.WithSender(s.ctx, turn.sender), d, callID, "crm__whoami", "{}")
+
+			s.Require().Eventually(func() bool { return s.questionOf(callID) != nil }, 5*time.Second, 10*time.Millisecond)
+			s.NoError(d.answerApproval(callID, "command-1", anyone, true, ""))
+			s.Equal("primary", s.answerOf(answer).said)
+		})
+	}
+}
+
+// When a guest's session opened, the check already counted the binding that needs approval. Its
+// calls are not counted again, so shadow does not overstate what enforce would take out.
+func (s *ConnectorApprovalSuite) TestShadowDoesNotCountABindingCheckedWhenTheSessionOpenedAgain() {
+	var logged bytes.Buffer
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+	logged.Reset()
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	binding.RequireApproval = []string{"whoami"}
+	d := s.asking(s.config(binding), "alice")
+	d.spec.CallerKind, d.approvals.permissions = auth.KindGuest, checker
+	turn := agent.WithSender(s.ctx, routing.Caller{UserID: "alice", Verified: true, Guest: true})
+
+	answer := s.callInBackground(turn, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.Empty(logged.String())
+}
+
+// An incognito session's id is never written down, so the shadow log line about its call leaves
+// the id out.
+func (s *ConnectorApprovalSuite) TestShadowLogsNoIdForAnIncognitoSession() {
+	var logged bytes.Buffer
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+	d, _ := s.approvalAddedAfterOpen(auth.KindGuest, checker)
+	d.spec.ID, d.spec.Incognito = "incognito-session", true
+	logged.Reset()
+
+	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.Contains(logged.String(), "would take a feature out of a device's session")
+	s.NotContains(logged.String(), "incognito-session")
+}
+
+// The manager hands its permission checker to the dispatchers it opens, so a guest's session
+// opened through it, whose binding gained approval since, is answered at once with no test
+// setting the checker by hand.
+func (s *ConnectorApprovalSuite) TestAManagersDispatcherAnswersAGuestsCallAtOnce() {
+	s.manager.options.Permissions = testPermissions
+	s.T().Cleanup(func() { s.manager.options.Permissions = nil })
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	config := s.config(binding)
+	spec := s.spec(config, "alice", nil)
+	spec.CallerKind = auth.KindGuest
+	d, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	binding.RequireApproval = []string{"whoami"}
+	s.rebind(config, binding)
+
+	said, err := s.call(d, "crm__whoami", "{}")
+
+	s.Require().NoError(err)
+	s.Contains(said, "this user may not allow it")
+	s.Zero(s.provider.calls("primary"))
+}
+
+// Shadow lets the guest's call wait for an answer, and counts the refusal that enforce would have made.
+func (s *ConnectorApprovalSuite) TestShadowHoldsAGuestsCallAndCountsIt() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.ToolApprove))
+	before := testutil.ToFloat64(counted)
+	d, _ := s.approvalAddedAfterOpen(auth.KindGuest, shadowPermissions)
+
+	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
+}
+
 // Approval taken off the config does not free the calls of a session opened with it.
 func (s *ConnectorApprovalSuite) TestApprovalTakenOffTheConfigStillHoldsTheSessionsCalls() {
 	connection := s.connection("", "primary")
@@ -294,6 +545,82 @@ func (s *ConnectorApprovalSuite) TestOnlyTheSessionsUserOrItsBackendMayAnswer() 
 	s.Equal("primary", s.answerOf(again).said)
 }
 
+// The session's user is asked as the kind of caller that opened it: a guest or an anonymous
+// caller going by alice's id is not her.
+func (s *ConnectorApprovalSuite) TestACallerOfAnotherKindGoingByTheUsersIdMayNotAnswer() {
+	session := s.holdingAs(auth.KindAuthenticated)
+
+	answer := s.callInBackground(s.ctx, session.connectors, "call-1", "crm__whoami", "{}")
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+
+	s.ErrorIs(session.AnswerConnectorApproval("call-1", "command-1", true, "",
+		Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindGuest}), ErrApprovalAskedOfAnother, "a guest")
+	s.ErrorIs(session.AnswerConnectorApproval("call-1", "command-1", true, "",
+		Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindAnonymous}), ErrApprovalAskedOfAnother, "an anonymous caller")
+	s.NoError(session.AnswerConnectorApproval("call-1", "command-1", true, "",
+		Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindAuthenticated}), "alice")
+	s.Equal("primary", s.answerOf(answer).said)
+}
+
+// A guest's own session asks them as a guest: a signed-in user of the same id is not them.
+func (s *ConnectorApprovalSuite) TestAGuestAnswersTheCallOfTheirSessionAndAUserOfTheirIdDoesNot() {
+	session := s.holdingAs(auth.KindGuest)
+
+	answer := s.callInBackground(s.ctx, session.connectors, "call-1", "crm__whoami", "{}")
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+
+	s.ErrorIs(session.AnswerConnectorApproval("call-1", "command-1", true, "",
+		Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindAuthenticated}), ErrApprovalAskedOfAnother, "a user")
+	s.NoError(session.AnswerConnectorApproval("call-1", "command-1", true, "",
+		Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindGuest}), "the guest")
+	s.Equal("primary", s.answerOf(answer).said)
+}
+
+// A session the backend opened in alice's name asks alice, who answers from her own device as
+// she reaches the session itself, signed in or as a guest; an anonymous caller naming her does
+// not.
+func (s *ConnectorApprovalSuite) TestAUserAnswersTheCallOfTheSessionTheirBackendOpenedForThem() {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
+		session := s.holdingAs(auth.KindServer)
+		id := "call-" + string(kind)
+
+		answer := s.callInBackground(s.ctx, session.connectors, id, "crm__whoami", "{}")
+		s.Require().Eventually(func() bool { return s.questionOf(id) != nil }, 5*time.Second, 10*time.Millisecond)
+
+		s.ErrorIs(session.AnswerConnectorApproval(id, "command-1", true, "",
+			Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindAnonymous}), ErrApprovalAskedOfAnother, "an anonymous caller")
+		s.NoError(session.AnswerConnectorApproval(id, "command-1", true, "",
+			Owner{CustomerID: s.customerID, UserID: "alice", Kind: kind}), "alice, %s", kind)
+		s.Equal("primary", s.answerOf(answer).said)
+	}
+}
+
+// The writer of the message a reply answers is named by the hook by id alone, which says nothing
+// of what kind of caller they are: any verified caller of that id answers for them, and an
+// anonymous one naming them does not.
+func (s *ConnectorApprovalSuite) TestAVerifiedCallerOfTheWritersIdAnswersTheCallTheirMessageAsked() {
+	for _, kind := range []auth.Kind{auth.KindAuthenticated, auth.KindGuest} {
+		session := s.holdingAs(auth.KindAuthenticated)
+		asks := session.connectors.approvals.await
+		session.connectors.approvals.await = func(owner, callID, arguments string, approval persistent.ToolApproval) (string, string, bool) {
+			command, _, asked := asks(owner, callID, arguments, approval)
+			return command, "bob", asked
+		}
+		id := "call-" + string(kind)
+
+		answer := s.callInBackground(s.ctx, session.connectors, id, "crm__whoami", "{}")
+		s.Require().Eventually(func() bool { return s.questionOf(id) != nil }, 5*time.Second, 10*time.Millisecond)
+
+		s.ErrorIs(session.AnswerConnectorApproval(id, "command-1", true, "",
+			Owner{CustomerID: s.customerID, UserID: "alice", Kind: auth.KindAuthenticated}), ErrApprovalAskedOfAnother, "the session's user")
+		s.ErrorIs(session.AnswerConnectorApproval(id, "command-1", true, "",
+			Owner{CustomerID: s.customerID, UserID: "bob", Kind: auth.KindAnonymous}), ErrApprovalAskedOfAnother, "an anonymous caller")
+		s.NoError(session.AnswerConnectorApproval(id, "command-1", true, "",
+			Owner{CustomerID: s.customerID, UserID: "bob", Kind: kind}), "bob, %s", kind)
+		s.Equal("primary", s.answerOf(answer).said)
+	}
+}
+
 // A binding without require_approval sends its call as on base (probe on 29091a59: the
 // call answered "primary", reached the provider once, and its row has no error_type).
 func (s *ConnectorApprovalSuite) TestABindingWithoutApprovalSendsTheCallAsBefore() {
@@ -331,7 +658,7 @@ func (s *ConnectorApprovalSuite) TestTheQuestionCarriesTheCallsArguments() {
 // call is not sent (probe on fe5ed52d: it reached the provider).
 func (s *ConnectorApprovalSuite) TestABindingRemovedWhileTheCallWaitsIsNotSent() {
 	d, connection := s.holding("whoami")
-	config, err := s.store.AgentConfig(s.ctx, s.customerID, d.spec.ConfigID)
+	config, err := s.store.AgentConfigs.Get(s.ctx, s.customerID, d.spec.ConfigID)
 	s.Require().NoError(err)
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
@@ -352,7 +679,7 @@ func (s *ConnectorApprovalSuite) TestAConfigDeletedWhileTheCallWaitsIsNotSent() 
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
 	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
-	s.Require().NoError(s.store.DeleteAgentConfig(s.ctx, s.customerID, d.spec.ConfigID))
+	s.Require().NoError(s.store.AgentConfigs.Delete(s.ctx, s.customerID, d.spec.ConfigID))
 	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
 	got := s.answerOf(answer)
 
@@ -425,6 +752,13 @@ func (s *ConnectorApprovalSuite) holdingWith(change func(*store.ConnectorBinding
 	binding.RequireApproval = approval
 	change(&binding)
 	return s.asking(s.config(binding), "alice"), connection
+}
+
+// holdingAs is holding("whoami") as alice's session, opened by a caller of kind.
+func (s *ConnectorApprovalSuite) holdingAs(kind auth.Kind) *Session {
+	d, _ := s.holding("whoami")
+	d.spec.CallerKind = kind
+	return &Session{spec: d.spec, connectors: d}
 }
 
 // asking is a dispatcher for user's session of config whose conversation asks only alice, as
@@ -502,7 +836,7 @@ func (s *ConnectorApprovalSuite) rows(connection string) []store.ConnectorInvoca
 	var rows []store.ConnectorInvocation
 	s.Require().Eventually(func() bool {
 		var err error
-		rows, err = s.store.ConnectorInvocations(s.ctx, s.customerID, connection, 0, nil)
+		rows, err = s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: connection, Limit: 0, After: nil})
 		return err == nil && len(rows) > 0
 	}, 5*time.Second, 20*time.Millisecond)
 	return rows
@@ -510,4 +844,4 @@ func (s *ConnectorApprovalSuite) rows(connection string) []store.ConnectorInvoca
 
 // anyone lets whoever answers a held call answer it, for a test of the hold rather than of who
 // may answer (Session.AnswerConnectorApproval).
-func anyone(string) bool { return true }
+func anyone(Owner) bool { return true }

@@ -16,9 +16,9 @@ import (
 )
 
 // clientName is how the router names itself to an authorization server, in a registration
-// and in its client metadata document, as the prototype did (internal/mcp/oauth.go:661,740
-// on codex/connector-support at cf62af0d).
-const clientName = "Vision Agents"
+// and in its client metadata document: the product's name, which a consent screen shows the
+// person who signs in (README.md, «Stream Agents is a Go backend»).
+const clientName = "Stream Agents"
 
 // grantTypes and responseTypes are what a registered client asks for: the code grant and
 // its refresh (RFC 7591 section 2, grant_types and response_types).
@@ -145,6 +145,16 @@ func (e *ClientRemovedError) Error() string {
 	return "oauth2code: the " + whose + " OAuth client for this connector was removed; the connection needs a reconnect"
 }
 
+// ClientError is a preregistered client the scheme cannot use as it is: it changed during the
+// consent, or has no secret its authentication needs. Reason is written for whoever
+// configures the connector's client, and quotes no URL. It is not ManifestError, which is the
+// connector's own manifest, and not ClientRemovedError, which needs a reconnect.
+type ClientError struct {
+	Reason string
+}
+
+func (e *ClientError) Error() string { return "oauth2code: " + e.Reason }
+
 // clientSecret is c with the secret the token request needs: a preregistered client's is
 // looked up again, so the attempt never carried it.
 func (s *Scheme) clientSecret(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, c client) (client, error) {
@@ -168,11 +178,11 @@ func (s *Scheme) clientSecret(ctx context.Context, ref core.ConnectionRef, m cor
 		}
 	}
 	if found.ID != c.ID {
-		return client{}, fmt.Errorf("oauth2code: the %s client changed during the consent; start it again", c.RegistrationMethod)
+		return client{}, &ClientError{Reason: fmt.Sprintf("the %s client changed during the consent; start it again", c.RegistrationMethod)}
 	}
 	c.Secret = found.Secret
 	if c.AuthMethod != core.AuthNone && c.Secret == "" {
-		return client{}, fmt.Errorf("oauth2code: the %s client has no secret for %s", c.RegistrationMethod, c.AuthMethod)
+		return client{}, &ClientError{Reason: fmt.Sprintf("the %s client has no secret for %s", c.RegistrationMethod, c.AuthMethod)}
 	}
 	return c, nil
 }
@@ -192,7 +202,7 @@ func preregisteredMethod(m core.ResolvedManifest, d server, c Client) (core.Clie
 		case slices.Contains(d.AuthMethods, string(core.AuthClientSecretPost)):
 			method = core.AuthClientSecretPost
 		default:
-			return "", fmt.Errorf("oauth2code: the authorization server supports neither client_secret_basic nor client_secret_post, only %v", d.AuthMethods)
+			return "", &ManifestError{Reason: fmt.Sprintf("the authorization server supports neither client_secret_basic nor client_secret_post, only %v", d.AuthMethods)}
 		}
 	}
 	return method, checkMethod(method, d)
@@ -214,7 +224,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 		case slices.Contains(d.AuthMethods, string(core.AuthClientSecretPost)):
 			method = core.AuthClientSecretPost
 		default:
-			return client{}, fmt.Errorf("oauth2code: the authorization server offers no client authentication this scheme has: %v", d.AuthMethods)
+			return client{}, &ManifestError{Reason: fmt.Sprintf("the authorization server offers no client authentication this scheme has: %v", d.AuthMethods)}
 		}
 	}
 	if err := checkMethod(method, d); err != nil {
@@ -334,10 +344,10 @@ func hostOf(raw string) string {
 // methods (RFC 8414 section 2), accepts it.
 func checkMethod(method core.ClientAuthMethod, d server) error {
 	if !slices.Contains(supportedMethods, method) {
-		return fmt.Errorf("oauth2code: client authentication %q is not implemented (only %v)", method, supportedMethods)
+		return &ManifestError{Reason: fmt.Sprintf("client authentication %q is not implemented (only %v)", method, supportedMethods)}
 	}
 	if len(d.AuthMethods) > 0 && !slices.Contains(d.AuthMethods, string(method)) {
-		return fmt.Errorf("oauth2code: the authorization server does not accept %s, only %v", method, d.AuthMethods)
+		return &ManifestError{Reason: fmt.Sprintf("the authorization server does not accept %s, only %v", method, d.AuthMethods)}
 	}
 	return nil
 }

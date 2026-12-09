@@ -5,8 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,8 +21,11 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
 
 // fakeElevenLabs is a WebSocket server that speaks the multi-stream protocol, so the
@@ -96,6 +103,10 @@ type ElevenLabsSuite struct {
 }
 
 // refusals is how many refusals of status the pool of ELEVENLABS_API_KEY has counted.
+func callerRefusals(t *testing.T, status string) float64 {
+	return keypooltest.Series(t, "router_keypool_refused_attempts_total", "ELEVENLABS_API_KEY")["/customer/tts/"+status]
+}
+
 func refusals(t *testing.T, status string) float64 {
 	return keypooltest.Refused(t, "ELEVENLABS_API_KEY", status)
 }
@@ -123,7 +134,7 @@ func (s *ElevenLabsSuite) connect(fake *fakeElevenLabs, options Options) (*TTS, 
 	}
 	provider := s.newTTS(options)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(keypool.WithCaller(context.Background(), "tts", "eleven"), 5*time.Second)
 	s.T().Cleanup(cancel)
 	s.Require().NoError(provider.Start(ctx))
 
@@ -512,6 +523,27 @@ func (s *ElevenLabsSuite) TestAServerErrorIsReportedWithoutKillingTheSession() {
 	s.ErrorContains(failure.Err, "voice not found")
 	s.Equal("u1", failure.SynthesisID)
 	s.False(failure.Fatal, "one bad utterance should not close the connection")
+}
+
+func (s *ElevenLabsSuite) TestAServerErrorIsAFailureOfTheProvider() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage,
+		[]byte(`{"contextId":"u1","error":"voice not found"}`)))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		_, failed := event.(tts.Error)
+		return failed
+	})
+	failure := events[len(events)-1].(tts.Error)
+
+	s.EqualError(failure.Err, "voice not found")
+	_, fromProvider := errors.AsType[*providerfailure.Error](failure.Err)
+	s.True(fromProvider, "an error frame that ElevenLabs sent is the provider's, not the router's")
 }
 
 func (s *ElevenLabsSuite) TestCloseSettlesAnUtteranceThatNeverFinished() {
@@ -933,6 +965,69 @@ func (s *ElevenLabsSuite) TestAStaleSocketFinalCannotSettleAReusedID() {
 	s.False(complete.Interrupted)
 }
 
+func (s *ElevenLabsSuite) TestAlignmentEmitsWordTimings() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider := s.newTTS(Options{BaseURL: fake.baseURL()})
+	defer provider.Close()
+
+	ctx, cancel := context.WithTimeout(s.T().Context(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	conn := fake.accept()
+	dialled := <-fake.url
+	s.Contains(dialled, "sync_alignment=true", "must ask ElevenLabs for alignment frames")
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hi all there", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// 400 ms of mono PCM at DefaultSampleRate.
+	chunk400ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*400/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	// Audio-only preamble (200 ms) before any alignment frame: later alignment must shift past it.
+	chunk200ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*200/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk200ms),
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk400ms),
+		"alignment": map[string]any{
+			"chars":            []string{"H", "i", " ", "a", "l", "l"},
+			"charStartTimesMs": []float64{0, 50, 120, 180, 230, 290},
+			"charsDurationsMs": []float64{50, 70, 60, 50, 60, 80},
+		},
+	}))
+	// Alignment-only frame with chunk-relative timestamps after 600 ms total audio.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"alignment": map[string]any{
+			"chars":            []string{"t", "h", "e", "r", "e"},
+			"charStartTimesMs": []float64{0, 40, 80, 120, 160},
+			"charsDurationsMs": []float64{40, 40, 40, 40, 60},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			s.Equal("u1", wt.SynthesisID)
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{
+		{Word: "Hi", StartMs: 200, EndMs: 320},
+		{Word: "all", StartMs: 380, EndMs: 570},
+		{Word: "there", StartMs: 600, EndMs: 820},
+	}, got)
+}
+
 func (s *ElevenLabsSuite) TestCloseCancelsAStalledReplacementHandshake() {
 	requestSeen := make(chan struct{}, 2)
 	firstServerConn := make(chan *websocket.Conn, 1)
@@ -1048,6 +1143,33 @@ func (s *ElevenLabsSuite) TestAKeyWithNoQuotaLeftIsCountedAsRefused() {
 	s.Equal(before+1, refusals(s.T(), "quota_exceeded"))
 }
 
+// A frame refusal after the handshake is counted for the product and the model the session was
+// started for (keypool.WithCaller), which the session keeps from Start.
+func (s *ElevenLabsSuite) TestAKeyWithNoQuotaLeftIsCountedForTheCallerTheSessionStartedFor() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider := s.newTTS(Options{APIKey: "elevenlabs-" + rand.Text(), BaseURL: fake.baseURL(), CloseTimeout: 50 * time.Millisecond})
+	defer provider.Close()
+	ctx, cancel := context.WithTimeout(keypool.WithCaller(context.Background(), "tts", "eleven_flash_v2_5"), 5*time.Second)
+	defer cancel()
+	counted := func() float64 {
+		return keypooltest.Series(s.T(), "router_keypool_refused_attempts_total", "ELEVENLABS_API_KEY")["/customer/tts/quota_exceeded"]
+	}
+	before := counted()
+	s.Require().NoError(provider.Start(ctx))
+	conn := fake.accept()
+	s.Require().NotNil(conn)
+
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage,
+		[]byte(`{"message":"This request exceeds your API key quota.","error":"quota_exceeded","code":1008}`)))
+	s.collect(provider, func(event tts.Event) bool {
+		_, failed := event.(tts.Error)
+		return failed
+	})
+
+	s.Equal(before+1, counted(), "a customer's key, so the model is not named")
+}
+
 // invalidKeyFrame is the frame ElevenLabs sent a made-up key on 2026-10-28, right after the
 // handshake, before closing with 1008 0.8s later.
 const invalidKeyFrame = `{"message":"API key is invalid.","error":"invalid_api_key","code":1008}`
@@ -1059,7 +1181,7 @@ func (s *ElevenLabsSuite) refusedBy(frames ...string) float64 {
 	defer fake.close()
 	provider, conn := s.connect(fake, Options{APIKey: "sk_" + rand.Text()})
 	defer provider.Close()
-	before := refusals(s.T(), "invalid_key")
+	before := callerRefusals(s.T(), "invalid_key")
 
 	for _, frame := range frames {
 		s.Require().NoError(conn.WriteMessage(websocket.TextMessage, []byte(frame)))
@@ -1071,7 +1193,7 @@ func (s *ElevenLabsSuite) refusedBy(frames ...string) float64 {
 		}
 		return failures == len(frames)
 	})
-	return refusals(s.T(), "invalid_key") - before
+	return callerRefusals(s.T(), "invalid_key") - before
 }
 
 func (s *ElevenLabsSuite) TestAnInvalidKeyFrameIsCountedOncePerConnection() {
@@ -1080,4 +1202,500 @@ func (s *ElevenLabsSuite) TestAnInvalidKeyFrameIsCountedOncePerConnection() {
 
 func (s *ElevenLabsSuite) TestAnotherErrorFrameIsNotAnInvalidKey() {
 	s.Zero(s.refusedBy(`{"message":"API key is invalid.","error":"invalid_request","code":1008}`))
+}
+
+func (s *ElevenLabsSuite) TestAServerErrorSettlesAndRemovesActiveUtterance() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientMessages(conn, 3)
+	s.Require().NoError(conn.WriteMessage(websocket.TextMessage,
+		[]byte(`{"contextId":"u1","error":"voice not found"}`)))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		complete, ok := event.(tts.SynthesisComplete)
+		return ok && complete.SynthesisID == "u1"
+	})
+
+	var sawError bool
+	var sawComplete bool
+	for _, event := range events {
+		switch typed := event.(type) {
+		case tts.Error:
+			if typed.SynthesisID == "u1" {
+				sawError = true
+				s.False(typed.Fatal)
+			}
+		case tts.SynthesisComplete:
+			if typed.SynthesisID == "u1" {
+				sawComplete = true
+			}
+		}
+	}
+	s.True(sawError)
+	s.True(sawComplete, "a server error must settle the active utterance rather than leaking it")
+
+	provider.mu.Lock()
+	activeCount := len(provider.active)
+	provider.mu.Unlock()
+	s.Zero(activeCount)
+
+	s.Require().NoError(provider.Close())
+	for _, event := range s.collect(provider, func(tts.Event) bool { return false }) {
+		if complete, ok := event.(tts.SynthesisComplete); ok && complete.SynthesisID == "u1" {
+			s.Fail("an utterance settled by a server error must not be completed again on Close")
+		}
+	}
+}
+
+func (s *ElevenLabsSuite) TestTerminalIDsAreBoundedAndEvictedIDCanBeReused() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	for i := range 65 {
+		id := fmt.Sprintf("id-%d", i)
+		s.Require().NoError(provider.Synthesize(tts.Request{ID: id, Text: "piece"}))
+		s.clientMessages(conn, 2)
+		s.Require().NoError(provider.Interrupt())
+		s.clientMessages(conn, 1)
+		s.collect(provider, func(event tts.Event) bool {
+			complete, ok := event.(tts.SynthesisComplete)
+			return ok && complete.SynthesisID == id
+		})
+	}
+
+	provider.mu.Lock()
+	terminalCount := len(provider.terminalIDs)
+	provider.mu.Unlock()
+	s.Equal(64, terminalCount, "terminalIDs must stay bounded")
+
+	// The most recently interrupted ID is still suppressed.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "id-64", Text: "late", Final: true}))
+
+	// The oldest ID was evicted and can now be reused cleanly.
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "id-0", Text: "reused", Final: true}))
+	messages := s.clientMessages(conn, 3)
+	s.Equal("id-0", messages[0].ContextID)
+	s.Equal("reused ", messages[1].Text)
+	s.True(messages[2].CloseContext)
+
+	samples := []int16{100, -100, 200, -200}
+	s.Require().NoError(speak(conn, "id-0", samples))
+	s.Require().NoError(finish(conn, "id-0"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		complete, ok := event.(tts.SynthesisComplete)
+		return ok && complete.SynthesisID == "id-0"
+	})
+	var heard bool
+	for _, event := range events {
+		if chunk, ok := event.(tts.AudioChunk); ok && chunk.SynthesisID == "id-0" {
+			heard = true
+			s.Equal(samples, chunk.Audio.Samples)
+		}
+	}
+	s.True(heard)
+}
+
+func (s *ElevenLabsSuite) TestFailedReconnectLeavesSessionRedialable() {
+	var reject atomic.Bool
+	rejected := make(chan struct{}, 1)
+	conns := make(chan *websocket.Conn, 4)
+	done := make(chan struct{})
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reject.Load() {
+			select {
+			case rejected <- struct{}{}:
+			default:
+			}
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		conns <- conn
+		<-done
+	}))
+	defer func() {
+		close(done)
+		server.Close()
+	}()
+
+	provider := s.newTTS(Options{
+		BaseURL:      "ws://" + strings.TrimPrefix(server.URL, "http://"),
+		CloseTimeout: 50 * time.Millisecond,
+	})
+	defer provider.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.Require().NoError(provider.Start(ctx))
+	first := <-conns
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(first.WriteControl(
+		websocket.CloseMessage,
+		websocket.FormatCloseMessage(websocket.CloseNormalClosure, "idle"),
+		time.Now().Add(time.Second),
+	))
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Disconnected); return ok })
+
+	// Fail the first reconnect attempt and verify the session stays in Disconnected.
+	reject.Store(true)
+	err := provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true})
+	s.Require().Error(err)
+	select {
+	case <-rejected:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Synthesize did not attempt a reconnect while server was rejecting")
+	}
+
+	reject.Store(false)
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "recovered", Final: true}))
+	var second *websocket.Conn
+	select {
+	case second = <-conns:
+	case <-time.After(5 * time.Second):
+		s.FailNow("Synthesize did not redial after a failed reconnect")
+	}
+	messages := s.clientMessages(second, 3)
+	s.Equal("u2", messages[0].ContextID)
+	s.Equal("recovered ", messages[1].Text)
+	s.True(messages[2].CloseContext)
+
+	samples := []int16{300, -300, 600, -600}
+	s.Require().NoError(speak(second, "u2", samples))
+	s.Require().NoError(finish(second, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		complete, ok := event.(tts.SynthesisComplete)
+		return ok && complete.SynthesisID == "u2"
+	})
+	var heard bool
+	for _, event := range events {
+		if chunk, ok := event.(tts.AudioChunk); ok && chunk.SynthesisID == "u2" {
+			heard = true
+			s.Equal(samples, chunk.Audio.Samples)
+		}
+	}
+	s.True(heard)
+}
+
+// badVoiceIDs are ids that could leave the URL path segment the voice is put in.
+var badVoiceIDs = []string{"..", "a/../../v1/user", "abc?x=1", "abc#x", "abc%2F", "abc def", "a.b"}
+
+func (s *ElevenLabsSuite) TestAVoiceIdThatIsNotElevenLabsIsRefusedBeforeAnyUrl() {
+	for _, id := range badVoiceIDs {
+		_, err := New(Options{APIKey: "k", VoiceID: id})
+		s.ErrorIs(err, ErrRefused, "%q: the caller's mistake, not the provider's fault", id)
+		s.ErrorIs(err, voiceid.ErrInvalid, "%q", id)
+
+		_, err = NewDialogue(Options{APIKey: "k", VoiceID: id})
+		s.ErrorIs(err, ErrRefused, "dialogue %q", id)
+	}
+	// The voice ElevenLabs hands out, and the default when none is named, still build.
+	s.Equal("/v1/text-to-speech/21m00Tcm4TlvDq8ikWAM/multi-stream-input",
+		s.endpoint(Options{VoiceID: "21m00Tcm4TlvDq8ikWAM"}).Path)
+	s.Equal("/v1/text-to-speech/"+DefaultVoiceID+"/multi-stream-input", s.endpoint(Options{}).Path)
+}
+
+// The language and model are query values: whatever they hold, they cannot add a parameter
+// or end the query.
+func (s *ElevenLabsSuite) TestTheQueryIsEncodedValueByValue() {
+	endpoint := s.endpoint(Options{Model: "eleven_multilingual_v2", Language: "ES&voice_id=x#y"})
+
+	s.Equal(url.Values{
+		"model_id":       {"eleven_multilingual_v2"},
+		"output_format":  {"pcm_" + strconv.Itoa(DefaultSampleRate)},
+		"auto_mode":      {"true"},
+		"sync_alignment": {"true"},
+		"language_code":  {"es&voice_id=x#y"},
+	}, endpoint.Query())
+	s.Empty(endpoint.Fragment)
+}
+
+func (s *ElevenLabsSuite) endpoint(options Options) *url.URL {
+	parsed, err := url.Parse(s.newTTS(options).url())
+	s.Require().NoError(err)
+	return parsed
+}
+
+func (s *ElevenLabsSuite) TestServerErrorForInterruptedContextIsIgnored() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "long answer"}))
+	s.clientMessages(conn, 2)
+	s.Require().NoError(provider.Interrupt())
+	s.clientMessages(conn, 1)
+	s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+
+	// A late server error naming the already-interrupted context must not emit tts.Error.
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"error":     "context_not_found",
+		"message":   "Context already closed",
+	}))
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u2", Text: "next", Final: true}))
+	s.clientMessages(conn, 3)
+	s.Require().NoError(finish(conn, "u2"))
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u2"
+	})
+	for _, ev := range events {
+		_, isErr := ev.(tts.Error)
+		s.False(isErr, "late server error for interrupted context u1 must not emit tts.Error")
+	}
+}
+
+func (s *ElevenLabsSuite) TestCumulativeAlignmentWithTrailingSilenceDoesNotShift() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Hello world today", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// Each frame carries 500ms of PCM audio, while the spoken words end before the trailing
+	// silence so cumulative timestamps on frame 2 start slightly before the 500ms audio boundary.
+	chunk500ms := audio.PcmData{Samples: make([]int16, DefaultSampleRate*500/1000), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk500ms),
+		"alignment": map[string]any{
+			"chars":            []string{"H", "e", "l", "l", "o"},
+			"charStartTimesMs": []float64{0, 80, 160, 240, 320},
+			"charsDurationsMs": []float64{80, 80, 80, 80, 100},
+		},
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk500ms),
+		"alignment": map[string]any{
+			"chars":            []string{"w", "o", "r", "l", "d"},
+			"charStartTimesMs": []float64{460, 540, 620, 700, 780},
+			"charsDurationsMs": []float64{80, 80, 80, 80, 100},
+		},
+	}))
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"audio":     base64.StdEncoding.EncodeToString(chunk500ms),
+		"alignment": map[string]any{
+			"chars":            []string{"t", "o", "d", "a", "y"},
+			"charStartTimesMs": []float64{920, 980, 1040, 1100, 1160},
+			"charsDurationsMs": []float64{60, 60, 60, 60, 80},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{
+		{Word: "Hello", StartMs: 0, EndMs: 420},
+		{Word: "world", StartMs: 460, EndMs: 880},
+		{Word: "today", StartMs: 920, EndMs: 1240},
+	}, got)
+}
+
+func (s *ElevenLabsSuite) TestAlignmentFallsBackToNormalizedWhenPrimaryCharsEmpty() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{})
+	defer provider.Close()
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "Ok", Final: true}))
+	s.clientMessages(conn, 3)
+
+	s.Require().NoError(conn.WriteJSON(map[string]any{
+		"contextId": "u1",
+		"alignment": map[string]any{"chars": []string{}},
+		"normalizedAlignment": map[string]any{
+			"chars":            []string{"O", "k"},
+			"charStartTimesMs": []float64{0, 60},
+			"charsDurationsMs": []float64{60, 80},
+		},
+	}))
+	s.Require().NoError(finish(conn, "u1"))
+
+	events := s.collect(provider, func(event tts.Event) bool {
+		done, ok := event.(tts.SynthesisComplete)
+		return ok && done.SynthesisID == "u1"
+	})
+	var got []tts.WordTiming
+	for _, ev := range events {
+		if wt, ok := ev.(tts.WordTimings); ok {
+			got = append(got, wt.Words...)
+		}
+	}
+	s.Require().Equal([]tts.WordTiming{{Word: "Ok", StartMs: 0, EndMs: 140}}, got)
+}
+
+func (s *ElevenLabsSuite) TestCloseWaitsForDisconnectSettlementBeforeClosingEvents() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{CloseTimeout: time.Second})
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// Fill the 64-slot Events buffer (SynthesisStarted holds slot 1, plus 63 audio chunks)
+	// so readLoop reaches EOF from conn.Close(), enters connectionEnded (popping u1 and
+	// clearing t.conn), and blocks in emitter.Send until the consumer drains.
+	pcm := audio.PcmData{Samples: make([]int16, 160), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	for range 63 {
+		s.Require().NoError(conn.WriteJSON(map[string]any{
+			"contextId": "u1",
+			"audio":     base64.StdEncoding.EncodeToString(pcm),
+		}))
+	}
+	s.Require().NoError(conn.Close())
+
+	// Wait deterministically until connectionEnded has detached the socket and taken u1.
+	s.Require().Eventually(func() bool {
+		provider.mu.Lock()
+		defer provider.mu.Unlock()
+		return provider.conn == nil && len(provider.active) == 0
+	}, 5*time.Second, time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	// Give Close a moment to reach socket-teardown wait while the buffer is still full.
+	time.Sleep(20 * time.Millisecond)
+
+	var events []tts.Event
+	for ev := range provider.Events() {
+		events = append(events, ev)
+	}
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(5 * time.Second):
+		s.FailNow("Close never returned")
+	}
+
+	var completed int
+	for _, ev := range events {
+		if done, ok := ev.(tts.SynthesisComplete); ok && done.SynthesisID == "u1" {
+			completed++
+			s.True(done.Interrupted)
+		}
+	}
+	s.Equal(1, completed, "u1 popped by connectionEnded must be delivered before Events closes")
+}
+
+func (s *ElevenLabsSuite) TestCloseDoesNotDeadlockWhenEmitterBufferIsFull() {
+	fake := newFakeElevenLabs()
+	defer fake.close()
+	provider, conn := s.connect(fake, Options{CloseTimeout: 100 * time.Millisecond})
+	<-fake.url
+	s.collect(provider, func(event tts.Event) bool { _, ok := event.(tts.Connected); return ok })
+
+	s.Require().NoError(provider.Synthesize(tts.Request{ID: "u1", Text: "hello", Final: true}))
+	s.clientMessages(conn, 3)
+
+	// Fill the 64-slot Events buffer and intentionally stop reading before calling Close.
+	pcm := audio.PcmData{Samples: make([]int16, 160), SampleRate: DefaultSampleRate, Channels: 1}.Bytes()
+	for range 65 {
+		s.Require().NoError(conn.WriteJSON(map[string]any{
+			"contextId": "u1",
+			"audio":     base64.StdEncoding.EncodeToString(pcm),
+		}))
+	}
+	s.Require().Eventually(func() bool {
+		blocked, _ := provider.emitter.Blocked()
+		return blocked
+	}, 5*time.Second, time.Millisecond)
+
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- provider.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		s.Require().NoError(err)
+	case <-time.After(2 * time.Second):
+		s.FailNow("Close deadlocked when the consumer stopped draining Events")
+	}
+}
+
+func (s *ElevenLabsSuite) TestConnectedPrecedesImmediateDisconnect() {
+	// Server upgrades and drops immediately; Connected must still precede Error/Disconnected.
+	upgrader := websocket.Upgrader{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	}))
+	defer server.Close()
+
+	for range 20 {
+		provider, err := New(Options{
+			APIKey:       "test-key",
+			VoiceID:      "v1",
+			BaseURL:      "ws://" + strings.TrimPrefix(server.URL, "http://"),
+			CloseTimeout: 50 * time.Millisecond,
+		})
+		s.Require().NoError(err)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		s.Require().NoError(provider.Start(ctx))
+		cancel()
+
+		events := s.collect(provider, func(ev tts.Event) bool {
+			_, isErr := ev.(tts.Error)
+			_, isDisc := ev.(tts.Disconnected)
+			return isErr || isDisc
+		})
+		s.Require().NoError(provider.Close())
+
+		connectedIdx, endedIdx := -1, -1
+		for i, ev := range events {
+			switch ev.(type) {
+			case tts.Connected:
+				if connectedIdx < 0 {
+					connectedIdx = i
+				}
+			case tts.Error, tts.Disconnected:
+				if endedIdx < 0 {
+					endedIdx = i
+				}
+			}
+		}
+		s.Require().GreaterOrEqual(connectedIdx, 0, "Connected must be emitted")
+		s.Require().GreaterOrEqual(endedIdx, 0, "disconnect or error must follow")
+		s.Less(connectedIdx, endedIdx, "Connected must precede readLoop disconnect/error events")
+	}
 }

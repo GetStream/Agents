@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
@@ -100,7 +101,7 @@ func (s *LimitsSuite) TestGrantsListWithTheCallersKeyInTheQuery() {
 func (s *LimitsSuite) TestAGrantUntilMidnightLetsTheUserSpendAgainToday() {
 	s.create(map[string]any{"subject": "user", "app_id": s.customerID(), "interval": "daily", "limit_micros": 1_000_000})
 	s.spend(1_000_000, func(event *usage.Event) { event.UserID = "u1" })
-	u1 := s.signedIn(jwt.MapClaims{"user_id": "u1"}, "jwt", user, "u1")
+	u1 := s.signedIn(auth.KindAuthenticated, "u1", user)
 	s.searchedUntil(u1, http.StatusTooManyRequests)
 	_, midnight := usage.Window(usage.Daily, time.Now())
 
@@ -163,7 +164,7 @@ func (s *LimitsSuite) TestAnUnrevokedGrantIsDrawnAgain() {
 	s.Empty(unrevoked.RevokedBy)
 	status, _ := finance.call(http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"})
 	s.Equal(http.StatusOK, status, "the router that unrevoked it draws on it at once")
-	entries, err := s.store.AuditEntries(context.Background(), s.customerID(), store.AuditEntryFilter{
+	entries, err := s.store.AuditEntries.Select(context.Background(), s.customerID(), store.AuditEntryFilter{
 		ResourceType: store.AuditSpendLimit, ResourceID: "grant:" + strconv.FormatInt(made.Id, 10)})
 	s.Require().NoError(err)
 	s.Require().Len(entries, 3, "made, revoked and unrevoked")
@@ -178,7 +179,7 @@ func (s *LimitsSuite) TestUnrevokingAGrantThatIsNotRevokedChangesNothing() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, grantPath(made.Id, "unrevoke"), map[string]any{"reason": "x"}, &again))
 
 	s.Equal(GrantLive, again.State)
-	entries, err := s.store.AuditEntries(context.Background(), s.customerID(), store.AuditEntryFilter{ResourceType: store.AuditSpendLimit})
+	entries, err := s.store.AuditEntries.Select(context.Background(), s.customerID(), store.AuditEntryFilter{ResourceType: store.AuditSpendLimit})
 	s.Require().NoError(err)
 	s.Len(entries, 2, "the limit and the grant; the unrevoke records nothing")
 }
@@ -187,7 +188,7 @@ func (s *LimitsSuite) TestAnExpiredGrantCannotBeUnrevoked() {
 	s.create(map[string]any{"subject": "organization", "interval": "monthly", "limit_micros": 5})
 	made := s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "expires_at": time.Now().Add(time.Hour), "reason": "x"})
 	s.revoke(made.Id)
-	_, err := s.store.DB().ExecContext(context.Background(), "UPDATE limit_grants SET created_at = now() - interval '2 hours', "+
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "UPDATE limit_grants SET created_at = now() - interval '2 hours', "+
 		"expires_at = now() - interval '1 hour' WHERE id = ?", made.Id)
 	s.Require().NoError(err)
 
@@ -220,7 +221,7 @@ func (s *LimitsSuite) TestAnotherOrganizationCannotUnrevokeAGrant() {
 	status, failure := s.refusal(s.data.backendOfAnotherApp(), http.MethodPost, grantPath(made.Id, "unrevoke"), map[string]any{"reason": "x"})
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(codeGrantNotFound, failure.Code)
+	s.Equal("not_found", failure.Code)
 	s.Equal(GrantRevoked, s.grants("")[0].State)
 }
 
@@ -237,7 +238,7 @@ func (s *LimitsSuite) TestStaffUnrevokeAnOrganizationsGrantThroughManage() {
 	s.Require().NoError(json.Unmarshal(payload, &unrevoked))
 	s.Equal(GrantLive, unrevoked.State)
 	s.Equal(GrantLive, s.grants("")[0].State, "the customer reads it live")
-	entries, err := s.store.AuditEntries(context.Background(), s.organization(), store.AuditEntryFilter{
+	entries, err := s.store.AuditEntries.Select(context.Background(), s.organization(), store.AuditEntryFilter{
 		ResourceType: store.AuditSpendLimit, ResourceID: "grant:" + strconv.FormatInt(made.Id, 10)})
 	s.Require().NoError(err)
 	s.Require().NotEmpty(entries)
@@ -250,8 +251,19 @@ func (s *LimitsSuite) TestAGrantNeedsALimit() {
 	status, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits/grants",
 		map[string]any{"subject": "team", "team": "nobody", "amount_micros": 5, "reason": "x"})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
 	s.Equal(codeNoLimit, failure.Code)
+}
+
+// A default for every user of the organization covers a user of any app a grant names.
+func (s *LimitsSuite) TestAGrantToAnotherOrganizationsUserIsNotFoundAndNotMade() {
+	stranger := s.data.createApp()
+	s.create(map[string]any{"subject": "user", "level": "organization", "interval": "daily", "limit_micros": 1_000_000})
+
+	s.refusedAsNoSuchApp(s.serverClient.call(http.MethodPost, "/v1/spend/limits/grants",
+		map[string]any{"subject": "user", "app_id": stranger.app.ID, "user_id": "u1", "amount_micros": 5, "reason": "x"}))
+
+	s.Empty(s.grants(""))
 }
 
 func (s *LimitsSuite) TestAGrantMoreThanAYearAwayOrPastIsRefused() {
@@ -303,6 +315,29 @@ func (s *LimitsSuite) TestAGrantsReasonIsMoreThanSpaces() {
 	s.Equal(codeValidationFailed, failure.Code)
 }
 
+func (s *LimitsSuite) TestAGrantsReasonOfOnlyAnyKindOfSpaceIsRefused() {
+	s.create(map[string]any{"subject": "organization", "interval": "monthly", "limit_micros": 5})
+	made := s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "x"})
+	paths := map[string]string{
+		"create":   "/v1/spend/limits/grants",
+		"revoke":   grantPath(made.Id, "revoke"),
+		"unrevoke": grantPath(made.Id, "unrevoke"),
+	}
+
+	for _, blank := range []string{"\u00a0", "\u2003", "\v", "\u0085", "\u2028", "\u3000"} {
+		for operation, path := range paths {
+			body := map[string]any{"reason": blank}
+			if operation == "create" {
+				body = map[string]any{"subject": "organization", "amount_micros": 5, "reason": blank}
+			}
+			status, failure := s.refusal(s.serverClient, http.MethodPost, path, body)
+			s.Equal(http.StatusBadRequest, status, "%s %q", operation, blank)
+			s.Equal(codeValidationFailed, failure.Code, "%s %q", operation, blank)
+		}
+	}
+	s.grant(map[string]any{"subject": "organization", "amount_micros": 5, "reason": "\u00a0close\u2003"})
+}
+
 func (s *LimitsSuite) TestACustomerGrantDoesNotLiftTheSpendHardLimit() {
 	daily := int64(1_000_000)
 	s.usage.SetLimits(s.T(), s.organization(), usage.Limits{SpendHardLimit: &usage.SpendHardLimit{DailyMicros: &daily}})
@@ -326,7 +361,7 @@ func (s *LimitsSuite) TestStaffGrantForACustomerThroughManage() {
 	listed := s.grants("")
 	s.Require().Len(listed, 1, "the customer reads staff's grant")
 	s.Contains(listed[0].CreatedBy, "manage:")
-	entries, err := s.store.AuditEntries(context.Background(), s.organization(), store.AuditEntryFilter{ResourceType: store.AuditSpendLimit})
+	entries, err := s.store.AuditEntries.Select(context.Background(), s.organization(), store.AuditEntryFilter{ResourceType: store.AuditSpendLimit})
 	s.Require().NoError(err)
 	s.Require().Len(entries, 1)
 	s.Equal("grant:"+strconv.FormatInt(listed[0].Id, 10), entries[0].ResourceID)

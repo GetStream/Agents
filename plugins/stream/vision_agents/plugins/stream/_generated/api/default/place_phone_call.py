@@ -103,7 +103,10 @@ def sync_detailed(
     """Place an outbound call and bridge it into a Stream call
 
      Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out.
+    is already on, rather than Stream dialling out. A number that the router does not call, for example
+    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
+    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
+    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 
     Args:
         body (PlaceCallRequest):
@@ -135,7 +138,10 @@ def sync(
     """Place an outbound call and bridge it into a Stream call
 
      Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out.
+    is already on, rather than Stream dialling out. A number that the router does not call, for example
+    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
+    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
+    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 
     Args:
         body (PlaceCallRequest):
@@ -162,7 +168,10 @@ async def asyncio_detailed(
     """Place an outbound call and bridge it into a Stream call
 
      Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out.
+    is already on, rather than Stream dialling out. A number that the router does not call, for example
+    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
+    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
+    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 
     Args:
         body (PlaceCallRequest):
@@ -192,7 +201,10 @@ async def asyncio(
     """Place an outbound call and bridge it into a Stream call
 
      Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out.
+    is already on, rather than Stream dialling out. A number that the router does not call, for example
+    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
+    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
+    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
 
     Args:
         body (PlaceCallRequest):

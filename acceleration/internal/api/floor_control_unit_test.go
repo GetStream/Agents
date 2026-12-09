@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/serverside"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -64,7 +68,7 @@ func TestAFloorControlThatAsksIsRefusedWithoutAServer(t *testing.T) {
 	} {
 		failure, refused := without.floorControlRefusal(sent, nil)
 		require.True(t, refused, name)
-		require.Equal(t, errNoChorusASR, failure, name)
+		require.Equal(t, apierr.ErrNoChorusASR, failure, name)
 		require.Equal(t, codeNotConfigured, failure.Code, name)
 	}
 	for name, sent := range map[string]*FloorControl{"empty": {}, "left out": nil, "opt-out": {Model: new("flow-controller")}} {
@@ -98,7 +102,7 @@ func TestAFloorControlTheSchemaRefusesIsRefusedWithoutIt(t *testing.T) {
 	for _, endOfTurn := range []any{map[string]any{"max_wait_ms": 800.0}, map[string]any{}, "fast"} {
 		failure, refused := s.floorControlRefusal(nil, endOfTurn)
 		require.True(t, refused, "%v", endOfTurn)
-		require.Equal(t, errEndOfTurn, failure)
+		require.Equal(t, apierr.ErrEndOfTurn, failure)
 		require.Contains(t, failure.Message, "floor_control")
 	}
 }
@@ -180,12 +184,12 @@ func TestAMaxWaitIsAskedAboutOnlyWhenItChanges(t *testing.T) {
 // router as a config's is.
 func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", FloorControl: chorusASR(1400)}
-	require.Equal(t, chorusASR(1400), specOf(CreateSessionRequest{}, "acme", config).FloorControl)
-	require.True(t, specOf(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
+	require.Equal(t, chorusASR(1400), testSessionSpec(CreateSessionRequest{}, "acme", config).FloorControl)
+	require.True(t, testSessionSpec(CreateSessionRequest{FloorControl: &FloorControl{}}, "acme", config).FloorControl.IsZero())
 
 	failure, refused := serverAsking(nil).sessionFloorRefusal(context.Background(), CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}})
 	require.True(t, refused)
-	require.Equal(t, errNoChorusASR, failure)
+	require.Equal(t, apierr.ErrNoChorusASR, failure)
 
 	client, asked := chorusASRServer(t, chorusASRInfo)
 	s := serverAsking(client)
@@ -197,16 +201,38 @@ func TestASessionsFloorControlIsItsRequestsOverItsConfigs(t *testing.T) {
 	require.Contains(t, failure.Message, "floor_control.max_wait_ms is 500, under every wait")
 	failure, refused = s.sessionFloorRefusal(context.Background(), CreateSessionRequest{EndOfTurn: map[string]any{"preset": "fast"}})
 	require.True(t, refused)
-	require.Equal(t, errEndOfTurn, failure)
+	require.Equal(t, apierr.ErrEndOfTurn, failure)
 }
 
 // Only the app's backend chooses what controls a session's floor.
 func TestADeviceMayNotChooseASessionsFloorControl(t *testing.T) {
 	sent := CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr")}}
-	failure, refused := refuseServerSideFields(context.Background(), sent)
+	failure, refused := serverside.Refuse(context.Background(), sent)
 	require.True(t, refused)
-	require.Equal(t, errDeviceFloorControl, failure)
-	backend := context.WithValue(context.Background(), serverSideContextKey{}, true)
-	_, refused = refuseServerSideFields(backend, sent)
+	require.Equal(t, deviceRefusal("floor_control"), failure)
+	backend := reqctx.WithServerSide(context.Background(), true)
+	_, refused = serverside.Refuse(backend, sent)
 	require.False(t, refused)
+}
+
+// Catches a delegate that passes a nil logger or a fresh context: the warning would be lost and a caller that left would still be asked.
+func TestFloorControlDelegatesPassTheCallersContextAndLogger(t *testing.T) {
+	sent := CreateSessionRequest{FloorControl: &FloorControl{Model: new("stream/chorus-asr"), MaxWaitMs: new(800)}}
+	var logged bytes.Buffer
+	down, asked := chorusASRServer(t, "")
+	s := serverAsking(down)
+	s.logger = slog.New(slog.NewTextHandler(&logged, nil))
+
+	failure, refused := s.sessionFloorRefusal(context.Background(), sent)
+	require.False(t, refused, failure.Message)
+	require.Contains(t, logged.String(), "could not check an agent's floor_control.max_wait_ms")
+	require.EqualValues(t, 1, asked.Load())
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, refused = s.sessionFloorRefusal(cancelled, sent)
+	require.False(t, refused)
+	_, _, ok := s.floorControlComplaint(cancelled, chorusASR(800), store.FloorControl{})
+	require.True(t, ok)
+	require.EqualValues(t, 1, asked.Load(), "a caller that left asks the server nothing")
 }

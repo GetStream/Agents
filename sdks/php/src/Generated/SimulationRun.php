@@ -31,6 +31,8 @@ final readonly class SimulationRun
         public ?string $judgeTarget = null,
         public ?string $mode = null,
         public ?string $scenario = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -55,6 +57,7 @@ final readonly class SimulationRun
             judgeTarget: array_key_exists('judge_target', $data) && $data['judge_target'] !== null ? Json::string($data, 'judge_target') : null,
             mode: array_key_exists('mode', $data) && $data['mode'] !== null ? Json::string($data, 'mode') : null,
             scenario: array_key_exists('scenario', $data) && $data['scenario'] !== null ? Json::string($data, 'scenario') : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -96,6 +99,9 @@ final readonly class SimulationRun
         }
         if ($this->scenario !== null) {
             $out['scenario'] = $this->scenario;
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

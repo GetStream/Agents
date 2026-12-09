@@ -70,7 +70,7 @@ func (s *TenancyGuardSuite) drive(customer tenant) {
 		ClaimGuestRequest{GuestId: guest.Id, UserId: "account-" + s.utils.uuid()}, nil))
 
 	config := store.AgentConfig{CustomerID: s.customerID(), Name: "config-" + s.utils.uuid(), Mode: "text"}
-	s.Require().NoError(s.store.CreateAgentConfig(ctx, &config))
+	s.Require().NoError(s.store.AgentConfigs.Insert(ctx, &config))
 	body := fmt.Sprintf(`{"type": "message.new", "channel_id": %q, "channel_type": "agent", "created_at": %q,
   "channel_custom": {%q: %q}, "message": {"id": %q, "text": "hello", "user": {"id": "sam"}}}`,
 		"chat-"+s.utils.uuid(), time.Now().UTC().Format(time.RFC3339Nano), ConfigField, config.ID, "message-"+s.utils.uuid())
@@ -105,7 +105,9 @@ func (s *TenancyGuardSuite) TestPerAppRouterNeverWritesAnotherCustomerIntoTheDep
 }
 
 func (s *TenancyGuardSuite) TestACustomerWithNoAppIsWrittenNowhereWhenTheFallbackIsOff() {
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 	before := len(s.chat.Requests(suiteStreamKey))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", textSession(nil))
@@ -121,7 +123,7 @@ func (s *TenancyGuardSuite) TestTheDeploymentAppsHooksStartNothingForACustomerOn
 	s.chat.SetAppFor(suiteStreamKey, chattest.App{ID: suiteStreamApp})
 	s.useApp(s.numberedApp(streamAppID()))
 	agent := "chat-" + s.utils.uuid()
-	s.Require().NoError(s.store.StartCall(context.Background(), &store.Call{
+	s.Require().NoError(s.store.Calls.Start(context.Background(), &store.Call{
 		ID: s.utils.uuid(), CustomerID: s.customerID(), CallID: s.utils.callID(), AgentID: agent,
 		StartedAt: time.Now().UTC(),
 	}))
@@ -141,7 +143,9 @@ func (s *TenancyGuardSuite) TestTheDeploymentAppsHooksStartNothingForACustomerOn
 }
 
 func (s *TenancyGuardSuite) TestAVoiceSessionForACustomerWithNoAppIsRefusedToo() {
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
 		CreateSessionRequest{StartVoice: pointerTo(true)})

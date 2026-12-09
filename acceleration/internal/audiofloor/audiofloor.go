@@ -63,6 +63,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -220,6 +221,8 @@ type Policy struct {
 	FirstPauseLogit float64         `json:"first_pause_logit"`
 	IntervalMs      int             `json:"interval_ms"`
 	CapMs           int             `json:"cap_ms"`
+	OverAfterMs     int             `json:"over_after_ms,omitempty"`
+	Interpolate     bool            `json:"interpolate,omitempty"`
 	Default         string          `json:"default"`
 	Presets         map[string]int  `json:"presets"`
 	Frontier        []FrontierPoint `json:"frontier"`
@@ -236,10 +239,16 @@ func raised(bar, logit float64) float64 {
 	return 1 / (1 + math.Exp(-(math.Log(bar/(1-bar)) + logit)))
 }
 
+// interpolateBar linearly interpolates between bars a and b in log-odds space at fraction t in [0, 1].
+func interpolateBar(a, b, t float64) float64 {
+	la, lb := math.Log(a/(1-a)), math.Log(b/(1-b))
+	return 1 / (1 + math.Exp(-(la + t*(lb-la))))
+}
+
 // valid says the policy has its times and a frontier of points a client can run, each with
 // what it was measured at, and that its default and every preset name one of them.
 func (p Policy) valid() bool {
-	if p.FirstCheckMs <= 0 || p.IntervalMs <= 0 || p.CapMs <= 0 || len(p.Frontier) == 0 {
+	if p.FirstCheckMs <= 0 || p.IntervalMs <= 0 || p.CapMs <= 0 || p.OverAfterMs < 0 || len(p.Frontier) == 0 {
 		return false
 	}
 	if _, ok := p.Presets[p.Default]; !ok {
@@ -258,9 +267,15 @@ func (p Policy) valid() bool {
 	return true
 }
 
-// Interval and Cap are the policy's times.
+// Interval, Cap, and OverAfter are the policy's times.
 func (p Policy) Interval() time.Duration { return time.Duration(p.IntervalMs) * time.Millisecond }
 func (p Policy) Cap() time.Duration      { return time.Duration(p.CapMs) * time.Millisecond }
+func (p Policy) OverAfter() time.Duration {
+	if p.OverAfterMs > 0 {
+		return time.Duration(p.OverAfterMs) * time.Millisecond
+	}
+	return overAfter
+}
 
 // Agent is what an agent was told and what it can do, and the languages its callers speak,
 // BCP 47 tags, for the words a decision writes: a fragment in a script none of them is
@@ -295,13 +310,23 @@ type Ruling struct {
 	Cannot      bool   `json:"cannot,omitempty"`
 }
 
-// Answer is what the model made of a turn.
+// Answer is what the model made of a turn. Options is every option's probability in the
+// order the prompt offers them: respond, wait, clarify and ignore with the floor free, stop,
+// shorten, continue and ignore over the agent, then with tools cannot and each tool. A server
+// older than its options field leaves it empty.
 type Answer struct {
 	Answer            string   `json:"answer"`
 	AnswerProbability float64  `json:"answer_probability"`
 	PEOT              *float64 `json:"p_eot"`
 	DecideMs          float64  `json:"decide_ms"`
+	Options           []Option `json:"options"`
 	Ruling            *Ruling  `json:"ruling"`
+}
+
+// Option is one of the answers the model was offered, and its probability.
+type Option struct {
+	Name string  `json:"name"`
+	P    float64 `json:"p"`
 }
 
 const (
@@ -418,7 +443,8 @@ func (c *Client) rereadLocked() {
 		return
 	}
 	c.reading = true
-	go func() {
+	// The client serves all calls, so a panic here stops only this read.
+	goroutine.Go(context.Background(), func() {
 		ctx, cancel := context.WithTimeout(context.Background(), policyReadTimeout)
 		defer cancel()
 		_, err := c.readPolicy(ctx)
@@ -428,7 +454,7 @@ func (c *Client) rereadLocked() {
 		if err != nil {
 			c.nextRead = c.now().Add(policyRetry)
 		}
-	}()
+	})
 }
 
 // readPolicy reads GET /v1/info within ctx, and keeps the policy it answers, and whether the
@@ -466,7 +492,7 @@ func (c *Client) readPolicy(ctx context.Context) (Policy, error) {
 // Decide asks about audio under the moment turn. The agent is registered first if it is
 // new, and again if the server has forgotten it.
 func (c *Client) Decide(ctx context.Context, agent Agent, turn Turn, audio harness.Audio) (Answer, error) {
-	answer, _, err := c.decide(ctx, agent, turn, audio, false)
+	answer, _, err := c.decide(ctx, nil, agent, turn, audio, false)
 	return answer, err
 }
 
@@ -479,6 +505,7 @@ func (c *Client) Decide(ctx context.Context, agent Agent, turn Turn, audio harne
 type Words struct {
 	Text     string
 	Language string
+	Speaker  string
 	Noise    string
 	Ms       float64
 	Err      error
@@ -501,10 +528,16 @@ func (t *transcriptJSON) words(ms float64) Words {
 // is, within ctx. The words follow on the channel, once and within wordsTimeout and the
 // audio's length, whatever has become of ctx by then.
 func (c *Client) DecideWords(ctx context.Context, agent Agent, turn Turn, audio harness.Audio) (Answer, <-chan Words, error) {
-	return c.decide(ctx, agent, turn, audio, true)
+	return c.decide(ctx, context.WithoutCancel(ctx), agent, turn, audio, true)
 }
 
-func (c *Client) decide(ctx context.Context, agent Agent, turn Turn, audio harness.Audio, words bool) (Answer, <-chan Words, error) {
+// decideWordsFor behaves like DecideWords, except line-2 word reads inherit sessionCtx's
+// cancellation so closing a session immediately cancels in-flight transcription reads.
+func (c *Client) decideWordsFor(sessionCtx, decisionCtx context.Context, agent Agent, turn Turn, audio harness.Audio) (Answer, <-chan Words, error) {
+	return c.decide(decisionCtx, sessionCtx, agent, turn, audio, true)
+}
+
+func (c *Client) decide(ctx, wordsCtx context.Context, agent Agent, turn Turn, audio harness.Audio, words bool) (Answer, <-chan Words, error) {
 	if len(audio.Data) == 0 {
 		return Answer{}, nil, stack.Wrap(errors.New("audiofloor: no audio heard yet"))
 	}
@@ -552,7 +585,7 @@ func (c *Client) decide(ctx context.Context, agent Agent, turn Turn, audio harne
 		var status int
 		sent := time.Now()
 		if words {
-			answer, said, status, err = c.decideWords(ctx, target+"&transcript=true", body, contentType, wordsTimeout+audio.Duration)
+			answer, said, status, err = c.decideWords(ctx, wordsCtx, target+"&transcript=true", body, contentType, wordsTimeout+audio.Duration)
 		} else {
 			var req *http.Request
 			if req, err = http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body)); err != nil {
@@ -586,9 +619,13 @@ func (c *Client) decide(ctx context.Context, agent Agent, turn Turn, audio harne
 }
 
 // decideWords asks for a decision and its words, and reads the words on after the decision
-// has come back: the request outlives ctx, which only bounds the decision.
-func (c *Client) decideWords(ctx context.Context, target string, body []byte, contentType string, timeout time.Duration) (Answer, <-chan Words, int, error) {
-	asking, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+// has come back: the request outlives ctx (which bounds the decision), while still obeying
+// wordsCtx's cancellation (the session's lifetime).
+func (c *Client) decideWords(ctx, wordsCtx context.Context, target string, body []byte, contentType string, timeout time.Duration) (Answer, <-chan Words, int, error) {
+	if wordsCtx == nil {
+		wordsCtx = context.WithoutCancel(ctx)
+	}
+	asking, cancel := context.WithTimeout(wordsCtx, timeout)
 	stop := context.AfterFunc(ctx, cancel)
 	req, err := http.NewRequestWithContext(asking, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
@@ -632,7 +669,7 @@ func (c *Client) decideWords(ctx context.Context, target string, body []byte, co
 		return Answer{}, nil, resp.StatusCode, given(ctx.Err())
 	}
 	said := make(chan Words, 1)
-	go func() {
+	goroutine.Go(wordsCtx, func() {
 		defer cancel()
 		defer resp.Body.Close()
 		var line struct {
@@ -648,7 +685,7 @@ func (c *Client) decideWords(ctx context.Context, target string, body []byte, co
 		default:
 			said <- line.Transcript.words(line.Ms)
 		}
-	}()
+	})
 	return answer, said, resp.StatusCode, nil
 }
 

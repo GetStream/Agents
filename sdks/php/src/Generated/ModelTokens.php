@@ -24,6 +24,8 @@ final readonly class ModelTokens
         public int $outputTokens,
         public string $provider,
         public int $requests,
+        // The name to show in place of provider and model, for a model that the router selects for its own checks: gu...
+        public ?string $label = null,
     ) {
     }
 
@@ -42,6 +44,7 @@ final readonly class ModelTokens
             outputTokens: Json::int($data, 'output_tokens'),
             provider: Json::string($data, 'provider'),
             requests: Json::int($data, 'requests'),
+            label: array_key_exists('label', $data) && $data['label'] !== null ? Json::string($data, 'label') : null,
         );
     }
 
@@ -62,6 +65,9 @@ final readonly class ModelTokens
         $out['output_tokens'] = $this->outputTokens;
         $out['provider'] = $this->provider;
         $out['requests'] = $this->requests;
+        if ($this->label !== null) {
+            $out['label'] = $this->label;
+        }
         return $out;
     }
 }

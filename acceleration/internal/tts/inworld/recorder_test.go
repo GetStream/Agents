@@ -3,6 +3,7 @@ package inworld
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -217,6 +219,16 @@ func (s *RecorderSuite) TestInworldsRefusalIsPassedOnInItsOwnWords() {
 	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "hello"})
 
 	s.EqualError(err, `inworld: record: 400 Bad Request: {"code":5,"message":"Unknown voice: John not found!","details":[]}`)
+}
+
+// Defect: a failed recording job says that the router failed when Inworld refused the text.
+func (s *RecorderSuite) TestInworldsRefusalIsAFailureOfTheVendor() {
+	s.status, s.answer = http.StatusInternalServerError, `{"code":13,"message":"internal"}`
+
+	_, err := s.newRecorder(RecorderOptions{}).Record(context.Background(), tts.Recording{Text: "hello"})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }
 
 func (s *RecorderSuite) TestAudioThatIsNotBase64FailsTheRecording() {

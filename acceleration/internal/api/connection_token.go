@@ -16,7 +16,7 @@ import (
 
 // errTokenExportOff is the answer to an export on a deployment with connectors off, which
 // cmd/router builds with no resolver and no scheme (newConnectorResolver, newConnectorRegistry).
-var errTokenExportOff = notConfigured("connection tokens cannot be exported: connectors are not enabled on this deployment")
+var errTokenExportOff = notConfigured("connectors", "connection tokens cannot be exported: connectors are not enabled on this deployment")
 
 // errNotCustomersApp is the answer for a grant issued to an app that is not the customer's
 // own: Stream's (operator), or one the router created for the customer (managed). Only the
@@ -73,7 +73,7 @@ func (s *Server) exportConnectionToken(ctx context.Context, request *connectionR
 	case errors.Is(err, resolver.ErrTemporarilyUnavailable):
 		return nil, unavailable("the provider could not renew the credential just now: try again")
 	case err != nil:
-		return nil, err
+		return nil, keyFault(ctx, err)
 	}
 	exported, err := exporter.Export(credential)
 	if err != nil {
@@ -85,11 +85,12 @@ func (s *Server) exportConnectionToken(ctx context.Context, request *connectionR
 		}
 	}
 	// No export leaves without its row.
-	err = s.store.RecordConnectorAudit(ctx, &store.ConnectorAuditEvent{
+	err = s.store.ConnectorAuditEvents.Insert(ctx, &store.ConnectorAuditEvent{
 		CustomerID: connection.CustomerID, ConnectionID: connection.ID, ConnectorID: connection.ConnectorID,
 		OwnerType: connection.OwnerType, Action: store.AuditTokenExport, Revision: credential.Revision,
 		RequestID: core.CorrelationOf(ctx).RequestID,
 	})
+
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +109,7 @@ func (s *Server) customersOwnClient(ctx context.Context, connection store.Connec
 	if issuedTo != core.ClientCustomer {
 		return errNotCustomersApp
 	}
-	record, err := s.store.ConnectorOAuthClient(ctx, connection.CustomerID, connection.ConnectorID)
+	record, err := s.store.ConnectorOAuthClients.Get(ctx, connection.CustomerID, connection.ConnectorID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		return errNotCustomersApp
 	}

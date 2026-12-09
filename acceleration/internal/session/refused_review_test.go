@@ -32,6 +32,7 @@ type RefusedReviewSuite struct {
 }
 
 func TestRefusedReviewSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RefusedReviewSuite))
 }
 
@@ -43,7 +44,7 @@ func (s *RefusedReviewSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "refused_review"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -52,9 +53,10 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	logs := &lockedBuffer{}
 	// One model answers the call and reviews it, behind the screen that refuses injected.
 	manager, err := NewManager(ManagerOptions{
-		LLM:    screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
-		Store:  s.store,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		Permissions: testPermissions,
+		LLM:         screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
+		Store:       s.store,
+		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return newQuietEdge(), nil
 		},
@@ -76,15 +78,20 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	}, settleFor, 10*time.Millisecond, "the screen never refused the second turn")
 	s.Require().NoError(created.Close())
 
+	reviewed := func() (store.Call, error) {
+		latest, err := s.store.Calls.Latest(s.ctx, customer, []string{created.ID()})
+		return latest[created.ID()], err
+	}
 	s.Eventually(func() bool {
-		found, err := s.store.Call(s.ctx, customer, created.ID())
+		found, err := reviewed()
 		return err == nil && found.ReviewScore != nil
 	}, settleFor, 20*time.Millisecond, "the call was never reviewed")
 	// The suite's usage rows carry no price or key, which logs errors of its own: only the
 	// review's is this test's.
 	s.NotContains(logs.String(), "could not review the call")
-	row, err := s.store.Call(s.ctx, customer, created.ID())
+	row, err := reviewed()
 	s.Require().NoError(err)
+	s.Equal(created.ID(), row.SessionID)
 	s.Require().NotNil(row.ReviewScore)
 	s.Equal(5, *row.ReviewScore)
 }
@@ -95,21 +102,21 @@ func (s *RefusedReviewSuite) conversed(responses ...storedResponse) (string, str
 	customer, cid := "refused-"+uuid.NewString(), "agent:"+uuid.NewString()
 	at := time.Now().UTC().Add(-time.Hour)
 	sessionID := uuid.NewString()
-	s.Require().NoError(s.store.SaveSession(s.ctx, &store.AgentSession{
+	s.Require().NoError(s.store.Sessions.Upsert(s.ctx, &store.AgentSession{
 		ID: sessionID, CustomerID: customer, AgentName: "docs", ConfigID: "cfg-docs", UserID: "jlahey",
 		CallerKind: "user", State: store.SessionRunning, ConversationID: cid, CreatedAt: at,
 	}))
 	for n, response := range responses {
 		id, started := uuid.NewString(), at.Add(time.Duration(n)*time.Minute)
-		s.Require().NoError(s.store.StartResponse(s.ctx, &store.AgentResponse{
+		s.Require().NoError(s.store.Responses.Insert(s.ctx, &store.AgentResponse{
 			ID: id, SessionID: sessionID, CustomerID: customer, Said: response.said, CreatedAt: started,
 		}))
 		for i := range response.items {
 			response.items[i].ResponseID, response.items[i].Ordinal, response.items[i].SessionID = id, i, sessionID
 			response.items[i].At = started.Add(time.Duration(i) * time.Second)
 		}
-		s.Require().NoError(s.store.AppendResponseItems(s.ctx, response.items))
-		s.Require().NoError(s.store.FinishResponse(s.ctx, id, response.status, "", started.Add(time.Second)))
+		s.Require().NoError(s.store.ResponseItems.InsertMany(s.ctx, response.items))
+		s.Require().NoError(s.store.Responses.Finish(s.ctx, customer, id, response.status, "", "", started.Add(time.Second)))
 	}
 	return customer, cid
 }
@@ -146,7 +153,7 @@ func (s *RefusedReviewSuite) TestAResumeWithToolsWithholdsTheToolResultTheScreen
 		storedResponse{said: "And orders 3826 and 3827?", status: store.ResponseRefused, items: refused},
 	)
 
-	rounds := s.recorded(customer).Rounds(s.ctx, cid, []string{"turn-2", "turn-4"})
+	rounds := s.recorded(customer).Rounds(s.ctx, cid, []string{"turn-2", "turn-4"}, false)
 
 	call := func(id string) llm.Message {
 		return llm.Message{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: id, Name: "lookup_order", Arguments: `{"id":"3825"}`}}}

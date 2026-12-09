@@ -15,6 +15,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/rueidis"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/redisscript"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
@@ -48,7 +49,7 @@ const reasonUnshared = "holds_unshared"
 //go:embed holds.lua
 var holdsSource string
 
-var holdsScript = rueidis.NewLuaScript(holdsSource)
+var holdsScript = redisscript.New(holdsSource)
 
 var (
 	holdsFlushed = promauto.NewCounter(prometheus.CounterOpts{
@@ -329,7 +330,7 @@ func (m *money) flushPass(ctx context.Context) {
 		})
 	}
 	chunks.Wait()
-	m.landFlush(plans, taken, answers, failed, time.Now())
+	m.landFlush(plans, taken, answers, failed)
 	if firstErr != nil {
 		holdsFlushErrors.Inc()
 		if m.flushLogged.due(logEvery) {
@@ -428,7 +429,7 @@ func slotOf(account, key string) remoteSlot {
 
 // landFlush keeps, under m.mu, what the other routers hold under each key answered, and marks
 // written each hold whose every key was, unless it changed again meanwhile.
-func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushing, answers map[string]int64, failed map[string]bool, now time.Time) {
+func (m *money) landFlush(plans map[string]*keyPlan, taken map[uuid.UUID]flushing, answers map[string]int64, failed map[string]bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for key, others := range answers {

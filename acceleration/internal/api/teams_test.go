@@ -5,10 +5,15 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/userteams"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -57,11 +62,11 @@ func (s *AgentTeamsSuite) useTeamsApp(settings store.AppSettings) {
 func (s *AgentTeamsSuite) useDeploymentApp(settings store.AppSettings) {
 	id := streamAppID()
 	organization := store.Organization{Name: "organization-" + s.utils.uuid()}
-	s.Require().NoError(s.store.CreateOrganization(context.Background(), &organization))
+	s.Require().NoError(s.store.Organizations.Insert(context.Background(), &organization))
 	app := store.App{
 		ID: streamapp.CustomerOf(id), OrganizationID: organization.ID, Name: "app-" + s.utils.uuid(), Settings: settings,
 	}
-	s.Require().NoError(s.store.CreateApp(context.Background(), &app))
+	s.Require().NoError(s.store.Apps.Insert(context.Background(), &app))
 	s.useApp(s.data.keyed(organization, app))
 	s.teamsChat = chattest.NewServer(s.T())
 	s.setApps(s.customerID(), func(apps *suiteApps) {
@@ -77,14 +82,115 @@ func (s *AgentTeamsSuite) inDeploymentApp(app int64, key, secret, url string) st
 	}
 }
 
-func (s *AgentTeamsSuite) TestAUserOpensAConfigOfTheirTeamAskingStreamEachTime() {
+// A user's teams are asked of Stream once for userteams.TTL: two messages to a running chat within it
+// ask nothing more, and one after it asks again.
+func (s *AgentTeamsSuite) TestAUsersTeamsAreAskedOfStreamOnceForAsLongAsTheyAreHeld() {
 	anya := s.inTeams("red")
-	config := s.configOf("red")
 	asked := s.teamReads()
+	opened := anya.createSession(s.naming(s.configOf("red")))
+	s.Require().Equal(asked+1, s.teamReads(), "opening the chat asked")
+
+	s.Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())))
+	s.Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())))
+	s.Equal(asked+1, s.teamReads(), "two messages within userteams.TTL asked nothing more")
+
+	s.teamsLapse(s.router)
+	s.Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())))
+	s.Equal(asked+2, s.teamReads(), "a message after userteams.TTL asked again")
+}
+
+// A production router is given no resolver, so the one it makes must read teams from its own store
+// and Stream: one without them would refuse every end user.
+func (s *AgentTeamsSuite) TestARouterGivenNoResolverReadsTeamsFromItsOwnStoreAndStream() {
+	router, err := NewServer(Options{Permissions: testPermissions, Routers: s.modalities, Store: s.store, Stream: s.stream})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { s.NoError(router.Close(context.WithoutCancel(s.T().Context()))) })
+	anya := routing.Caller{UserID: s.inTeams("red").userID, Verified: true}
+
+	teams, err := router.userTeamsGate(s.T().Context(), s.customerID(), anya)
+	s.Require().NoError(err)
+	s.False(teams.Refuses(s.T().Context(), store.AgentConfig{Tags: map[string]string{session.TeamTag: "red"}}))
+	s.True(teams.Refuses(s.T().Context(), store.AgentConfig{Tags: map[string]string{session.TeamTag: "blue"}}))
+
+	s.teamsChat.Fail(http.MethodGet, "/users")
+	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	_, err = router.userTeamsGate(s.T().Context(), s.customerID(), routing.Caller{UserID: s.utils.uuid(), Verified: true})
+	s.Equal(errTeamsUnreadable, err, "a read that failed is answered and logged")
+}
+
+// A suite node made with a resolver of its own must keep it: replacing it with the suite's would
+// hide what a test set that resolver up to do.
+func (s *AgentTeamsSuite) TestANodeMadeWithItsOwnResolverKeepsIt() {
+	own := userteams.NewResolver(s.store, s.stream, slog.Default())
+
+	node := s.newNode(s.shard, slog.Default(), Options{Routers: s.modalities, Store: s.store, Stream: s.stream, UserTeams: own,
+		Permissions: testPermissions})
+
+	s.Same(own, node.userTeams)
+	s.NotContains(s.teamClocks, node)
+}
+
+// The teams a router holds are one user's in one app: the same user id in another app is asked
+// of that app's Stream.
+func (s *AgentTeamsSuite) TestTheTeamsHeldForAUserAreNotLentToTheSameIdInAnotherApp() {
+	anya := s.inTeams("red")
+	s.Require().Equal(http.StatusCreated, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
+
+	s.useTeamsApp(store.AppSettings{AgentTeams: new(true)})
+	namesake := s.data.signedInAs(anya.userID)
+	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+
+	s.Equal(http.StatusNotFound, namesake.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
+}
+
+// Teams held that refuse are asked of Stream again before the refusal stands, so a user added to
+// a team right after being refused its agent is let in on the next ask, not once userteams.TTL passed.
+func (s *AgentTeamsSuite) TestAUserAddedToATeamRightAfterARefusalIsLetInOnTheNextAsk() {
+	anya := s.inTeams("blue")
+	config := s.configOf("red")
+	s.Require().Equal(http.StatusNotFound, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(config), nil))
+	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue", "red"}})
 
 	s.Equal(http.StatusCreated, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(config), nil))
-	s.Equal(http.StatusCreated, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(config), nil))
-	s.Equal(asked+2, s.teamReads(), "no teams are kept between sessions")
+}
+
+// A user taken out of a team who goes on writing to its agent is refused each time, and costs
+// Stream one more read of their teams each userteams.Recheck, not one a message.
+func (s *AgentTeamsSuite) TestAUserRefusedOverAndOverAsksStreamOnceEachTeamsRecheck() {
+	anya, opened := s.runningChatAnyaLeft()
+	s.teamsStill(s.router)
+	asked := s.teamReads()
+	writes := func() {
+		for range 5 {
+			s.Equal(http.StatusNotFound, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened+"/responses", s.asking())))
+		}
+	}
+
+	writes()
+	s.Equal(asked+2, s.teamReads(), "read once the held teams lapsed, then asked again once")
+	s.teamsAge(s.router, userteams.Recheck)
+	writes()
+	s.Equal(asked+3, s.teamReads(), "asked again once more after userteams.Recheck")
+}
+
+// While Stream cannot be asked again, the held teams' refusal stands rather than turning into
+// a 503, or into the no teams a failed read told, and each refusal does not try Stream again. A
+// config of no team is the one no teams would open.
+func (s *AgentTeamsSuite) TestARefusalOfHeldTeamsStandsWhileStreamCannotBeAskedAgain() {
+	anya := s.inTeams("blue")
+	config := s.configOf("")
+	s.teamsStill(s.router)
+	s.Require().Equal(http.StatusNotFound, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(config), nil))
+	s.teamsChat.Fail(http.MethodGet, "/users")
+	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	asked := s.teamReads()
+
+	for range 3 {
+		status, message := anya.failure(http.MethodPost, "/v1/agents/sessions", s.naming(config))
+		s.Equal(http.StatusNotFound, status, message)
+		s.Equal(errUnknownConfig.Message, message)
+	}
+	s.Equal(asked+1, s.teamReads(), "a failed read counts as the one ask of userteams.Recheck")
 }
 
 func (s *AgentTeamsSuite) TestAConfigOfAnotherTeamIsAnsweredAsAnUnknownOne() {
@@ -149,19 +255,37 @@ func (s *AgentTeamsSuite) TestAGuestIsCheckedByTheTeamsOfTheirStreamUser() {
 	guest := s.data.createGuest()
 	s.teamsChat.PutUser(map[string]any{"id": guest.userID, "teams": []any{"red"}})
 
-	s.Equal(http.StatusCreated, guest.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
-	s.Equal(http.StatusNotFound, guest.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("")), nil))
+	s.Equal(http.StatusCreated, guest.do(http.MethodPost, "/v1/agents/sessions", s.recorded(s.configOf("red")), nil))
+	s.Equal(http.StatusNotFound, guest.do(http.MethodPost, "/v1/agents/sessions", s.recorded(s.configOf("")), nil))
 }
 
 // An anonymous caller goes by any user id it likes, so it cannot take that user's teams.
 func (s *AgentTeamsSuite) TestACallerWithNoTokenIsInNoTeamWhoeverItClaimsToBe() {
 	anya := s.inTeams("red")
 	claiming := s.data.claiming(anya.userID)
+	// An anonymous caller has no session.incognito, so its session opens a channel. The router asks Stream which
+	// of the channel's users it lacks, with the same user query as a teams read, and remembers the answer.
+	// So a first session of a config whose agent is always the same user warms that up.
+	var noTeam AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "agent-" + s.utils.uuid(), "llm": "en-low-latency",
+		"identity": AgentIdentity{AgentId: "agent-" + s.utils.uuid(), UserId: "bot-" + s.utils.uuid()},
+	}, &noTeam))
+	s.Require().Equal(http.StatusCreated, claiming.do(http.MethodPost, "/v1/agents/sessions", s.recorded(noTeam), nil))
 	asked := s.teamReads()
 
-	s.Equal(http.StatusNotFound, claiming.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
-	s.Equal(http.StatusCreated, claiming.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("")), nil))
+	s.Equal(http.StatusNotFound, claiming.do(http.MethodPost, "/v1/agents/sessions", s.recorded(s.configOf("red")), nil))
+	s.Equal(http.StatusCreated, claiming.do(http.MethodPost, "/v1/agents/sessions", s.recorded(noTeam), nil))
 	s.Equal(asked, s.teamReads(), "Stream is not asked about the user it claims to be")
+}
+
+// Nor does it borrow the teams the router holds for that user from a request of their own.
+func (s *AgentTeamsSuite) TestACallerWithNoTokenDoesNotBorrowTheTeamsHeldForTheUserItClaimsToBe() {
+	anya := s.inTeams("red")
+	s.Require().Equal(http.StatusCreated, anya.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
+	claiming := s.data.claiming(anya.userID)
+
+	s.Equal(http.StatusNotFound, claiming.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
 }
 
 func (s *AgentTeamsSuite) TestAFailedTeamsReadOpensNothing() {
@@ -200,7 +324,7 @@ func (s *AgentTeamsSuite) TestAFailedReadAnswersAlikeForAConfigThatExistsAndOneT
 func (s *AgentTeamsSuite) TestAnAppWhoseSettingsCannotBeReadAnswersAlikeForAnUnknownConfig() {
 	dana := s.inTeams()
 	config := s.configOf("")
-	_, err := s.store.DB().NewRaw(`UPDATE apps SET settings = '{"agent_teams": "unreadable"}'::jsonb WHERE id = ?`,
+	_, err := s.store.GlobalDB().NewRaw(`UPDATE apps SET settings = '{"agent_teams": "unreadable"}'::jsonb WHERE id = ?`,
 		s.customerID()).Exec(s.T().Context())
 	s.Require().NoError(err)
 
@@ -263,7 +387,7 @@ func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomerReadsItsUsersTeamsTher
 	s.Equal(missing, refused, "the same answer as a config that does not exist")
 	s.Equal(http.StatusCreated, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("")), nil))
 	s.Equal(http.StatusNotFound, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
-	s.Equal(asked+5, s.teamReads(), "each session asks the deployment's app")
+	s.Equal(asked+4, s.teamReads(), "each user's teams are asked of the deployment's app, and again for their refusal")
 }
 
 // In deployment tenancy the customer of the deployment's app has no app of its own: it acts in
@@ -273,16 +397,16 @@ func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomerWithNoPinReadsItsUsers
 	id := streamapp.CustomerOf(suiteStreamApp)
 	settings := store.AppSettings{AgentTeams: new(true)}
 	var app store.App
-	if err := s.store.DB().NewSelect().Model(&app).Where("id = ?", id).Scan(ctx); err == nil {
+	if err := s.store.GlobalDB().NewSelect().Model(&app).Where("id = ?", id).Scan(ctx); err == nil {
 		app.Settings = settings
-		_, err = s.store.DB().NewUpdate().Model(&app).Column("settings").WherePK().Exec(ctx)
+		_, err = s.store.GlobalDB().NewUpdate().Model(&app).Column("settings").WherePK().Exec(ctx)
 		s.Require().NoError(err)
 		s.useApp(s.data.keyed(store.Organization{ID: app.OrganizationID}, app))
 	} else {
 		organization := store.Organization{Name: "organization-" + s.utils.uuid()}
-		s.Require().NoError(s.store.CreateOrganization(ctx, &organization))
+		s.Require().NoError(s.store.Organizations.Insert(ctx, &organization))
 		app = store.App{ID: id, OrganizationID: organization.ID, Name: "app-" + s.utils.uuid(), Settings: settings}
-		s.Require().NoError(s.store.CreateApp(ctx, &app))
+		s.Require().NoError(s.store.Apps.Insert(ctx, &app))
 		s.useApp(s.data.keyed(organization, app))
 	}
 	s.teamsChat = s.chat
@@ -299,7 +423,7 @@ func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomerWithNoPinReadsItsUsers
 	s.Equal(missing, refused, "the same answer as a config that does not exist")
 	s.Equal(http.StatusCreated, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("")), nil))
 	s.Equal(http.StatusNotFound, dana.do(http.MethodPost, "/v1/agents/sessions", s.naming(s.configOf("red")), nil))
-	s.Equal(asked+5, s.teamReadsOn(suiteStreamKey), "each session asks the deployment's app")
+	s.Equal(asked+4, s.teamReadsOn(suiteStreamKey), "each user's teams are asked of the deployment's app, and again for their refusal")
 }
 
 func (s *AgentTeamsSuite) TestTheDeploymentAppsOwnCustomersForkIsCheckedAgainstItsUsersTeams() {
@@ -332,7 +456,7 @@ func (s *AgentTeamsSuite) TestWithTheSettingOffTheDeploymentAppsOwnCustomerIsNot
 func (s *AgentTeamsSuite) TestAnAppWhoseSettingsCannotBeReadOpensNothingToAUser() {
 	dana := s.inTeams()
 	config := s.configOf("")
-	_, err := s.store.DB().NewRaw(`UPDATE apps SET settings = '{"agent_teams": "unreadable"}'::jsonb WHERE id = ?`,
+	_, err := s.store.GlobalDB().NewRaw(`UPDATE apps SET settings = '{"agent_teams": "unreadable"}'::jsonb WHERE id = ?`,
 		s.customerID()).Exec(s.T().Context())
 	s.Require().NoError(err)
 
@@ -402,14 +526,17 @@ func (s *AgentTeamsSuite) TestAChatCarriedOnFromItsRowIsCheckedAgainstTheUsersTe
 	opened := anya.createSession(s.recorded(s.configOf("red")))
 	anya.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: anya.userID, Verified: true})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: anya.userID, Verified: true},
+		Kind:   auth.KindAuthenticated,
+	})
 
 	_, failure := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(failure)
 
 	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+	s.teamsLapse(other)
 	_, failure = other.reopenedFromRow(ctx, opened.Id)
 	s.Equal(errUnknownConfig, failure)
 }
@@ -426,6 +553,7 @@ func (s *AgentTeamsSuite) TestAForkOfASessionWhoseConfigIsOfAnotherTeamNowIsRefu
 			anya.stopSession(parent.Id)
 		}
 		s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+		s.teamsLapse(s.router)
 
 		status, message := anya.failure(http.MethodPost, s.forking(parent.Id), s.offRecord())
 
@@ -459,6 +587,7 @@ func (s *AgentTeamsSuite) TestAFailedTeamsReadAnswersAForkAlikeWhetherItsConfigE
 	s.deleteConfig(value(deleted.ConfigId))
 	s.teamsChat.Fail(http.MethodGet, "/users")
 	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	s.teamsLapse(s.router)
 
 	keptStatus, keptMessage := anya.failure(http.MethodPost, s.forking(kept.Id), s.offRecord())
 	deletedStatus, deletedMessage := anya.failure(http.MethodPost, s.forking(deleted.Id), s.offRecord())
@@ -489,6 +618,7 @@ func (s *AgentTeamsSuite) TestAChatThatEndedHereIsCarriedOnOnlyForAUserStillInIt
 			"%s: still in its team", path)
 		s.endHere(opened.Id)
 		s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+		s.teamsLapse(s.router)
 
 		status, message := anya.failure(http.MethodPost, "/v1/agents/sessions/"+opened.Id+path, body)
 
@@ -518,6 +648,7 @@ func (s *AgentTeamsSuite) TestAFailedTeamsReadAnswersAReopenAlikeWhetherItsConfi
 	s.deleteConfig(value(deleted.ConfigId))
 	s.teamsChat.Fail(http.MethodGet, "/users")
 	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	s.teamsLapse(s.router)
 
 	keptStatus, keptMessage := anya.failure(http.MethodPost, "/v1/agents/sessions/"+kept.Id+"/responses", s.asking())
 	deletedStatus, deletedMessage := anya.failure(http.MethodPost, "/v1/agents/sessions/"+deleted.Id+"/responses", s.asking())
@@ -549,9 +680,10 @@ func (s *AgentTeamsSuite) TestAConfigThatCannotBeReadFailsAReopenOnlyWhenChecked
 		ended := anya.createSession(s.recorded(s.configOf("red")))
 		s.endHere(ended.Id)
 		for _, opened := range []Session{parent, ended} {
-			_, err := s.store.DB().NewRaw(`UPDATE agent_configs SET skills = '"unreadable"'::jsonb WHERE id = ?`,
+			_, err := s.store.GlobalDB().NewRaw(`UPDATE agent_configs SET skills = '"unreadable"'::jsonb WHERE id = ?`,
 				value(opened.ConfigId)).Exec(s.T().Context())
 			s.Require().NoError(err)
+			s.store.AgentConfigs.ForgetCached(s.T().Context(), s.customerID(), value(opened.ConfigId))
 		}
 
 		s.Equal(http.StatusInternalServerError, s.status(anya.call(http.MethodPost, s.forking(parent.Id), s.offRecord())), "flag %v", settings != nil)
@@ -569,6 +701,7 @@ func (s *AgentTeamsSuite) TestASocketReopenOfAChatThatEndedHereIsCheckedAgainstT
 	s.Equal(http.StatusSwitchingProtocols, status, "still in its team")
 	s.endHere(opened.Id)
 	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+	s.teamsLapse(s.router)
 
 	status, message := anya.refusal("/v1/agents/sessions/" + opened.Id + "/events")
 
@@ -585,6 +718,7 @@ func (s *AgentTeamsSuite) TestAFailedTeamsReadAnswersASocketReopenAlikeWhetherIt
 	s.deleteConfig(value(deleted.ConfigId))
 	s.teamsChat.Fail(http.MethodGet, "/users")
 	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+	s.teamsLapse(s.router)
 
 	keptStatus, keptMessage := anya.refusal("/v1/agents/sessions/" + kept.Id + "/events")
 	deletedStatus, deletedMessage := anya.refusal("/v1/agents/sessions/" + deleted.Id + "/events")
@@ -622,6 +756,134 @@ func (s *AgentTeamsSuite) TestWithTheSettingOffASocketReopenIsNotCheckedAndStrea
 	_, status = anya.watch("/v1/agents/sessions/" + gone.Id + "/events")
 	s.Equal(http.StatusSwitchingProtocols, status)
 	s.Equal(asked, s.teamReads())
+}
+
+// A chat still running is carried on only for a user still in its config's team, as one that
+// ended is: Anya left team red while her red chat ran.
+func (s *AgentTeamsSuite) TestAMessageToAChatStillRunningIsRefusedToAUserWhoLeftItsConfigsTeam() {
+	anya, opened := s.runningChatAnyaLeft()
+
+	status, message := anya.failure(http.MethodPost, "/v1/agents/sessions/"+opened+"/responses", s.asking())
+
+	s.Equal(http.StatusNotFound, status, message)
+	s.Equal(errUnknownConfig.Message, message)
+}
+
+func (s *AgentTeamsSuite) TestAResumeOfAChatStillRunningIsRefusedToAUserWhoLeftItsConfigsTeam() {
+	anya, opened := s.runningChatAnyaLeft()
+
+	status, message := anya.failure(http.MethodPost, "/v1/agents/sessions/"+opened+"/resume", nil)
+
+	s.Equal(http.StatusNotFound, status, message)
+	s.Equal(errUnknownConfig.Message, message)
+}
+
+// The events socket of a chat still running is opened only for a user still in its config's
+// team, as one onto a chat that ended is.
+func (s *AgentTeamsSuite) TestAChatStillRunningIsWatchedOnlyByAUserStillInItsConfigsTeam() {
+	anya := s.inTeams("red")
+	opened := anya.createSession(s.recorded(s.configOf("red")))
+	_, status := anya.watch("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Equal(http.StatusSwitchingProtocols, status, "still in its team")
+	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+	s.teamsLapse(s.router)
+	s.running(opened.Id)
+
+	status, message := anya.refusal("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Equal(http.StatusNotFound, status, message)
+	s.Equal(errUnknownConfig.Message, message)
+}
+
+// The node running a chat asks the same of a socket on another node, which is then answered as
+// for a session no node is running.
+func (s *AgentTeamsSuite) TestAChatRunningOnAnotherNodeIsWatchedOnlyByAUserStillInItsConfigsTeam() {
+	other, _ := s.otherRouter(nil)
+	anya := s.inTeams("red")
+	opened := anya.createSession(s.naming(s.configOf("red")))
+	_, status := anya.on(other).watch("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Equal(http.StatusSwitchingProtocols, status, "still in its team")
+	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+	s.teamsLapse(s.router)
+	s.running(opened.Id)
+
+	_, status = anya.on(other).watch("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Equal(http.StatusNotFound, status)
+}
+
+// The node running a chat takes a caller with no token for nobody in particular, as a node
+// taking its request would: the user it claims to be does not lend it their teams.
+func (s *AgentTeamsSuite) TestACallerWithNoTokenWatchingFromAnotherNodeIsInNoTeamWhoeverItClaimsToBe() {
+	other, _ := s.otherRouter(nil)
+	claiming := s.data.claiming(s.inTeams("red").userID)
+	opened := claiming.createSession(s.recorded(s.configOf("")))
+	asked := s.teamReads()
+
+	_, status := claiming.on(other).watch("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Equal(http.StatusSwitchingProtocols, status)
+	s.Equal(asked, s.teamReads(), "Stream is not asked about the user it claims to be")
+}
+
+// A guest's token is signed as a user's is, so the node running a chat takes a guest watching
+// from another node for the Stream user they are, in that user's teams.
+func (s *AgentTeamsSuite) TestASignedGuestInTheTeamWatchesAChatRunningOnAnotherNode() {
+	other, _ := s.otherRouter(nil)
+	guest := s.data.createGuest()
+	s.teamsChat.PutUser(map[string]any{"id": guest.userID, "teams": []any{"red"}})
+	opened := guest.createSession(s.recorded(s.configOf("red")))
+
+	_, status := guest.on(other).watch("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Equal(http.StatusSwitchingProtocols, status)
+}
+
+// A backend is not limited by teams on whichever node it watches from, and a watcher proxied
+// for it asks Stream nothing.
+func (s *AgentTeamsSuite) TestABackendWatchesAChatOfAnyTeamRunningOnAnotherNodeWithoutAskingStream() {
+	other, _ := s.otherRouter(nil)
+	backend := s.serverClient.actingFor(s.inTeams("blue"))
+	opened := backend.createSession(s.naming(s.configOf("red")))
+	asked := s.teamReads()
+
+	_, status := backend.on(other).watch("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Equal(http.StatusSwitchingProtocols, status)
+	s.Equal(asked, s.teamReads())
+}
+
+// A slow Stream teams read for one proxied watcher holds up no other socket on the node.
+func (s *AgentTeamsSuite) TestASlowTeamsReadHoldsUpNoOtherSocketOnTheNode() {
+	other, _ := s.otherRouter(nil)
+	anya := s.inTeams("red")
+	opened := anya.createSession(s.naming(s.configOf("red")))
+	backends := s.serverClient.createSession(s.naming(s.configOf("")))
+	s.teamsLapse(s.router)
+	asking, release := s.teamsChat.Hold("/users")
+	giveUp := anya.on(other).handshaking("/v1/agents/sessions/" + opened.Id + "/events")
+	defer giveUp()
+	defer release()
+	s.closedWithin(asking, "the node running the chat never asked Stream")
+
+	_, status := s.serverClient.on(other).watch("/v1/agents/sessions/" + backends.Id + "/events")
+
+	s.Equal(http.StatusSwitchingProtocols, status, "the backend's watch waited for anya's teams")
+}
+
+// A node running a chat that cannot read a proxied watcher's teams says so, and the socket is
+// told to try again, rather than taken for a chat no node runs and opened a second time on the
+// node it came to, whose own teams of Anya would let her through.
+func (s *AgentTeamsSuite) TestAWatcherFromAnotherNodeWhoseTeamsCannotBeReadIsToldToTryAgain() {
+	other, anya, opened := s.chatAnyasTeamsAreHeldForOnAnotherNode()
+	s.teamsChat.Fail(http.MethodGet, "/users")
+	s.T().Cleanup(func() { s.teamsChat.Heal(http.MethodGet, "/users") })
+
+	status, message := anya.on(other).refusal("/v1/agents/sessions/" + opened + "/events")
+
+	s.Equal(http.StatusServiceUnavailable, status, message)
+	s.Equal(errTeamsUnreadable.Message, message)
+	s.running(opened)
 }
 
 // A backend forks and carries on any session of another team or a deleted config, without
@@ -672,15 +934,6 @@ func (s *AgentTeamsSuite) TestWithTheSettingOffForksAndReopensAreNotCheckedAndSt
 	}
 }
 
-// endHere ends a session in this node the way one nobody watches ends, which leaves it held
-// under its id, ended, with the spec it ran on.
-func (s *AgentTeamsSuite) endHere(id string) {
-	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
-	s.Require().True(ok, "session %s is held here", id)
-	s.Require().NoError(held.Close())
-	s.Require().Equal(session.Ended, held.State())
-}
-
 // deleteConfig deletes an agent config of the app, as its backend does.
 func (s *AgentTeamsSuite) deleteConfig(id string) {
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+id, nil, nil))
@@ -701,6 +954,79 @@ func (s *AgentTeamsSuite) asking() CreateResponseRequest {
 // forking is the path that forks the session id.
 func (s *AgentTeamsSuite) forking(id string) string {
 	return "/v1/agents/sessions/" + id + "/fork"
+}
+
+// runningChatAnyaLeft is Anya and the id of a red chat she opened and wrote in while in team red,
+// still running here once she moved to team blue.
+func (s *AgentTeamsSuite) runningChatAnyaLeft() (*testClient, string) {
+	anya := s.inTeams("red")
+	opened := anya.createSession(s.recorded(s.configOf("red")))
+	s.Require().Equal(http.StatusAccepted, s.status(anya.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/responses", s.asking())),
+		"still in its team")
+	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
+	s.teamsLapse(s.router)
+	s.running(opened.Id)
+	return anya, opened.Id
+}
+
+// chatAnyasTeamsAreHeldForOnAnotherNode is another node, Anya in team red, and the id of a red
+// chat of hers kept and running on the suite's node. The other node holds her teams, read by a
+// chat she opened there; the suite's node holds none of hers any more.
+func (s *AgentTeamsSuite) chatAnyasTeamsAreHeldForOnAnotherNode() (*httptest.Server, *testClient, string) {
+	other, _ := s.otherRouter(nil)
+	anya := s.inTeams("red")
+	config := s.configOf("red")
+	anya.on(other).createSession(s.naming(config))
+	opened := anya.createSession(s.recorded(config))
+	s.teamsLapse(s.router)
+	return other, anya, opened.Id
+}
+
+// running requires the session to be running on the suite's node, so that what a test asks
+// next is asked of a running session rather than of one carried on.
+func (s *AgentTeamsSuite) running(id string) {
+	held, ok := s.manager.Get(id, session.Owner{CustomerID: s.customerID(), Kind: auth.KindServer})
+	s.Require().True(ok && held.State() != session.Ended, "session %s is running here", id)
+}
+
+// teamsLapse has node take every user's teams it holds as read userteams.TTL ago, as they are once that
+// long has passed: what a test changed of a user's teams in Stream is read from then on.
+func (s *RouterSuite) teamsLapse(node *Server) {
+	s.teamsAge(node, userteams.TTL)
+}
+
+// teamsStill stops the clock node tells its held teams' age by, until the test ends, so that
+// what a test asks runs within one userteams.Recheck however slowly it runs. teamsAge still moves it.
+func (s *RouterSuite) teamsStill(node *Server) {
+	clock := s.teamClocks[node]
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	if clock.frozen == nil {
+		clock.frozen = new(time.Now())
+	}
+	s.T().Cleanup(func() {
+		clock.mu.Lock()
+		defer clock.mu.Unlock()
+		clock.frozen = nil
+	})
+}
+
+// teamsAge has node take every user's teams it holds, and every time it asked Stream again, as
+// by older than they are.
+func (s *RouterSuite) teamsAge(node *Server, by time.Duration) {
+	clock := s.teamClocks[node]
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	clock.offset += by
+}
+
+// closedWithin waits for done to close, failing the test as why when it does not within settleFor.
+func (s *AgentTeamsSuite) closedWithin(done <-chan struct{}, why string) {
+	select {
+	case <-done:
+	case <-time.After(settleFor):
+		s.Require().FailNow(why)
+	}
 }
 
 // status is the status of a call, for an assertion that reads only that.

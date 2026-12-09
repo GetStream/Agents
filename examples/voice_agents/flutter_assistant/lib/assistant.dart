@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 import 'device_tools.dart';
 
@@ -46,12 +46,6 @@ abstract final class Assistant {
   /// The iOS and Android apps talk to it too.
   static const agentName = 'swift_assistant';
 
-  /// The model a written conversation runs on.
-  ///
-  /// Grok reads photos and streams its reasoning, which is what fills a reply's thinking
-  /// panel. A call keeps the agent's faster model.
-  static const chatModel = 'xai/grok-4.7';
-
   /// The scheme the router sends a sign-in back to, once the person has answered the provider
   /// an agent's tool needs, such as Linear or Gmail.
   ///
@@ -66,13 +60,11 @@ abstract final class Assistant {
   static const userId = 'juno-owner';
   static const userName = 'Alex';
 
-  static final agents = StreamAgents(
-    url: routerUrl,
-    customerId: customerId,
-    apiKey: streamApiKey,
-    userId: userId,
-    token: _streamToken,
-  );
+  static final agents = StreamAgents(url: routerUrl, customerId: customerId, apiKey: streamApiKey)
+    ..setUser(
+      const StreamUser(id: userId, name: userName),
+      token: _streamToken,
+    );
 
   /// The agent's conversations: opening one, and listing and searching the ones there were.
   static Sessions get sessions => agents.agent(agentName).sessions;

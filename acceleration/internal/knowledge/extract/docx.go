@@ -3,6 +3,7 @@ package extract
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -28,7 +29,7 @@ type wordStyle struct {
 // Pages are numbered where Word recorded them. Word writes where it last laid each page
 // break, and a file saved by anything else has none; counting only the breaks somebody
 // put in by hand would number the pages wrong, so such a file is one page with no number.
-func readDOCX(data []byte) (Document, error) {
+func readDOCX(ctx context.Context, data []byte) (Document, error) {
 	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
 		return Document{}, fail(Corrupt, DOCX, fmt.Errorf("the archive cannot be opened: %w", err))
@@ -61,15 +62,19 @@ func readDOCX(data []byte) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
-	reader := &wordReader{styles: styles, bullets: bullets, media: func(id string) []byte {
-		data, _ := zipFile(archive, images[id])
-		return data
+	parts := newMedia(archive)
+	reader := &wordReader{writer: newWriter(ctx, DOCX), styles: styles, bullets: bullets, media: func(id string) []byte {
+		return parts.part(images[id])
 	}}
 	reader.numbered = bytes.Contains(body, []byte("lastRenderedPageBreak"))
-	if err := reader.read(body); err != nil {
-		return Document{}, fail(Corrupt, DOCX, err)
+	if err := reader.read(ctx, body); err != nil {
+		return Document{}, unreadable(ctx, DOCX, err)
 	}
-	return Document{Pages: reader.pages(), Pictures: reader.pictures.kept}, nil
+	pages, err := reader.pages()
+	if err != nil {
+		return Document{}, err
+	}
+	return Document{Pages: pages, Pictures: reader.pictures.kept}, nil
 }
 
 // wordImages is where in the archive each picture the document names is kept, by the id it
@@ -79,14 +84,14 @@ func wordImages(data []byte) (map[string]string, error) {
 	if data == nil {
 		return images, nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	for {
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			return images, nil
 		}
 		if err != nil {
-			return nil, fail(Corrupt, DOCX, fmt.Errorf("document.xml.rels: %w", err))
+			return nil, xmlFailure(DOCX, fmt.Errorf("document.xml.rels: %w", err))
 		}
 		element, ok := token.(xml.StartElement)
 		if !ok || element.Name.Local != "Relationship" || attr(element, "TargetMode") == "External" ||
@@ -108,7 +113,7 @@ func wordStyles(data []byte) (map[string]wordStyle, error) {
 	if data == nil {
 		return styles, nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	var id string
 	var current wordStyle
 	for {
@@ -117,7 +122,7 @@ func wordStyles(data []byte) (map[string]wordStyle, error) {
 			return styles, nil
 		}
 		if err != nil {
-			return nil, fail(Corrupt, DOCX, fmt.Errorf("styles.xml: %w", err))
+			return nil, xmlFailure(DOCX, fmt.Errorf("styles.xml: %w", err))
 		}
 		switch element := token.(type) {
 		case xml.StartElement:
@@ -153,7 +158,7 @@ func wordBullets(data []byte) (map[string]map[int]bool, error) {
 	if data == nil {
 		return out, nil
 	}
-	decoder := xml.NewDecoder(bytes.NewReader(data))
+	decoder := newDocumentDecoder(data)
 	abstract := map[string]map[int]bool{}
 	lists := map[string]string{}
 	var abstractID, numID string
@@ -164,7 +169,7 @@ func wordBullets(data []byte) (map[string]map[int]bool, error) {
 			break
 		}
 		if err != nil {
-			return nil, fail(Corrupt, DOCX, fmt.Errorf("numbering.xml: %w", err))
+			return nil, xmlFailure(DOCX, fmt.Errorf("numbering.xml: %w", err))
 		}
 		element, ok := token.(xml.StartElement)
 		if !ok {
@@ -222,12 +227,15 @@ type wordReader struct {
 	span int
 }
 
-func (w *wordReader) read(body []byte) error {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
+func (w *wordReader) read(ctx context.Context, body []byte) error {
+	decoder := newDocumentDecoder(body)
 	// skip is how deep the reader is in something that is not text a reader sees: a
 	// deletion kept for review, a field's code, a footnote's number.
 	skip := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		token, err := decoder.Token()
 		if errors.Is(err, io.EOF) {
 			w.flushParagraph()

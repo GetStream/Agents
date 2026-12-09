@@ -4,6 +4,7 @@ package session
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,18 +16,18 @@ import (
 
 // A card in progress read for its lines (AI-2716): a thread channel holds every episode of its
 // thread, one after another, so a number's SMS thread holds what it texted before a link set
-// those episodes aside (store.LinkUserPhone), and an app chat's channel holds each run of the
+// those episodes aside (store.UserPhones.Link), and an app chat's channel holds each run of the
 // person's messages.
 
 // inProgress is the status of a card whose episode is still open.
 const inProgress = "in_progress"
 
 // cardsConfig stores the suite's agent config with episode_cards on, as a link sets the
-// number's history aside only for such a config (store.LinkUserPhone, retireHistory).
+// number's history aside only for such a config (store.UserPhones.Link, retireHistory).
 func (s *EpisodeReadingSuite) cardsConfig() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "cards-" + uuid.NewString(), Mode: store.AgentModeText,
-		EpisodeCards: true}
-	s.Require().NoError(s.store.CreateAgentConfig(s.ctx, &config))
+		EpisodeCards: store.AgentEpisodeCards{On: true}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
 	s.configID = config.ID
 }
 
@@ -44,7 +45,7 @@ func (s *EpisodeReadingSuite) textFrom(number, thread string, seconds int, text 
 // endEpisode closes an episode as the idle sweeper does an hour after its last message, before
 // its summary.
 func (s *EpisodeReadingSuite) endEpisode(opened omnichannel.Opened) {
-	_, err := s.store.DB().ExecContext(s.ctx, "UPDATE episodes SET status = ?, ended_at = ? WHERE id = ?",
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE episodes SET status = ?, ended_at = ? WHERE id = ?",
 		store.EpisodeEnded, opened.Episode.StartedAt.Add(time.Hour), opened.Episode.ID)
 	s.Require().NoError(err)
 }
@@ -140,7 +141,7 @@ func (s *EpisodeReadingSuite) TestAChatCardInProgressHasOnlyItsOwnEpisodesLines(
 	s.Equal([]string{"my dog is Pepper"}, cardLines(handed[1]), "the run in progress, from its start")
 }
 
-// linkAt links user to number as the customer's backend does (store.LinkUserPhone), dated
+// linkAt links user to number as the customer's backend does (store.UserPhones.Link), dated
 // seconds after the test's start, where the test's story puts it: the suite dates what is said
 // before now.
 func (s *EpisodeReadingSuite) linkAt(user, number string, seconds int) {
@@ -150,15 +151,15 @@ func (s *EpisodeReadingSuite) linkAt(user, number string, seconds int) {
 // linkWith is linkAt with what the link request says of the number's past: the link's time its
 // history row was written for is dated with it, and so is a boundary at the link's own time.
 func (s *EpisodeReadingSuite) linkWith(user, number string, seconds int, history *store.PhoneHistory) {
-	s.Require().NoError(s.store.LinkUserPhone(s.ctx, &store.UserPhone{CustomerID: s.customerID,
+	s.Require().NoError(s.store.UserPhones.Link(s.ctx, &store.UserPhone{CustomerID: s.customerID,
 		StreamAppPK: suiteDeploymentApp, UserID: user, Phone: number, History: history}))
 	at := s.now.Add(time.Duration(seconds) * time.Second)
-	_, err := s.store.DB().ExecContext(s.ctx, `UPDATE user_phone_history AS h
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, `UPDATE user_phone_history AS h
 SET since = CASE WHEN h.since = up.updated_at THEN ?0 ELSE h.since END, linked_at = ?0 FROM user_phones AS up
 WHERE up.customer_id = h.customer_id AND up.stream_app_pk = h.stream_app_pk AND up.user_id = h.user_id
 	AND h.linked_at = up.updated_at AND up.customer_id = ?1 AND up.user_id = ?2`, at, s.customerID, user)
 	s.Require().NoError(err)
-	_, err = s.store.DB().ExecContext(s.ctx, "UPDATE user_phones SET created_at = ?0, updated_at = ?0 WHERE customer_id = ?1 AND user_id = ?2",
+	_, err = s.store.GlobalDB().ExecContext(s.ctx, "UPDATE user_phones SET created_at = ?0, updated_at = ?0 WHERE customer_id = ?1 AND user_id = ?2",
 		at, s.customerID, user)
 	s.Require().NoError(err)
 }
@@ -168,11 +169,11 @@ WHERE up.customer_id = h.customer_id AND up.stream_app_pk = h.stream_app_pk AND 
 // config turns them on, every session that reads her omni-channel reads what the number said
 // before the link: its SMS summarized, its SMS still in progress and its call. Her app chat,
 // her own device's text session and call, the number's next call and its SMS thread read none
-// of it. Each reads her chat card and the number's SMS after the link, whose card in progress
-// holds only its own episode's lines.
+// of it. Each reads the number's SMS after the link, whose card in progress holds only its own
+// episode's lines, and each but the number's call reads her chat card.
 func (s *EpisodeReadingSuite) TestCardsTurnedOnAfterALinkReadNoneOfTheNumbersEpisodesFromBeforeIt() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "cards-" + uuid.NewString(), Mode: store.AgentModeText}
-	s.Require().NoError(s.store.CreateAgentConfig(s.ctx, &config))
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
 	s.configID = config.ID
 	number, user := s.phone("+15550100103").Address, "anya-"+uuid.NewString()
 	first := s.thread("sms-author")
@@ -191,33 +192,34 @@ func (s *EpisodeReadingSuite) TestCardsTurnedOnAfterALinkReadNoneOfTheNumbersEpi
 	s.write(chat, user, "hello", nil)
 	s.summarize(s.chatEpisode(user, chat, 0), "Said hello.")
 	s.linkAt(user, number, -3000)
-	config.EpisodeCards = true
-	s.Require().NoError(s.store.UpdateAgentConfig(s.ctx, &config))
+	config.EpisodeCards.On = true
+	s.Require().NoError(s.store.AgentConfigs.Update(s.ctx, &config))
 	s.textFrom(number, first, -60, "my dog is Pepper")
 	s.at(0)
 
 	next := s.chatChannel(user)
 	s.write(next, user, "what are my pets called?", nil)
-	s.readsOnlyAfterTheLink("her app chat", s.deploymentChat(next, user, true, "what are my pets called?"))
+	s.readsOnlyAfterTheLink("her app chat", true, s.deploymentChat(next, user, true, "what are my pets called?"))
 	_, params := s.deviceSession(signedIn(user), "", true, "and my pets? "+uuid.NewString())
-	s.readsOnlyAfterTheLink("her device's text session", params)
+	s.readsOnlyAfterTheLink("her device's text session", true, params)
 	_, params = s.deviceCall(signedIn(user), "my pets? "+uuid.NewString())
-	s.readsOnlyAfterTheLink("her device's call", params)
+	s.readsOnlyAfterTheLink("her device's call", true, params)
 	params, _ = s.voiceSession("sip-"+number, true, "pets? "+uuid.NewString())
-	s.readsOnlyAfterTheLink("the number's call", params)
-	s.readsOnlyAfterTheLink("the number's SMS thread", s.textSession(open, true, "pets please "+uuid.NewString()))
+	s.readsOnlyAfterTheLink("the number's call", false, params)
+	s.readsOnlyAfterTheLink("the number's SMS thread", true, s.textSession(open, true, "pets please "+uuid.NewString()))
 }
 
 // readsOnlyAfterTheLink checks a session of TestCardsTurnedOnAfterALinkReadNoneOfTheNumbersEpisodesFromBeforeIt
-// was handed the cards of the linked person from after the link alone.
-func (s *EpisodeReadingSuite) readsOnlyAfterTheLink(reader string, params llm.ResponseParams) {
+// was handed the cards of the linked person from after the link alone, her chat card only when
+// chat says so: a call is keyed by a Caller ID anybody can set.
+func (s *EpisodeReadingSuite) readsOnlyAfterTheLink(reader string, chat bool, params llm.ResponseParams) {
 	handed := s.handed(params)
 	told, err := json.Marshal(handed)
 	s.Require().NoError(err)
 	for _, before := range []string{"Saffron", "Kiwi", "Clover"} {
 		s.NotContains(string(told), before, reader)
 	}
-	s.Contains(string(told), "Said hello.", "%s reads her chat card", reader)
+	s.Equal(chat, strings.Contains(string(told), "Said hello."), "%s reads her chat card: %t", reader, chat)
 	var pepper []any
 	for _, card := range handed {
 		if card["source"] == store.EpisodeSMS {

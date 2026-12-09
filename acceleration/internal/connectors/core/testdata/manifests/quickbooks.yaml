@@ -55,6 +55,6 @@ refresh:
   grace: 24h
   # [readme] «Access tokens are valid for 3600 seconds (one hour)».
   access_ttl: 1h
-sources:
+tool_sources:
   - kind: http
     endpoint: api_base

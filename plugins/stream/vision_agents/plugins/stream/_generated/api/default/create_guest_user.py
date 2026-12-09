@@ -59,6 +59,11 @@ def _parse_response(
 
         return response_403
 
+    if response.status_code == 429:
+        response_429 = ErrorResponse.from_dict(response.json())
+
+        return response_429
+
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
 
@@ -100,9 +105,11 @@ def sync_detailed(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Open to a page on purpose. A guest that a backend had to mint is a guest every anonymous visitor
-    costs a round trip through the customer's own servers, which is exactly the integration this is
-    meant to remove. An app that has turned guests off refuses it.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -140,9 +147,11 @@ def sync(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Open to a page on purpose. A guest that a backend had to mint is a guest every anonymous visitor
-    costs a round trip through the customer's own servers, which is exactly the integration this is
-    meant to remove. An app that has turned guests off refuses it.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -175,9 +184,11 @@ async def asyncio_detailed(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Open to a page on purpose. A guest that a backend had to mint is a guest every anonymous visitor
-    costs a round trip through the customer's own servers, which is exactly the integration this is
-    meant to remove. An app that has turned guests off refuses it.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):
@@ -213,9 +224,11 @@ async def asyncio(
     guest's conversations by naming their id. A token for an existing guest goes only to the app's
     backend, to the guest's own still-valid token, or to the refresh_secret the guest was last handed;
     any other caller naming an id is minted a new guest.
-    Open to a page on purpose. A guest that a backend had to mint is a guest every anonymous visitor
-    costs a round trip through the customer's own servers, which is exactly the integration this is
-    meant to remove. An app that has turned guests off refuses it.
+    Callers may invoke this endpoint authenticated (with a server or guest JWT) or unauthenticated with
+    `?api_key=` (in api_key mode) or a proxy-signed `anonymous` JWT carrying `app_id` (behind a proxy).
+    An app that has turned guests off refuses it, and so does a suspended organization. One address may
+    mint 60 new guests of an app an hour, an IPv6 address counted by its /64; the app's backend is not
+    counted.
 
     Args:
         body (GuestUserRequest | Unset):

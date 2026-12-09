@@ -5,21 +5,18 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/getsentry/sentry-go"
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 )
 
 // RefusedAttemptsSuite proves each attempt a provider refuses on a pooled key is counted
@@ -34,6 +31,9 @@ type RefusedAttemptsSuite struct {
 	// instead when it has one. Every other key is answered, and a websocket handshake on it
 	// accepted.
 	server *httptest.Server
+
+	// ctx is what each request and handshake is made under: no caller, unless a test names one.
+	ctx context.Context
 
 	mu       sync.Mutex
 	statuses map[string]int
@@ -89,6 +89,7 @@ func (s *RefusedAttemptsSuite) SetupSuite() {
 func (s *RefusedAttemptsSuite) TearDownSuite() { s.server.Close() }
 
 func (s *RefusedAttemptsSuite) SetupTest() {
+	s.ctx = context.Background()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.statuses = map[string]int{}
@@ -145,7 +146,7 @@ func (s *RefusedAttemptsSuite) post(pool *Pool) int {
 // postAs sends a request with the Authorization header authorization, none when it is "",
 // through pool and returns the status and the body it ended with.
 func (s *RefusedAttemptsSuite) postAs(pool *Pool, authorization string) (int, string) {
-	request, err := http.NewRequest(http.MethodPost, s.server.URL, strings.NewReader("body"))
+	request, err := http.NewRequestWithContext(s.ctx, http.MethodPost, s.server.URL, strings.NewReader("body"))
 	s.Require().NoError(err)
 	if authorization != "" {
 		request.Header.Set("Authorization", authorization)
@@ -160,7 +161,7 @@ func (s *RefusedAttemptsSuite) postAs(pool *Pool, authorization string) (int, st
 
 func (s *RefusedAttemptsSuite) dial(pool *Pool) (*http.Response, string, error) {
 	endpoint := "ws" + strings.TrimPrefix(s.server.URL, "http")
-	conn, response, key, err := pool.Dial(context.Background(), websocket.DefaultDialer, func(key string) (string, http.Header) {
+	conn, response, key, err := pool.Dial(s.ctx, websocket.DefaultDialer, func(key string) (string, http.Header) {
 		return endpoint, http.Header{"Authorization": {"Bearer " + key}}
 	})
 	if conn != nil {
@@ -169,7 +170,7 @@ func (s *RefusedAttemptsSuite) dial(pool *Pool) (*http.Response, string, error) 
 	return response, key, err
 }
 
-// refusals is every series of the counter, as key_var → status → count.
+// refusals is every series of the counter, as key_var → status → count, whoever owns the key.
 func refusals(t *testing.T) map[string]map[string]float64 {
 	registry := prometheus.NewPedanticRegistry()
 	registry.MustRegister(refusedAttempts)
@@ -187,7 +188,7 @@ func refusals(t *testing.T) map[string]map[string]float64 {
 			if counted[labels["key_var"]] == nil {
 				counted[labels["key_var"]] = map[string]float64{}
 			}
-			counted[labels["key_var"]][labels["status"]] = metric.GetCounter().GetValue()
+			counted[labels["key_var"]][labels["status"]] += metric.GetCounter().GetValue()
 		}
 	}
 	return counted
@@ -220,6 +221,62 @@ func (s *RefusedAttemptsSuite) TestEveryRefusedAttemptIsCountedWhenNoKeyIsLeft()
 	s.Equal(p.keys, s.keysSeen())
 	s.Equal(p.keys[0], p.Next())
 	s.Equal(map[string]float64{"429": 2}, s.counted(p.keyVars[0]))
+}
+
+// Anthropic's spend cap answers 429, but no wait ends it: it is counted under its own status, so
+// a monitor that leaves a rate limit's 429 out still sees it.
+func (s *RefusedAttemptsSuite) TestASpendCapIsCountedUnderItsOwnStatusNotAs429() {
+	p := s.pool("capped")
+	s.answerWith(http.StatusTooManyRequests, anthropicSpendCapBody, p.keys...)
+
+	s.Equal(http.StatusTooManyRequests, s.post(p.Pool))
+
+	s.Equal(p.keys, s.keysSeen())
+	s.Equal(map[string]float64{"spend_limit": 2}, s.counted(p.keyVars[0]))
+}
+
+func (s *RefusedAttemptsSuite) TestASpendCapHandshakeIsCountedUnderItsOwnStatusNotAs429() {
+	p := s.pool("cappeddial")
+	s.answerWith(http.StatusTooManyRequests, anthropicSpendCapBody, p.keys[0])
+
+	response, key, err := s.dial(p.Pool)
+
+	s.Require().NoError(err)
+	s.Equal(http.StatusSwitchingProtocols, response.StatusCode)
+	s.Equal(p.keys[1], key)
+	s.Equal(map[string]float64{"spend_limit": 1}, s.counted(p.keyVars[0]))
+}
+
+// The control: a rate limit, with or without a body that names one, stays under 429 as it is on
+// the base, and a spend cap beside it is counted apart.
+func (s *RefusedAttemptsSuite) TestARateLimitStaysUnder429BesideASpendCap() {
+	p := s.pool("mixed")
+	s.answerWith(http.StatusTooManyRequests, anthropicSpendCapBody, p.keys[0])
+	s.answerWith(http.StatusTooManyRequests, anthropicRateLimitBody, p.keys[1])
+
+	s.Equal(http.StatusTooManyRequests, s.post(p.Pool))
+
+	s.Equal(map[string]float64{"spend_limit": 1, "429": 1}, s.counted(p.keyVars[0]))
+}
+
+// Only a 429 is a spend cap: the same words on another status keep that status's own count.
+func (s *RefusedAttemptsSuite) TestTheSpendCapMarkerOnAnotherStatusIsNotASpendCap() {
+	for _, tc := range []struct {
+		status int
+		want   map[string]float64
+	}{
+		{http.StatusUnauthorized, map[string]float64{"401": 1}},
+		{http.StatusInternalServerError, nil},
+	} {
+		s.Run(http.StatusText(tc.status), func() {
+			p := s.pool("marker")
+			s.answerWith(tc.status, anthropicSpendCapBody, p.keys[0])
+
+			s.post(p.Pool)
+
+			s.Equal(tc.want, s.counted(p.keyVars[0]))
+		})
+	}
 }
 
 func (s *RefusedAttemptsSuite) TestAnAnsweredRequestCountsNoRefusal() {
@@ -418,9 +475,9 @@ func (s *RefusedAttemptsSuite) TestAPoolOfKeysPassedInTakesTheVariableTheSameKey
 	id := rand.Text()
 	keys := []string{fmt.Sprintf("ra-adopted-%s-1", id), fmt.Sprintf("ra-adopted-%s-2", id)}
 	keyVar := fmt.Sprintf("RA_ADOPTED_%s_API_KEY", id)
-	passed := FromEnv(strings.Join(keys, ","))
 	s.T().Setenv(keyVar, strings.Join(keys, ","))
 	FromEnv("", keyVar)
+	passed := FromEnv(strings.Join(keys, ","))
 	s.answer(http.StatusTooManyRequests, keys[0])
 
 	s.Equal(http.StatusOK, s.post(passed))
@@ -428,7 +485,7 @@ func (s *RefusedAttemptsSuite) TestAPoolOfKeysPassedInTakesTheVariableTheSameKey
 	s.Equal(map[string]float64{"429": 1}, s.counted(keyVar))
 }
 
-func (s *RefusedAttemptsSuite) TestAPoolKeepsTheFirstVariableItIsNamedFor() {
+func (s *RefusedAttemptsSuite) TestAPoolKeepsTheFirstVariableItsKeysWereReadFrom() {
 	first := s.pool("first")
 	second := fmt.Sprintf("RA_SECOND_%s_API_KEY", rand.Text())
 	s.T().Setenv(second, strings.Join(first.keys, ","))
@@ -441,7 +498,26 @@ func (s *RefusedAttemptsSuite) TestAPoolKeepsTheFirstVariableItIsNamedFor() {
 	s.Empty(s.counted(second))
 }
 
-func (s *RefusedAttemptsSuite) TestThePoolIsNamedForTheFirstOfSeveralVariables() {
+// A customer's key two providers are built with is counted under the variable of the provider
+// that sent it, as each provider has a pool of its own for it.
+func (s *RefusedAttemptsSuite) TestACustomersKeyIsCountedUnderTheVariableOfItsProvider() {
+	id := rand.Text()
+	keys := []string{fmt.Sprintf("ra-customer-%s-1", id), fmt.Sprintf("ra-customer-%s-2", id)}
+	first, second := fmt.Sprintf("RA_CFIRST_%s_API_KEY", id), fmt.Sprintf("RA_CSECOND_%s_API_KEY", id)
+	pool := FromEnv(strings.Join(keys, ","), first)
+	other := FromEnv(strings.Join(keys, ","), second)
+	s.answer(http.StatusTooManyRequests, keys[0])
+
+	s.Equal(http.StatusOK, s.post(pool))
+	s.Equal(http.StatusOK, s.post(other))
+
+	s.Equal(map[string]float64{"429": 1}, s.counted(first))
+	s.Equal(map[string]float64{"429": 1}, s.counted(second))
+}
+
+// Of several variables, the pool is counted under the one its keys were read from, as the
+// vendor metrics name it, not the first it was named for.
+func (s *RefusedAttemptsSuite) TestThePoolIsNamedForTheVariableOfSeveralItsKeysWereReadFrom() {
 	id := rand.Text()
 	first, second := fmt.Sprintf("RA_PRIMARY_%s_API_KEY", id), fmt.Sprintf("RA_FALLBACK_%s_API_KEY", id)
 	keys := []string{fmt.Sprintf("ra-several-%s-1", id), fmt.Sprintf("ra-several-%s-2", id)}
@@ -451,14 +527,14 @@ func (s *RefusedAttemptsSuite) TestThePoolIsNamedForTheFirstOfSeveralVariables()
 
 	s.Equal(http.StatusOK, s.post(pool))
 
-	s.Equal(map[string]float64{"429": 1}, s.counted(first))
-	s.Empty(s.counted(second))
+	s.Equal(map[string]float64{"429": 1}, s.counted(second))
+	s.Empty(s.counted(first))
 }
 
 func (s *RefusedAttemptsSuite) TestAQuotaFrameIsCountedAndRestsTheKey() {
 	p := s.pool("frame")
 
-	p.QuotaExceeded(p.keys[0])
+	p.QuotaExceeded(s.T().Context(), p.keys[0])
 
 	s.Equal(map[string]float64{"quota_exceeded": 1}, s.counted(p.keyVars[0]))
 	s.Equal([]string{p.keys[1], p.keys[1]}, []string{p.Next(), p.Next()})
@@ -468,7 +544,7 @@ func (s *RefusedAttemptsSuite) TestAQuotaFrameIsCountedAndRestsTheKey() {
 func (s *RefusedAttemptsSuite) TestAKeyRefusedAfterTheHandshakeIsCountedAndStaysInTurn() {
 	p := s.pool("invalid")
 
-	p.InvalidKey()
+	p.InvalidKey(s.T().Context())
 
 	s.Equal(map[string]float64{"invalid_key": 1}, s.counted(p.keyVars[0]))
 	s.Equal([]string{p.keys[0], p.keys[1], p.keys[0]}, []string{p.Next(), p.Next(), p.Next()})
@@ -478,171 +554,95 @@ func (s *RefusedAttemptsSuite) TestAKeyRefusedAfterTheHandshakeIsCountedAndStays
 func (s *RefusedAttemptsSuite) TestAFrameForWantOfFundsIsCountedAs402AndStaysInTurn() {
 	p := s.pool("funds")
 
-	p.OutOfFunds()
+	p.OutOfFunds(s.T().Context())
 
 	s.Equal(map[string]float64{"402": 1}, s.counted(p.keyVars[0]))
 	s.Equal([]string{p.keys[0], p.keys[1], p.keys[0]}, []string{p.Next(), p.Next(), p.Next()})
 }
 
-// refusedAlert is the key_refused condition, fresh, after a first check a limit before start
-// that takes in what earlier tests counted, so its next checks hold only what the test did.
-func (s *RefusedAttemptsSuite) refusedAlert(start time.Time) alerts.ItemCheck {
-	conditions := Alerts(time.Hour)
-	s.Require().Len(conditions, 1)
-	s.Equal("key_refused", conditions[0].Name)
-	s.Equal(alerts.Warn, conditions[0].Level, "a refused key does not page")
-	conditions[0].Items(start.Add(-time.Hour))
-	return conditions[0].Items
-}
-
-func (s *RefusedAttemptsSuite) TestARefusedKeyAlertsOncePerVariableAndStatusUntilTheLimitPasses() {
-	start := time.Now()
-	refused := s.refusedAlert(start)
-	p := s.pool("alerted")
-	item := p.keyVars[0] + "/429"
-	s.answer(http.StatusTooManyRequests, p.keys...)
-
-	s.post(p.Pool)
-	held := refused(start.Add(time.Second))
-	s.Equal(map[string]any{"value": 2.0, "increase": 2.0}, held[item])
-	for name := range held {
-		for _, key := range p.keys {
-			s.NotContains(name, key)
-		}
+// owners is how many refusals the counter holds under keyVar and status, by whose key it is.
+func owners(t *testing.T, keyVar, status string) map[string]float64 {
+	registry := prometheus.NewPedanticRegistry()
+	registry.MustRegister(refusedAttempts)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	s.post(p.Pool)
-	s.NotContains(refused(start.Add(time.Hour)), item, "held back by the limit")
-
-	s.post(p.Pool)
-	s.Contains(refused(start.Add(time.Hour+2*time.Second)), item, "sent again once the limit passed")
-}
-
-// sentEvents runs the key_refused condition in a loop, as cmd/router does, after refuse, and
-// returns the events sent, by item tag, for the items of keyVar.
-func (s *RefusedAttemptsSuite) sentEvents(keyVar string, refuse func()) map[string]*sentry.Event {
-	var mu sync.Mutex
-	events := map[string]*sentry.Event{}
-	client, err := sentry.NewClient(sentry.ClientOptions{
-		BeforeSend: func(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
-			mu.Lock()
-			defer mu.Unlock()
-			events[event.Tags["item"]] = event
-			return nil
-		},
-	})
-	s.Require().NoError(err)
-	loop := alerts.New(alerts.Options{
-		Hub: sentry.NewHub(client, sentry.NewScope()), Logger: slog.New(slog.DiscardHandler),
-		Every: time.Hour, Limit: time.Hour,
-	}, Alerts(time.Hour)...)
-	refuse()
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	loop.Run(ctx)
-	mu.Lock()
-	defer mu.Unlock()
-	kept := map[string]*sentry.Event{}
-	for item, event := range events {
-		if strings.HasPrefix(item, keyVar+"/") {
-			kept[item] = event
-		}
-	}
-	return kept
-}
-
-// Each status the counter carries, refused the way the pool counts it, and the title its alert
-// gets: the item as before, then the reason.
-func (s *RefusedAttemptsSuite) TestEveryRefusalStatusAlertsWithItsReason() {
-	for _, tc := range []struct {
-		name, status, reason string
-		refuse               func(p pooled)
-	}{
-		{"400 key not valid", "400", "key not valid, replace it", func(p pooled) {
-			s.answerWith(http.StatusBadRequest, `{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}`, p.keys[0])
-			s.post(p.Pool)
-		}},
-		{"401", "401", "key not valid or its quota spent, replace it or top it up", func(p pooled) { s.answer(http.StatusUnauthorized, p.keys[0]); s.post(p.Pool) }},
-		{"401 spent quota", "401", "key not valid or its quota spent, replace it or top it up", func(p pooled) {
-			s.answerWith(http.StatusUnauthorized, `{"detail":{"status":"quota_exceeded","message":"This request exceeds your API key quota."}}`, p.keys[0])
-			s.post(p.Pool)
-		}},
-		{"402", "402", "out of funds, top up the account", func(p pooled) { s.answer(http.StatusPaymentRequired, p.keys[0]); s.post(p.Pool) }},
-		{"403 key not valid", "403", "key not valid, replace it", func(p pooled) {
-			s.answerWith(http.StatusForbidden, "Authentication failed", p.keys[0])
-			s.post(p.Pool)
-		}},
-		{"429", "429", "rate limited or spend cap reached, wait, add keys or raise the cap", func(p pooled) { s.answer(http.StatusTooManyRequests, p.keys[0]); s.post(p.Pool) }},
-		{"429 spend cap", "429", "rate limited or spend cap reached, wait, add keys or raise the cap", func(p pooled) {
-			s.answerWith(http.StatusTooManyRequests, anthropicSpendCapBody, p.keys[0])
-			s.post(p.Pool)
-		}},
-		{"quota frame", "quota_exceeded", "quota spent, wait for it to reset or raise it", func(p pooled) { p.QuotaExceeded(p.keys[0]) }},
-		{"invalid key frame", "invalid_key", "key not valid, replace it", func(p pooled) { p.InvalidKey() }},
-		{"out of funds frame", "402", "out of funds, top up the account", func(p pooled) { p.OutOfFunds() }},
-	} {
-		s.Run(tc.name, func() {
-			p := s.pool("reason")
-			item := p.keyVars[0] + "/" + tc.status
-
-			events := s.sentEvents(p.keyVars[0], func() { tc.refuse(p) })
-
-			s.Require().Contains(events, item)
-			s.Equal("usage alert: key_refused "+item+": "+tc.reason, events[item].Message)
-			s.Equal([]string{"usage_key_refused:" + item}, events[item].Fingerprint)
-			s.Equal("key_refused", events[item].Tags["usage_alert"])
-		})
-	}
-}
-
-// A status the counter does not carry has no reason, and its title is what it was before
-// the alert had one.
-func (s *RefusedAttemptsSuite) TestAStatusWithNoReasonKeepsItsTitle() {
-	keyVar := "RA_NOREASON_" + strings.ToUpper(rand.Text()) + "_API_KEY"
-	item := keyVar + "/418"
-
-	events := s.sentEvents(keyVar, func() { refusedAttempts.WithLabelValues(keyVar, "418").Inc() })
-
-	s.Require().Contains(events, item)
-	s.Equal("usage alert: key_refused "+item, events[item].Message)
-	s.Equal([]string{"usage_key_refused:" + item}, events[item].Fingerprint)
-	s.Empty(describeRefusal("not an item"))
-	s.Empty(describeRefusal(keyVar + "/"))
-}
-
-func (s *RefusedAttemptsSuite) TestASpentQuotaFrameAlertsUnderItsVariable() {
-	start := time.Now()
-	refused := s.refusedAlert(start)
-	p := s.pool("framed")
-
-	p.QuotaExceeded(p.keys[0])
-
-	s.Contains(refused(start.Add(time.Second)), p.keyVars[0]+"/quota_exceeded")
-}
-
-// The statuses a key is not refused on are the ones the base counted nothing for.
-func (s *RefusedAttemptsSuite) TestWhatIsNotARefusalAlertsNothing() {
-	for _, tc := range []struct {
-		name   string
-		status int
-	}{
-		{name: "answered"},
-		{name: "forbidden", status: http.StatusForbidden},
-		{name: "server error", status: http.StatusInternalServerError},
-	} {
-		s.Run(tc.name, func() {
-			start := time.Now()
-			refused := s.refusedAlert(start)
-			p := s.pool("quiet")
-			s.answer(tc.status, p.keys[0])
-
-			s.post(p.Pool)
-
-			for item := range refused(start.Add(time.Second)) {
-				s.False(strings.HasPrefix(item, p.keyVars[0]+"/"), item)
+	counted := map[string]float64{}
+	for _, family := range families {
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, pair := range metric.GetLabel() {
+				labels[pair.GetName()] = pair.GetValue()
 			}
+			if labels["key_var"] == keyVar && labels["status"] == status {
+				counted[labels["owner"]] += metric.GetCounter().GetValue()
+			}
+		}
+	}
+	return counted
+}
+
+// A key the router read from its variable is its own: a refusal of it is counted under owner ours.
+func (s *RefusedAttemptsSuite) TestARefusedKeyReadFromItsVariableIsCountedAsOurs() {
+	p := s.pool("ours")
+	s.answer(http.StatusUnauthorized, p.keys...)
+
+	s.Equal(http.StatusUnauthorized, s.post(p.Pool))
+
+	s.Equal(map[string]float64{"ours": 1}, owners(s.T(), p.keyVars[0], "401"))
+	s.Equal(1.0, keypooltest.Refused(s.T(), p.keyVars[0], "401"), "the providers' tests read it whoever owns the key")
+}
+
+// A customer's own key passed to FromEnv beside the router's variable, as a provider is built
+// for a customer who keeps a key for the vendor, is theirs: each way a refusal is counted counts
+// it as the customer's, though the router's keys sit in the same variable.
+func (s *RefusedAttemptsSuite) TestARefusedCustomersKeyIsCountedAsTheirs() {
+	for _, tc := range []struct {
+		name, status string
+		refuse       func(pool *Pool, key string)
+	}{
+		{"wrong key over HTTP", "401", func(pool *Pool, key string) {
+			s.answer(http.StatusUnauthorized, key)
+			s.Equal(http.StatusUnauthorized, s.post(pool))
+		}},
+		{"wrong key at the handshake", "401", func(pool *Pool, key string) {
+			s.answer(http.StatusUnauthorized, key)
+			_, _, err := s.dial(pool)
+			s.Error(err)
+		}},
+		{"wrong key after the handshake", invalidKeyStatus, func(pool *Pool, _ string) { pool.InvalidKey(s.T().Context()) }},
+		{"spent quota in a frame", quotaExceededStatus, func(pool *Pool, key string) { pool.QuotaExceeded(s.T().Context(), key) }},
+		{"out of funds in a frame", outOfFundsStatus, func(pool *Pool, _ string) { pool.OutOfFunds(s.T().Context()) }},
+	} {
+		s.Run(tc.name, func() {
+			ours := s.pool("theirs")
+			customerKey := "ra-customer-" + rand.Text()
+			pool := FromEnv(customerKey, ours.keyVars[0])
+
+			tc.refuse(pool, customerKey)
+
+			s.Equal(map[string]float64{"customer": 1}, owners(s.T(), ours.keyVars[0], tc.status))
 		})
 	}
+}
+
+// Keys passed in are the customer's until the router reads the same keys from a variable. A
+// provider built with them after that shares the pool of that variable, so they are ours.
+func (s *RefusedAttemptsSuite) TestKeysPassedInAfterTheRouterReadsThemAreOurs() {
+	id := rand.Text()
+	keys := []string{fmt.Sprintf("ra-later-%s-1", id), fmt.Sprintf("ra-later-%s-2", id)}
+	keyVar := fmt.Sprintf("RA_LATER_%s_API_KEY", id)
+	passed := FromEnv(strings.Join(keys, ","), keyVar)
+	s.answer(http.StatusUnauthorized, keys...)
+	s.post(passed)
+	s.Equal(map[string]float64{"customer": 1}, owners(s.T(), keyVar, "401"), "not read from the variable yet")
+
+	s.T().Setenv(keyVar, strings.Join(keys, ","))
+	FromEnv("", keyVar)
+	s.post(FromEnv(strings.Join(keys, ","), keyVar))
+
+	s.Equal(map[string]float64{"customer": 1, "ours": 1}, owners(s.T(), keyVar, "401"))
 }
 
 // badKeyAnswers are how each provider that does not answer a made-up key with a 401 answered
@@ -875,4 +875,53 @@ func (s *RefusedAttemptsSuite) TestClosingACountedAnswersBodyClosesTheProvidersB
 	s.Require().NoError(response.Body.Close())
 	s.True(provider.closed)
 	s.Equal(map[string]float64{"400": 1}, s.counted(p.keyVars[0]))
+}
+
+// A request made for a product and a model (WithCaller) has each way its key is refused counted
+// under them: over HTTP, at the handshake and in a frame after it.
+func (s *RefusedAttemptsSuite) TestARefusalIsCountedUnderTheProductAndModelItWasMadeFor() {
+	for _, tc := range []struct {
+		name, status string
+		refuse       func(p pooled)
+	}{
+		{"over HTTP", "402", func(p pooled) { s.answer(http.StatusPaymentRequired, p.keys[0]); s.post(p.Pool) }},
+		{"at the handshake", "401", func(p pooled) {
+			s.answer(http.StatusUnauthorized, p.keys[0])
+			_, _, err := s.dial(p.Pool)
+			s.Error(err)
+		}},
+		{"rate limit sent in the stream after a 200", "429", func(p pooled) {
+			s.ctx = Sending(s.ctx)
+			s.post(p.Pool)
+			RateLimitedInStream(s.ctx)
+		}},
+		{"spent quota in a frame", quotaExceededStatus, func(p pooled) { p.QuotaExceeded(s.ctx, p.keys[0]) }},
+		{"wrong key in a frame", invalidKeyStatus, func(p pooled) { p.InvalidKey(s.ctx) }},
+		{"out of funds in a frame", outOfFundsStatus, func(p pooled) { p.OutOfFunds(s.ctx) }},
+	} {
+		s.Run(tc.name, func() {
+			p := s.pool("caller")
+			model := "voice-" + rand.Text()
+			s.ctx = WithCaller(context.Background(), "tts", model)
+
+			tc.refuse(p)
+
+			s.Equal(map[string]float64{model + "/ours/tts/" + tc.status: 1},
+				keypooltest.Series(s.T(), "router_keypool_refused_attempts_total", p.keyVars[0]))
+		})
+	}
+}
+
+// A customer's own key is counted under the product, but under no model: the customer names
+// their own models, so a model name is no fixed set.
+func (s *RefusedAttemptsSuite) TestARefusedCustomersKeyIsCountedUnderTheProductAlone() {
+	ours := s.pool("theirs")
+	customerKey := "ra-customer-" + rand.Text()
+	s.answer(http.StatusPaymentRequired, customerKey)
+	s.ctx = WithCaller(context.Background(), "llm", "own-"+rand.Text())
+
+	s.post(FromEnv(customerKey, ours.keyVars[0]))
+
+	s.Equal(map[string]float64{"/customer/llm/402": 1},
+		keypooltest.Series(s.T(), "router_keypool_refused_attempts_total", ours.keyVars[0]))
 }

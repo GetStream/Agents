@@ -38,8 +38,9 @@ and billing as a direct API call.
 | `internal/phone/twilio`, `internal/phone/telnyx` | The two vendors that also answer on a number |
 | `internal/phone/sinch`, `.../bandwidth`, `.../vonage`, `.../bird`, `.../plivo` | Five more that buy numbers and call out on them |
 | `internal/phone/didww`  | Sells numbers and cannot dial: it has no call control API at all    |
-| `internal/store`     | Postgres via bun, plus the goose migrations in `migrations/`        |
+| `internal/store`     | Postgres and Redis state, one repository per model; migrations in `migrations/global` and `migrations/shard` |
 | `internal/live`      | Redis via rueidis: provider health and live per-customer counters   |
+| `internal/tasks`     | Background tasks on asynq, or in-process when no Redis is configured, and the `taskstest` test helpers; how to use them is in `.claude/skills/go/async.md` |
 | `internal/api`       | HTTP layer: Huma operations on chi, rendered into `api/openapi.yaml` |
 | `cmd/router`         | Serves the HTTP API                                                 |
 | `cmd/say`            | Types a line, hears it                                              |
@@ -87,7 +88,8 @@ go run ./cmd/router --config /etc/router.yaml
 
 Its keys are `addr`, `public_url`, `log_level`, `dashboard_url`,
 `trusted_proxies`, `routing_config`, `phone_config`, `prices_file`, `voices_bucket_url`, and the nested
-`postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`, `auth.{mode,kek}`,
+`postgres.dsn`, `redis.{addr,username,password}`, `node.{advertise,listen}`, `listen_fd`, `shutdown.drain`,
+`auth.{mode,kms_key,app_keys_kms_key,app_keys_seal,app_keys_ttl,app_keys_stale_limit,app_keys_kms_timeout}`,
 `rate_limit.{messages_per_day,tokens_per_day}`, `data_move.retention`, `connectors.enabled`,
 `knowledge.regions`, `code_sandbox.targets` and `stream.{api_key,api_secret}`. Naming no file
 loads one of the three embedded in the binary, by `ROUTER_ENV`.
@@ -102,22 +104,28 @@ the other commands that read them there.
 | `ROUTER_ENV`            | `local` (default), `staging` or `testing`. Loads `internal/config/<env>.yaml` when no file of your own is named. The integration suites always use `testing`, which has its own `model_router_test` database and is the one file that wins over the environment |
 | `ROUTER_ADDR`           | HTTP listen address, defaults to `:8080`                   |
 | `ROUTER_POSTGRES_DSN`   | Postgres DSN. Without it, nothing is recorded              |
+| `ROUTER_POSTGRES_MIGRATE_DSN` | The same database as the role that owns its schema, which `router migrate` alone connects with; `ROUTER_POSTGRES_SHARD_MIGRATE_DSN` is the shard's. Set, a start checks the schema and never changes it. Unset, every start migrates with `ROUTER_POSTGRES_DSN`. See [A serving role that owns no table](#a-serving-role-that-owns-no-table) |
 | `ROUTER_REDIS_ADDR`     | Redis `host:port`. Without it, routing ignores health, and a session is only reachable on the node running it |
 | `ROUTER_NODE_ADVERTISE` | `host:port` this node's peers reach it at. Unset works it out from this host's own address and `ROUTER_ADDR`'s port, which is right wherever a pod is reachable from its peers. See [More than one node](#more-than-one-node) |
 | `ROUTER_NODE_LISTEN`    | A second listen address, for this node's peers only. Unset means they use `ROUTER_ADDR`. Set it when two routers share one `ROUTER_ADDR`, so a request for a draining router's session still reaches it |
 | `ROUTER_LISTEN_FD`      | A listening socket inherited from a supervisor, served instead of `ROUTER_ADDR`, so an old and a new router take connections from one queue |
-| `ROUTER_SHUTDOWN_DRAIN` | How long a stopping router keeps its sessions after it stops taking work, e.g. `1h`. Unset ends them once HTTP has drained (10s). A second signal ends the wait. A draining router stops serving metrics when the drain starts, so a router started after it on the same `ROUTER_METRICS_ADDR` serves them |
+| `ROUTER_SHUTDOWN_DRAIN` | How long a stopping router keeps its sessions after it stops taking work, e.g. `1h`. Unset ends them once HTTP has drained (10s). A second signal ends the wait. A draining router keeps serving `/metrics` until it exits. In an overlap deploy (`ROUTER_LISTEN_FD`) it closes `/metrics` when the drain starts, so the router started beside it on the same `ROUTER_METRICS_ADDR` is the one scraped. `ROUTER_METRICS_OWN` turns that off |
+| `ROUTER_METRICS_OWN`    | Set to `true` when no other router serves this router's `ROUTER_METRICS_ADDR`, as when a supervisor gives each router a port of its own. A draining router then keeps serving `/metrics` until it exits. Once it has ended its sessions, including any still running when the drain ran out, and finished its last writes, it waits 30s (two 15s scrapes) before it exits, so the last counts get scraped. A second signal ends the wait. Default `false` |
 | `ROUTER_VOICES_BUCKET_URL` | Bucket for voice recordings, e.g. `s3://voices?region=eu-west-1` or `gs://voices`. Without it, voices of your own are unavailable |
 | `ROUTER_KNOWLEDGE_BUCKET_URL` | Bucket a file uploaded to a knowledge base waits in until it is read, e.g. `gs://knowledge`; each file is deleted once read. Each shard needs its own, in its own region, as the files are read by its workers alone. Without it, `POST /v1/agents/knowledge/files` answers 503 |
 | `ROUTER_CONFIG`         | Path to a capability config; defaults to the built-in one  |
 | `ROUTER_PHONE_CONFIG`   | Path to a vendor list; defaults to the built-in one        |
 | `ROUTER_PRICES_FILE`    | Path to a price file of the deployment's own (`router prices check --file` checks one), laid over the built-in `prices/vendor.json`: the router prices from both, the file's entry winning for an item, region, BYOK state and `when`, and loads both into its database. Every entry should name its `region`, such as `us`; for now an entry that names none is read as `us`, with a warning, because a router built before regions refuses the field. An entry may set its `prices`, `price_tiers` and `sku`. One without a price is priced at its rates times 1.08 when it is first loaded. Reading the file also adds a BYOK twin of each `llm`, `knowledge` and `sandbox` entry, priced at its rates times 0.2; a BYOK entry the file writes itself (`"byok": true`) wins over the twin. A top-level `markup_bps` is ignored, with a warning. Unset prices from and loads `vendor.json` alone. See [Prices](#prices) |
 | `ROUTER_AUTH_MODE`      | `api_key` (default), `proxy`, `noauth` or `custom`. See [Authentication](#authentication) |
-| `ROUTER_AUTH_KEK`       | Unseals the stored key secrets. Required by `api_key`, and held outside the database on purpose. Also version 1 of the connector keyring, and what a node's peers prove they are this deployment's with, so a deployment of more than one node needs it |
-| `ROUTER_AUTH_KEK_V<n>`  | Version `n` of the keyring that seals connector credentials, e.g. `ROUTER_AUTH_KEK_V1`. Keep an old version until every row sealed under it is rewrapped |
-| `ROUTER_AUTH_KEK_V<n>_WRAPPED` | Version `n` of the keyring as base64 ciphertext a KMS wrapped with the AAD `router-kek-v<n>`, in place of `ROUTER_AUTH_KEK_V<n>`. The router unwraps it at startup with `ROUTER_AUTH_KMS_KEY` into the same key, so the rows it sealed still open. Setting both forms of one version is refused |
-| `ROUTER_AUTH_KMS_KEY`   | The Cloud KMS key that unwraps every `ROUTER_AUTH_KEK_V<n>_WRAPPED`, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. The router calls Cloud KMS once at startup, with Application Default Credentials. Unset, only the plain keys are read. See «The key encryption key in Cloud KMS» |
-| `ROUTER_AUTH_KEK_VERSION` | Which keyring version seals new connector credentials, defaults to `1`. Every `ROUTER_AUTH_KEK_V<n>` that is set still opens its rows, so moving this back to an older version is safe |
+| `ROUTER_DEV_KEK`        | The key encryption key in plain text, for a laptop or CI only: version 1 of the keyring. The keyring unseals the stored key secrets, so `api_key` needs it, and it is what a node's peers prove they are this deployment's with, so a deployment of more than one node needs it. Refused beside `ROUTER_AUTH_KMS_KEY` or any `ROUTER_AUTH_KEK_V<n>_WRAPPED`. `ROUTER_AUTH_KEK`, a plain `ROUTER_AUTH_KEK_V<n>` and `auth.kek` are no longer read, and a start that sets one is refused |
+| `ROUTER_AUTH_KEK_V<n>_WRAPPED` | Version `n` of the keyring on a hosted router, as base64 ciphertext a KMS wrapped with the AAD `router-kek-v<n>`. The router unwraps it at startup with `ROUTER_AUTH_KMS_KEY`. Keep an old version until every row sealed under it is rewrapped |
+| `ROUTER_AUTH_KMS_KEY`   | The Cloud KMS key that unwraps every `ROUTER_AUTH_KEK_V<n>_WRAPPED`, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. The router calls Cloud KMS once at startup, with Application Default Credentials. See «The key encryption key in Cloud KMS» |
+| `ROUTER_AUTH_KEK_VERSION` | Which keyring version seals new connector credentials and new API key secrets, defaults to `1`. Every `ROUTER_AUTH_KEK_V<n>_WRAPPED` that is set still opens its rows, so moving this back to an older version is safe |
+| `ROUTER_AUTH_APP_KEYS_KMS_KEY` | The Cloud KMS key that wraps each app's own data key, as `projects/<p>/locations/<l>/keyRings/<r>/cryptoKeys/<k>`. With it set, the router opens the records in «Each app's data key» that are sealed under an app's data key. Unset, it uses only the keyring, as before. See «Each app's data key» |
+| `ROUTER_AUTH_APP_KEYS_SEAL` | `true` seals each new record listed in «Each app's data key» under the app's data key, and moves the ones still under the keyring there on their next use. Consents waiting for approval and call bridges are the exception: each is used once, so it is never moved. The router makes an app's data key the first time it seals one of that app's secrets, on a write or a move. It needs `ROUTER_AUTH_APP_KEYS_KMS_KEY`. Off by default |
+| `ROUTER_AUTH_APP_KEYS_TTL` | How long the router uses an app's data key after Cloud KMS unwrapped it, before it asks again, defaults to `10m` |
+| `ROUTER_AUTH_APP_KEYS_STALE_LIMIT` | How long after its unwrap an app's data key is still used while Cloud KMS fails, defaults to `1h`. It must be at least `ROUTER_AUTH_APP_KEYS_TTL` |
+| `ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT` | How long each Cloud KMS call on an app's data key may take, with the database read or write that goes with it, defaults to `3s` |
 | `ROUTER_CONNECTORS_ENABLED` | `true` turns connectors on. The router then needs the keyring version `ROUTER_AUTH_KEK_VERSION` names, in every auth mode, and refuses to start without it. Off by default |
 | `ROUTER_CONNECTORS_PROXY_CALLS_PER_MINUTE` | Direct calls one app may send to one connector through the connection proxy in a minute, counted in Redis across routers, defaults to `60`. A call over it is a 429 with `Retry-After`. `0` turns it off, and so does a router with no Redis |
 | `ROUTER_RUNS_CONCURRENT_PER_APP` | Headless runs (`POST /v1/agents/runs`) one app may have in flight, counted in Redis across routers, defaults to `20`. A run over it is a 429 `concurrency_limited` with `Retry-After`. `0` turns it off, and so does a router with no Redis. The child agents a run calls take no slot: at most 8 run at once inside their parent's |
@@ -131,7 +139,9 @@ the other commands that read them there.
 | `ROUTER_CODE_SANDBOX_PROXY_PUBLIC_URL` | The proxy as a sandbox reaches it, `http://<public IPv4 address>:port`, for `ROUTER_CODE_SANDBOX_BROKER=proxy`. The router refuses to start with that broker and this, the CA certificate, the proxy address or the CA key missing, or with a host name or an IPv6 address here: the sandbox reaches that address alone and has no DNS. `https://` has the proxy serve TLS on `ROUTER_CODE_SANDBOX_PROXY_ADDR` with a certificate for that address the CA signs; the proxy broker refuses it until the sandbox has a local forwarder for TLS |
 | `<ENV>_MCP_CLIENT_ID`, `<ENV>_MCP_CLIENT_SECRET` | This deployment's own OAuth client for a connector whose manifest has `client.env: <ENV>` and lists `operator` in `client.registration`, such as `SLACK_MCP_CLIENT_ID` for `slack`. Read at each consent and refresh. An app's own client is put through `PUT /v1/agents/connectors/{id}/oauth-client` instead |
 | `ROUTER_LIMITS_MODE` | `enforce` (default), `shadow` or `off`: how much of credit, the spend hard limit and the customer's spend limits the router enforces. `shadow` works every refusal out, logs it as `would refuse` and admits the request; `off` refuses nothing for money, and work is still priced, recorded and shipped. Both log a warning at start. With limits on, the router refuses to start without `ROUTER_POSTGRES_DSN`, and in `proxy` mode without `ROUTER_USAGE_URL`. See [Admission](#admission) |
-| `ROUTER_LIMITS_SLACK_TOKEN`, `ROUTER_LIMITS_SLACK_CHANNEL` | A Slack bot token holding `chat:write`, and the id of a channel the bot is a member of, where the operator is told the first time each organization is refused at its credit, Stream's spend hard limit or one of its own spend limits, or would have been in `shadow`. Once per organization and kind of limit, across every router: the first to write its `limit_notices` row posts it, and a post that failed is retried by the next sweep. Either unset, or `ROUTER_LIMITS_MODE=off`: nobody is told. The same channel is told, once per organization and UTC day, when an organization's billable spend today reaches 5x its median day of the 7 before and a minimum spend (`anomalyMinSpendMicros` in `internal/limitnotice/anomaly.go`): one router of the deployment checks every hour under a Postgres advisory lock, and `cost_anomaly_notices` keeps what was posted. An organization that spent on fewer than 4 of the 7 days has no baseline and is not checked. This check runs in every limits mode |
+| `ROUTER_PERMISSIONS_MODE` | `shadow` (default), `enforce` or `off`: whether the router refuses end-user devices that lack a permission. In `shadow` the router lets the request through and logs `would refuse`. It also counts what `enforce` would have refused, and the session features that `enforce` would have removed. In `enforce` it refuses. With `off` it checks nothing, and that includes the apps in `ROUTER_PERMISSIONS_ENFORCE_APPS`, so `off` stops every refusal at once. The router reads both settings at start, so restart the routers after a change. `shadow` and `off` log a warning at start. The tests run `enforce`. Turn on `enforce` only when every node runs a build that checks permissions. During a rolling deploy, an older node passes a minted guest's socket frames on to the node that holds the session, and does not mark the sender as a guest. That node then treats the guest's `tool_approval` frame as a signed-in user's. |
+| `ROUTER_PERMISSIONS_ENFORCE_APPS` | Comma-separated app ids that the router runs in `enforce` when `ROUTER_PERMISSIONS_MODE` is `shadow`. Every other app runs in `ROUTER_PERMISSIONS_MODE`, and `off` turns the check off for the listed apps too. Use it to turn on `enforce` one app at a time, and only after every node runs a build that checks permissions, as for `ROUTER_PERMISSIONS_MODE`. In a YAML file, write the ids as a list: the router refuses to start with an id that holds anything but letters, digits, `.`, `_`, `~` and `-`. The warning at start lists the app ids, so check them there |
+| `ROUTER_LIMITS_SLACK_TOKEN`, `ROUTER_LIMITS_SLACK_CHANNEL` | A Slack bot token holding `chat:write`, and the id of a channel the bot is a member of, where the operator is told the first time each organization is refused at its credit, Stream's spend hard limit or one of its own spend limits, or would have been in `shadow`. Once per organization and kind of limit, across every router: the first to write its `notices` row posts it, and a post that failed is retried by the next sweep. Either unset, or `ROUTER_LIMITS_MODE=off`: nobody is told. The same channel is told, once per organization and UTC day, when an organization's billable spend today reaches 5x its median day of the 7 before and a minimum spend (`anomalyMinSpendMicros` in `internal/limitnotice/anomaly.go`): one router of the deployment checks every hour under a Postgres advisory lock, and the same `notices` table keeps what was posted. An organization that spent on fewer than 4 of the 7 days has no baseline and is not checked. This check runs in every limits mode. The same check posts the activity digest of the UTC day before, once per day on its first check after 00:05 UTC: the organizations whose first request it was, how far each got, those whose every request was refused, those stuck (at least 10 requests and a quarter of them refused, not all: "Stuck"), those whose apps had a conversation answered for the first time, with the days since their first request ("First conversation"), and how many were active, against the day before. "Stuck" and "First conversation" are left out on a day with none. `activity_digests` keeps the day it was posted. The same check deletes the activity older than 400 days, once a day, and does so without these two as well (see Usage tracking for staff) |
 | `ROUTER_LIMITS_APP_URL`, `ROUTER_LIMITS_STAFF_URL` | The pages each of those Slack notices links to: the app's own, and the operator's for the organization or app. `{organization}` and `{app}` in either stand for the notice's ids, such as `https://dashboard.example/{organization}/{app}`. A URL naming `{app}` is left out of a notice with no app. Unset: no link |
 | `ROUTER_USAGE_REDIS_URL` | The Redis the usage service mirrors every subject's spend to (its `USAGE_REDIS_URL`), which the customer's spend limits are read from every second. Needs `ROUTER_USAGE_URL`. Unset, they are read from the usage service itself every 5 s. See [Spend limits](#spend-limits) |
 | `ROUTER_USAGE_MANAGE_KEY` | The usage service's manage key (its `USAGE_MANAGE_KEY`), for `router usage forget-user` alone; the router never sends it. Unset, that command refuses to run. See [The usage service](#the-usage-service) |
@@ -139,7 +149,7 @@ the other commands that read them there.
 | `ROUTER_RATE_LIMIT_TOKENS_PER_DAY` | Tokens one end user's devices may spend in a UTC day, defaults to `5000000`. `0` turns it off. It is the default: an organization's, an app's or a user's policy sets its own (`quota`) |
 | `ROUTER_SPECULATIVE_REPLIES` | `true` starts each reply while the flow controller is still deciding whether the words were meant for the agent, and holds it until the ruling says to answer. Saves the ruling's round trip on answered turns and pays for the replies a ruling drops. Off by default |
 | `ROUTER_CHAT_TIMINGS` | For development: each voice reply in the session's chat channel gets a line after its text with how long its turn took, and the same figures as a `timings` field on the message. See [Transcripts](#transcripts-memory-and-phone). Anything that reads the conversation back leaves the line out. Off by default; `cmd/agent` takes it as `-chat-timings` |
-| `ROUTER_REPLY_HEDGE` | How long a reply may say nothing, neither text nor a tool call, before the same request is also asked of another candidate of its target, and whichever says something first is kept. The other candidate is on a different model when the target has one, and on a different provider when it has one, and is never one the router has found unavailable. The one that loses is cancelled the moment it does and still read out, so both calls are reported as model calls and recorded, the cancelled one as any cancelled call is. A reply is hedged once, and a hedge that fails leaves the first request going. Only replies and the flow controller's decisions (`ROUTER_FLOW_HEDGE`) are hedged, not the guardrails or background work, nor a reply that continues from a response the provider holds. A target with no other candidate is asked once. Defaults to `1200ms`; `0` turns it off. `cmd/agent` takes it as `-reply-hedge` |
+| `ROUTER_REPLY_HEDGE` | How long a reply may say nothing, neither text nor a tool call, before the same request is also asked of another candidate of its target, and whichever says something first is kept. The other candidate is on a different model when the target has one, and on a different provider when it has one, and is never one the router has found unavailable. The one that loses is cancelled the moment it does and still read out, so both calls are reported as model calls and recorded, the cancelled one as any cancelled call is. A first request that had said nothing when it lost is a `timeout` instead, which counts against its provider's health, and `router_requests_total` counts it under `outcome="hedge_lost"`, so its `timeout` is only a deadline run past. A reply is hedged once, and a hedge that fails leaves the first request going. Only replies and the flow controller's decisions (`ROUTER_FLOW_HEDGE`) are hedged, not the guardrails or background work, nor a reply that continues from a response the provider holds. A target with no other candidate is asked once. Defaults to `1200ms`; `0` turns it off. `cmd/agent` takes it as `-reply-hedge` |
 | `ROUTER_FLOW_HEDGE` | `ROUTER_REPLY_HEDGE` for the flow controller's decisions, which the caller waits on in silence before the reply is asked for. A decision is a few tokens, so one that has said nothing by then has stalled rather than thought, and the same request is asked of another candidate of `llm-flow` as well; whichever says something first rules on the turn. Without it a stalled decision waits out the controller's 3 s deadline and the turn is answered unruled. Defaults to `400ms`; `0` turns it off. `cmd/agent` takes it as `-flow-hedge` |
 | `ROUTER_CHORUS_ASR_URL` | A chorus-asr server, such as `http://floor:8080` ([deploy/chorus-asr](deploy/chorus-asr/README.md)). Makes chorus-asr available: the `stream/chorus-asr` transcriber, and floor control for an agent that opts in with `floor_control: {model: stream/chorus-asr}`, which is refused on a router without it. It rules the floor of no other agent unless `ROUTER_FLOOR_CONTROL_DEFAULT` says so. `ROUTER_CHORUS_ASR_MODE`, which once did, is no longer read, and a router started with it warns once naming `floor_control` |
 | `ROUTER_FLOOR_CONTROL_DEFAULT` | What controls the floor of an agent that chose no `floor_control` of its own: empty (default) or `flow-controller`, the flow controller; or `stream/chorus-asr`, chorus-asr at its server's default point, for every such agent on the router. An agent's own choice always wins, on its config or its session: `{model: stream/chorus-asr}` with its own `max_wait_ms`, or `{model: flow-controller}` to keep the flow controller whatever this says. `{}` is no choice. Without `ROUTER_CHORUS_ASR_URL` it warns once at start and the flow controller rules; no session is refused for it. Floor control only: which transcriber writes the words does not change |
@@ -148,6 +158,8 @@ the other commands that read them there.
 | `ROUTER_MOCK_PROVIDERS` | `true` adds `mock/mock-stt`, `mock/mock-tts` and `mock/mock-llm`, which answer from nothing, reach no vendor and bill nothing, for load testing the router itself (see `performance_benchmark/`). No capability alias routes to one, so a session only gets a mock by naming it. Off by default |
 | `ROUTER_TRUSTED_PROXIES` | CIDR ranges your own proxies sit in, comma separated, e.g. `10.0.0.0/8`. Decides how much of `X-Forwarded-For` is believed. Unset means none of it is, and the connection's address is used |
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
+| `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=eu-1,US=us-1`), and an agent region other than `us` to its shard (`eu=eu-1`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
+| `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs, which `us_east` sends everything to (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
 | `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
@@ -156,13 +168,13 @@ the other commands that read them there.
 | `EXA_API_KEY`           | Exa credentials. Also what reads a URL into a knowledge base |
 | `PERPLEXITY_API_KEY`    | Perplexity credentials, for the ranked index and for Sonar |
 | `DAYTONA_API_KEY`       | Daytona credentials. Without it a session cannot ask for a sandbox |
-| `TWILIO_ACCOUNT_SID`    | Twilio credentials, for buying and operating numbers       |
+| `TWILIO_ACCOUNT_SID`    | Twilio credentials, for buying and operating numbers. A call to `/v1/phone/hooks/twilio` that names another account is hung up |
 | `TWILIO_AUTH_TOKEN`     | Twilio credentials. With `TWILIO_API_KEY_SID` set, that key's secret |
 | `TWILIO_API_KEY_SID`    | Optional Twilio API key (SK...). Requests are signed with it instead of the account SID |
-| `TWILIO_WEBHOOK_AUTH_TOKEN` | Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). It only checks signatures: those of the Monitor alerts and usage-trigger callbacks sent to `/v1/phone/hooks/twilio/events`, signed over `ROUTER_PUBLIC_URL` and the path. Without it, or without `ROUTER_PUBLIC_URL`, that route answers 404. A token with whitespace in it stops the router at start |
+| `TWILIO_WEBHOOK_AUTH_TOKEN` | The Auth Token of the Twilio account whose webhooks the router checks (`X-Twilio-Signature`). The router uses it only to check signatures. It checks the calls to `/v1/phone/hooks/twilio` and the account events to `/v1/phone/hooks/twilio/events`. Twilio signs each request over `ROUTER_PUBLIC_URL` and the path. Without this token or `ROUTER_PUBLIC_URL`, both routes answer 400 `not_configured`. You also cannot attach a Twilio number. The voice URL of an attached number is `ROUTER_PUBLIC_URL` and `/v1/phone/hooks/twilio`, by POST. For a Twilio attach, `ROUTER_PUBLIC_URL` must be an https address. A local router on `http://localhost` refuses the attach. The router answers each `CallSid` once. It keeps a mark in Redis for one week. It hangs up a copy of a call, unless the first answer did not get to Twilio. Without Redis, the router hangs up each call. A token with whitespace stops the router at start |
 | `TELNYX_API_KEY`        | Telnyx credentials                                         |
 | `TELNYX_CONNECTION_ID`  | The Telnyx TeXML application numbers and calls are on. Calls to the webhook from any other application are hung up |
-| `TELNYX_PUBLIC_KEY`     | Telnyx's public key (base64), to check the calls it sends to `/v1/phone/hooks/telnyx` and the account events it sends to `/v1/phone/hooks/telnyx/events`. Without it Telnyx numbers are not answered and the events route answers 404. Telnyx numbers also need `ROUTER_AUTH_KEK`: without a keyring they cannot be attached |
+| `TELNYX_PUBLIC_KEY`     | The public key of Telnyx (base64). The router uses it to check the calls to `/v1/phone/hooks/telnyx` and the account events to `/v1/phone/hooks/telnyx/events`. Without the key, both routes answer 400 `not_configured`. The router then answers no call to a Telnyx number. The router answers each `CallSid` once. It keeps a mark in Redis for 11 minutes. It hangs up a repeat of the call. It answers a repeat only when the first answer did not send, or when Telnyx ended the request first. Without Redis, the router hangs up each call. Telnyx numbers also need a key encryption keyring (`ROUTER_DEV_KEK` locally, `ROUTER_AUTH_KEK_V<n>_WRAPPED` hosted). Without a keyring, you cannot attach a Telnyx number |
 | `DEEPGRAM_API_KEY`      | Deepgram Flux credentials                                  |
 | `CARTESIA_API_KEY`      | Cartesia credentials, used by Sonic and the Ink 2 transcriber |
 | `CARTESIA_VOICE_ID`     | Optional default voice; a built-in one is used when unset  |
@@ -189,10 +201,11 @@ the other commands that read them there.
 
 ### The key encryption key in Cloud KMS
 
-A hosted deployment can keep its key encryption key out of its secrets. Cloud KMS wraps the
+A hosted deployment keeps its key encryption key out of its secrets. Cloud KMS wraps the
 key once. At each start the router unwraps it with one `Decrypt` call and then seals and opens
-rows in memory, as before. The key is the same string, so every row it sealed still opens and
-the nodes of a deployment still agree. A laptop keeps the plain `ROUTER_AUTH_KEK`.
+rows in memory. The key is the same string the plain one was, so every row it sealed still
+opens and the nodes of a deployment still agree. A laptop or CI sets the plain key as
+`ROUTER_DEV_KEK`, and the router refuses it beside a KMS setting.
 
 1. Make a symmetric Cloud KMS key, and give the router's service account
    `roles/cloudkms.cryptoKeyDecrypter` on that key only. `roles/cloudkms.admin` cannot decrypt
@@ -205,39 +218,221 @@ the nodes of a deployment still agree. A laptop keeps the plain `ROUTER_AUTH_KEK
    ```
 
 2. Wrap the current key as version 1, with the AAD `router-kek-v1` (`router-kek-v<n>` for
-   version `n`). `printf %s` adds no newline: the unwrapped key must be the same bytes as the
+   version `n`). A deployment that also holds a plain `ROUTER_AUTH_KEK_V2` wraps that one the same way, as
+   `ROUTER_AUTH_KEK_V2_WRAPPED` with `router-kek-v2`: a row sealed under a version opens only
+   while that version's key is set. `printf %s` adds no newline: the unwrapped key must be the same bytes as the
    plain one, or no row opens. `gcloud kms encrypt` reads a `-` input from stdin and writes
    the ciphertext to stdout for `-`
    ([gcloud kms encrypt](https://docs.cloud.google.com/sdk/gcloud/reference/kms/encrypt),
    opened 2026-10-22). The ciphertext is raw bytes, and the plaintext and the AAD cannot both
    be stdin (`lib/surface/kms/encrypt.py` in Google Cloud SDK 580.0.0). GNU `base64` breaks
-   lines, so `tr` joins them. Whoever runs it needs `roles/cloudkms.cryptoKeyEncrypter` on the
+   lines, so `tr` joins them. The key is in the shell variable `KEK`, never in the router's
+   environment. Whoever runs it needs `roles/cloudkms.cryptoKeyEncrypter` on the
    key, which `roles/cloudkms.admin` lacks too
    ([Encrypting and decrypting data](https://docs.cloud.google.com/kms/docs/encrypt-decrypt),
    opened 2026-10-22):
 
    ```bash
-   printf %s "$ROUTER_AUTH_KEK" | gcloud kms encrypt --key=KEY --keyring=KEYRING \
+   printf %s "$KEK" | gcloud kms encrypt --key=KEY --keyring=KEYRING \
      --location=LOCATION --plaintext-file=- --ciphertext-file=- \
      --additional-authenticated-data-file=<(printf %s router-kek-v1) | base64 | tr -d '\n'
    ```
 
 3. Set `ROUTER_AUTH_KMS_KEY` to the key's resource name and `ROUTER_AUTH_KEK_V1_WRAPPED` to the
-   base64, then remove `ROUTER_AUTH_KEK` and `ROUTER_AUTH_KEK_V1`: a version set both ways is
-   refused. The wrapped value is ciphertext, so it can live in plain chart values.
+   base64, and remove any `ROUTER_AUTH_KEK` and plain `ROUTER_AUTH_KEK_V<n>`: the router refuses
+   to start while one is set. The wrapped value is ciphertext, so it can live in plain chart
+   values.
 4. Restart. A start that cannot unwrap a key stops, and its error names the variable and the
    KMS error, never the key or the ciphertext.
 
-To roll back, set `ROUTER_AUTH_KEK` to the same key again and unset `ROUTER_AUTH_KMS_KEY` and
-`ROUTER_AUTH_KEK_V1_WRAPPED`. The router then reads the plain key and calls no KMS.
+To roll back a re-wrap of the same key, set `ROUTER_AUTH_KEK_V1_WRAPPED` (and `ROUTER_AUTH_KMS_KEY`,
+if the KMS key changed too) to the previous values and restart. A value that wraps a different
+key cannot be rolled back this way once the router has sealed rows under it: the rows it
+sealed open only with that key. A hosted router has no plain
+key to fall back to.
+
+#### Each app's data key
+
+A hosted router can also seal the secrets each app keeps with it under a data key of that app's
+own: connector credentials, provider keys, custom model keys and the other records in the table
+below. Cloud KMS wraps every data key with a second key. The router uses an unwrapped data key for
+`ROUTER_AUTH_APP_KEYS_TTL`, then asks Cloud KMS to unwrap it again. It keeps up to 10,000
+unwrapped data keys in memory, and drops the least recently used one first. Every unwrap shows
+in the Cloud KMS audit log, once Data Access audit logs are on for Cloud KMS.
+
+1. Make a second symmetric Cloud KMS key for the data keys, and give the router's service
+   account `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key only. The router encrypts
+   with it when an app needs its first data key, and decrypts with it when it opens one:
+
+   ```bash
+   gcloud kms keys add-iam-policy-binding DATA_KEY_KEY --keyring=KEYRING --location=LOCATION \
+     --member=serviceAccount:ROUTER_SERVICE_ACCOUNT --role=roles/cloudkms.cryptoKeyEncrypterDecrypter
+   ```
+
+2. Set `ROUTER_AUTH_APP_KEYS_KMS_KEY` to the key's resource name on every router of the
+   deployment and on every job that runs a router command, and give each job's service account
+   the same role on the data key. The jobs are `router usage storage`, `router usage sandboxes`,
+   `router phone move-twilio`, `router replicate`, `router stream-apps` and `router conversations`.
+   Each builds its own data keys from the setting, so a job without it cannot open a secret under
+   a data key. Deploy that build. Nothing is sealed under a data key yet: the routers and jobs only
+   become able to open such secrets.
+3. Once every router and job runs that build, set `ROUTER_AUTH_APP_KEYS_SEAL=true`. New secrets go
+   under the app's data key, and secrets still under the keyring move there on their next
+   use. A router that cannot open a data-key secret fails every use of it, which is why
+   this step waits for step 2 to finish everywhere.
+
+While Cloud KMS is down, a write seals under the keyring instead, so it still succeeds, and
+`router_app_key_seal_fallbacks_total` counts it. A use that would move credentials leaves them
+under the keyring and tries again on a later use.
+
+If Cloud KMS fails for an app whose data key the router does not hold, the router stops calling
+Cloud KMS for that app's writes and moves for 30 s. This keeps them from each waiting out
+`ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT`. Other apps are not affected.
+
+`router_sealed_kek_opens_total{record="connector_credentials"}` counts every open of connector
+credentials still under the keyring. When its rate stays at zero, no use opens them under the
+keyring any more. A connection nobody used since sealing went on is not counted and is still
+under the keyring. This query counts every connection still under the keyring:
+
+```sql
+SELECT count(*) FROM connector_connections
+WHERE deleted_at IS NULL AND credentials_data_key_version IS NULL AND octet_length(credentials_sealed) > 0;
+```
+
+Once the rate and that count are both zero, the keyring opens no connector credentials.
+
+Provider keys, the keys an app keeps for its own accounts at the vendors, follow the same steps.
+A put seals a key under the app's data key, and a key still under the keyring moves there the
+next time work is routed on it. `router_sealed_kek_opens_total{record="provider_key"}` counts the
+opens under the keyring, and this query counts the keys still there:
+
+```sql
+SELECT count(*) FROM provider_keys WHERE api_key_data_key_version IS NULL OR kek_version <> 0;
+```
+
+When a key under a data key cannot be opened, for example because Cloud KMS fails, the work
+fails. It is never routed on the deployment's own key instead, since the app asked to be billed
+on its own account.
+
+An app's own OAuth client secrets and its provider apps' signing secrets follow the same steps.
+Their counters use `record="connector_oauth_client_secrets"` and `record="connector_signing_secrets"`.
+A secret moves when a consent, a refresh or a provider app's event opens it. This query counts
+the ones still under the keyring:
+
+```sql
+SELECT count(*) FILTER (WHERE octet_length(secret_sealed) > 0 AND secret_data_key_version IS NULL) AS client_secrets,
+       count(*) FILTER (WHERE octet_length(signing_secret_sealed) > 0 AND signing_secret_data_key_version IS NULL) AS signing_secrets
+FROM connector_oauth_clients;
+```
+
+The same settings cover the Stream trunk passwords the router keeps for each phone number, which
+it hands to the vendor that sends the number's calls. With `ROUTER_AUTH_APP_KEYS_SEAL=true`, a new
+trunk's password is sealed under the app's data key, or under the keyring while Cloud KMS is down.
+An incoming call opens the password under whichever key sealed it. If Cloud KMS cannot unwrap the
+app's data key for a call, the router hangs up that call and logs `could not find its trunk`. The
+next call asks Cloud KMS again.
+
+A trunk made before sealing went on starts under the keyring. It moves to the app's data key the
+first time the router opens its password: when a call comes in on it, when a number is attached
+to it, or when a number on it places a call. `router phone move-twilio --apply` moves the trunks of
+the numbers it moves too; without `--apply` it opens and counts them but moves nothing. While Cloud
+KMS is down, a trunk stays under the keyring and moves on a later use.
+
+`router_sealed_kek_opens_total{record="stream_trunk"}` counts each open under the keyring, including
+the open that moves a trunk. Once every trunk in use has moved, the counter stops rising. A trunk
+nobody used since sealing went on is not counted and is still under the keyring. This query counts
+every trunk still under the keyring:
+
+```sql
+SELECT count(*) FROM stream_trunks
+WHERE (bridge_password_data_key_version IS NULL OR bridge_password_kek_version <> 0)
+  AND octet_length(bridge_password_sealed) > 0;
+```
+
+Custom model keys, the keys of the endpoints an app serves its own models behind, follow the
+same steps. Creating or updating a model seals its key under the app's data key, and a key still
+under the keyring moves there the next time a session uses the model.
+`router_sealed_kek_opens_total{record="custom_model"}` counts the opens under the keyring, and
+this query counts the keys still there:
+
+```sql
+SELECT count(*) FROM custom_models
+WHERE octet_length(api_key_sealed) > 0 AND (api_key_data_key_version IS NULL OR kek_version <> 0);
+```
+
+When a custom model's key under a data key cannot be opened, the session that uses the model
+fails to start. If Cloud KMS, the router's setting or a database error reading the data key is
+the cause, the answer is a 503 that asks the caller to try again in a few minutes. If the session names a priority list, it moves on to
+the next entry instead. The router logs why the key did not open, with the app and model ids.
+
+A call placed through a vendor that fetches its call plan when the person answers keeps the
+trunk password in a call bridge for at most 10 minutes. With `ROUTER_AUTH_APP_KEYS_SEAL=true`,
+the password of a new bridge is sealed under the app's data key. While Cloud KMS is down, it is
+sealed under the keyring instead. The fetch opens the password under whichever key sealed it and
+then deletes the bridge, so a bridge is never moved to the data key. Bridges parked before you
+turned sealing on stay under the keyring and expire within 10 minutes. If Cloud KMS cannot unwrap
+the app's data key for a fetch, the router answers the vendor 404, logs
+`could not answer a placed call`, and that call is not connected.
+
+This table lists every record that can be under a data key, with its `record` label on
+`router_sealed_kek_opens_total` and `router_app_key_seal_fallbacks_total`. To count the rows still
+under the keyring, run `SELECT count(*) FROM <table> WHERE <condition>` with the condition from the
+last column. Call bridges are on each shard's database; every other table is on the global one.
+Consents waiting for approval and call bridges are used once and never moved, so their rows
+under the keyring go away as they are used or expire.
+
+| Record | `record` label | Table | Still under the keyring when |
+|---|---|---|---|
+| Connector credentials | `connector_credentials` | `connector_connections` | `deleted_at IS NULL AND credentials_data_key_version IS NULL AND octet_length(credentials_sealed) > 0` |
+| Provider keys | `provider_key` | `provider_keys` | `api_key_data_key_version IS NULL OR kek_version <> 0` |
+| OAuth client secrets | `connector_oauth_client_secrets` | `connector_oauth_clients` | `octet_length(secret_sealed) > 0 AND secret_data_key_version IS NULL` |
+| Signing secrets | `connector_signing_secrets` | `connector_oauth_clients` | `octet_length(signing_secret_sealed) > 0 AND signing_secret_data_key_version IS NULL` |
+| Slack configuration tokens | `connector_config_tokens` | `connector_config_tokens` | `tokens_data_key_version IS NULL` |
+| Consents waiting for approval | `connector_authorization_attempts` | `connector_authorization_attempts` | `attempt_data_key_version IS NULL AND consumed_at IS NULL AND expires_at > now()` |
+| Event destination secrets | `connector_event_destination_secrets` | `connector_event_destinations` | `secret_data_key_version IS NULL OR (previous_secret_sealed IS NOT NULL AND previous_until > now() AND previous_secret_data_key_version IS NULL)` |
+| MCP event subscription secrets | `connection_event_subscriptions` | `connection_event_subscriptions` | `secret_data_key_version IS NULL` |
+| Custom model keys | `custom_model` | `custom_models` | `octet_length(api_key_sealed) > 0 AND (api_key_data_key_version IS NULL OR kek_version <> 0)` |
+| Channel lines | `channel_account` | `channel_accounts` | `deleted_at IS NULL AND secrets_sealed IS NOT NULL AND (secrets_data_key_version IS NULL OR kek_version <> 0)` |
+| Stream app tokens | `stream_app_token` | `stream_app_tokens` | `token_data_key_version IS NULL OR kek_version <> 0` |
+| Stream trunk passwords | `stream_trunk` | `stream_trunks` | `octet_length(bridge_password_sealed) > 0 AND (bridge_password_data_key_version IS NULL OR bridge_password_kek_version <> 0)` |
+| SIP trunk passwords | `sip_trunk` | `sip_trunks` | `octet_length(password_sealed) > 0 AND password_kek_version <> 0` |
+| Call bridge passwords | `call_bridge` | `call_bridges` | `octet_length(trunk_password_sealed) > 0 AND (trunk_password_data_key_version IS NULL OR trunk_password_kek_version <> 0)` |
+
+Once sealing is on, a rollback must stay on a build that opens every record that can be under a
+data key, with `ROUTER_AUTH_APP_KEYS_KMS_KEY` still set. Those are the records in the table above.
+
+A build that cannot open a record under a data key fails like this:
+
+- Connector credentials: each use of them fails.
+- Provider keys: the app's model work runs on the deployment's own key, so the deployment pays for it.
+- Stream trunk passwords: each incoming call on such a trunk is hung up, and a number cannot be attached to it.
+- Custom model keys: each session that uses the model fails.
+- Stream app tokens: each Stream action of the app fails until the gateway sends a new token.
+- Call bridges: each call the vendor fetches is not connected, for the 10 minutes a bridge lasts.
+
+A build from before a record moved to the data key fails differently:
+
+- OAuth client secrets: a new secret is saved under the keyring but the row keeps its old data key version, so the router refuses to open it until the app saves it again.
+- SIP trunk passwords: a moved password reads as missing, so the router will not dial through the trunk until the password is set again.
+- Event destination secrets: a rotated secret is saved under the keyring but the row keeps its old data key version, so the router stops delivering to it until the app rotates the secret again.
+
+To stop sealing, set `ROUTER_AUTH_APP_KEYS_SEAL` back to `false`: records already under a data
+key keep opening, and new ones go under the keyring.
 
 ## Authentication
 
-`ROUTER_AUTH_MODE` picks between the four deployments this serves.
+`ROUTER_AUTH_MODE` picks who checks the caller. Every mode reads the same thing from the caller:
+one JWT, in `Authorization: Bearer <jwt>` on a request and in `Sec-WebSocket-Protocol` as
+`stream-auth.<jwt>` (beside `stream-agents.v1`) on a socket. The token says what sort of caller
+it is in its `kind` claim: `server`, `authenticated`, `guest` or `anonymous`. The wire format,
+the claims and a guide to building your own proxy are in [docs/auth.md](docs/auth.md).
 
-`api_key`, the default, verifies the caller itself. `proxy` believes what something in
-front of it already decided. `noauth` asks for nothing and treats every caller as the
-customer's own backend. `custom` is an authenticator the deployment supplies in code.
+| Mode | Who checks the token | What the token is |
+| --- | --- | --- |
+| `api_key` (default) | The router | HS256, signed with the secret of the key named in `?api_key=`. The key's row says which app and organization it is |
+| `proxy` | A gateway in front of the router | HS256, signed with a key from `ROUTER_AUTH_SIGNING_KEYS`. The claims `app_id`, `organization_id`, `kind` and `user_id` are what the gateway decided. `?api_key=` is ignored; the `api_key` claim is read instead |
+| `noauth` | Nobody | Unsigned (no `alg`). Needs `DEVELOPMENT=true`, and logs a warning at startup |
+| `custom` | Your own `auth.Authenticator` | Whatever that authenticator reads |
 
 The default is the one that verifies something, because a default that trusts whatever
 reaches it is only correct when something else guarantees nothing does, and that guarantee
@@ -245,40 +440,38 @@ is a NetworkPolicy in one deployment and nothing at all in the next. `api_key` r
 start without a store and a key encryption key, and says which is missing, rather than
 starting and refusing every request for a reason only visible in a 401.
 
-`api_key` needs Postgres to look keys up in. A request
-carries the key in `X-Api-Key` and a token in `Authorization: Bearer`, signed HS256 with the
-secret belonging to that key; a socket takes the same two as `api_key` and `token`. The
-proxy headers are ignored entirely in this mode, since reading them would be a way around
-the key. Keys belong to apps and apps belong to organizations, and it is the app id that
-every other table's `customer_id` holds.
+`api_key` needs Postgres to look keys up in. Keys belong to apps and apps belong to
+organizations, and it is the app id that every other table's `customer_id` holds.
 
 A key is two values with different jobs. The id is public — `vak_live_…`, ending in a
 checksum so a truncated paste is rejected before the database is asked, and it is what a
 log line names so an operator can revoke the right one. The secret is `vas_live_…`, shown
 once and then held only sealed: verifying a token means recomputing its signature, which
-means the secret cannot be hashed, so it is encrypted with AES-256-GCM under
-`ROUTER_AUTH_KEK` and a leaked backup yields ciphertext. `kek_version` is there so that key
+means the secret cannot be hashed, so it is encrypted with AES-256-GCM under the key
+encryption keyring and a leaked backup yields ciphertext. `kek_version` is there so that key
 can be rotated by re-wrapping rows rather than by reissuing every secret.
 
-Every failure is one 401 with one body, because a caller that could tell an unknown key
-from a bad signature could use the difference to find out which keys exist. Revoking a key
-keeps the row: a year of request rows pointing at a deleted key is unattributable noise.
+Every failure to authenticate is one 401 with one body (`missing_customer`), because a caller
+that could tell an unknown key from a bad signature could use the difference to find out
+which keys exist. Revoking a key keeps the row: a year of request rows pointing at a deleted
+key is unattributable noise.
 
-`proxy` names the caller by `X-Stream-App-Id` and `X-Stream-Organization-Id`, the end user
-by `X-Stream-User-Id` and the sort of caller by `Stream-Auth-Type`. Nothing is verified, so
-it is only safe where a proxy in front has already authenticated the caller and nothing
-else can reach the router. That proxy owns rate limiting, and it has to overwrite all four
-rather than pass a caller's own through. It may also send `X-Stream-Organization-Name` and
-`X-Stream-App-Name`, display names percent-encoded where they are not printable ASCII. `POST
-/v1/agents/sync` writes them to `organizations` and `apps` when they changed, and the Slack
-notices name the organization and the app from there.
+`proxy` believes the claims of a token signed with one of its keys, so it is only safe where
+a gateway in front has already authenticated the caller and nothing else can reach the
+router. That gateway owns rate limiting, and it mints the token from the credential it
+verified, so a caller cannot name its own `kind`, app or organization.
 
-`noauth` reads `X-Customer-Id`, or a `customer_id` query parameter on a socket since a
-browser WebSocket carries no headers, and takes every caller for that customer's own
-backend. It deliberately reads neither the user nor the auth type: nothing here verified
-them, so believing them would only let a caller name itself anything it liked, and a user
-id is what one person's conversations are kept from another's by. It is for a laptop, and
-it says so in a warning at startup.
+`noauth` believes whatever the token says and verifies nothing. It is for a laptop. To call a
+local router, build the unsigned token once and send it as the bearer:
+
+```bash
+b64() { base64 | tr '+/' '-_' | tr -d '=\n'; }
+TOKEN="$(printf '{"typ":"JWT"}' | b64).$(printf '{"kind":"server","app_id":"acme"}' | b64)."
+curl -s localhost:8080/v1/agents/configs -H "Authorization: Bearer $TOKEN"
+```
+
+The router must run with `ROUTER_AUTH_MODE=noauth DEVELOPMENT=true`. The curl examples in this
+file send `-H "Authorization: Bearer $TOKEN"` with that token.
 
 `custom` builds nothing. A deployment embedding this module passes its own
 `auth.Authenticator` to `api.NewServer` through `api.WithAuthenticator`; `auth.Func` makes
@@ -309,44 +502,36 @@ handlers both read the same marks, so there is one answer rather than two that c
 Unauthenticated paths — health, for one — declare `security: []` and sit
 outside this entirely: there is no caller to classify.
 
-A server-side caller says so twice. `Stream-Auth-Type: server` is the declaration, and a
-token carrying `server: true` and no `user_id` claim is the proof; `jwt` and a `user_id` are
-what a token minted for an end user carries, and are what a caller that names neither is
-taken to be. Both are required because each fails closed in a different direction: nothing
-signs the header, so it cannot promote a request on its own, and a server token pasted into
-a browser that sends the client header is used by a browser and treated as one. Stream's own
-convention is the same one, so a token minted by a Stream server SDK already fits.
+A server-side caller is a token with `kind: server`. Whoever holds the secret (or, behind a
+gateway, the gateway's signing key) can mint one, and nobody else can, so a browser cannot
+make itself a backend. A token minted for an end user carries `kind: authenticated` or
+`guest` and a `user_id`. In `noauth` every token is taken at its word.
 
-A browser WebSocket cannot set a header, so a socket in `proxy` mode, with no proxy that
-declares kinds, may name its auth type in the `stream-auth-type` query parameter instead. It
-is read only as `jwt` or `anonymous`, only when the header is absent, and only in that mode,
-where saying nothing already makes a caller a backend: the parameter can only make a socket
-weaker, never a backend. It is what lets a device's socket be the device that created its
-session, so the router asks it to run that device's tools. A plain request may send it too,
-and is read the same way.
+In `api_key` mode a token may leave `kind` out, so the tokens of Stream's own SDKs still work.
+A token with a `user_id` is read as `authenticated` (as `guest` when its `role` is `guest`),
+and one with no `user_id` as `anonymous`. It is never read as `server`. So a customer backend
+that acts as a server adds `kind: server`, a Stream user token works as it is (as
+`authenticated`), and a Stream server token without `kind` is treated as `anonymous`.
+`proxy` and `noauth` tokens must say their `kind`. The table is in [docs/auth.md](docs/auth.md).
 
 The refusal is a 403 rather than a 401: the caller has already proved who it is, so a
 specific answer gives nothing away, and one told "unauthenticated" would go looking for a
-credential problem it does not have. In `proxy` the auth type is believed the same way the
-app id is, and a caller that names none is taken to be a backend, since a proxy that has
-classified a caller says so. The gateway overwrites the header from the credential it
-verified, so a caller cannot name its own. In `noauth` there is nothing to declare: every
-caller is a backend because nothing there could make it anything else.
+credential problem it does not have.
 
-A backend may still say which of its users it is working for, in `X-Stream-User-Id`. A
-server token names no user by definition, so the header is the only place to put it, and it
-is unsigned because a caller holding the secret could mint a token for that user anyway.
-What it buys is that the session the backend opens belongs to that user, so the user's own
-device can reach it afterwards. The caller is still server-side and still reaches
-everything. It is held only to the daily quotas the customer set for that user, never to the
-router's default, and is refused only work that asks a model for something (a session, a
-turn, a run, a socket), never a read.
+A backend may still say which of its users it is working for, in the `user_id` claim of its
+`server` token. What it buys is that the session the backend opens belongs to that user, so
+the user's own device can reach it afterwards. The caller is still server-side and still
+reaches everything. It is held only to the daily quotas the customer set for that user, never
+to the router's default, and is refused only work that asks a model for something (a session,
+a turn, a run, a socket), never a read.
 
-Beside it, a backend may say the email that user signs in with, in `X-Stream-User-Email`. The
-router keeps the latest one per user and reads it from a server-side caller only, since a
-device that could set it could claim another person's address. A connector whose manifest sets
-`owner_email` (nessy) refuses a user-owned connection's first consent, storing nothing, unless
-the provider's `id_token` names that email (AI-1543).
+To start an OAuth consent that only one account may finish, the router needs the email that
+user signs in with. A backend sends it as `email` in the body of
+`POST /v1/agents/connections/{id}/authorizations`, or as an `email` claim in the server token it
+acts for that user with. The router reads the claim only from a server token, so a device cannot
+name another person's address.
+A connector whose manifest sets `owner_email` (nessy) refuses a user-owned connection's first
+consent, storing nothing, unless the provider's `id_token` names that email (AI-1543).
 
 ### Who a session belongs to
 
@@ -358,17 +543,26 @@ A caller is one of four kinds, decided by the credential and not by the request:
 
 | Kind | How | Reaches |
 | --- | --- | --- |
-| server | `Stream-Auth-Type: server` and `server: true` | every session of its customer |
-| authenticated | a token naming a `user_id` | its own user's sessions |
-| guest | a token naming a `user_id`, minted for a guest | its own guest's sessions |
-| anonymous | no token, a user id merely claimed | the sessions opened under that claim |
+| server | a token with `kind: server` | every session of its customer |
+| authenticated | a token with `kind: authenticated` and a `user_id` | its own user's sessions |
+| guest | a token with `kind: guest` and a `user_id` | its own guest's sessions |
+| anonymous | a token with `kind: anonymous`, or no token on `POST /v1/agents/guests` | the sessions opened under the same `user_id` name, which nobody checks; callers that name nobody share theirs |
 
 The three that are not `server` are levels of end user, and an app may turn the bottom two
 away. That is a `settings` document on the app row — `allow_anonymous` and `allow_guest`,
 both defaulting to yes — read in the same query that resolves the API key. A level an app
 refuses is answered 403 at the door rather than given a narrower API, so a new endpoint
-cannot forget, and a missing key or a missing app row admits: `proxy` and `noauth` resolve
-no app row here at all, so the levels are enforced in `api_key` mode only.
+cannot forget, and a missing key or a missing app row admits. `proxy` and `noauth` resolve no
+key, so there only `allow_guest` is enforced, in `proxy`, for the guests the router minted.
+
+A guest the router mints (`POST /v1/agents/guests`) holds a token that names no role, so its
+kind is `authenticated` and its sessions are kept as such. The router knows it by its row in
+`users` instead, in `api_key` and `proxy` mode alike. `allow_guest` is asked on each of its
+requests, from a copy at most a minute old; behind a proxy, one whose app's settings cannot be
+read is answered 500. A user whose id starts `guest-` is answered 500 while their row cannot be
+read. As for a guest by role, it is offered no scheduling tools, uses no
+connection of its own (a required one fails the session, or the scheduled run), does not run in
+its stored timezone, and the sessions its own device opens read no episode cards.
 
 The kind is part of the identity and not a property of it, which is what makes an anonymous
 claim harmless: an anonymous caller saying `user_id=alice` is stored as anonymous alice and
@@ -388,7 +582,27 @@ opening the conversation and handing over the id is the ordinary shape of an int
 Anonymous is left out of that, since an anonymous name is a claim nobody checked and
 allowing it would make guessing whose a session was enough to read it.
 
-`internal/session` enforces all of this rather than the handlers, so `getSession`,
+A persistent conversation is matched the same way. Its channel records whose it is and which
+sort of caller that was (`support_owner_id`, `support_owner_kind`), and opening it or reading it
+back needs the user id to match and the kind to reach it as above; a backend names the user.
+Another member of a shared conversation has to be a verified user. A channel made before
+`support_owner_kind` keeps the access its owner had, until `router conversations
+backfill-owner-kinds --write` records the one verified kind its owner's sessions on it agree on,
+when it is the kind that owner's next token says (left alone otherwise). `internal/conversation`
+enforces this.
+
+The command prints one line per channel, a dry run too: customer, conversation, the kind and what
+was done (`would stamp`, `stamped`, `skipped:<why>` or `failed:<reason>`, where the reason is `rate_limited`, `stream_error`,
+`store_error` or `error`; the error's own text is only in the log), then the counts. It waits
+out Stream's rate limit, and when it stops early (a limit that does not lift, Ctrl-C) it prints the
+`--after-customer` and `--after-conversation` to rerun from. A channel that failed for another reason counts as done, so a resume skips it; rerun without the
+`--after-*` flags to retry the `failed:` lines. A customer moved from a proxy
+deployment is left out: behind a proxy every end user was recorded `authenticated`, so a guest
+whose app signs the role would be stamped `authenticated` and refused its conversation. The command
+does not detect such a customer. Run it with `--customer`, once for each customer that was not
+moved. `--write` refuses to run without `--customer`; a dry run without it walks every customer.
+
+`internal/session` enforces whose a session is rather than the handlers, so `getSession`,
 `stopSession`, `deleteSession`, the events socket, the call token and the session actions cannot each be
 wrong in their own way.
 
@@ -398,12 +612,13 @@ that would get the credential out of a socket's query string.
 
 ### Running behind a proxy
 
-`proxy` exists for one deployment in particular. On Stream's own infrastructure
-the router runs with authentication off, reachable only from `stream-accelerate`,
-a proxy in the chat repository that verifies a Stream API key and the token
-signed with that app's secret, rate limits the caller, and sets the two headers
-above. It authenticates against Stream's own app records, so a customer holds
-one credential rather than a second one issued by this service.
+`proxy` exists for one deployment in particular. On Stream's own infrastructure the router
+runs in `proxy` mode, reachable only from `stream-accelerate`, a proxy in the chat repository.
+That proxy verifies a Stream API key and the token signed with that app's secret, rate limits
+the caller, and forwards the request with a short-lived HS256 JWT it signs itself, carrying
+`kind`, `app_id`, `organization_id` and the other claims. It authenticates against Stream's
+own app records, so a customer holds one credential rather than a second one issued by this
+service.
 
 That proxy is not part of this repository, and does not need to be: authenticating
 a Stream key means reading Stream's tables. Running this service on your own
@@ -453,7 +668,8 @@ token is counted on their day. In a session the user opened, every turn is count
 
 Each is counted against two buckets: the `user_id` the caller's token names, scoped
 to the customer who minted it, and the address the request came from, scoped to the
-customer too, since each has its own limit. Both matter.
+customer too, since each has its own limit. Both matter. An IPv6 address is counted by its
+/64, which one device may hold whole, and an IPv4-mapped one by the IPv4 address it carries.
 A user id is the honest answer to who is asking, and the address is the answer that
 still holds when a backend mints a fresh user id per request.
 
@@ -499,16 +715,20 @@ optional. The organization's are a floor its apps can tighten but not loosen.
 | `data_policy` | `allow_training` and `retention`, applied to every routed request as a floor under whatever it asked for. The stricter of the two scopes wins. A model that declares no `data_policy` meets no floor, so this narrows LLM, search and image routing to declared models. A policy has no `region`, and one sent is refused: where work is done is the agent's own `region`, or a direct call's `data_policy.region`; see [Regions](#regions) |
 | `quota` | What one end user may spend in a UTC day, in place of the deployment's default: the organization's for every user of its apps, the app's over it, and a named user's own (`/v1/policies/users/{user_id}`) over both. Unlike the rest, a more specific level wins rather than the stricter. See [Daily limits](#daily-limits) |
 | `tool_output_retention` | How long sessions keep what their tools were given and gave back: `none`, or `1h` to `3650d` such as `30d`. The shortest of the organization's, the app's and the agent config's `tools.output_retention` applies. See [What is recorded](#what-is-recorded) |
-| `prompt_injection` | Screens the newest input of every LLM response (the user's turn and any tool results) with the decision model router, using the default route (Jev), at the same time as the model call. Deltas are not held; the end of the response waits for the verdict (at most 2s), and an injection fails the response before its tool calls can be acted on |
+| `prompt_injection` | Screens the newest input of every LLM response (the user's turn and any tool results) for prompt injection. The decision model router reads it on its default route (Jev) while the model answers. Deltas are not held. The end of the response waits for the verdict (at most 2s), and an injection fails the response before its tool calls can be acted on. The decision model reads text only, so a response whose newest input has an image is always refused, even without `prompt_injection_fail_closed`. That covers a photo, a camera or video frame, and a screenshot a tool returns. Each passage a knowledge lookup finds is screened before the model reads it. A flagged passage is left out, and the model is told how many were withheld. With `prompt_injection_fail_closed` on, a passage the screen could not check is left out too |
+| `prompt_injection_fail_closed` | With `prompt_injection` on, refuses a response the screen could not check (the decision model failed, took longer than 2s, or the deployment has none), so every screened response is refused on a deployment with no decision model. The refusal is a 503 `prompt_injection_unchecked` that a caller may retry, not the 400 `prompt_injection` a flagged input gets. Without the setting, such a response goes through unchecked. True at either scope turns it on |
 
 The screen asks one question per harm in OpenRouter's prompt injection list (instruction
 override, privileged modes, system override, prompt extraction, role manipulation, DAN-style
-jailbreaks, safety bypass, role spoofing, control tokens), and decodes base64, hex and
-letter-spaced text first so an encoded attack is judged on what it says.
+jailbreaks, safety bypass, role spoofing, control tokens), plus one of our own for text that
+tells the assistant to send data out (post it, encode it, put it in a link or an image URL) or
+to call a tool the person did not ask for. It decodes base64, hex and letter-spaced text first
+so an encoded attack is judged on what it says.
 
 An organization's policy applies to the apps the router has seen that organization name. Behind
-a proxy that is the `X-Stream-Organization-Id` header; with API keys it is the key's app.
-`noauth` reads no organization, so only app policies apply there. Every read of a policy fails
+a proxy or in `noauth` that is the `organization_id` claim of the token; with API keys it is the
+organization the key's app belongs to. A `noauth` token that leaves the claim out names no
+organization, so only app policies apply to it. Every read of a policy fails
 open. A policy has no `budget` any more: one sent is a 400 `budget_moved`, and spend limits are
 their own table (below).
 
@@ -529,7 +749,10 @@ window ends; the usage records are untouched. An origin (`hook:chat` and the res
 limit counts, and a user id the usage records leave off is no user.
 
 They are written through `/v1/spend/limits`, server-side only: one server-side credential of
-any app manages every limit of its organization (an app seen in no organization is its own).
+any app manages every limit of its organization (an app seen in no organization is its own). An
+app in no organization whose id is also an organization's, one another app was last seen under or
+is registered under, gets a 403 `forbidden` from every operation on limits, usage, grants and
+teams: staff manage its limits.
 
 | Operation | Path | What it does |
 | --------- | ---- | ------------ |
@@ -550,24 +773,32 @@ subject, level and interval is a 409 `limit_exists` naming the first. Writes are
 the same operations for support under `/v1/manage/spend/limits`, with the manage key and an
 `organization_id`; what they write is the customer's.
 
-A grant (`POST /v1/spend/limits/grants`, listed with `GET` and ended with
-`POST /v1/spend/limits/grants/{grant_id}/revoke`) is a one-time amount one subject may spend
-past its own limits: once any of them is spent, its work is admitted on the grant, the one that
-expires first, until the grant is used up, expires (at most 366 days away; the next midnight UTC
-gives "more for today") or is revoked. It lifts that subject's limits and nothing else: a
-parent's limit, credit and the operator's spend hard limit still refuse. Work admitted on a
-grant draws its whole cost from it, and its row names the grant (`requests.limit_grants`). The
-writer adds each row it writes to the grant's `used_micros` once (`limit_grant_uses`, by usage
-id), and a reconcile every 10 minutes counts a row a router stopped before counting. A subject
-must have a limit to be granted (404 `no_limit`), and an organization has at most 20 live
-grants, a used-up one not counted (409 `too_many_grants`). `getLimitUsage` lists the subject's live grants and says, per window, when
-its work runs on one.
+A grant is a one-time amount that one subject can spend past its own limits.
 
-The organization and app budgets that policies held moved into this table with the migration
-`20261112120000_limits`: each became the organization's or the app's own limit on its interval,
-an app's under the organization it was last seen in, or under itself when it was seen in none.
-The migration stops while an hourly budget exists, since limits have no hourly interval. Coming
-down puts one budget back into each policy from its scope's own limits.
+- `POST /v1/spend/limits/grants` makes a grant.
+- `GET /v1/spend/limits/grants` lists the grants.
+- `POST /v1/spend/limits/grants/{grant_id}/revoke` ends a grant.
+- When one of the limits of the subject is spent, the router admits its work on a grant.
+- The router uses the grant that expires first.
+- The router uses a grant until it has no amount left, expires, or somebody revokes it.
+- A grant expires at most 366 days away.
+- To give extra spend for one day, set `expires_at` to the next midnight UTC.
+- A grant lifts only the limits of its subject.
+- A limit of a parent, the credit and the spend hard limit of the operator still refuse work.
+- Work that the router admits on a grant takes its full cost from the grant.
+- The row of that work names the grant (`requests.limit_grants`).
+- The writer adds each row that it writes to the `used_micros` of the grant once
+  (`limit_grant_uses`, by usage ID).
+- Every 10 minutes, the router counts the rows that a stopped router did not count.
+- A subject must have a limit to get a grant (409 `no_limit`).
+- An organization has at most 20 live grants (409 `too_many_grants`).
+- A grant that has no amount left does not count.
+- `getLimitUsage` lists the live grants of the subject.
+- `getLimitUsage` shows, for each window, when the work of the subject uses a grant.
+
+The organization and app budgets that policies held moved into this table: each became the
+organization's or the app's own limit on its interval, an app's under the organization it was
+last seen in, or under itself when it was seen in none.
 
 ### The account, its credit and its teams
 
@@ -580,18 +811,23 @@ What an organization's own dashboard reads about its money, server-side only:
 | `listTeams` | `GET /v1/teams` | Every team a limit names or this month's work carried: its apps, its spend in each current window and its limits; `app_id` narrows it to one app |
 | `listUsageEvents` | `GET /v1/usage/events` | The usage events (`UsageEventPage` of `UsageEvent`), newest first by `occurred_at` then `usage_id`, a page of up to 200 (50 by default) continued by `cursor`: the calling app's, or with `scope=organization` every app's of the organization (`app_id` narrows it to one); filtered by `from` (inclusive), `to` (exclusive), `meter`, `origin`, `user_id` (with `scope=organization` it needs `app_id`), and `team` or `category`; each with its cost to the customer, never the vendor's, the tier, the price version or the producer |
 
-The first two and `listUsageEvents` read the usage service's customer view with the ingest
-token, and answer 404 `billing_not_enabled` with no usage service or for an app in no
-organization. A server-side caller's `origin` and `user_id` query parameters are filters there,
-as they are on `getSpend`. `origin` is who started the work: a public API key, or the origin of
-work no key started (`hook:chat`, `phone:inbound`, `job:<name>`); each `UsageEvent` names it as
-`origin`. Its old name `api_key_id` is refused with a 400 that names `origin`, so a caller
-still sending it never reads every key's events as one key's. A key that is only ever a key is
-named `api_key_id` in the query on the limits and grants lists and usage. `api_key` in the
-query is the caller's credential, which Stream's proxy requires on every call. `user_id` in the
-query only names who a backend acts for, which no account read looks at. `listTeams` sums the
-request rows this month when there is no usage service. Staff read the teams of any
-organization with `GET /v1/manage/teams?organization_id=` (`manageListTeams`).
+The first two and `listUsageEvents` read the customer view of the usage service with the ingest
+token. If there is no usage service, they answer 400 `not_configured`. They give the same
+answer for an app in no organization. With no usage service, `listTeams` adds the request rows
+of this month. Staff read the teams of any organization with
+`GET /v1/manage/teams?organization_id=` (`manageListTeams`).
+
+For a server-side caller, the `origin` and `user_id` query parameters are filters there, as on
+`getSpend`. `origin` contains the key or the source that started the work. It is a public API
+key, or the origin of work that no key started (`hook:chat`, `phone:inbound`, `job:<name>`).
+Each `UsageEvent` gives the same value in `origin`. The router refuses the old name `api_key_id`
+with a 400 that names `origin`. A caller that still sends `api_key_id` cannot read the events of
+all keys as the events of one key.
+
+In the query of the limits list, the grants list and usage, a key has the name `api_key_id`.
+`api_key` in the query is the credential of the caller. The proxy of Stream requires `api_key`
+on each call. `user_id` in the query only names the person that a backend acts for. No account
+read uses `user_id`.
 
 `getSpend` (`GET /v1/stats/spend`) also groups by who asked: `group_by=who:app`, `who:origin`
 (its old name `who:api_key` is refused), `who:user`, `who:team` (work with no
@@ -654,13 +890,29 @@ by reason.
 Billable work is reserved before it starts, through the metering layer, so a new vendor gets
 it without writing it: `routing.Call` reserves `Meter.Estimate` (a search request, the images
 asked for, a text's segments), an LLM response its prompt and `max_output_tokens` (4,096 when
-unset), renewed every minute while it streams, a TTS utterance its characters, and a stream
+unset), renewed every minute while it streams, a TTS utterance its characters, raised as more
+text follows (what it already holds counts toward the room that text needs; text refused is not
+sent, what was sent before it is spoken and billed, and money that could not be checked lets an
+utterance already speaking finish), and a stream
 (STT, STS, `routing.Slices`) a lease of one minute of its meters, renewed every 30 s and
-released when it ends. A speech-to-speech session whose lease is refused because its money ran
-out refuses its next turn with the money error and closes; nothing else stops a voice model
+released when it ends. A transcription is also renewed after each minute of audio it takes, so
+audio sent faster than real time is checked as fast as it arrives. A speech-to-speech session
+whose lease is refused because its money ran out refuses its next turn with the money error and closes; nothing else stops a voice model
 replying. One refused because the money could not be checked (holds unshared, a balance
 unread; `policy.Transient`) refuses that turn and stays open until a renewal lands. A transcription
-keeps running, and an agent's next turn is refused by its LLM's reservation. A reservation is a
+ends once two renewals of its lease in a row are refused because money ran out, and at the first
+refused because the organization is suspended. At real time the two refusals are 30 s apart;
+with audio sent faster they can come much closer together. A renewal granted in between starts
+the count again; one whose money could not be checked neither counts nor does so, and one refusal
+alone changes nothing. The count is the session's: it is kept when another model takes the session
+over, and forgotten when that model bills nothing (free, or on the customer's own key), which ends
+nothing. The session writes its last transcript and bills the audio it took. `/v1/stt/stream` then
+sends the money error and closes with 1008. A call asks again once a second for a transcriber it
+was refused to open, and goes on from the refusals of one that ended; a participant refused for
+30 s, or for a suspension, is not heard. The call ends when nobody on it has a
+transcription still running, and one whose lease was refused once still runs. A participant who
+leaves, or is not asked for in a minute, starts again. An agent's next turn is refused by its LLM's
+reservation meanwhile. A reservation is a
 hold under the usage id its row will carry, checked in the order above and answered from
 memory; a refusal asks no vendor and records no row. The row settles it at its cost, and a
 reservation never recorded expires (2 minutes, 90 s for a lease). Holds are shared through
@@ -735,13 +987,14 @@ as with no Redis at all. The metrics are `router_health_reads_total` (by `kind`:
 provider's models apart. It is counted once another candidate has been started in its place: the
 last candidate failing, or a walk the caller left, is no failover. `stage` is `start` (a
 candidate the walk could not start), `use` (one that started and failed in the walk's use, as a
-recording whose vendor failed it) or `session` (one that failed after its session started and
-another took over: an STT session the vendor refused, a voice the agent lost mid-call to another
-provider or key, an LLM response the session's model or a fallback before the one that answered
-failed). `reason` is `request` for a setting the provider refused, `customer_key` for work on
-the customer's own key or their own `custom` model, `cancelled` for a candidate that failed once
-the caller's context had ended, and `vendor` otherwise, which is the one an alert on a degrading
-vendor reads.
+recording whose vendor failed it, or in the use of a router that walks its own candidates: a
+search on a priority list, a page, a picture or a detection handed to the next model) or
+`session` (one that failed after its session started and another took over: an STT session the
+vendor refused, a voice the agent lost mid-call to another provider or key, an LLM response the
+session's model or a fallback before the one that answered failed). `reason` is `request` for a
+setting the provider refused, `customer_key` for work on the customer's own key or their own
+`custom` model, `cancelled` for a candidate that failed once the caller's context had ended, and
+`vendor` otherwise, which is the one an alert on a degrading vendor reads.
 
 ### The default groups
 
@@ -750,11 +1003,11 @@ pick rather than a list of their own to keep:
 
 | Group                | What it is                                                                      |
 | -------------------- | ------------------------------------------------------------------------------- |
-| `llm-conversational` | Super lightweight: Gemma 4 26B-A4B and GPT-5.6 Luna, pinned to Gemma 4 26B |
+| `llm-conversational` | Super lightweight: Gemma 4 26B-A4B, Muse Ember and GPT-5.6 Luna, pinned to Gemma 4 26B |
 | `llm-fast`           | The low-latency tier, pinned to Gemini 3.8 Flash                                |
-| `llm-smart`          | The high-quality tier, pinned to GPT-5.6 Sol                                    |
-| `stt-fast`           | Flux, Ink 2, Inworld and Nemotron, pinned to `deepgram/flux-general-en`         |
-| `stt-accurate`       | Muse, Scribe v2 Realtime, Ink 2 and Nemotron, pinned to Muse                    |
+| `llm-smart`          | The high-quality tier, pinned to GPT-6.2 Astra                                  |
+| `stt-fast`           | Flux, AssemblyAI 3.7 Realtime-Agent, Ink 2, Inworld and Nemotron, pinned to `deepgram/flux-general-en` |
+| `stt-accurate`       | Scribe v3 Live, MAI-Transcribe-2, Muse, Ink 2 and Nemotron, pinned to Scribe v3 Live |
 | `tts-fast`           | The low-latency tier, pinned to Cartesia Sonic 3.6                              |
 | `tts-quality`        | The top of the Artificial Analysis arena: ElevenLabs v4, Sonic 3.6, Inworld TTS-2 Flash, Breeze TTS 2 and ElevenLabs v3 Conversational |
 | `image-fast`         | The default for pictures: Qwen Image 3 on FAL. Takes a size, a shape, a seed and a negative prompt |
@@ -780,7 +1033,7 @@ Speech-to-text also keeps its sprint-1 names (`en-realtime-best` and friends) as
 LLM adds two of its own. `llm-fast` is a fast answer, in whatever language, and `llm-thinking`
 is what the skills run on: the part of a turn the talking model could not answer itself, which
 the conversation carries on without. Both name the model this deployment wants rather than
-leaving the choice to the ranking — `gemini/gemini-3.8-flash` and `openai/gpt-6.1-sol` — and
+leaving the choice to the ranking — `gemini/gemini-3.8-flash` and `openai/gpt-6.2-sol` — and
 only reach the rest of their tier when that model is unavailable or fails to start.
 
 Which models those shortcuts reach for LLM, and what each costs per million tokens (the
@@ -800,8 +1053,10 @@ vendor rates in `prices/vendor.json`; customers are charged each entry's price, 
 | `openai/gpt-5.6-sol`              | high-quality | $5.00  | $0.50   | $30.00  |
 | `openai/gpt-6-sol`                | high-quality | $2.00  | $0.20   | $10.00  |
 | `openai/gpt-6.1-sol`              | high-quality | $2.00  | $0.10   | $10.00  |
+| `openai/gpt-6.2-sol`              | high-quality | $2.00  | $0.10   | $10.00  |
 | `openai/gpt-6-astra`              | high-quality | $10.00 | $1.00   | $50.00  |
-| `gemini/gemini-4-argon`          | high-quality | $2.00  | $0.10   | $10.00  |
+| `openai/gpt-6.2-astra`            | high-quality | $8.00  | $0.40   | $40.00  |
+| `gemini/gemini-4-argon`          | high-quality | $4.00  | $0.20   | $20.00  |
 
 Gemma is self-hosted, so its rates are an estimate of what the deployment costs rather than
 a published price: Baseten's H100 rate divided by an assumed throughput. Cached prompt tokens
@@ -814,7 +1069,7 @@ turns it back on and the reasoning then arrives as `ReasoningDelta` events, sepa
 the answer.
 
 Speech to speech has three shortcuts of its own. `sts-fast` is the model quickest to answer,
-pinned to `gemini/gemini-3.8-live`; `sts-vision` is a conversation the model can watch as
+pinned to `gemini/gemini-4-live`; `sts-vision` is a conversation the model can watch as
 well as hear, pinned to `openai/gpt-realtime-2.1`; and `sts-duplex` requires a model that can
 listen while producing audio. Realtime transport, barge-in or asynchronous tools alone do
 not establish full duplex. A native speech model owns transcription, turn-taking and speech,
@@ -866,6 +1121,7 @@ target. The agent's `llm` field and its optional `subagent` do not select that b
 | `gemini/gemini-3.8-live`                  | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `gemini/gemini-3.1-flash-live-preview`    | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `gemini/gemini-3.8-live-extended-thinking` | high-quality | tokens: $3.00 in, $12.00 out per million    |
+| `gemini/gemini-4-live`                    | low-latency  | tokens: $3.00 in, $12.00 out per million     |
 | `xai/grok-voice-3.0`                      | low-latency  | the caller's audio: $4.80 an hour            |
 | `xai/grok-voice-think-fast-2.0`           | low-latency  | the caller's audio: $3.00 an hour            |
 | `qwen/qwen3.5-omni-plus-realtime`         | low-latency  | the caller's audio: $0.03 an hour            |
@@ -896,7 +1152,8 @@ Google reports it as a token count rather than streaming it, so there are no
 | `cartesia/ink-2`                                           | en        | ~$0.54         |
 | `deepgram/flux-general-en`                                 | en        | $0.276         |
 | `deepgram/flux-general-multi`                              | 12        | $0.276         |
-| `elevenlabs/scribe_v2_realtime`                            | 57        | $0.39          |
+| `elevenlabs/scribe_v2_realtime`                            | 57        | $0.22          |
+| `elevenlabs/scribe_v3_live`                                | 57        | $0.22          |
 | `gemini/gemini-3.5-transcribe-live`                        | 85+       | ~$0.54         |
 | `grok/grok-stt`                                            | 25        | $0.20          |
 | `inworld/inworld-stt-1`                                    | 30        | $0.15          |
@@ -986,8 +1243,8 @@ An agent's work is done in one region, `us` or `eu` for now, and never in anothe
 its sessions route to, its knowledge base and its sandbox. The region is the agent's own.
 `agent.yaml` names it as `region` (the sync's `region`), as a config written with the API does
 (`AgentConfigRequest.region`, `AgentConfigPatch.region`), and it is stored in
-`agent_configs.region` (migration `20261202135000_agent_region`, which puts every agent before it
-in `us`). An agent that names none is in `us` (`pricing.DefaultRegion`), and a sync, an update or a
+`agent_configs.region` (an agent stored before the column existed is in `us`). An agent that
+names none is in `us` (`pricing.DefaultRegion`), and a sync, an update or a
 patch that leaves it out keeps the stored one. A region is a letter and up to 31 of a-z, 0-9 and
 hyphens (`pricing.ValidRegion`).
 
@@ -1042,9 +1299,10 @@ llm:
 
 - `endpoint` is the base URL of that instance's regional API, in place of the vendor's
   default host.
-- `api_key_env` names the environment variable holding that instance's key, in place of the
-  vendor's own variable. It is read once at start, never logged, and a variable that is unset
-  or empty stops the router from starting.
+- `api_key_env` names the environment variable holding that instance's key, in place of the vendor's
+  own variable. It is read once at start, never logged, and the router fails to start when neither
+  the variable nor `NAME_1`, `NAME_2` and on holds a key. It is read as the vendor's own variable
+  is: keys comma separated, then `NAME_1`, `NAME_2` and on, all in one pool.
 - A factory says which of them it takes (`routing.OverrideBaseURL`, `OverrideAPIKey`), and the
   router refuses to start with an instance that sets one its factory would drop. The LLM
   factories of OpenAI, Anthropic, Gemini, xAI and DeepSeek take both; nothing else takes either
@@ -1072,8 +1330,8 @@ Knowledge and sandboxes are not routed, so they are done in the work's region
 
 - **Knowledge.** One turbopuffer backend per region `knowledge.regions` maps
   (`ROUTER_KNOWLEDGE_REGIONS`), `us` always among them as before. A knowledge base stays in the
-  region of its first write through the router, recorded in `knowledge_namespaces` (migration
-  `20261202125000_knowledge_region`, which records every existing base as `us`). Work naming a
+  region of its first write through the router, recorded in `knowledge_namespaces` (a base from
+  before regions is recorded as `us`). Work naming a
   region, an agent's, reads and writes a base kept there, makes one nothing was written to
   there, and is refused one kept in another rather than having it moved. Work naming none, as
   the knowledge API's (`/v1/agents/knowledge`) and a page's read, goes where the base is kept,
@@ -1103,7 +1361,7 @@ vendor the deployment routes whose factory builds with an instance's own key
 and for `daytona`; any other is a 400 `provider_takes_no_key` naming the ones that are. Only a key
 is taken, never an endpoint: the deployment's own is used.
 
-Keys are kept in `provider_keys` (migration `20261202130000_provider_keys`), sealed with the
+Keys are kept in `provider_keys`, sealed with the
 deployment's keyring (`auth.Sealer`, as the other customer secrets are) and bound to the customer,
 the vendor and the region, so a sealed key copied to another row does not open. A key is never
 returned, logged or put in an error: the API lists its last four characters (`key_hint`, empty for a
@@ -1119,7 +1377,7 @@ no keys.
   walk and the LLM fallback move on to the deployment's instance of the model as to any next
   candidate. A key is looked up for the work's region alone: a key for `eu` is used only for `eu`
   work, and a key for `us` only for `us` work. A model the deployment holds no key
-  for is still served on the customer's. Keys are read through the appconfig cache (Redis, and the
+  for is still served on the customer's. Keys are read through the store's cache (Redis, and the
   copy rueidis keeps in each process, dropped on every replica when a key is put or deleted) and
   opened, one AES-GCM open, when work is routed.
 - **Health.** Work on a customer's key is counted for the customer and kept out of the vendor and
@@ -1146,11 +1404,16 @@ no keys.
   organization too, and the hourly secret sweep covers every customer organization a key is kept
   for. `router usage sandboxes` deletes the orphans and reconciles Daytona's records in each customer
   organization on its key, as it does in the deployment's (its lines start `a customer's
-  organization:`), pricing a gap at the BYOK entry. A sandbox labelled for a customer's organization
-  is never the deployment organization's, even where one key reaches both.
+  organization:`), pricing a gap at the BYOK entry. A gap there is billed only to an app that keeps
+  the organization's key, in the organization the router has for that app; a sandbox labelled with
+  any other app is counted as another's, logged and not billed: an app that removes its key is no
+  longer billed for gaps there, though another app still keeps the same key. A sandbox labelled for a customer's
+  organization is never the deployment organization's, even where one key reaches both.
 
 `router usage storage` and `router usage sandboxes` open the customers' keys with the same keyring
-as the router, so their CronJobs need its variables too.
+as the router, so their CronJobs need its variables too. That includes
+`ROUTER_AUTH_APP_KEYS_KMS_KEY`, with Decrypt on the data key for the CronJob's service account,
+since a customer's key can be under an app's data key.
 
 ## Pictures
 
@@ -1158,7 +1421,7 @@ as the router, so their CronJobs need its variables too.
 only, like every routed modality but search.
 
 ```bash
-curl -s localhost:8080/v1/image/generations -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/image/generations -H "Authorization: Bearer $TOKEN" \
   -d '{"prompt": "A yellow watering can beside a seedling, flat illustration, no text",
        "options": {"target": "image-fast", "aspect_ratio": "16:9"}}'
 ```
@@ -1418,6 +1681,18 @@ again, up to four rounds and always inside the skill's own deadline. The subagen
 first. One sandbox is created the first time code actually runs and released when the session
 ends.
 
+A sandbox is admitted as a model call is: before it is created, before it is started again after
+it stopped, and before each run. A suspended organization's is refused, and so is one whose
+organization has no credit left or has reached its spend hard limit or one of its own spend
+limits, unless the price list makes sandboxes free; the refusal is the tool result. One in the
+customer's own Daytona organization is refused alike, as a model on their own key is, since its
+BYOK fee is billed. A running sandbox is admitted again every minute, idle or running code, and
+stopped once it is refused, which ends the run in it and bills its disk alone until a run its
+organization may pay for starts it again; a run that had finished keeps its result. It is refused
+for money spent, not for money set aside: credit that other work, or its own lease, holds does
+not stop it. Money that only could not be checked, such as a balance unread for too long,
+refuses a new or stopped sandbox and leaves a running one running.
+
 `sandbox_options` on the config, or in `agent.yaml`, says how that sandbox is built and how
 long code may run in it: an `image` with Python to start from, `setup` commands run on top of
 it once, `timeout_ms` for one run (30 seconds by default, at most 30 minutes), and `cpu`,
@@ -1527,13 +1802,13 @@ started per call becomes a session in a process that is already running.
 | `GET  /v1/agents/socket`               | WebSocket: a voice session with no call, its audio on the socket |
 
 ```bash
-curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/sessions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{
     "call_id": "demo-1",
     "instructions": "Keep your replies short.",
     "llm": "llm-fast",
     "tags": {"project": "support"},
-    "memory": {"user_id": "222"}
+    "memory": {"enabled": true, "user_id": "222"}
   }'
 ```
 
@@ -1570,7 +1845,7 @@ reported as not existing at all, since a forbidden would confirm it was real.
 joined, nothing is transcribed and nothing is spoken, so neither speech target is used:
 
 ```bash
-curl -s localhost:8080/v1/agents/sessions -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/sessions -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"text": true, "config_id": "..."}'
 ```
 
@@ -1582,7 +1857,8 @@ one difference is who runs a skill: nobody is waiting on a voice, so the model h
 conversation loads the skills its config names itself, with `load_skill`, and keeps every
 tool while it follows one. It takes answers from a matching skill first, then the knowledge
 base (`lookup`), then the web (`search`). A text agent with a sandbox runs code itself with
-`run_code`, a loaded skill's scripts written under `skills/<name>/` before it runs, and the
+`run_code`, a loaded skill's scripts written under `skills/<name>/` before it runs (under a hash
+of the name or the file's key, which the model is told, when the sandbox cannot have it), and the
 files it hands back ride on `tool_ran` and the reply.
 
 It is driven over the session's own socket: `respond` goes in, `response_delta` and
@@ -1615,24 +1891,23 @@ the node the socket opened on, and that is where it stays.
 ### More than one node
 
 A session lives in one process's memory, and a load balancer has no reason to send a
-caller to the process holding theirs. Two things make the deployment answer anyway, and
-both need `redis.addr`:
+caller to the process holding theirs. `internal/node` keeps a register in Redis
+(`redis.addr`) of which node is running which session, renewed while it runs, and routes
+requests and sockets to that node:
 
-- The events socket is relayed. `internal/relay` publishes a session's frames on one
-  Redis pub/sub channel and the watcher's commands on another, and the node holding the
-  socket attaches a real watcher on the node holding the conversation. Every node is sent
-  every session's events, so each keeps a cuckoo filter of the owners it holds sockets for
-  and drops the rest before they cost anything.
-- Everything else is carried to the node that can answer it. `internal/node` keeps a
-  register in Redis of which node is running which session, renewed while it runs, and a
-  request naming a session that is not here is handed to the node that is by gRPC. Peers
-  are reached over h2c on the API's own port, so there is no second port to open between
-  them, and the node answering runs its own handler: it authenticates and authorizes the
-  caller itself rather than taking a peer's word for either. Since anyone reaching that
-  port can speak gRPC to it, a peer presents a credential derived from the key encryption
-  keyring (`ROUTER_AUTH_KEK`, `ROUTER_AUTH_KEK_V<n>`), and a node accepts the one of any key
-  it holds, so a rotation needs no pause. A node with no keyring refuses every peer, and
-  every node holding one refuses it.
+- The events socket (and other WebSocket/streaming endpoints) is proxied directly from
+  the node it landed on to the node running the session (`httputil.ReverseProxy`),
+  upgrade and all, preserving strict TCP frame ordering without going through Redis
+  pub/sub.
+- Every other HTTP request naming a session that is not here is handed to the node that
+  runs it by gRPC. Peers are reached over h2c on the API's own port, so there is no
+  second port to open between them, and the node answering runs its own handler: it
+  authenticates and authorizes the caller itself rather than taking a peer's word for
+  either. Since anyone reaching that port can speak gRPC to it, a peer presents a
+  credential derived from the key encryption keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED`, or
+  `ROUTER_DEV_KEK` on a laptop), and a node accepts the one of any key it holds, so a
+  rotation needs no pause. A node with no keyring refuses every peer, and every node
+  holding one refuses it.
 
 That register also answers who is writing as an agent, which is what an arriving chat
 message names. Without it a message landing on the wrong node finds nothing running and
@@ -1662,30 +1937,54 @@ responses, requests and their rollups in Postgres, provider health and the sessi
 in Redis. Any shard serves any app.
 
 ```yaml
-shard: us-west1
+shard: us-2
+shards: [us-1, us-2, eu-1] # every shard's name, this one's included
 postgres:
   dsn: postgres://global/router
-  shard_dsn: postgres://usw1/router
-  shards: # every shard's, this one's included
-    us-east4: postgres://use4/router
-    us-west1: postgres://usw1/router
-    europe-west4: postgres://euw4/router
+  shard_dsn: postgres://us2/router
 redis:
   addr: global:6379
   shard:
-    addr: usw1:6379
+    addr: us2:6379
 ```
 
-Writes go to this shard's database. Reads of one call, session or recording look in every
-shard, and lists merge every shard's rows, so a session carried on in another region is
-still one session. Migrations run on every database. A socket for a session held in
-another shard is proxied to the node holding it, since that shard's relay is not this
-one's. Empty shard settings fall back to the global ones, which is the single-node setup.
+A shard reads and writes its own database and the global one, never another shard's. A request
+about a call or session another shard holds is forwarded to a router of that shard; lists and
+stats read the copies every shard ships to the global database; and work about every shard's
+rows (forgetting a user, a guest's sessions) is a job each shard runs on its own. Each database
+runs the migration set it holds: `migrations/global` on the global one and `migrations/shard`
+on each shard's, both on the one database of a single node (`schema/global.sql` and
+`schema/shard.sql` list what each set leaves). A socket for a session held in another shard is
+proxied to the node holding it, since that shard's relay is not this one's. Empty shard settings
+fall back to the global ones, which is the single-node setup.
+
+`shard_dsn` without `shards` is refused, and so is `postgres.shards` (`ROUTER_POSTGRES_SHARDS`),
+the list of every shard's DSN routers once read: set `shards` (`ROUTER_SHARDS`, such as
+`us-1,us-2,eu-1`) to the names instead. The routers sharing a global Redis keep
+the shard names they agree on there (`node:shards`), and a router naming others refuses to start
+with `shards differs from the running routers'`. A changed list starts 30 seconds after the
+last router with the old one stopped, so roll a change out by stopping every router first.
 
 Percentiles merged from several shards' rollups are approximate: they are weighted by request
 count rather than recomputed. A router with shards cannot be a move's source: its shards'
 tables record no changes after an export, so `GET /v1/data/export` and `GET /v1/data/changes`
 answer 400 `not_configured` there (see [Moving a customer](#moving-a-customer)). It can be a move's target.
+
+Stream sends a hook to whichever router its load balancer picks, so with `shard_routing` set a
+router hands it to a node of the shard where its work belongs. A call follows the dialled
+number's country. A message follows the agent's region when that is not the default, and
+otherwise the shard that last served its writer's own client, which each router keeps in
+`users.shard` (a backend's request and a forwarded one keep nothing). A conversation already
+running stays on its node, and a hook a peer handed over is never handed on to another shard.
+With no node of that shard up, the work is done where it landed and counted in
+`router_shard_handover_fallbacks_total`, which an alert should watch.
+
+Work a router claims from the global database is claimed the same way. A scheduled task goes
+to its agent's region's shard, or else its user's `users.shard`; a campaign's dials and their
+take-overs go to the shard of the country of the number it rings from. Work meant for no shard
+the deployment has (`shard_routing` or `shards`), such as a user no client of theirs
+has reached yet, is claimed anywhere, and so is work left unclaimed five minutes past when it
+could have been, so a shard that is down holds up nothing for longer.
 
 ## Agents that are configured rather than spelled out
 
@@ -1784,7 +2083,8 @@ between:
 | `tavily/advanced`     | Crawls the pages it finds rather than trusting the snippet        |
 | `perplexity/sonar`    | A model searches the web and writes the answer                    |
 
-A session that names nothing gets `search-fast`. Sonar is a target rather than a fork:
+A session that names nothing gets `search-fast`, and one that names `none` gets no search
+tool. Sonar is a target rather than a fork:
 because it is a language model in the middle of a conversation, whether it is worth its
 latency is a routing decision.
 
@@ -1803,7 +2103,7 @@ retried three times before the page is marked `failed`.
 
 ```bash
 curl -X POST localhost:8080/v1/agents/knowledge/urls \
-  -H "X-Customer-Id: acme" -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"namespace":"docs","url":"https://example.com/pricing","refresh_hours":24}'
 ```
 
@@ -1837,7 +2137,7 @@ by the server, in `internal/knowledge/ingest`, so a file read off disk by the co
 posted over HTTP are cut the same way and replace each other.
 
 ```bash
-curl -s localhost:8080/v1/agents/knowledge -H 'X-Customer-Id: acme' \
+curl -s localhost:8080/v1/agents/knowledge -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{
     "namespace": "docs",
     "documents": [{"source": "pricing.md", "text": "# Pricing\n\nA call costs..."}]
@@ -1908,15 +2208,15 @@ the customer's own voices, cloned from recordings they uploaded:
 
 ```bash
 curl -s -X POST localhost:8080/v1/agents/voices \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"name":"founder","description":"the one from the ad"}'
 
 curl -s -X POST localhost:8080/v1/agents/voices/$ID/samples \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"audio":"'"$(base64 < clip.wav)"'","filename":"clip.wav","transcript":"..."}'
 
 curl -s -X POST localhost:8080/v1/agents/voices/$ID/prepare \
-  -H "X-Customer-Id: acme" -H 'Content-Type: application/json' -d '{}'
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
 
 **The voice is ours and the ids are theirs.** Preparing sends the recordings to each
@@ -1939,7 +2239,6 @@ offered custom voices and the router routes around it for calls that want one.
 | ---------------------------------------- | -------------------------------------------------- |
 | `requests`                               | Unit of work: a turn, a synthesis, a completion, a memory call, a number bought |
 | `stats_hourly`, `stats_daily`            | Bucket, modality, customer, provider and model      |
-| `stats_tags_hourly`, `stats_tags_daily`  | Bucket, modality, customer and one cost label       |
 | `turn_stats_hourly`                      | Hour, customer and agent: turns, interruptions, audio |
 | `turn_latency_hourly`                    | Hour, customer, agent, leg and latency bin           |
 | `customer_activity`                      | App, area of the API, client and UTC day: requests, refusals, first and last |
@@ -1954,12 +2253,15 @@ offered custom voices and the router routes around it for calls that want one.
 Four things fall out of this that are worth stating.
 
 **Cost tags are the customer's own labels.** Any keys they like, up to sixteen per request,
-carried onto every row a session produces. They get their own rollup tables rather than more
-columns on `stats_hourly`, because a request carries a set of labels rather than one more
-dimension: a request tagged `{project, environment}` is unrolled into both breakdowns. Ask
-what drives spend with `GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary
-stats with a repeatable `tag=project:support`. Filtering reads the raw request rows, since a
-rollup bucket has already forgotten which labels its requests carried.
+carried onto every row a session produces. The breakdown is summed from the request rows (with
+shards, from the copies each shard ships). A request carries a set of labels, so a request
+tagged `{project, environment}` is unrolled into both breakdowns. Ask what drives spend with
+`GET /v1/{modality}/stats/tags?key=project`, or narrow the ordinary stats with a repeatable
+`tag=project:support`. Filtering reads the raw request rows, since a rollup bucket has already
+forgotten which labels its requests carried.
+
+A session's `project_id` is also its `project` tag when a backend sent it. An end user's device
+may send one too, which groups and filters its sessions and is no tag.
 
 **A turn is not a request.** A request row measures one provider call. A turn measures what
 the caller felt: the gap between finishing a sentence and hearing the answer start, which
@@ -2077,8 +2379,10 @@ number's offer when the purchase names none; with neither, as work with no price
 was bought in under the buyer's key and each after it by `router usage numbers` under
 `job:number_rental`. A 10DLC brand, a campaign's review and its first three months are billed when
 it is registered, and each month after by `router usage dlc` under `job:dlc_fees`. While the 10DLC
-sandbox holds an app, its texts and minutes are priced and given away (`dlc_sandbox = "true"`); a
-leg the sweep ended does not count toward its minutes.
+sandbox holds an app, the texts it sends and the minutes of the calls it places are priced and given
+away (`dlc_sandbox = "true"`), and only those minutes count toward the sandbox's minutes a day. The
+sandbox limits nothing that arrives, so a text the app receives and a call to its number are billed
+as for any app; a leg the sweep ended does not count toward its minutes.
 
 **The audit log holds configuration, not traffic.** `audit_log` keeps one row per change to
 an agent config, skill, knowledge document, knowledge url, router config, plugin or policy:
@@ -2102,14 +2406,17 @@ Everything above is what a request *did*. That it arrived at all is a log line, 
 request served, at info:
 
 ```
-level=INFO msg="served a request" method=POST path=/v1/agents/sessions status=201 duration=425ms customer=examples request_id=… bytes=877 app_id=examples api_key=noauth
-level=INFO msg="served a request" method=GET path=/v1/agents/sessions/d84a…/events status=101 duration=94ms customer=examples request_id=… app_id=examples api_key=noauth
+level=INFO msg="served a request" method=POST path=/v1/agents/sessions status=201 duration=425ms request_id=… bytes=877 app_id=examples api_key=noauth
+level=INFO msg="served a request" method=GET path=/v1/agents/sessions/d84a…/events status=101 duration=94ms request_id=… app_id=examples api_key=noauth
 ```
 
 An authenticated request's line, and any line logged with its context, names its app as `app_id`
-and the public key it came with as `api_key`, as the Stream platform's logs do (`customer` is the
-same app as `app_id`). A hook, which is not authenticated, and a request nobody authenticated carry
-neither.
+and the public key it came with as `api_key`, as the Stream platform's logs do. Every other router
+line that names the app names it as `app_id` too, never twice. A request nobody authenticated carries neither. A Stream hook (`PhoneHook`,
+`ChatHook`, `ReceiveChatDelivery`) names the app it was verified to come from as `app_id` once its
+signature checked out, and no `api_key`, since no key made it; one that did not check out names no
+app, whatever its path says. A hook verified before the deployment knows its own app (a
+`PhoneHook` to the path naming none) names none either.
 
 The access line also carries these fields, named like the Stream platform's access logs. Each one
 is left out when the request has none:
@@ -2117,53 +2424,121 @@ is left out when the request has none:
 | Field | What it is |
 | --- | --- |
 | `trace_id` | The trace of the request's span. None when tracing is off or the request was not sampled |
-| `operation_type` | The route's pattern, such as `/v1/agents/sessions/{id}`. None for a path no route serves |
+| `operation_type` | The operation the route serves, named as its `operationId` with a capital first letter, such as `GetSession`. `path` is the request path, with a token route's secret segment shown as `{token}`. None for a request no operation served: an unknown path, a method a route does not take, a request refused for a spent day (429). A route the spec leaves out (a vendor's hook, a peer call) has a name of its own, such as `PhoneHook` |
 | `error_code` | The `code` of the error the request was answered with |
-| `x_stream_client`, `stream_auth_type`, `user_agent` | The `X-Stream-Client`, `Stream-Auth-Type` and `User-Agent` headers, each cut to 256 bytes. `stream_auth_type` falls back to a socket's `stream-auth-type` query (`jwt` or `anonymous`) |
+| `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
+| `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
+| `x_stream_client`, `user_agent` | The `X-Stream-Client` and `User-Agent` headers, each cut to 256 bytes |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |
 | `build_version` | The release the router was built from. None in a local build |
+| `close_reason` | Why a socket closed: the events socket (`/v1/agents/sessions/{id}/events`), `/v1/agents/socket`, `/v1/dispatch` and `/v1/{modality}/stream`. None for any other request or socket. The values are below |
+| `close_code` | The code of the close frame the caller sent, or of the one the router sent. None for `client_gone` and `timeout` |
+| `end_reason` | Why the session ended, as its row keeps it (`closed`, `agent_hangup` and the rest), with `session_ended` only. None on `/v1/dispatch` and `/v1/{modality}/stream`, which hold no session |
 
 A socket is logged once, when it closes, so its `duration` is how long the connection lived
-rather than a time to respond and its status is the `101` of the upgrade. A `5xx` is logged
+rather than a time to respond and its status is the `101` of the upgrade. A socket's
+`close_reason` is one of these:
+
+| `close_reason` | When |
+| --- | --- |
+| `client_closed` | The caller sent a close frame, or a `close` command (a `stop` on `/v1/agents/socket`) that ended the session. A command sent once the session had ended is not counted: the line says `session_ended` |
+| `client_gone` | The connection broke with no close frame, or a write to the caller failed |
+| `timeout` | The caller answered no ping in time, or sent no start frame in time on `/v1/agents/socket` and `/v1/{modality}/stream` |
+| `session_ended` | The session ended for another reason. `end_reason` says which. Session sockets only |
+| `refused` | The router refused the caller: a start frame it would not take, a session it would not open, a frame it could not read (`1008`) or one past the size limit (`1009`). A stream socket closes a refused start frame with the code it always has (`1011`, or `1008` for an unknown target, a setting the model cannot take or a refusal about money), and a frame it cannot read after the start (`tts`, `llm`) with `1000` |
+| `server_error` | A failure that is not the caller's: `/v1/agents/socket` could not open the session for a failure of the router's own, such as a database read (`1008`), or a stream socket could not read the config it names or start a provider (`1011`) |
+| `shutdown` | The router stopped a resumable socket's session on its way down (`1012`), or sent a dispatch worker to reconnect elsewhere (`1001`) |
+
+A `5xx` is logged
 at error instead, because an access log at a busy deployment is the one stream nobody reads
-all of. A preflight is not logged, and the query string is never logged: a socket names its
-customer there and a telephony vendor names a token.
+all of. A preflight is not logged, nor is a `/health` probe answered below `400` with no error:
+the load balancer and kubelet ask every few seconds. A probe that fails is logged. The query
+string is never logged: a socket names its customer there and a telephony vendor names a token.
 
-### Stream staff's operations (`/v1/ops`)
+### Stream staff's operations (`/v1/manage`)
 
-The routes under `/v1/ops` are Stream staff's: they take the ops key (`ROUTER_AUTH_OPS_KEY`) in
-`X-Ops-Key` and no app's credentials. An app's key, even its backend's, is answered 401, and so
-is every call on a deployment with no ops key. They are tagged `Staff` in the spec.
+The routes under `/v1/manage` are Stream staff's: they take an HS256-signed management JWT in
+`Authorization: Bearer <jwt>` signed with one of the keys in `ROUTER_AUTH_MANAGE_KEYS`
+(`kid1:secret1,kid2:secret2`, each secret at least 32 bytes, distinct from `ROUTER_AUTH_SIGNING_KEYS`).
+Every management JWT must carry `kid` in its header, `iat` and `exp` (lifetime at most 15 minutes),
+`actor_id` (for auditing), and `scope` (`manage` or `activity:read`). An app's key, even its
+backend's, is answered 401, and a deployment with no manage keys configured answers 400
+`not_configured`. These routes are tagged `Staff` in the spec.
+
+A JWT with `scope: "activity:read"` reaches only the two activity routes (`GET /v1/manage/activity`
+and `GET /v1/manage/orgs/{org_id}/activity`); on any other management route it is answered 403.
+To rotate a manage key, add the new `kid:secret` to `ROUTER_AUTH_MANAGE_KEYS`, switch callers to
+sign with the new `kid`, then remove the old entry once its tokens expire.
 
 | Route | What it is for |
 | ----- | -------------- |
-| `GET /v1/ops/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
-| `GET`, `PUT`, `DELETE /v1/ops/customers/{customer_id}/telephony-suspension` | Stop an app using the phone, and lift it |
-| `GET /v1/ops/use-cases`, `GET /v1/ops/use-cases/{id}`, `POST /v1/ops/use-cases/{id}/review` | Review 10DLC use cases |
-| `PUT`, `DELETE /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` | Make Stream's own app a customer's provider app, and stop it |
-| `POST /v1/ops/stats/rollup` | Aggregate request rows into a rollup table |
+| `GET /v1/manage/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
+| `GET /v1/manage/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
+| `PUT /v1/manage/organizations/{organization_id}`, `PUT /v1/manage/apps/{app_id}` | Upsert organization (name, tier) and app records |
+| `GET`, `PUT`, `DELETE /v1/manage/apps/{app_id}/telephony-suspension` | Stop an app using the phone, and lift it |
+| `GET /v1/manage/use-cases`, `GET /v1/manage/use-cases/{id}`, `POST /v1/manage/use-cases/{id}/review` | Review 10DLC use cases |
+| `PUT`, `DELETE /v1/manage/apps/{app_id}/connectors/{id}/provider-app` | Make Stream's own app a customer's provider app, and stop it |
+| `POST /v1/manage/stats/rollup` | Aggregate request rows into a rollup table |
 
 An organization's activity reads `customer_activity` for every app of the organization and
-`requests` on every shard in `postgres.shards`, from `since` (RFC 3339, at most 90 days ago, 30 days ago when left
+the requests every shard in `shards` shipped, from `since` (RFC 3339, at most 90 days ago, 30 days ago when left
 out):
 
 ```bash
-curl -H "X-Ops-Key: $ROUTER_AUTH_OPS_KEY" "localhost:8080/v1/ops/orgs/$ORG_ID/activity?since=2026-11-01T00:00:00Z"
+curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/orgs/$ORG_ID/activity?since=2026-11-01T00:00:00Z"
+```
+
+Every organization's activity is a list by cursor of `customer_activity`'s rows from `from` to
+`to`, UTC days, both included, at most 400 days apart (500 a page, `limit` up to 1000). Each page
+also tells `furthest_step` (from `from` to `to`) and `steps` (every day) for the organizations
+on it. `org_id` and `app_id` narrow the items to one organization, one app or both; with
+`app_id`, `furthest_step` and `steps` are still the organization's, of all its apps. A cursor is
+refused with other `from`, `to`, `org_id` or `app_id` than its page's. Each organization also tells `funded`: whether it has credit that is not trial
+credit, read live from the usage service when the page is read. It is absent on every organization of the page when
+the deployment has no usage service or it did not answer. Its description holds the
+definitions of tried, API calls, production and churned:
+
+```bash
+curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
+curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-07&org_id=$ORG_ID"
+curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
 ```
 
 `areas` is one item per area and client, `meters` one per modality (requests, tokens, audio,
 characters, time and cost), and `first_seen` and `last_seen` the first and last request of any
-area. `furthest_step` is the furthest of `dashboard_reads`, `agent_setup` and `conversations`
-with a request answered rather than refused, or `steady_use` once conversations or model calls
+area. A hook counts under the app its signature or token was checked for, from client `api`:
+`phone_sms` for a phone or SMS vendor's, else `hooks_in`. A forward to an event destination
+counts once under `webhooks_out` from `router`, refused when given up. A socket refused in a frame
+after its 101 counts as refused, with the code. Other work the router starts itself also counts
+from `router`, once each: a scheduled task's occurrence or run by hand under `scheduling` (refused
+when missed or failed), a campaign dial under `phone_sms`, and a simulation run under `evals`
+(refused when it errored). A request that starts such work, such as a run by hand, counts too,
+from its own client. A caller that sends `X-Stream-Client: router` counts from `api`. A signed MCP event counts under `hooks_in`, and a signed 10DLC report
+on an app's campaign or brand under `phone_sms`. Where every customer writes in the deployment's
+own Stream app, a message hook counts under the customer of its linked thread, of the session
+running in its channel on any node, or of the agent its channel names or last ran. Such a hook is
+queued, so it counts once something has taken the message. A try that nothing took counts nothing. A call hook answered 200 whose agent then cannot answer, its config
+gone or its session not opened, adds a refusal with its code to the call's one request; a
+second delivery while the first one's agent is on the call adds none.
+
+`furthest_step` is the furthest of `dashboard_reads`, `agent_setup`, `workers`, `conversations`,
+`voice_video` and `phone_sms` (`activity.Steps`), in that order, with a request answered rather than refused, or `steady_use` once conversations or model calls
 were answered on three UTC days, else `none`. Areas, `first_seen`, `last_seen` and
 `furthest_step` come from `customer_activity`, which counts only since it was first deployed,
 and `meters` from every request in the window: for an organization whose use is older, up to 90
 days back, `furthest_step` can read `none` while `meters` show use. An organization with nothing recorded is a 200
 with empty lists. `shards` names the shards whose `requests` the meters sum, this one's
-first. A deployment that leaves `postgres.shards` unset reads its own shard's `requests` alone
+first. A deployment that leaves `shards` unset reads its own shard's `requests` alone
 and lists only that shard, named by a digest of its DSN, so its meters are not the organization's
 whole use; areas are kept in the database every shard shares and are complete (see Shards).
+
+A GET of a route in a step area, from any client, and a search of the sessions
+(`POST /v1/agents/sessions/query`) count under `dashboard_reads`: they show what was set up or
+held. They move `furthest_step` no further than `dashboard_reads`; the `client` of the item tells
+the dashboard's reads from the SDK's, the CLI's and the API's. A GET that opens a socket
+(`/v1/agents/socket`, `/v1/agents/sessions/{id}/events`, `/v1/dispatch`) counts under its own area.
+A browser's socket cannot send headers, so on a socket route only it may name its client in the `X-Stream-Client` query parameter; the header wins when both are sent, and a value that is no known client counts as `api`.
 
 `sessions` reads `agent_sessions` on every shard in `shards`, from `since`: `opened` and
 `running` count the sessions the organization's apps opened, `ended` counts the others by end
@@ -2174,9 +2549,85 @@ from the hour `since` falls in, one item per leg with `turns` and the `p50_ms`, 
 The endpoint sums the rows of the organization's current apps, including rows the sweeper has
 not processed yet, while the cost-anomaly check sums `requests.organization_id` over swept
 billable rows, so the two can disagree for two reasons. One is an app that moved organization
-within the window. The other is rows the sweeper has not yet given an organization: `MeterUses`
+within the window. The other is rows the sweeper has not yet given an organization: `Spend.Meters`
 reads an org's apps with no organization filter, while the cost-anomaly check skips rows with an
 empty `organization_id`.
+
+`steps` lists every step (`activity.Steps`) the organization's apps had a request answered in,
+in `furthest_step`'s order, each with `first_answered`: the UTC day (`YYYY-MM-DD`) of the first
+answered request in that step's area. It reads every day recorded, not only from `since` on. A
+step the organization skipped, such as `voice_video` for one that only texts, is not listed, and
+neither is a step whose every request was refused. An organization with no answered request
+gets `[]`.
+
+#### Usage tracking for staff
+
+What each organization did with Agents lives in three places:
+
+| Where | What | Kept |
+| ----- | ---- | ---- |
+| `customer_activity` (Postgres) | One row per app, area, client and UTC day: requests, refusals, the last refusal's code | 400 days |
+| `GET /v1/ops/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
+| `GET /v1/ops/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
+| The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
+
+The router keeps activity for 400 days (`ActivityKeepDays` in `internal/store/activity.go`).
+That is 13 months and a margin, so staff can compare a month with the same month a year before.
+GDPR asks that personal data is kept no longer than needed (Art. 5(1)(e)). The router that holds
+the cost anomaly lock deletes the older `customer_activity` and `activity_digests` rows once per
+UTC day. That check runs on every deployment with a database, whether or not
+`ROUTER_LIMITS_SLACK_TOKEN` and `ROUTER_LIMITS_SLACK_CHANNEL` are set; without them it posts
+nothing and only deletes. A step or a "first day" is therefore the first one in the last 400 days: an organization
+that comes back after 400 days without a request shows as new.
+
+To see why an organization's requests are refused, list its refusals by code from the access
+log. The router writes one `served a request` line per request, with `error_code` on every refused
+request. That includes a call hook or a socket that is refused with status 200 or 101, so the query
+keeps those lines too. The line names the app in `app_id`, including a request turned away before it
+was accepted (for example a caller refused for its user level). A request refused for its usage categories names no app, so this query does not list it.
+ClickHouse holds these lines in `logs.agent_access_logs`. It takes `app_id` from the line's
+`app_id`, and from `customer`, the key older routers named it under, when that is missing. The status is `response`. It keeps 14 days.
+Each cluster has its own ClickHouse, so run the query on each. Find the organization's apps in Postgres first
+(`SELECT id FROM apps WHERE organization_id = '<org>'`), then:
+
+```sql
+SELECT error_code, operation_type, response AS status, count() AS refused, max(timestamp) AS last
+FROM logs.agent_access_logs
+WHERE k8s_namespace = '<router namespace>'  -- the Kubernetes namespace the router runs in
+  AND app_id IN (<app ids>)
+  AND (response >= 400 OR error_code != '')
+  AND timestamp > now() - INTERVAL 7 DAY
+GROUP BY error_code, operation_type, status
+ORDER BY refused DESC
+```
+
+A hook that one router hands to the router running its call is logged on both, so the query
+counts that delivery twice. `customer_activity` counts it once.
+
+To check the funnel order, count for each step the organizations that reached it, and how many of
+those had a request answered 30 or more days later. An organization that reached a step less than
+30 days ago cannot be counted yet, so `reached_30_days_ago` is the base for `active_30_days_later`.
+The counts should fall from step to step:
+
+```sql
+WITH firsts AS (
+    SELECT organization_id, area AS step, MIN(day) AS reached
+    FROM customer_activity
+    WHERE organization_id <> '' AND requests > refused
+      AND area IN ('dashboard_reads', 'agent_setup', 'workers', 'conversations', 'voice_video', 'phone_sms')
+    GROUP BY organization_id, area
+)
+SELECT f.step,
+    count(*) AS reached,
+    count(*) FILTER (WHERE f.reached <= (now() AT TIME ZONE 'UTC')::date - 30) AS reached_30_days_ago,
+    count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM customer_activity AS later
+        WHERE later.organization_id = f.organization_id
+          AND later.day >= f.reached + 30 AND later.requests > later.refused)) AS active_30_days_later
+FROM firsts AS f
+GROUP BY f.step
+ORDER BY array_position(ARRAY['dashboard_reads', 'agent_setup', 'workers', 'conversations', 'voice_video', 'phone_sms'], f.step)
+```
 
 ### The usage service
 
@@ -2242,31 +2693,69 @@ events `listUsage` answers, with its filters and cursor, without the organizatio
 `base_cost_micros`, `price_version` or `source`. The manage key opens none of them. The
 router's `getAccount`, `listCredits`, `listTeams` and `listUsageEvents` read them.
 
+**Replaying lost rows.** The `lost` alert means rows were logged as `usage row lost` and not
+written. `router usage replay --from <log>` writes them from the log, once each. Each line
+holds its row's JSON hex-encoded as `row_hex`, which the log's redaction leaves alone, so each
+text in the row is redacted and masked first. A user id that changes is logged masked after
+`masked:`; replay gives the row back the user of its own app's session when that user masks
+alike, and otherwise the row bills to its app without a user. Replay before forgetting a user:
+the session still holds the id, so a replay after `forget-user` writes it back, and
+`forget-user` must then be run again for that user. A line from before that holds the row as `row=` JSON the
+redaction rewrote, and cannot be recovered: replay counts it as could not be read.
+
 **Forgetting an end user.** A user id is often an email, so an erasure request for one of a
 customer's users reaches the usage records. `router usage forget-user --app <app> --user <id>
 --actor <who>` replaces the id with `forgotten:` and 32 random hex characters (random, since a
-hash of an email can be recomputed from it), in order: the requests of every shard; the usage
+hash of an email can be recomputed from it), in order, once their scheduled tasks are deleted
+with their runs, so none runs again, and the changes recorded of them made deletes: the
+requests and call legs of every shard, and the agent logs naming them, deleted with the changes
+recorded of them made deletes; the usage
 service's events and the user's windows (`POST /v1/manage/users/forget`, one transaction, a
 window the replacement already has taking the forgotten one's spend), and again after
 `--settle` (2 minutes) for a batch a shipper read before the shards were rewritten; the user's
 `usage:` counter, `hold:` key and `quota:` buckets in Redis, deleted by name; and in the shared
 database their own policy and user-level limits, deleted, so the app's defaults apply, and the
-id on their resets, grants and campaigns. Usage and cost stay under the app. It writes one
+id on their resets, grants and campaigns; their phone links (as `PUT /v1/agents/users/{user_id}`
+unlinks one), channel link codes and profile (`users`), deleted, its recorded changes made
+deletes (the profile's own delete keeps the id in its key, which a following deployment deletes
+its copy by, until `data_move.retention` drops it); their contact map rows, unlinked; and the id on the guests they claimed. Usage and cost stay under the app. It writes one
 `end_user` audit row naming the replacement and the actor, never the id, and the service one
-`forget_user` row per organization. `--dry-run` prints the counts and changes nothing. Every
+`forget_user` row per organization. `--dry-run` prints the counts and changes nothing. Once the
+last step, the shared database's, has started, it completes even if the command is interrupted,
+and the command drops the user's cached policy and profile from every router before it exits. Every
 step only touches what still names the id, so it is safe to repeat: to finish a run that
 stopped, pass the replacement it printed as `--replacement`, and the rest is rewritten under
-that one replacement, with the run's own audit row. It covers
-the usage records only: sessions, conversation history and `agent_logs` have their own
-retention, and work recorded for the id afterwards carries it again.
+that one replacement, with the run's own audit row. Sessions, with their conversation history
+and documents, stay as they are, and work recorded for the id afterwards carries it again;
+`keptUserColumns` in `internal/store/forget_user_test.go` says why for each column naming an end
+user that forgetting leaves alone. It cannot reach logs, so the logger masks the ids it can tell
+apart: `phone:` and a number anywhere in a line, everything before an email's `@` under `user`,
+`user_id`, `participant`, `bound` and `id` (`logMasks`, `internal/store/logmask.go`), and in the
+logged path a route's `{user_id}` segment and the `{id}` of a customer's policy. Any other id, a bare number or an email logged under
+another name among them, stays until log retention ends.
 
-The service checks its own alerts, sends them to Sentry (`usage_alert:<name>`) and logs them.
+The service checks its own alerts, sends them to Sentry (`usage_alert:<env>:<name>`) and logs them.
 A rejected event, a batch refused whole for what it holds (`batch_refused`: a 400, 413 or 422,
 any 4xx but a 401), ingest failing and Redis refusing the totals page. A router's events
 arriving late warns (other producers ship late by design and are not measured), and so does
 a batch sent without the ingest token (`batch_unauthorized`, a 401): a misconfigured
 producer, or no producer at all. `usage_batches_refused_total{status}` counts both kinds of
 refusal.
+Each alert's Sentry message follows its name with a plain-words line of what it means and what to
+check first; the line is not in the fingerprint, so rewording it keeps the alert's Sentry issue.
+
+Each alerts loop, the router's two and the service's, adds to the counter
+`router_alert_holds_total{alert,level}` on its process's `/metrics` at every check (every 15 s),
+so a monitor outside Sentry can page on `level="page"`. A condition that holds adds 1 at a
+check; a condition of items (`missing`, `unpriced`) adds the number of items it
+holds for; one that does not hold adds nothing, and the counter is never reset. It counts
+whether or not the Sentry limit sends the event, and names no item. A hold at the last check or on shutdown reaches Sentry only, because the process has closed `/metrics` by then. A draining router with `ROUTER_METRICS_OWN` is the exception: it serves `/metrics` for 30s after its last check. A hold during an overlap deploy's drain also reaches Sentry only, since the draining router hands `/metrics` to the router taking over; with `ROUTER_METRICS_OWN` it does not, as each router has its own address. A plain rollout's drain is still served, but a scrape through a Service's endpoints does not reach a terminating pod. A counter, not a gauge,
+because a condition that holds on a rise (`lost`, `rejected`, `service_rejected`,
+`batch_refused`) holds at one check only, which a scrape between two checks would miss. Page on
+`increase(router_alert_holds_total{level="page"}[5m]) > 0`. `lost`, `rejected` and `unattributed`
+hold at most once per limit, and each item of a condition of items at most once per limit for that
+item: 1 minute on the router's usage loop, 1 hour on its metering loop. Their counter therefore
+rises at most once per limit, as their Sentry events do; a page increase still catches each rise.
 
 ## Prices
 
@@ -2364,33 +2853,19 @@ a vendor quotes outright, such as a number's monthly rental, is charged at that 
 same factor, which no entry stores; its `base_cost_micros` is the vendor's amount, or 0 with the
 fee charged for a BYOK item.
 
-Migration `20261118120000_price_entry_prices` stored every existing entry's price as what it
-was charged: its rates times its own markup, else the list's in force when it is (or was), and
-gave every item its SKU. Migration `20261130120000_drop_price_markup` then drops the
-`markup_bps` those markups were kept in, on `price_changes` and `price_entries`, which nothing
-had read since.
-
-Migration `20261202120000_price_entry_region` renames `price_entries` to `price_list_entries`
-and adds `region` and `byok`: every existing entry is `us` and not BYOK, and `region` keeps no
-default, so every later insert names one. It ends every existing SKU in `-us`
-(`llm-openai-a` becomes `llm-openai-a-us`, `llm-openai-gpt-4-1-2` becomes
-`llm-openai-gpt-4-1-2-us`), and indexes items by region and BYOK state as well. `requests.sku`
-and the usage ledger are not rewritten: a row keeps the SKU it was billed under, so a row priced
-before the migration names its item's SKU without the region. The rename is what keeps a router
-built before it from reading a BYOK entry as its item's newest price: that router's reads and
-writes of the price list fail, and it keeps pricing with the list it holds in memory, reading
-again every 30 seconds, until it is replaced. The first start after the migration writes one
-`release` change holding only the BYOK twins the files now have, at the fee; every US item keeps
-its price and its SKU. Down takes the region off the SKUs, drops the columns and renames the
-table back, and refuses a list that holds a BYOK or non-US entry, which a router built before
-it would read as a US price.
+An entry from before prices were stored holds what it was charged: its rates times its own
+markup, else the list's in force then. An entry from before regions is `us` and not BYOK, and
+its SKU ends in `-us` (`llm-openai-a` became `llm-openai-a-us`). `region` has no default, so
+every insert names one. `requests.sku` and the usage ledger were not rewritten: a row keeps the
+SKU it was billed under, so a row priced before regions names its item's SKU without the
+region.
 
 | Command | What it does |
 | --- | --- |
 | `router prices show [--at <time>] [--json] [--unpriced]` | The list in force: each entry's item, region and BYOK state, its SKU, its vendor rates and its price; `--unpriced` lists the billed items (`billable.Items`) no entry prices, each in its region |
 | `router prices sync --dry-run` | What the next start would load, each item with its region and BYOK state, writing nothing |
 | `router prices check [--file <path>]` | Parses a price file (default `vendor.json`) and builds a list from it, with no database, counting its entries by region and BYOK state |
-| `router prices drift [--since 168h] [--json]` | Per model, over every shard, how far each row's cost at the vendor's rates is from what the vendor said it charged (`attributes.vendor_cost_micros`) |
+| `router prices drift [--since 168h] [--json]` | Per model, over this shard's rows (run it in each region), how far each row's cost at the vendor's rates is from what the vendor said it charged (`attributes.vendor_cost_micros`) |
 | `router prices export [--from <routing config>] [--phone] [--out <path>] [--strip]` | Writes a routing config's old `price:` blocks as a price file, and with `--strip` takes them out of it |
 | `router prices reload --development [--dry-run]` | Development only: empties the price list and seeds it again from the price files, as a fresh database's first start does. See below |
 
@@ -2501,12 +2976,43 @@ Only Twilio and Telnyx also `attach`, which is the inbound direction: pointing a
 trunk so calling it reaches an agent. For the other five that is a per-vendor application
 rather than a property of the number, and it is declared missing rather than half-done.
 
+A Twilio number attached before the router answered its calls itself still has its old voice URL.
+`router phone move-twilio` points those numbers at `/v1/phone/hooks/twilio`, as an attach does now;
+attaching such a number again does the same for that one number. Run it from the image the router
+runs (the same tag), with the router's own config: it opens the database as the router does, which
+migrates it unless a migrate DSN is set, so a newer image would migrate the shared database. Run
+it first with no flag, which only lists each number and what it would do; then with `--apply
+--one <e164>`, and call that number; then with `--apply` for the rest (`--app <id>` keeps one Stream
+app's). A number already on the webhook is left alone, and so is one whose trunk credentials were
+not kept (`no stored bridge`): it needs a detach and an attach. It refuses before it asks Twilio
+anything when the webhook token, an https `ROUTER_PUBLIC_URL`, the Twilio account or the keyring
+is missing.
+
+A Twilio number's Stream trunk takes calls only from Twilio's signalling addresses (`signalling`
+under `twilio` in `internal/phone/phone.yaml`) and still asks for its password. A trunk made now
+has them. A number that joins or leaves a shared trunk leaves the trunk's addresses as they are.
+The same run of `router phone move-twilio` gives them to each moved number's trunk (`would set
+allowlist`, then `allowlist set`; a trunk that has them is left alone). A call from any other
+address is refused by Stream before it reaches the router, so a range missing from the list cuts
+the calls Twilio sends from it. To roll back, run it again with `--apply` and a phone config
+(`ROUTER_PHONE_CONFIG`) whose `twilio` entry has no `signalling`: it sends each trunk no
+addresses (`allowed_ips: null`) and no password, so the password stays. To confirm that Stream
+cleared them, run it once more without `--apply` on that config: no line may say `would set
+allowlist`, which names a number whose trunk still has addresses. The run reaches only the trunks
+of attached numbers with a stored bridge: a shared trunk made for numbers that are lined but not
+attached keeps its addresses.
+
 A customer who already has numbers and a SIP trunk at their own carrier can call out from
 them without buying anything here. `POST /v1/phone/trunks` stores the trunk (host, port,
 transport, username, codecs, and whether it accepts an INVITE without SDP); the password is
 sealed under the deployment's key encryption key and never returned, and without such a key
 the trunk paths answer 400 `not_configured`. `POST /v1/phone/trunks/{id}/numbers` records a number on it with
-vendor `sip_trunk`. A call from that number is then placed by the router itself: it opens one
+vendor `sip_trunk`. A number another app holds, bought or on its own trunk, in the Stream app this
+app's lines are made in is refused with 409 `phone_number_held_elsewhere`, and so is a call or
+transfer from a trunk number another app there has since bought: Stream lists a number on one trunk
+per app, so the line made for one app's calls would take the other's. A bought number attached or
+called from takes down first the lines other apps' trunks hold it on in that Stream app, and fails
+rather than forget one Stream would not let go. A call from that number is then placed by the router itself: it opens one
 SIP dialog to the customer's trunk and one to the Stream trunk made for the call, and copies
 SDP between them, so the audio goes from the carrier to Stream directly. `POST
 /v1/phone/calls` answers `queued` at once, as with every vendor. A wrong password, host or
@@ -2540,7 +3046,10 @@ on.
 
 `POST /v1/phone/calls` makes its own trunk and routing rule and pins the rule to a call, so
 the answered leg lands somewhere an agent can be waiting. The response says which call that
-is, and an agent that is not in it hears nothing when the person picks up.
+is, and an agent that is not in it hears nothing when the person picks up. After
+`phone.agent_join_timeout` (10 s by default) from the answer, the router asks Stream who is in
+the call. If only the person is there, it ends the call. If Stream does not answer, the call
+continues. `0` turns this check off.
 
 Vendors do not agree on what a call can be asked for, so a provider declares which terms its
 API can express and a call naming one it cannot is refused rather than placed without it. A
@@ -2559,16 +3068,19 @@ Sinch and Bandwidth have no field for a password anywhere, so their trunk recogn
 the address they call from, declared as `signalling` in `phone.yaml`. Stream reads an empty
 allowlist as "accept everything" rather than "password only", so a vendor that authenticates
 by address refuses to place a call until its addresses are declared: a trunk with neither is
-a way into a customer's calls for anyone who learns its uri. Vonage's and Bird's addresses
-are published and are in `phone.yaml`; Bandwidth's and Sinch's come with the account, so
-those are per deployment.
+a way into a customer's calls for anyone who learns its uri. Vonage's, Bird's and Twilio's
+addresses are published and are in `phone.yaml`; Bandwidth's and Sinch's come with the
+account, so those are per deployment. Twilio's trunk takes both: it refuses every other
+address and still asks for the password.
 
 Plivo and Bandwidth also will not take a call plan on the request at all, and fetch one when
 the person answers. For those, placing a call parks the plan and hands the vendor a
 single-use expiring token at `GET /v1/phone/answer/{token}`, which is the one unauthenticated
 path here because the vendor fetching it has no customer to name. It needs `ROUTER_PUBLIC_URL`
 to be set to somewhere those vendors can reach, and says so rather than placing a call
-nothing will answer. Sinch is the near miss: its callbacks belong to the application rather
+nothing will answer. Plivo is sent the trunk's password in that plan, which waits sealed
+until it is fetched, so a Plivo call also needs the keyring (`ROUTER_DEV_KEK` locally) and
+is refused without one; Bandwidth sends no password and needs none. Sinch is the near miss: its callbacks belong to the application rather
 than to a call, so its plan travels inline on the callout instead.
 
 ```bash
@@ -2593,11 +3105,76 @@ go run ./cmd/phone list
 go run ./cmd/phone release -number +1719XXXXXXX
 ```
 
-`cmd/router` applies migrations on startup. To run them by hand:
+`cmd/router` applies migrations on startup, unless `router migrate` does
+([below](#a-serving-role-that-owns-no-table)): the global set and the shard set, each with its own
+goose version table (`goose_global_version`, `goose_shard_version`). After changing a migration,
+regenerate the schema description from `acceleration/`; a test fails while it is out of date:
 
 ```bash
-goose -dir migrations postgres "$ROUTER_POSTGRES_DSN" up
+go run ./cmd/schema
 ```
+
+### A serving role that owns no table
+
+By default every start migrates, so the role in `postgres.dsn` owns the schema. To serve with a
+role that cannot change it, give `router migrate` a DSN of the owner's:
+
+```yaml
+shard: us-2 # a hosted deployment's only, as are shards and the two shard DSNs
+shards: [us-1, us-2, eu-1]
+postgres:
+  dsn: postgres://router_serving@global/router
+  migrate_dsn: postgres://router_owner@global/router
+  shard_dsn: postgres://router_serving@us2/router
+  shard_migrate_dsn: postgres://router_owner@us2/router
+```
+
+`router migrate` brings both databases up to date as the owner, then checks them as the serving
+role. With `migrate_dsn` set, `serve` and every other command that migrates on start only check:
+they change nothing, and refuse to start when a migration or an index of this release is missing,
+when the serving role is not granted a table or sequence, or when a table a move carries has no
+change trigger, or one that would record a secret column. They do not compare a trigger's other
+arguments, so a `router migrate` left to do nothing but change those is not noticed. They never
+connect with `migrate_dsn`, so only `router migrate` needs its password. Each shard's migrate runs
+with that shard's settings, and opens the Redis they name as a router does. `cmd/agent`,
+`cmd/chat`, `cmd/phone` and `cmd/say` read none of this and migrate with `ROUTER_POSTGRES_DSN`:
+run them as the owner.
+
+On each database, before the first `router migrate` as `router_owner`:
+
+```sql
+GRANT USAGE, CREATE ON SCHEMA public TO router_owner;
+GRANT USAGE ON SCHEMA public TO router_serving;
+ALTER DEFAULT PRIVILEGES FOR ROLE router_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO router_serving;
+ALTER DEFAULT PRIVILEGES FOR ROLE router_owner IN SCHEMA public
+  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO router_serving;
+```
+
+A database already migrated keeps its role as `router_owner`, and needs the same on what exists:
+
+```sql
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO router_serving;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO router_serving;
+```
+
+A database made before Postgres 15 also lets every role create tables in `public`, the serving
+one too:
+
+```sql
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+```
+
+`router prices reload`, for a development database only, also needs `TRUNCATE` on
+`price_list_entries` and `price_changes`.
+
+To roll out a release, run its `router migrate` first and then its routers: one that starts before
+it has finished refuses and starts once it has. Routers of the release before go on serving and
+restarting on the newer schema as long as its migrations only expand it: a start is refused once
+an index or trigger it needs is gone, and nothing checks for a column. To roll back, run the older
+release's `router migrate` and then its routers. A release from before this setting migrates at
+start, so it needs the owner in `postgres.dsn`. A `router migrate` that cannot lock a table within
+3 seconds to attach its trigger fails, and is run again.
 
 ## Moving a customer
 
@@ -2611,6 +3188,9 @@ go run ./cmd/router keys create --org Acme --app-name "Acme production" --key-na
 
 `--app-id` keeps an id the customer already has, which is what makes an import land under
 something. Running it again for an existing app adds a second key rather than refusing.
+`keys revoke --app <id> --key <id>` stops one of the app's keys: on every router at once when the
+command has the routers' Redis (`ROUTER_REDIS_ADDR`), and within a minute when it has none or that
+Redis does not take the change, which the command says.
 
 Three endpoints move a customer between two deployments, all server-side only:
 
@@ -2630,9 +3210,14 @@ including one that was in progress when the export started. A transaction still 
 export answer 503: run it again. A repeatable read or serializable transaction whose snapshot is older than the
 start of recording is refused with a serialization failure when it next writes, so its retry is recorded.
 
+An app runs one export at a time on a router: a second one is answered 409 until the first ends. A router runs
+at most four exports at once, and one more is answered 503. An export ends after an hour, or when one line has
+taken a minute to write; an export that ends early has no cursor line, so run it again. An import is one JSON
+object per line, as an export writes it, and a line over 64 MiB is answered 413.
+
 The source must be a router without shards. A shard's tables (calls, call bridges, recordings,
 sessions, responses, requests and their stats) record no changes, so a router with a shard database
-of its own, or with other shards' databases listed in `postgres.shards`, answers the export and the
+of its own, or beside other shards listed in `shards`, answers the export and the
 changes 400 `not_configured` before it records anything: moving off it is not supported yet. Any router can be the
 target.
 
@@ -2662,9 +3247,8 @@ and then saves the cursor.
 
 `POST /v1/data/import` refuses an export the same way: an app this deployment already holds gets a 409 before
 any of the export's rows is written, unless the request asks `?full=true`; a batch of changes is always applied. An import that stopped partway is run again with `full=true`, since the app then holds its first rows.
-
-The default `--source-auth jwt` is for a source behind Stream's gateway, such as the hosted router.
-`--source-auth server` is for a source router reached directly.
+An app runs one import at a time on a router: a second one is answered 409 `import_running` until the first ends. A router runs
+at most four imports at once, and one more is answered 503. An import ends with a 504 `timeout` when a line has taken a minute to arrive.
 
 A scheduled task active on the source is imported paused, and so is a campaign running or
 scheduled there, since the source goes on delivering them until the move is cut over. Each is
@@ -2736,19 +3320,45 @@ The customer is always the authenticated caller, never anything in the body or t
 so an export is the caller's own data and an import lands under the caller's own app
 however the file was edited on the way. An import upserts and refuses a row whose primary
 key belongs to another tenant, so replaying the same change twice lands where applying it
-once would and a guessed id overwrites nothing. A request row is the exception: each
-deployment numbers its own, so it is imported by its `usage_id` with an id the destination
-gives it, written once, and a delete of it is replayed by its `usage_id`, or for a row from
-before usage ids by the one its import made from its source id.
+once would and a guessed id overwrites nothing. A session's call, turn or branch, a simulation's
+run and a campaign's attempt name only a session, simulation or contact the app holds here. A row that
+names another is refused, whoever holds that one: `replicate` stops at it and names it, and
+`POST /v1/data/import` answers 400 and says only that the row cannot be written here. A request row is the exception: each
+deployment numbers its own, so it is imported with an id the destination gives it, under a
+`usage_id` made from the importing app and the `usage_id` the row had where it was first
+recorded (its source id, for a row from before usage ids), and written once. It keeps that
+first `usage_id` as `source_usage_id`, so the row is written once wherever it moves, and a
+row taken back where it was first recorded is the row it was copied from. A delete of it in a
+change batch is found by the `usage_id` made from the one the change names, and never removes
+a request this deployment recorded itself.
+
+A row refused because another tenant here holds its key stops the move, and the error names the
+row by table and primary key, as `agent_configs:{"id":"config-1"}`. `router replicate` prints why.
+`POST /v1/data/import` answers 400 and says only that the row cannot be written here: pass the row
+to the operator of this deployment.
+
+A custom connector definition arrives only if the API would store it: it is held to the same id
+pattern, lengths, scope tokens and client rules, and a row that breaks one stops the move with a
+400 naming its id. Its endpoint is not resolved on the way in: a connection to it still dials only a public address.
+One rule is not a refusal: a definition with `oauth2_client_credentials`, which a custom connector
+could have before it lost that scheme, is left out and the move goes on, since no connection could
+use it. `POST /v1/data/import` names each one in `skipped`, as
+`connector_definitions:{"id":"custom_crm","revision":1}`, and `router replicate` logs it. `skipped` names the first 100, and `skipped_more` counts the rest. A row is named only if its id
+is a custom id and its revision a positive number; any other such row is refused as above. Recreate
+such a connector with another scheme where it arrives.
 
 Key rows, sealed secrets, OAuth access and refresh tokens, organizations and apps are not
 exported. A moved deployment mints its own keys and re-authorizes its plugin connections.
 Voice recordings live in the bucket rather than in Postgres, so their rows move and copying
 the bucket is the operator's.
 
-A phone number still held moves only in E.164 form (`+15551234567`) and only while no other
-app here holds it; one given back moves as written. A moved number arrives detached: its
-trunk, route and call stay behind, so it is attached again where it arrives.
+Only a phone number on the app's own SIP trunk (vendor `sip_trunk`) moves, in E.164 form
+(`+15551234567`), and it arrives detached: its trunk, route, call and 10DLC use case stay
+behind, so it is attached again where it arrives. One that another app holds where it moves to is
+left out, unless the moving app holds it there too, and the move carries on: `router replicate`
+logs how many, and the import does not count them in `rows`. A number bought at a vendor does not move,
+held or given back; its bills move with the requests. The app keeps it by buying or porting
+it where it moves to.
 
 Changes are captured by a trigger per table writing into `data_changes`, gated on a row in
 `data_change_capture`: with nobody moving, the hot path costs one index probe. Exporting
@@ -2796,7 +3406,7 @@ Postgres and Redis for local runs:
 
 ```bash
 docker run -d --name va-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=model_router \
-  -p 55432:5432 postgres:16-alpine
+  -p 55432:5432 postgres:19-alpine
 docker run -d --name va-redis -p 56379:6379 redis:7-alpine
 ```
 
@@ -2819,11 +3429,28 @@ generator, so it is never edited by hand. After changing an operation:
 
 ```bash
 go run ./cmd/openapi
+(cd ../sdks/go && go generate ./...)
 uv run ../plugins/stream/generate.py
 uv run ../sdks/swift/generate.py
-(cd ../sdks/js && npm run types)
-(cd ../dashboard && npm run types)
+uv run ../sdks/kotlin/generate.py
+(cd ../sdks/js && yarn types)
+REPO=$(git rev-parse --show-toplevel)
+docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
+  mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate
+docker run --rm -v "$REPO":/repo -v "$REPO/sdks/php/build/composer-cache":/tmp/composer-cache \
+  -e COMPOSER_CACHE_DIR=/tmp/composer-cache -w /repo/sdks/php composer:2 install
+docker run --rm -v "$REPO":/repo -w /repo/sdks/php php:8.4-cli \
+  php bin/generate.php ../../acceleration/api/openapi.yaml
+docker run --rm -v "$REPO":/repo -v va-rust-cargo:/usr/local/cargo/registry \
+  -v va-rust-rustup:/usr/local/rustup -v va-rust-target:/repo/sdks/rust/target \
+  -w /repo/sdks/rust rust:1 cargo run -q -p generate
+docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
+docker run --rm -v "$REPO":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
+  -w /repo/sdks/dart/stream_agents_core ghcr.io/cirruslabs/flutter:3.44.0 \
+  sh -c 'flutter pub get && dart run tool/generate.dart'
 ```
+
+CI fails a PR when the generated code of one of these SDKs differs from the spec. The .NET, PHP, Rust, Ruby and Dart generators run in Docker, in the images of their `sdk-<lang>` skills. Kotlin's generator starts Docker itself.
 
 The usage service's operations are a spec of their own, `internal/usage/server/openapi.yaml`,
 which no SDK is generated from. Render it from the service's binary, whose error responses it
@@ -2844,9 +3471,10 @@ a response, and neither can the log stream, the data export and import, which st
 connector consent's launch page, handoff and callback, which a browser reaches. Their handlers are written by hand in `internal/api/sessionws.go`, `streamws.go`,
 `dispatchws.go`, `logs.go`, `datamove.go` and `authorizations.go`, and the Python side of the sockets in `plugins/stream/.../_socket.py`. Each is
 still declared, with its `101` or streamed response, in `internal/api/handwritten.go`, so a
-reader and a client generator know it exists and the server-side check reads its marks like
-any other operation's: an operation the spec cannot see is the one place a default that
-refuses could fail open.
+reader and a client generator know it exists. Its `x-client-accessible` mark only documents
+it. The route is server-side only when `internal/api/routes/api.go` mounts it in the
+`auth.ServerOnly` group. `PostureSuite` asks each declared route that takes an app
+credential as a device.
 
 What one node asks another is not part of this API and is not in the spec. It is the
 `Node` gRPC service in `internal/node/node.proto`, generated by buf. Both buf and the
@@ -2927,8 +3555,9 @@ contract.
 ## Persistent text conversations
 
 Every text session is kept in a Stream Chat `agent:support-<uuid>` channel unless it is
-`incognito`; pass `conversation_id` to bind to an existing one. The configured agent ID is
-preserved; the backend verifies the channel's customer and agent ownership on
+`incognito`; pass `conversation_id` to bind to an existing one. A `conversation_id` from
+an anonymous caller is refused with a 403: such a caller carries its conversation on by session
+id. The configured agent ID is preserved; the backend verifies the channel's customer and agent ownership on
 resume and on `GET /v1/agents/conversations/{cid}/messages?agent_id=...&before=...`.
 This endpoint returns up to 100 messages and a `before` cursor. Completed ordinary
 user/assistant messages restore model context, capped at 100 messages and 60,000
@@ -2963,13 +3592,22 @@ remains available.
 
 `resume_history` changes what the model is handed when a session carries a conversation on:
 reopened after it ended, resumed by `conversation_id`, joined by voice, or forked from Chat. It
-is opt-in and set at four levels, the most specific winning field by field: a server-side
+is set at four levels, the most specific winning field by field: a server-side
 `POST /v1/agents/sessions`, then the session's agent config, then the app's policy
 (`PUT /v1/policies/app`), then the organization's (`PUT /v1/policies/organization`). A field set
 at none of them is the default above, and `include_tools: false` turns off what a broader level
 turned on. This is a feature switch rather than a limit, so unlike a policy's data retention it
 is not the strictest level that wins. The session row keeps what the session was opened with,
 policies included, so reopening it in another process reads the conversation the same way.
+
+A session on a thread channel, such as an SMS, WhatsApp, iMessage or Slack thread, gets
+`include_tools` on when no level sets it and the session offers tools. Every message in a thread
+opens a new session, so without the tool calls the model reads its own earlier "I have scheduled
+your reminder" with no call before it, and repeats that answer instead of calling the tool. A
+thread session gets back only the tool calls of sessions with its own owner, so the results of a
+session that a backend opened on the thread for one of its users stay out. Set
+`include_tools: false` at any level to hand a thread its replies as text only. Other sessions are
+handed text only unless a level turns it on.
 
 - `max_messages` (1 to 100) and `max_characters` (1,000 to 400,000) replace the 100-turn and
   60,000-character caps. Tool calls and results count toward the characters, not the turns.

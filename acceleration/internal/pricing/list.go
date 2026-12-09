@@ -19,7 +19,9 @@ type key struct {
 	byok                              bool
 }
 
-func keyOf(item Item) key { return key{item.Modality, item.Provider, item.Model, item.Region, item.BYOK} }
+func keyOf(item Item) key {
+	return key{item.Modality, item.Provider, item.Model, item.Region, item.BYOK}
+}
 
 func keyOfEntry(entry Entry) key {
 	return key{entry.Modality, entry.Provider, entry.Model, entry.Region, entry.BYOK}
@@ -33,6 +35,20 @@ type List struct {
 	// unpriced is when each unpriced item was last logged. Lists read one after another
 	// share it (Active), so a list read again does not log the same item again.
 	unpriced *unpricedLog
+}
+
+// WithLogger returns a shallow copy of l that logs to logger with its own unpriced-item
+// throttle, sharing l's immutable entry table.
+func (l *List) WithLogger(logger *slog.Logger) *List {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &List{
+		version:  l.version,
+		entries:  l.entries,
+		logger:   logger,
+		unpriced: newUnpricedLog(),
+	}
 }
 
 // unpricedLog is when each unpriced item was last logged, so a busy one is not logged on
@@ -382,11 +398,11 @@ func (l *List) Entry(item Item) (Entry, bool) {
 	if !ok {
 		return Entry{}, false
 	}
-	return cloned(entry), true
+	return Clone(entry), true
 }
 
-// cloned is a copy of the entry that shares nothing with it.
-func cloned(entry Entry) Entry {
+// Clone is a copy of the entry that shares nothing with it.
+func Clone(entry Entry) Entry {
 	entry.When = maps.Clone(entry.When)
 	entry.Rates = maps.Clone(entry.Rates)
 	entry.Tiers = clonedTiers(entry.Tiers)
@@ -409,7 +425,7 @@ func (l *List) Entries() []Entry {
 	var entries []Entry
 	for _, item := range l.entries {
 		for _, entry := range item {
-			entries = append(entries, cloned(entry))
+			entries = append(entries, Clone(entry))
 		}
 	}
 	slices.SortFunc(entries, func(a, b Entry) int {

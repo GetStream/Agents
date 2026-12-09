@@ -26,6 +26,8 @@ final readonly class AgentResponse
         public ?string $parentResponseId = null,
         // Where a regenerate or an edit rewound the conversation's channel to, on the answer to one that hid somethin...
         public ?RewoundTo $rewoundTo = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -45,6 +47,7 @@ final readonly class AgentResponse
             branch: array_key_exists('branch', $data) && $data['branch'] !== null ? ResponseBranch::fromArray(Json::object($data, 'branch')) : null,
             parentResponseId: array_key_exists('parent_response_id', $data) && $data['parent_response_id'] !== null ? Json::string($data, 'parent_response_id') : null,
             rewoundTo: array_key_exists('rewound_to', $data) && $data['rewound_to'] !== null ? RewoundTo::fromArray(Json::object($data, 'rewound_to')) : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -77,6 +80,9 @@ final readonly class AgentResponse
         }
         if ($this->rewoundTo !== null) {
             $out['rewound_to'] = $this->rewoundTo->toArray();
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }

@@ -3,6 +3,10 @@
 // An agent here is configuration and function calling. The conversation itself — joining
 // the call, hearing the caller, answering and speaking — happens in the backend, and what
 // arrives here are the events saying so.
+//
+// Types written acceleration.* in this package's signatures come from the generated package
+// github.com/GetStream/Vision-Agents/sdks/go/acceleration, which is part of this module.
+// Import that path to name or build them; there is no sdks/go/generated/... package.
 package agents
 
 import (
@@ -183,7 +187,7 @@ type SessionOptions struct {
 	// are searched, so the opening question makes a reasonable title.
 	Title       string
 	Description string
-	// ProjectID groups conversations, and is carried as a cost label too.
+	// ProjectID groups conversations, and is a cost label too when a backend names it.
 	ProjectID string
 	// Custom is anything of the caller's own worth remembering about the conversation, which
 	// a later query can match on.
@@ -374,8 +378,10 @@ func memoryOf(filter map[string]string) *acceleration.SessionMemory {
 	narrowing := map[string]string{}
 	for key, value := range filter {
 		if key == UserKey {
-			user := value
-			memory.UserId = &user
+			if value != "" {
+				user := value
+				memory.UserId, memory.Enabled = &user, true
+			}
 			continue
 		}
 		narrowing[key] = value

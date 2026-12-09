@@ -120,8 +120,8 @@ websocket-driver reads only the status and the headers.
 
 - The session request carries `agent:` (the config name) and only what the code set. The
   stored config decides the rest.
-- `memory_filter[:user_id]` goes to `memory.user_id`; everything else to `memory.filter`, as
-  strings. `cost_tracking` goes to `tags` on the session, on `placeCall`, and on sync.
+- `memory_filter[:user_id]` goes to `memory.user_id`, with `memory.enabled` true; everything else
+  to `memory.filter`, as strings. `cost_tracking` goes to `tags` on the session, on `placeCall`, and on sync.
 - `Agent#sync` ports Go's `Hash`/`fingerprint` byte for byte (`Folder.fingerprint`); the
   fixture in `folder_test.rb` pins `02a7b2c8428f31e3a2b93ca2f5a6ec70`. With a subagent or cost
   labels set the hash is re-fingerprinted with `map[k:v ...]`, which is how Go's `fmt.Sprint`
@@ -172,8 +172,9 @@ Run from the repo root. The full image, not `-slim`: `websocket-driver` has a C 
 ## Publishing
 
 `rubygems_mfa_required` is set in the gemspec. Publish with RubyGems trusted publishing from
-CI (`rubygems/release-gem`), never a stored API key. `Gemfile.lock` is not committed for a
-library.
+CI, never a stored API key: `.github/workflows/release-sdk-ruby.yml`, run by hand or with every
+other SDK (see the `release-sdks` skill). Not `rubygems/release-gem`, whose `rake release` tags
+`v<version>`, the Python packages' tag. `Gemfile.lock` is not committed for a library.
 
 ## Reviewing a change
 

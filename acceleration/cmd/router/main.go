@@ -31,7 +31,8 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/billable"
@@ -49,6 +50,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2cc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/slackapps"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/ed25519header"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/verifiers/hmacheader"
@@ -76,6 +78,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/siptrunk"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -89,12 +92,15 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search/exa"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/shardroute"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/telnyxsig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tracing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/cartesia"
@@ -104,7 +110,6 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/twiliosig"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/users"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
@@ -138,17 +143,56 @@ var release string
 // A variable so a test can shorten it; nothing else assigns it.
 var idleTimeout = 10 * time.Minute
 
+// sendTimeout closes a connection when the client takes none of the bytes of an answer for this long. It applies to
+// the API, peer, pprof, metrics and health servers. It is nginx's send_timeout default
+// (https://nginx.org/en/docs/http/ngx_http_core_module.html#send_timeout), and like nginx's it times each wait between
+// two writes, not the whole answer. An idle SSE stream and an idle WebSocket are never cut, and neither is a client
+// that reads fast enough to free buffer space within the timeout, however long its answer lasts.
+//
+// A client is cut when a write attempt that starts on a full send queue gets nothing in for the whole timeout (see
+// slowclient.Listener). That includes a client that stops reading for that long, such as a paused audio player, and it
+// can include a very slow one: Linux wakes a writer blocked on a full send buffer only once about a third of the queue
+// has drained, so a client that frees less than about a third of the server's send buffer per timeout can be cut. The
+// threshold is an estimate that depends on how large the send buffer has grown. On loopback it grows to about 4 MB, and
+// a client reading 3.2 MB/s left writes waiting 450-500 ms (AI-4865), which puts the risk near 25 KB/s at 60 s.
+// Measured with the timeout at 3 s, a server behind slowclient.Listener and a client in another container on the same
+// host's bridge network: a client reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s. A step there
+// was 384-576 KiB, a third of a send buffer of about 1.2-1.7 MB, which puts the risk near 6-10 KB/s at 60 s for that
+// buffer. On a real network the send buffer usually stays at tens to hundreds of KB, which by the same rule puts it
+// around 0.1-5 KB/s (not measured), except for a client that read fast first and slowed down later, which keeps the
+// larger buffer.
+//
+// A test shortens it, and nothing else assigns it.
+var sendTimeout = 60 * time.Second
+
+// bodyTimeout is how long the same servers wait for the rest of a request body that the handler did not read (for
+// example a request it refused) before they close the connection. It is nginx's client_body_timeout default
+// (https://nginx.org/en/docs/http/ngx_http_core_module.html#client_body_timeout). It covers the whole read of at most
+// 256 KiB that net/http makes, and a client that already sent its body finishes that read at once.
+//
+// A test shortens it, and nothing else assigns it.
+var bodyTimeout = 60 * time.Second
+
 const (
 	// authKEKEnvVar and authKEKVersionEnvVar name the connector credential keyring: the
-	// keys are authKEKEnvVar with a _V<n> suffix, and authKEKVersionEnvVar says which one
-	// seals new rows.
+	// keys are authKEKEnvVar with a _V<n>_WRAPPED suffix, and authKEKVersionEnvVar says
+	// which one seals new rows. authKEKEnvVar alone and with a plain _V<n> suffix once held
+	// a plain key, and a start that still sets one is refused.
 	authKEKEnvVar        = "ROUTER_AUTH_KEK"
 	authKEKVersionEnvVar = "ROUTER_AUTH_KEK_VERSION"
 	// authKEKWrappedSuffix marks a key a KMS wrapped, ROUTER_AUTH_KEK_V<n>_WRAPPED, which
 	// auth.kms_key unwraps at startup into the same version n.
 	authKEKWrappedSuffix = "_WRAPPED"
-	shutdownGrace        = 10 * time.Second
-	readHeaderTimeout    = 10 * time.Second
+	// devKEKEnvVar is the one plain key the router reads, as version 1, for a laptop or CI.
+	// A hosted router keeps its keys wrapped, so this is refused beside a KMS setting.
+	devKEKEnvVar = "ROUTER_DEV_KEK"
+	// setAKeyring is what a refusal for a missing keyring tells the operator to set.
+	// A compose user meets it first, so it says what the key is and where compose reads it.
+	setAKeyring = "set " + devKEKEnvVar + " on a laptop or in CI (once, to any random string such as " +
+		"`openssl rand -hex 32`, kept for good; compose reads it from .env), or " + authKEKEnvVar + "_V1" +
+		authKEKWrappedSuffix + " with auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router"
+	shutdownGrace     = 10 * time.Second
+	readHeaderTimeout = 10 * time.Second
 	// crawlTimeout bounds reading one page into a knowledge base. It is generous compared
 	// to a search because nobody is on the phone waiting for it: a page that has to be
 	// crawled live rather than served from an index takes seconds, and giving up on it
@@ -166,22 +210,35 @@ const (
 	// runs first, and the HTTP drain gets the rest of shutdownGrace, so both fit inside the
 	// orchestrator's termination grace period.
 	phoneHangupGrace = 5 * time.Second
+	// legFlushTimeout bounds the last write of the call legs the leg sweep still holds, once
+	// the HTTP and session drains are over: one insert a leg, of at most a few, normally.
+	legFlushTimeout = 5 * time.Second
 	// usageDrainTimeout is how long the usage writer has to write what is queued once
 	// everything that records has stopped: it starts after the HTTP drain, any session drain
 	// and sessions.Shutdown, and counts none of them. What is still queued after it is lost,
 	// and logged in full; what a kill at the end of the pod's termination grace period finds
 	// queued first is lost without a log line.
 	usageDrainTimeout = 15 * time.Second
+	// serverCloseTimeout bounds waiting for the API server's background work once it is
+	// cancelled. Nothing in it waits on anything but the cancel, so this only bounds a Redis
+	// client that does not let go of a subscription; short, on sentryFlushTimeout's reasoning.
+	serverCloseTimeout = 2 * time.Second
 )
 
 // usage is what the binary does besides serving.
 const usage = `usage: router [--config path] [command]
 
   serve                 serve the API (the default)
+  async-worker          run background async task workers without serving the public API
+  migrate               bring the database's schema up to date, with postgres.migrate_dsn when it is set
   keys create           mint a credential for an app, printing the secret once
+  keys revoke           stop one of an app's keys (--app, --key)
   replicate             copy another deployment's data here and follow its changes
   stream-apps           look after the Stream apps customers registered in app mode
+  conversations         look after the conversations kept in Stream Chat
   prices                read and check the price list (router prices for its commands)
+  phone move-twilio     point Twilio numbers attached earlier at the router's call webhook (--apply, --one, --app)
+  opt-outs normalize    rewrite opt-outs stored before E.164 was enforced into E.164
   usage replay          write the usage rows a log says were lost, once each (--from path)
   usage reship          send this shard's shipped or refused rows to the usage service again (--since, --rejected)
   usage storage         record the last hour of every knowledge base's size, once each (hourly, one job per turbopuffer key)
@@ -259,16 +316,26 @@ func dispatchCommand(command string, args []string, settings config.Config, logg
 	switch command {
 	case "serve":
 		return run(settings, logger)
+	case "async-worker":
+		return runAsyncWorker(args, settings, logger)
+	case "migrate":
+		return runMigrate(context.Background(), settings)
 	case "keys":
 		return runKeys(args, settings, logger)
 	case "replicate":
 		return runReplicate(args, settings, logger)
 	case "stream-apps":
 		return runStreamApps(args, settings, logger)
+	case "conversations":
+		return runConversations(args, settings, logger)
 	case "prices":
-		return runPrices(args, settings, logger)
+		return runPrices(args, settings)
+	case "opt-outs":
+		return runOptOuts(args, settings, logger)
 	case "usage":
 		return runUsage(args, settings, os.Stdout)
+	case "phone":
+		return runPhone(args, settings, logger)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 		return nil
@@ -321,11 +388,11 @@ func sentryOptions() sentry.ClientOptions {
 // one; channels and SIP trunks use it when it is set and are off otherwise, so it is nil only when nothing requires it and no key is set. It does not
 // depend on auth.mode: a proxy deployment holds them as much as an api_key one does.
 //
-// The keyring is every ROUTER_AUTH_KEK_V1, _V2 and so on that is set, with
+// The keyring is every ROUTER_AUTH_KEK_V1_WRAPPED, _V2_WRAPPED and so on that is set, with
 // ROUTER_AUTH_KEK_VERSION naming the one that seals new rows. That variable picks the
 // writer and is never a ceiling: moving it back to an older key must leave the newer ones
-// loaded, or the rows sealed under them stop opening. auth.kek is version 1, so a
-// deployment that already has it needs nothing more.
+// loaded, or the rows sealed under them stop opening. ROUTER_DEV_KEK is version 1, so a
+// laptop needs nothing more.
 func newSecretSealer(ctx context.Context, settings config.Config) (*auth.Sealer, error) {
 	var holders []string
 	if settings.Connectors.Enabled {
@@ -349,40 +416,109 @@ func newSecretSealer(ctx context.Context, settings config.Config) (*auth.Sealer,
 	return loadKeyring(ctx, settings, needs)
 }
 
-// keyringSet reports whether any key of the keyring is set: auth.kek, a
-// ROUTER_AUTH_KEK_V<n> or its _WRAPPED form, or auth.kms_key to unwrap one with.
+// keyringSet reports whether any key of the keyring is set: ROUTER_DEV_KEK, a
+// ROUTER_AUTH_KEK_V<n>_WRAPPED, auth.kms_key to unwrap one with, or a retired plain
+// ROUTER_AUTH_KEK, which has to reach loadKeyring to be refused.
 func keyringSet(settings config.Config) bool {
-	if settings.Auth.KEK != "" || settings.Auth.KMSKey != "" {
+	if settings.Auth.KMSKey != "" || os.Getenv(devKEKEnvVar) != "" {
 		return true
 	}
 	for _, variable := range os.Environ() {
 		name, key, _ := strings.Cut(variable, "=")
-		if strings.HasPrefix(name, authKEKEnvVar+"_V") && key != "" {
+		if (name == authKEKEnvVar || strings.HasPrefix(name, authKEKEnvVar+"_V")) && key != "" {
 			return true
 		}
 	}
 	return false
 }
 
-// loadKeyring reads every ROUTER_AUTH_KEK_V<n>, ROUTER_AUTH_KEK_V<n>_WRAPPED and auth.kek
-// into a keyring, with ROUTER_AUTH_KEK_VERSION naming the writer, and unwraps the wrapped
-// ones with the KMS key auth.kms_key names. needs says which setting requires it, for each
-// refusal to name.
-func loadKeyring(ctx context.Context, settings config.Config, needs string) (*auth.Sealer, error) {
-	if settings.Auth.KMSKey == "" {
-		return readKeyring(ctx, settings, nil, needs)
+// keyringVersion reads the keyring version a variable named name holds, and whether it is
+// the _WRAPPED form. Only the plain spelling counts, so _V01 cannot stand in for _V1 and
+// ROUTER_AUTH_KEK_VERSION is not read as a key.
+func keyringVersion(name string) (version int, wrapped bool, ok bool) {
+	suffix, ok := strings.CutPrefix(name, authKEKEnvVar+"_V")
+	suffix, wrapped = strings.CutSuffix(suffix, authKEKWrappedSuffix)
+	version, err := strconv.Atoi(suffix)
+	if !ok || err != nil || version < 1 || strconv.Itoa(version) != suffix {
+		return 0, false, false
 	}
-	unwrapper, err := newKEKUnwrapper(ctx, settings.Auth.KMSKey)
+	return version, wrapped, true
+}
+
+// checkKeySources refuses a plain key anywhere but ROUTER_DEV_KEK, and ROUTER_DEV_KEK on a
+// router that also unwraps keys with a KMS: a hosted router holds no plain key, and one that
+// mixed the two would seal under whichever won. Each refusal names variables, never values.
+func checkKeySources(settings config.Config) error {
+	var retired, wrapped []string
+	if os.Getenv(authKEKEnvVar) != "" {
+		retired = append(retired, authKEKEnvVar)
+	}
+	for _, variable := range os.Environ() {
+		name, key, _ := strings.Cut(variable, "=")
+		_, isWrapped, ok := keyringVersion(name)
+		if !ok || key == "" {
+			continue
+		}
+		if isWrapped {
+			wrapped = append(wrapped, name)
+		} else {
+			retired = append(retired, name)
+		}
+	}
+	if len(retired) > 0 {
+		slices.Sort(retired)
+		// ROUTER_AUTH_KEK was version 1, and ROUTER_AUTH_KEK_V<n> is version n.
+		replacement := retired[0] + authKEKWrappedSuffix
+		if retired[0] == authKEKEnvVar {
+			replacement = authKEKEnvVar + "_V1" + authKEKWrappedSuffix
+		}
+		// ROUTER_DEV_KEK is version 1 only, so it is no way to keep the rows of a later version.
+		if retired[0] != authKEKEnvVar && retired[0] != authKEKEnvVar+"_V1" {
+			return fmt.Errorf("%s is no longer read: set %s with auth.kms_key (ROUTER_AUTH_KMS_KEY) "+
+				"on a hosted router", retired[0], replacement)
+		}
+		return fmt.Errorf("%s is no longer read: set %s on a laptop or in CI, or %s with "+
+			"auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router", retired[0], devKEKEnvVar, replacement)
+	}
+	if os.Getenv(devKEKEnvVar) == "" {
+		return nil
+	}
+	if settings.Auth.KMSKey != "" {
+		return fmt.Errorf("%s is for a laptop or CI and is never set with auth.kms_key (ROUTER_AUTH_KMS_KEY): "+
+			"unset %s", devKEKEnvVar, devKEKEnvVar)
+	}
+	if len(wrapped) > 0 {
+		slices.Sort(wrapped)
+		return fmt.Errorf("%s is for a laptop or CI and is never set with %s: unset %s",
+			devKEKEnvVar, wrapped[0], devKEKEnvVar)
+	}
+	return nil
+}
+
+// loadKeyring reads ROUTER_DEV_KEK and every ROUTER_AUTH_KEK_V<n>_WRAPPED into a keyring,
+// with ROUTER_AUTH_KEK_VERSION naming the writer, and unwraps the wrapped ones with the KMS
+// key auth.kms_key names. needs says which setting requires it, for each refusal to name.
+func loadKeyring(ctx context.Context, settings config.Config, needs string) (*auth.Sealer, error) {
+	// Checked before a KMS client opens, so a laptop that also names a KMS key hears why
+	// rather than that it has no cloud credentials.
+	if err := checkKeySources(settings); err != nil {
+		return nil, err
+	}
+	if settings.Auth.KMSKey == "" {
+		return readKeyring(ctx, nil, needs)
+	}
+	unwrapper, err := newKEKUnwrapper(ctx, "auth.kms_key", settings.Auth.KMSKey)
 	if err != nil {
 		return nil, err
 	}
 	// The keys are unwrapped once, here, so nothing needs the client after.
 	defer unwrapper.Close()
-	return readKeyring(ctx, settings, unwrapper, needs)
+	return readKeyring(ctx, unwrapper, needs)
 }
 
-// readKeyring is loadKeyring with the unwrapper given, nil when auth.kms_key is unset.
-func readKeyring(ctx context.Context, settings config.Config, unwrapper kekUnwrapper, needs string) (*auth.Sealer, error) {
+// readKeyring is loadKeyring after its checks, with the unwrapper given, nil when
+// auth.kms_key is unset.
+func readKeyring(ctx context.Context, unwrapper kekUnwrapper, needs string) (*auth.Sealer, error) {
 	current := auth.KEKVersion
 	if configured := os.Getenv(authKEKVersionEnvVar); configured != "" {
 		version, err := strconv.Atoi(configured)
@@ -394,36 +530,19 @@ func readKeyring(ctx context.Context, settings config.Config, unwrapper kekUnwra
 		current = version
 	}
 	keys := make(map[int]string)
-	if settings.Auth.KEK != "" {
-		keys[1] = settings.Auth.KEK
+	if key := os.Getenv(devKEKEnvVar); key != "" {
+		keys[1] = key
 	}
 	wrapped := make(map[int]string)
 	for _, variable := range os.Environ() {
 		name, key, _ := strings.Cut(variable, "=")
-		suffix, ok := strings.CutPrefix(name, authKEKEnvVar+"_V")
-		suffix, isWrapped := strings.CutSuffix(suffix, authKEKWrappedSuffix)
-		version, err := strconv.Atoi(suffix)
-		// Only the plain spelling counts, so _V01 cannot stand in for _V1 and
-		// ROUTER_AUTH_KEK_VERSION is not read as a key.
-		if !ok || err != nil || version < 1 || strconv.Itoa(version) != suffix || key == "" {
-			continue
-		}
-		if isWrapped {
+		version, isWrapped, ok := keyringVersion(name)
+		if ok && isWrapped && key != "" {
 			wrapped[version] = key
-			continue
 		}
-		if version == 1 && keys[1] != "" && keys[1] != key {
-			return nil, stack.Wrap(fmt.Errorf("%s and %s_V1 are both version 1 and differ: set one of them",
-				authKEKEnvVar, authKEKEnvVar))
-		}
-		keys[version] = key
 	}
 	for _, version := range slices.Sorted(maps.Keys(wrapped)) {
 		name := fmt.Sprintf("%s_V%d%s", authKEKEnvVar, version, authKEKWrappedSuffix)
-		if keys[version] != "" {
-			return nil, fmt.Errorf("%s and a plain version %d key (%s_V%d, or %s for version 1) "+
-				"are both set: set one of them", name, version, authKEKEnvVar, version, authKEKEnvVar)
-		}
 		if unwrapper == nil {
 			return nil, fmt.Errorf("%s is set, but auth.kms_key names no KMS key to unwrap it with", name)
 		}
@@ -435,15 +554,20 @@ func readKeyring(ctx context.Context, settings config.Config, unwrapper kekUnwra
 	}
 	if keys[current] == "" {
 		if os.Getenv(authKEKVersionEnvVar) == "" {
-			return nil, fmt.Errorf("%s a key encryption keyring to seal the secrets it holds: "+
-				"set %s_V1 (%s is version 1)", needs, authKEKEnvVar, authKEKEnvVar)
+			return nil, fmt.Errorf("%s a key encryption keyring to seal the secrets it holds: %s", needs, setAKeyring)
+		}
+		// ROUTER_DEV_KEK is version 1, and a wrapped key beside it is refused: only the selector
+		// can change.
+		if os.Getenv(devKEKEnvVar) != "" {
+			return nil, fmt.Errorf("%s a key for the version %s names, and %s is version 1 only: "+
+				"unset %s or set it to 1", needs, authKEKVersionEnvVar, devKEKEnvVar, authKEKVersionEnvVar)
 		}
 		// The version is not named: an all-digit key pasted into ROUTER_AUTH_KEK_VERSION
 		// parses as one, and naming it would send the key to the logs and Sentry. The
 		// versions that are set come from variable names, never from values.
 		return nil, fmt.Errorf("%s a key for the version %s names: "+
-			"set the matching %s_V<n> (versions set: %v)",
-			needs, authKEKVersionEnvVar, authKEKEnvVar, slices.Sorted(maps.Keys(keys)))
+			"set the matching %s_V<n>%s (versions set: %v)",
+			needs, authKEKVersionEnvVar, authKEKEnvVar, authKEKWrappedSuffix, slices.Sorted(maps.Keys(keys)))
 	}
 	return auth.NewSealerWithKeyring(current, keys)
 }
@@ -485,9 +609,9 @@ func newConnectorRegistry(settings config.Config, clients oauth2code.ClientLooku
 	for _, verifier := range []core.Verifier{hmacheader.New(), standardwebhooks.New(), ed25519header.New()} {
 		verifiers[verifier.Name()] = verifier
 	}
-	// The tool sources a manifest's sources[].kind may name; a new one is one more entry.
+	// The tool sources a manifest's tool_sources[].kind may name; a new one is one more entry.
 	sources := map[string]core.ToolSource{}
-	for _, source := range []core.ToolSource{mcp.New()} {
+	for _, source := range []core.ToolSource{mcp.New(), httpsource.New()} {
 		sources[source.Kind()] = source
 	}
 	return core.Registry{Schemes: schemes, Verifiers: verifiers, ToolSources: sources}, nil
@@ -504,10 +628,11 @@ func connectorSchemeConfig(settings config.Config, clients oauth2code.ClientLook
 	}
 }
 
-// errAPIKeyNeedsKeyring is the refusal of an api_key start with no keyring: the one
-// loadKeyring gave before newAuthenticator took the keyring from newSecretSealer.
-var errAPIKeyNeedsKeyring = errors.New("auth.mode=" + string(auth.APIKey) + " needs a key encryption " +
-	"keyring to seal the secrets it holds: set " + authKEKEnvVar + "_V1 (" + authKEKEnvVar + " is version 1)")
+// errAPIKeyNeedsKeyring is returned when auth.mode=api_key starts without a keyring.
+var errAPIKeyNeedsKeyring = fmt.Errorf("auth.mode=%s needs a key encryption keyring to seal the secrets it holds: "+
+	"set %s on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), "+
+	"or %s_V1%s with auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router",
+	auth.APIKey, devKEKEnvVar, authKEKEnvVar, authKEKWrappedSuffix)
 
 // newAuthenticator builds the authenticator the deployment's mode asks for.
 //
@@ -517,7 +642,7 @@ var errAPIKeyNeedsKeyring = errors.New("auth.mode=" + string(auth.APIKey) + " ne
 //
 // secrets is the keyring newSecretSealer built, so a start unwraps its keys once; nil
 // refuses api_key, and the keyring is never read again here.
-func newAuthenticator(ctx context.Context, settings config.Config, configs *appconfig.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
+func newAuthenticator(settings config.Config, configs *store.Store, secrets *auth.Sealer, logger *slog.Logger) (auth.Authenticator, error) {
 	mode, err := auth.ParseMode(settings.Auth.Mode)
 	if err != nil {
 		return nil, err
@@ -526,15 +651,23 @@ func newAuthenticator(ctx context.Context, settings config.Config, configs *appc
 	switch mode {
 	case auth.NoAuth:
 		logger.Warn("running without authentication: anyone who can reach this router can "+
-			"read and spend any customer's account, and every one of them is treated as "+
-			"that customer's own backend, so nothing but a laptop should run this way",
+			"read and spend any customer's account, so nothing but a laptop should run this way",
 			"mode", auth.NoAuth, "set", "auth.mode")
-		return auth.New(mode, nil)
+		return auth.New(auth.Options{
+			Mode:        mode,
+			Development: settings.Development,
+		})
 	case auth.Proxy:
-		logger.Warn("authenticating nothing: the caller is whoever the headers in front of "+
-			"this router say, so only a proxy that overwrites them should be able to reach it",
-			"mode", auth.Proxy, "set", "auth.mode", "proxy_declares_kind", settings.Auth.ProxyDeclaresKind)
-		return auth.NewProxy(auth.ProxyOptions{DeclaresKind: settings.Auth.ProxyDeclaresKind}), nil
+		keys, err := auth.ParseKeySet(settings.Auth.SigningKeys)
+		if err != nil {
+			return nil, fmt.Errorf("auth.signing_keys: %w", err)
+		}
+		logger.Info("authenticating via gateway-signed HS256 JWTs",
+			"mode", auth.Proxy, "signing_keys", keys.Len())
+		return auth.New(auth.Options{
+			Mode:        mode,
+			SigningKeys: keys,
+		})
 	case auth.Custom:
 		return nil, fmt.Errorf("auth.mode=%s has no authenticator in this binary: a deployment "+
 			"answering for itself embeds the module and passes api.WithAuthenticator", auth.Custom)
@@ -549,13 +682,28 @@ func newAuthenticator(ctx context.Context, settings config.Config, configs *appc
 		// the keyring would give, without opening a second KMS client for it.
 		return nil, errAPIKeyNeedsKeyring
 	}
-
-	return auth.New(mode, configs.Lookup(secrets))
+	return auth.New(auth.Options{
+		Mode:   mode,
+		Lookup: configs.APIKeys.Lookup(secrets),
+	})
 }
 
 func run(settings config.Config, logger *slog.Logger) error {
+	return runProcess(settings, logger, false)
+}
+
+func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// With metrics_own, this deferred call closes /metrics at exit. It is deferred first so it
+	// runs last: after sessions.Shutdown, the usage writer's drain, the alert loops' last check
+	// and the other flushes, so a scrape still reads what they counted.
+	var stopOwnMetrics func()
+	defer func() {
+		if stopOwnMetrics != nil {
+			stopOwnMetrics()
+		}
+	}()
 
 	// The WebRTC SDK signals every call's SFU and coordinator through the default transport.
 	// Its two idle connections a host are shared by every agent on the router, so past two
@@ -636,14 +784,21 @@ func run(settings config.Config, logger *slog.Logger) error {
 	} else {
 		logUnpriced(fallbackPrices, billed, logger)
 	}
-	// After the store, which holds the apps' own OAuth clients oauth2_code looks up.
-	connectors, err := newConnectorRegistry(settings, api.ConnectorClients(pgStore, connectorSecrets, os.Getenv))
+	// The resolver and the API open connector credentials through the same data keys.
+	connectorDataKeys, closeDataKeys, err := newAppKeys(ctx, settings, pgStore)
+	if err != nil {
+		return err
+	}
+	defer closeDataKeys()
+	// Build this after the store and the data keys: oauth2_code reads the apps' own OAuth
+	// clients from the store, and the data keys open their secrets.
+	connectors, err := newConnectorRegistry(settings, api.ConnectorClients(pgStore, connectorSecrets, connectorDataKeys, os.Getenv))
 	if err != nil {
 		return err
 	}
 	// The validate endpoint and the session's dispatcher ask it for a credential. The events
 	// endpoint revokes through it.
-	connectorResolver, err := newConnectorResolver(connectors, pgStore, connectorSecrets)
+	connectorResolver, err := newConnectorResolver(connectors, pgStore, connectorSecrets, connectorDataKeys)
 	if err != nil {
 		return err
 	}
@@ -668,6 +823,13 @@ func run(settings config.Config, logger *slog.Logger) error {
 			return err
 		}
 		defer liveClient.Close()
+		// Held until run returns rather than until ctx ends: a draining router still writes
+		// the calls it carries to its shard.
+		agreed, stopAgreeing := context.WithCancel(context.WithoutCancel(ctx))
+		defer stopAgreeing()
+		if err := node.AgreeOnShards(agreed, liveClient.Redis(), node.ShardsKey, settings.Shards, logger); err != nil {
+			return err
+		}
 	} else {
 		logger.Warn("no redis configured, routing will not use live health", "setting", "redis.addr")
 	}
@@ -692,49 +854,15 @@ func run(settings config.Config, logger *slog.Logger) error {
 		return err
 	}
 
-	// What every request is measured against -- the key it presented, the app behind it,
-	// their policies and what they have configured -- read through Redis and the cache
-	// rueidis keeps beside it. Without Redis it is Postgres on every read, which is what
-	// this deployment did before the cache existed.
-	var configs *appconfig.Store
-	if pgStore != nil {
-		configs, err = appconfig.New(appconfig.Options{
-			Store:    pgStore,
-			Address:  settings.Redis.Addr,
-			Username: settings.Redis.Username,
-			Password: settings.Redis.Password,
-			Logger:   logger,
-		})
-		if err != nil {
-			return err
-		}
-		defer configs.Close()
-	}
+	configs := pgStore
 	// The keys customers keep for their own accounts at the vendors, read through the same cache
 	// and opened with the keyring they were sealed under. Without either, work is routed on the
 	// deployment's own keys alone.
 	var customerKeys routing.CustomerKeys
 	if configs != nil && secrets != nil {
-		customerKeys = providerkeys.NewKeyring(configs, secrets)
+		customerKeys = providerkeys.NewKeyring(configs.ProviderKeys, secrets, connectorDataKeys)
 	}
-
-	// Who each app is acting for, written down once per user rather than once per
-	// request: an LRU of the last few thousand this process saw, a key the replicas share
-	// in Redis, and the row underneath.
-	var endUsers *users.Recorder
-	if pgStore != nil {
-		endUsers, err = users.New(users.Options{
-			Store:    pgStore,
-			Address:  settings.Redis.Addr,
-			Username: settings.Redis.Username,
-			Password: settings.Redis.Password,
-			Logger:   logger,
-		})
-		if err != nil {
-			return err
-		}
-		defer endUsers.Close()
-	}
+	safetyKey := routing.SafetyKey(secrets)
 
 	// The activity record counts every request an app makes, by area and client, and writes
 	// the sums once a minute. It closes after the listeners do, so the last requests are
@@ -753,6 +881,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// and app, so a deployment without a database enforces none of them, and may run only
 	// with limits off. Money is read from the usage service, and from Postgres without one.
 	warnLimits(settings, logger)
+	permissions := permission.NewChecker(settings.Permissions, logger)
 	warnKnowledgeLimits(settings, logger)
 	// Checked here as well as where the backends are built, since a router that cannot build
 	// them serves without knowledge rather than failing.
@@ -766,6 +895,18 @@ func run(settings config.Config, logger *slog.Logger) error {
 	if liveClient != nil {
 		holds = liveClient.Redis()
 	}
+
+	// Build the shared async task runtime early so every subsystem receives its Manager.
+	// Handlers and periodic tasks are registered once all services exist, then started before
+	// serving traffic (or standalone in `router async-worker`).
+	asyncReg := tasks.NewRegistry()
+	asyncRuntime, err := buildAsyncRuntime(settings, liveClient, asyncReg, workerOnly, logger)
+	if err != nil {
+		return err
+	}
+	defer asyncRuntime.Close()
+	taskManager := asyncRuntime.Manager()
+
 	// The forwarder that sends the policies' warnings is made after them, once connectors are.
 	var warned atomic.Pointer[eventforward.Forwarder]
 	notified := func() {
@@ -773,7 +914,12 @@ func run(settings config.Config, logger *slog.Logger) error {
 			forwarder.Wake()
 		}
 	}
-	policies, closeCounters, err := newPolicies(settings, configs, usageClient, holds, notified, logger)
+	// The sender posts the notices of the limits and the cost anomaly check, so it closes after both.
+	sender := noticeSenderWithTasks(settings, pgStore, taskManager, logger)
+	if sender != nil {
+		defer sender.Close()
+	}
+	policies, closeCounters, err := newPolicies(settings, configs, usageClient, holds, notified, sender, logger)
 	if err != nil {
 		return err
 	}
@@ -803,10 +949,30 @@ func run(settings config.Config, logger *slog.Logger) error {
 		stopSweeper := startUsageSweeper(ctx, routing.SweeperOptions{Store: pgStore, Usage: usageClient, Source: source, Logger: logger, Shipped: shipped})
 		defer stopSweeper()
 	}
+	// The stats pages of a deployment with other shards read what each shard ships to the
+	// shared database, so that one shard down leaves its own stats behind rather than failing
+	// everybody's.
+	if pgStore != nil && pgStore.StatsShipped() {
+		stopStats := startShipper(ctx, pgStore.StatsShipper(logger, 0))
+		defer stopStats()
+	}
+	// Where each session lives and the rows the session and call lists read are shipped to the
+	// shared database too, a few seconds behind, so no router reads another shard's.
+	if pgStore != nil && pgStore.Indexed() {
+		stopIndex := startShipper(ctx, pgStore.IndexShipper(logger, 0))
+		defer stopIndex()
+	}
 
-	// One router of the deployment checks every organization's spend for a jump each hour.
-	if anomalies := costAnomalies(settings, pgStore, logger); anomalies != nil {
-		anomalies.Start()
+	// Every router runs its shard's part of the jobs every shard runs on its own rows, such as
+	// forgetting a user.
+	if pgStore != nil {
+		stopJobs := startShardJobs(ctx, pgStore.ShardJobWorker(logger, 0))
+		defer stopJobs()
+	}
+
+	// Periodic cost anomaly checks and activity digests run via the shared async runtime.
+	anomalies := costAnomalies(pgStore, sender, logger)
+	if anomalies != nil {
 		defer anomalies.Close()
 	}
 
@@ -817,6 +983,8 @@ func run(settings config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	limiter.Start(ctx)
+	defer limiter.Close()
 
 	if settings.Agent.SpeculativeReplies {
 		logger.Info("starting replies before the flow controller rules on them",
@@ -850,7 +1018,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 		defer bucket.Close()
 	}
 
-	// A modality the config says nothing about is simply not served, and its paths 404.
+	// The router does not serve a modality that the config does not name. Its paths answer 400 not_configured.
 	routers := map[routing.Modality]routing.Inspector{}
 	streams := &api.Streams{}
 
@@ -976,7 +1144,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 		}
 		var models routing.ModelResolver
 		if configs != nil {
-			models = llmrouter.NewCustomModels(configs, secrets, settings.Models.PrivateEndpoints)
+			models = llmrouter.NewCustomModels(pgStore, secrets, connectorDataKeys, settings.Models.PrivateEndpoints)
 		}
 		thinkers := llmrouter.DefaultRegistry()
 		if settings.MockProviders {
@@ -996,6 +1164,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 			ReplyHedge: settings.Agent.ReplyHedge,
 			FlowHedge:  settings.Agent.FlowHedge,
 			Writer:     usageWriter,
+			SafetyKey:  safetyKey,
 			Logger:     logger,
 		})
 		if err != nil {
@@ -1008,14 +1177,16 @@ func run(settings config.Config, logger *slog.Logger) error {
 
 	if section, ok := capabilities[routing.STS]; ok {
 		conversing, err := stsrouter.New(stsrouter.Options{
-			Config:   section,
-			Registry: stsrouter.DefaultRegistry(),
-			Store:    pgStore,
-			Live:     liveClient,
-			Gate:     gate,
-			Pricer:   prices,
-			Writer:   usageWriter,
-			Logger:   logger,
+			Config:    section,
+			Registry:  stsrouter.DefaultRegistry(),
+			Store:     pgStore,
+			Live:      liveClient,
+			Quota:     limiter,
+			Gate:      gate,
+			Pricer:    prices,
+			Writer:    usageWriter,
+			SafetyKey: safetyKey,
+			Logger:    logger,
 		})
 		if err != nil {
 			return err
@@ -1095,14 +1266,15 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// router builds them, so they read the same keys.
 	if section, ok := capabilities[routing.OCR]; ok {
 		reading, err := ocrrouter.New(ocrrouter.Options{
-			Config:   section,
-			Registry: ocrrouter.DefaultRegistry(),
-			Store:    pgStore,
-			Live:     liveClient,
-			Gate:     gate,
-			Pricer:   prices,
-			Writer:   usageWriter,
-			Logger:   logger,
+			Config:    section,
+			Registry:  ocrrouter.DefaultRegistry(),
+			Store:     pgStore,
+			Live:      liveClient,
+			Gate:      gate,
+			Pricer:    prices,
+			Writer:    usageWriter,
+			SafetyKey: safetyKey,
+			Logger:    logger,
 		})
 		if err != nil {
 			return err
@@ -1114,7 +1286,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 
 	// Every Stream action taken for a customer, a call joined, a line made, a transcript
 	// written, a token minted, is taken in the app this resolves for them.
-	streamClients, err := newStreamClients(settings, pgStore, secrets, logger)
+	streamClients, err := newStreamClients(settings, pgStore, secrets, connectorDataKeys, logger)
 	if err != nil {
 		return err
 	}
@@ -1139,26 +1311,29 @@ func run(settings config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	if registrations != nil {
-		go registrations.Run(ctx, dlcPollEvery)
-	}
 	// Every text, call and number a customer pays for asks the same admission as a model, and
 	// is kept to the channel limits of its organization's tier, in the same mode as money.
 	if policies != nil {
 		dlcGate.Charging(policies).Limiting(settings.Limits.Mode)
 	}
-	telephony, stopTakingTrunkCalls, err := buildPhone(settings, vendorConfig, pgStore, liveClient, phoneRecorder, streamClients, dlcGate, secrets, logger)
+	telephony, stopTakingTrunkCalls, err := buildPhone(settings, vendorConfig, pgStore, liveClient, phoneRecorder, streamClients, dlcGate, secrets,
+		connectorDataKeys, workerOnly, logger)
 	if err != nil {
 		return err
 	}
 	defer closePhone(telephony, logger)
-	if pgStore != nil {
-		// A call whose end was never announced is ended at the longest a call may last, and a
-		// leg whose row was lost is recorded again. Months of numbers and of 10DLC campaigns are
-		// billed by jobs of their own (router usage numbers, router usage dlc).
-		go telephony.RunLegSweep(ctx, legSweepEvery)
+	if pgStore != nil && !workerOnly {
+		// Deferred here, it runs after the drain and sessions.Shutdown, so the legs a webhook or
+		// a session still kept get their last write, and before the usage writer closes.
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), legFlushTimeout)
+			defer cancel()
+			telephony.StopLegSweep(ctx)
+		}()
+		// Retry in-memory unopened legs locally on each router pod (the shard-wide DB sweep runs
+		// via maintenance:sweep_call_legs).
+		go telephony.RunOpenUnopened(ctx, legSweepEvery)
 		go checkCallHook(ctx, settings, logger)
-		startPhoneSweeper(ctx, telephony, logger)
 	}
 
 	// Without a turbopuffer key an agent knows only what its instructions say: the lookup
@@ -1171,14 +1346,15 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// Which node is running which session. A socket is reached by the relay below, and
 	// everything else a session is asked over HTTP is carried to the node that can answer
 	// it, which first has to be findable.
-	directory, err := newDirectory(settings, liveClient, logger)
+	directory, err := newDirectory(settings, liveClient, workerOnly, logger)
 	if err != nil {
 		return err
 	}
 	if directory != nil {
 		defer directory.Close()
 	}
-	if err := startSecretSweeper(ctx, settings.CodeSandbox, liveClient, directory, customerDaytonaKeys(pgStore, secrets), logger); err != nil {
+	daytonaSweeper, err := secretSweeper(settings.CodeSandbox, liveClient, directory, daytonaKeysOf(customerDaytonaKeys(pgStore, secrets, connectorDataKeys)), logger)
+	if err != nil {
 		return err
 	}
 
@@ -1186,7 +1362,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// speech dependencies before a call is opened.
 	sessionConnectors := session.Connectors{Registry: connectors, Transports: connectorTransports,
 		// Nil with connectors off: no secrets to seal an attempt with.
-		Consents: api.ConnectorConsents(pgStore, connectors, connectorSecrets, settings.PublicURL),
+		Consents: api.ConnectorConsents(pgStore, connectors, connectorSecrets, connectorDataKeys, settings.PublicURL),
 		Limiter:  connectorLimiter}
 	// A nil *resolver.Resolver in the interface would not be a nil interface.
 	if connectorResolver != nil {
@@ -1205,22 +1381,29 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// whichever router claims them, where there is an image router to draw with.
 	var drawings *imagejobs.Service
 	if pgStore != nil && streams.Image != nil {
-		if drawings, err = imagejobs.New(imagejobs.Options{Store: pgStore, Images: streams.Image, Logger: logger}); err != nil {
+		if drawings, err = imagejobs.New(imagejobs.Options{Store: pgStore, Images: streams.Image, Tasks: taskManager, Logger: logger}); err != nil {
 			return err
 		}
 	}
-	sessions, err := buildSessions(settings, streams, pgStore, configs, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
-		sessionConnectors, prices, policies, customerKeys, drawings, logger)
+	// The agent log is closed after the sessions that write to it have shut down, so this defer
+	// comes before theirs.
+	agentLog := agentLogFor(pgStore, logger)
+	if agentLog != nil {
+		defer agentLog.Close()
+	}
+	sessions, err := buildSessions(settings, streams, pgStore, liveClient, usageWriter, directory, telephony, base, finding, judging, floor, streamClients,
+		sessionConnectors, prices, policies, customerKeys, drawings, agentLog, permissions, logger)
 	if err != nil {
 		return err
 	}
 	if sessions != nil {
 		defer sessions.Shutdown()
+		startMemoryMover(ctx, sessions, logger)
 	}
 	// A picture is posted into its conversation, which only sessions reach Stream Chat for.
 	if drawings != nil && sessions != nil {
 		if conversations, err := sessions.Conversations(); err == nil {
-			drawings.Start(ctx, conversations)
+			drawings.SetPoster(conversations)
 			defer drawings.Close()
 		} else {
 			drawings = nil
@@ -1237,9 +1420,11 @@ func run(settings config.Config, logger *slog.Logger) error {
 			LLM:      streams.LLM,
 			// Speech is what an audio simulation needs and a text one does not, so it is
 			// passed where it exists rather than required.
-			TTS:    streams.TTS,
-			STT:    streams.STT,
-			Logger: logger,
+			TTS:      streams.TTS,
+			STT:      streams.STT,
+			Activity: activityRecord,
+			Tasks:    taskManager,
+			Logger:   logger,
 		})
 		if err != nil {
 			return err
@@ -1256,7 +1441,8 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// Bringing a voice needs somewhere to keep the recordings, a place to record them and
 	// at least one provider willing to be taught. Missing any of those, the voice paths
 	// say so rather than half-working.
-	voiceService, err := buildVoices(configs, bucket, routing.NewRecorderOn(routing.TTS, usageWriter, prices, logger), logger)
+	voiceService, err := buildVoices(configs, bucket, routing.NewRecorderOn(routing.TTS, usageWriter, prices, logger), gate,
+		capabilities[routing.TTS].Providers, logger)
 	if err != nil {
 		return err
 	}
@@ -1264,7 +1450,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// Keeping a knowledge base filled from a url needs a row, a base and a crawler.
 	// Missing any of those, the url paths say so rather than storing a subscription
 	// nothing would ever honour.
-	pages, err := buildKnowledgeURLs(pgStore, settings.Redis, holds, base, knowledgeLimits(settings.Knowledge), logger)
+	pages, err := buildKnowledgeURLsWithTasks(pgStore, settings.Redis, holds, taskManager, base, knowledgeLimits(settings.Knowledge), logger)
 	if err != nil {
 		return err
 	}
@@ -1292,7 +1478,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 	if liveClient != nil {
 		shardHolds = liveClient.ShardRedis()
 	}
-	uploads, err := buildKnowledgeFiles(pgStore, shardRedis(settings.Redis), shardHolds, base, knowledgeBucket, scans,
+	uploads, err := buildKnowledgeFilesWithTasks(pgStore, shardRedis(settings.Redis), shardHolds, taskManager, base, knowledgeBucket, scans,
 		knowledgeLimits(settings.Knowledge), logger)
 	if err != nil {
 		return err
@@ -1312,7 +1498,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 		sessions.HostTools(workers)
 	}
 
-	authenticator, err := newAuthenticator(ctx, settings, configs, secrets, logger)
+	authenticator, err := newAuthenticator(settings, configs, secrets, logger)
 	if err != nil {
 		return err
 	}
@@ -1321,39 +1507,17 @@ func run(settings config.Config, logger *slog.Logger) error {
 		return err
 	}
 
-	// The changes recorded for a customer moving away are kept for as long as the move
-	// has to finish in, and then they are somebody's storage bill for nothing.
-	if pgStore != nil {
-		go pruneDataChanges(ctx, pgStore, settings.DataMove.Retention, logger)
-	}
-	// A scheduled task's finished runs, and the tasks that completed or failed, are kept for
-	// store.ScheduledTasksKept.
-	if pgStore != nil {
-		go pruneScheduledTasks(ctx, pgStore, logger)
-	}
-	// A tool item's output is taken out once the retention its session was held to runs out.
-	if pgStore != nil {
-		go redactToolOutput(ctx, pgStore, logger)
-	}
+	// Periodic data pruning and tool-output redaction are registered on asyncReg below
+	// (internal/maintenance/tasks) and executed by the shared async worker/scheduler.
 
-	// A session lives in one process's memory, so a deployment running more than one
-	// node needs the sessions reachable from whichever node a socket lands on. The relay
-	// is what reaches them, and Redis is all it takes: a single-node deployment gets one
-	// anyway and nothing is published that nobody asks for.
-	// The relay is the shard's, since a session's frames only travel between the nodes of the
-	// shard running it. Work for a node's workers is asked for from any shard, so it travels
-	// on the shared Redis.
-	var sessionRelay, workBus *relay.Bus
+	// Work for a node's dispatch workers is asked for from any shard, so it travels on the
+	// shared Redis. Session events sockets are proxied directly to the node holding the
+	// session via the directory.
+	var workBus *relay.Bus
 	if liveClient != nil {
-		sessionRelay, err = relay.New(relay.Options{Redis: liveClient.ShardRedis(), Logger: logger})
+		workBus, err = relay.New(relay.Options{Redis: liveClient.Redis(), Logger: logger})
 		if err != nil {
 			return err
-		}
-		workBus = sessionRelay
-		if liveClient.ShardRedis() != liveClient.Redis() {
-			if workBus, err = relay.New(relay.Options{Redis: liveClient.Redis(), Logger: logger}); err != nil {
-				return err
-			}
 		}
 	} else {
 		logger.Warn("no redis configured, so a session is only reachable on the node running it",
@@ -1361,10 +1525,11 @@ func run(settings config.Config, logger *slog.Logger) error {
 	}
 
 	// A worker waits on whichever node its socket landed on, and a session needing it may be
-	// running on any other.
+	// running on any other. They are held against the process, as the relay is, not against
+	// ctx: a draining router's sessions still wait on calls they carried to other nodes.
 	var everyWorker *node.Workers
 	if workBus != nil && directory != nil {
-		everyWorker, err = node.NewWorkers(ctx, workers, directory, workBus, logger)
+		everyWorker, err = node.NewWorkers(context.WithoutCancel(ctx), workers, directory, workBus, logger)
 		if err != nil {
 			return err
 		}
@@ -1408,10 +1573,19 @@ func run(settings config.Config, logger *slog.Logger) error {
 	if err := twiliosig.CheckAuthToken(settings.Twilio.WebhookAuthToken); err != nil {
 		return err
 	}
-	logger.Info("management API, /v1/manage", "on", settings.Auth.ManageKey != "", "setting", "ROUTER_AUTH_MANAGE_KEY")
+	manageKeys, err := auth.ParseKeySet(settings.Auth.ManageKeys)
+	if err != nil {
+		return fmt.Errorf("auth.manage_keys: %w", err)
+	}
+	logger.Info("management API, /v1/manage", "on", !manageKeys.Empty(), "setting", "ROUTER_AUTH_MANAGE_KEYS")
 
 	documents := api.NewDocumentReader(extract.Options{Logger: logger})
 	defer documents.Close()
+	shardRouting := shardmap.Map{Default: settings.ShardRouting.Default,
+		Countries: settings.ShardRouting.Countries, Regions: settings.ShardRouting.Regions,
+		Home: settings.ShardRouting.Home, Residency: settings.ShardRouting.Residency}
+	shardClaim := store.ShardClaim{Shard: settings.Shard, Routing: shardRouting,
+		Shards: settings.Shards}
 	options := api.Options{
 		Documents:             documents,
 		Routers:               routers,
@@ -1423,61 +1597,64 @@ func run(settings config.Config, logger *slog.Logger) error {
 		KnowledgeURLs:         pages,
 		KnowledgeFiles:        uploads,
 		Store:                 pgStore,
-		Configs:               configs,
-		Users:                 endUsers,
 		Activity:              activityRecord,
 		Live:                  liveClient,
 		Phone:                 telephony,
 		Sessions:              sessions,
-		Relay:                 sessionRelay,
 		Directory:             directory,
+		ShardRouting:          shardRouting,
+		Shards:                settings.Shards,
 		Workers:               everyWorker,
 		Streams:               streams,
 		AudioFloor:            floor,
 		Stream:                streamClients,
-		ProxyDeclaresKind:     settings.Auth.ProxyDeclaresKind,
 		HookSecret:            settings.Stream.APISecret,
 		TelnyxPublicKey:       telnyxPublicKey,
 		ChatInboundKeys:       chatInboundKeys,
 		TwilioAuthToken:       settings.Twilio.WebhookAuthToken,
+		TwilioAccountSID:      settings.Twilio.AccountSID,
 		TelnyxConnectionID:    settings.Telnyx.ConnectionID,
 		Simulations:           simulations,
 		DLC:                   registrations,
 		Gate:                  dlcGate,
-		OpsKey:                settings.Auth.OpsKey,
-		ManageKey:             settings.Auth.ManageKey,
+		ManageKeys:            manageKeys,
 		Dispatch:              workers,
 		Quota:                 limiter,
 		RunsPerApp:            settings.Runs.ConcurrentPerApp,
 		Policies:              policies,
 		Connectors:            connectors,
 		ConnectorSecrets:      connectorSecrets,
+		ConnectorDataKeys:     connectorDataKeys,
 		TrustedProxies:        trustedProxies,
 		AuthMode:              authMode,
+		Permissions:           permissions,
 		DataRetention:         settings.DataMove.Retention,
 		PrivateModelEndpoints: settings.Models.PrivateEndpoints,
 		PublicURL:             settings.PublicURL,
 		DashboardURL:          settings.DashboardURL,
 		Auth:                  authenticator,
 		Release:               release,
+		Tasks:                 taskManager,
+		TaskReceiver:          shardroute.NewReceiver(asyncRuntime.Dispatcher()),
 		Logger:                logger,
 	}
 	// A provider app's events go on to the customer's event destinations, whose secrets are
-	// sealed under the connector keyring. Every router runs the worker that sends them; a
-	// forward is taken by one router at a time. Its client is egress's, as every scheme's is.
-	// Built before the channel bridge, which hands it the deliveries of the messages it gives
-	// up, and so closed after it.
+	// sealed under the connector keyring. Deliveries are executed by the shared async worker
+	// on QueueWebhooks (eventforward/tasks).
 	var forwarder *eventforward.Forwarder
 	if connectorSecrets != nil && pgStore != nil {
-		forwarder, err = eventforward.New(eventforward.Options{Store: pgStore, Secrets: connectorSecrets, Logger: logger})
+		// The activity record closes after it, so a forward it ends while it drains is counted.
+		forwarder, err = eventforward.New(eventforward.Options{
+			Store: pgStore, Secrets: connectorSecrets, DataKeys: connectorDataKeys, Activity: activityRecord, Tasks: taskManager, Logger: logger,
+		})
 		if err != nil {
 			return err
 		}
-		forwarder.Start()
 		defer forwarder.Close()
 		options.EventForwarder = forwarder
 		warned.Store(forwarder)
 	}
+	unhandled := unhandledConnectorEvents(forwarder)
 	// A nil *resolver.Resolver in the interface would not be a nil interface, so the absence
 	// stays absent, and the events endpoint takes no events without it.
 	var bridge *channelbridge.Bridge
@@ -1494,11 +1671,9 @@ func run(settings config.Config, logger *slog.Logger) error {
 		// internal/channels' do.
 		bridgeOptions := channelbridge.Options{
 			Store: pgStore, Stream: streamClients, Schemes: connectors.Schemes, Transports: connectorTransports,
-			Resolver: connectorResolver, Gate: dlcGate, Logger: logger,
+			Resolver: connectorResolver, Gate: dlcGate, Tasks: taskManager, Logger: logger,
 		}
-		if forwarder != nil {
-			bridgeOptions.Unanswered = forwarder.ForwardUnanswered
-		}
+		bridgeOptions.Unhandled = unhandled
 		bridge, err = channelbridge.New(bridgeOptions)
 		if err != nil {
 			return err
@@ -1509,6 +1684,9 @@ func run(settings config.Config, logger *slog.Logger) error {
 			if conversations, err := sessions.Conversations(); err == nil {
 				conversations.OnFinishedReply(bridge.Reply)
 			}
+			// A session on a WhatsApp thread sends the line's approved templates through the
+			// bridge, so they pass the checks a reply passes.
+			sessions.SetWhatsAppTemplates(bridge)
 		}
 	}
 	// The customer's Slack app (managed) and Stream's own (operator) are written only where
@@ -1521,38 +1699,33 @@ func run(settings config.Config, logger *slog.Logger) error {
 		options.OperatorProviderApps = api.ConnectorOperatorApps(os.Getenv)
 	}
 	// A connection's MCP events are subscribed to on its server, signed with secrets sealed
-	// under the connector keyring, and each opens a conversation, so they need connectors on,
-	// a database, sessions and an https public URL for the callback: the draft refuses any
-	// other («Servers MUST reject events/subscribe with a non-https delivery.url»). Every router
-	// runs the worker that refreshes them; a subscription is taken by one router at a time.
+	// under the connector keyring, and each opens a conversation. Deliveries and subscription
+	// reconciliations run through the shared async runtime.
+	var mcpEventsService *mcpevents.Service
 	if connectorResolver != nil && connectorSecrets != nil && pgStore != nil && sessions != nil &&
 		strings.HasPrefix(settings.PublicURL, "https://") {
-		events, err := mcpevents.New(mcpevents.Options{
+		mcpEventsService, err = mcpevents.New(mcpevents.Options{
 			Store: pgStore, Sessions: sessions, Registry: connectors, Transports: connectorTransports,
-			Secrets: connectorSecrets, PublicURL: settings.PublicURL, Logger: logger,
+			Secrets: connectorSecrets, DataKeys: connectorDataKeys, PublicURL: settings.PublicURL, Tasks: taskManager, Logger: logger,
 		})
 		if err != nil {
 			return err
 		}
-		events.Start()
-		defer events.Close()
-		options.MCPEvents = events
+		defer mcpEventsService.Close()
+		options.MCPEvents = mcpEventsService
 	}
-	// A person's episodes close and are summarized (T55): a call's when the call hook says it
-	// ended, a thread's by the idle sweeper, which starts only where an episode can be
-	// (startEpisodeSweeper). A summary is an LLM response, so this needs the LLM router too.
+	// A person's episodes close and are summarized (T55) via the shared async runtime.
+	var episodeCloser *omnichannel.Closer
 	if pgStore != nil && streams.LLM != nil {
-		closer, err := omnichannel.NewCloser(omnichannel.CloserOptions{
-			Store: pgStore, Stream: streamClients, LLM: streams.LLM, IdleAfter: settings.Episodes.IdleAfter, Logger: logger,
+		episodeCloser, err = omnichannel.NewCloser(omnichannel.CloserOptions{
+			Store: pgStore, Stream: streamClients, LLM: streams.LLM, IdleAfter: settings.Episodes.IdleAfter,
+			Tasks: taskManager, Logger: logger,
 		})
 		if err != nil {
 			return err
 		}
-		defer closer.Close()
-		options.Episodes = closer
-		if _, err := startEpisodeSweeper(ctx, settings, pgStore, closer); err != nil {
-			logger.Error("could not tell whether any episode can be idle, so none is swept", "error", err)
-		}
+		defer episodeCloser.Close()
+		options.Episodes = episodeCloser
 	}
 	if streamClients.PerApp() {
 		// Each registered app signs its own hooks and mints its own tokens, so only work in
@@ -1579,15 +1752,18 @@ func run(settings config.Config, logger *slog.Logger) error {
 	// better than keeping a WhatsApp token in the clear, and nothing is delivered because
 	// nothing can be connected. A message that arrives opens a conversation from a row, so
 	// answering one needs a database and sessions as well.
+	var inbound *channels.Service
 	if secrets != nil {
 		options.Secrets = secrets
 		if pgStore != nil && sessions != nil {
-			inbound, err := channels.New(channels.Options{
+			inbound, err = channels.New(channels.Options{
 				Store:    pgStore,
 				Sessions: sessions,
 				Secrets:  options.Secrets,
+				DataKeys: connectorDataKeys,
 				Gate:     dlcGate,
 				Recorder: phoneRecorder,
+				Tasks:    taskManager,
 				Logger:   logger,
 			})
 			if err != nil {
@@ -1597,7 +1773,8 @@ func run(settings config.Config, logger *slog.Logger) error {
 			defer inbound.Close()
 		}
 	} else {
-		logger.Warn("no key encryption keyring set (ROUTER_AUTH_KEK_V1), so no channel can be "+
+		logger.Warn("no key encryption keyring set ("+devKEKEnvVar+" (local), or "+authKEKEnvVar+"_V1"+
+			authKEKWrappedSuffix+" with ROUTER_AUTH_KMS_KEY (hosted)), so no channel can be "+
 			"connected: there is nowhere safe to keep a provider's credentials",
 			"endpoint", "POST /v1/agents/channels")
 	}
@@ -1606,6 +1783,104 @@ func run(settings config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// Deferred here, it runs once stopServing below has stopped the HTTP servers, and before
+	// Redis is closed.
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), serverCloseTimeout)
+		defer cancel()
+		if err := server.Close(ctx); err != nil {
+			logger.Warn("the API server's background work did not end in time", "error", err)
+		}
+	}()
+	var sweepEpisodes bool
+	if episodeCloser != nil && pgStore != nil {
+		sweepEpisodes, err = shouldSweepEpisodes(ctx, settings, pgStore)
+		if err != nil {
+			return err
+		}
+	}
+	// Register all domain async tasks and start the shared async runtime (workers + scheduler).
+	registerAsyncTasks(asyncReg, asyncTaskDeps{
+		pgStore:        pgStore,
+		retention:      settings.DataMove.Retention,
+		server:         server,
+		channels:       inbound,
+		pages:          pages,
+		uploads:        uploads,
+		bridge:         bridge,
+		mcpEvents:      mcpEventsService,
+		forwarder:      forwarder,
+		drawings:       drawings,
+		sender:         sender,
+		anomalies:      anomalies,
+		closer:         episodeCloser,
+		sweepEpisodes:  sweepEpisodes,
+		cards:          server.ChatCards(),
+		simulations:    simulations,
+		telephony:      telephony,
+		registrations:  registrations,
+		daytonaSweeper: daytonaSweeper,
+		stopCtx:        ctx,
+		logger:         logger,
+	})
+	// Detach cancellation from the SIGTERM ctx so in-flight async tasks can drain cleanly
+	// during shutdown instead of aborting on signal receipt.
+	if err := asyncRuntime.Start(context.WithoutCancel(ctx)); err != nil {
+		return err
+	}
+	// Deferred here so async workers stop and finish in-flight tasks BEFORE server.Close,
+	// sessions.Shutdown, forwarder.Close, bridge.Close, model routers, and usageWriter.Close
+	// run (while asyncRuntime.Close, deferred earlier, closes enqueue clients last).
+	defer func() {
+		if err := asyncRuntime.StopWorkers(); err != nil {
+			logger.Warn("async workers did not stop cleanly", "error", err)
+		}
+	}()
+
+	if workerOnly {
+		healthSrv, healthDone, err := serveWorkerHealth(settings.Addr, asyncRuntime, settings, logger)
+		if err != nil {
+			return err
+		}
+		if settings.PprofAddr != "" {
+			go servePprof(settings.PprofAddr, idleTimeout, sendTimeout, bodyTimeout, logger)
+		}
+		stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, false, logger)
+		defer stopMetrics()
+
+		select {
+		case err := <-healthDone:
+			return err
+		case <-ctx.Done():
+			drainFor := settings.Async.Worker.ShutdownTimeout
+			if drainFor <= 0 {
+				drainFor = cmp.Or(settings.Shutdown.Drain, 30*time.Second)
+			}
+			logger.Info("async-worker shutting down", "drain", drainFor, "running", asyncRuntime.Running())
+			asyncRuntime.StopClaiming()
+			if handOverMetrics != nil {
+				handOverMetrics()
+			}
+			httpCtx, cancel := context.WithTimeout(context.Background(), shutdownGrace)
+			_ = healthSrv.Shutdown(httpCtx)
+			cancel()
+
+			deadline := time.NewTimer(drainFor)
+			defer deadline.Stop()
+			tick := time.NewTicker(drainPoll)
+			defer tick.Stop()
+			for asyncRuntime.Running() > 0 {
+				select {
+				case <-tick.C:
+				case <-deadline.C:
+					logger.Warn("async-worker drain timed out", "running", asyncRuntime.Running())
+					return nil
+				}
+			}
+			return nil
+		}
+	}
+
 	// Every router runs the worker that writes the queued inbound messages and hands each to
 	// the agent; a message is taken by one router at a time. The hand-off is the server's
 	// (AnswerQueued), and the server is built with the bridge (options.ChannelBridge), so the
@@ -1620,6 +1895,8 @@ func run(settings config.Config, logger *slog.Logger) error {
 	var scheduler *scheduling.Scheduler
 	if pgStore != nil && sessions != nil {
 		scheduler = scheduling.NewScheduler(pgStore, server.DeliverScheduledTask, logger)
+		scheduler.SetActivity(activityRecord)
+		scheduler.SetShard(shardClaim)
 		// Before Start: a session the first delivery opens takes the kick then.
 		server.SetSchedulerKick(scheduler.Kick)
 		scheduler.Start(ctx)
@@ -1634,6 +1911,8 @@ func run(settings config.Config, logger *slog.Logger) error {
 			Dialer:      campaign.NewPhoneDialer(telephony, sessions, pgStore, logger),
 			Transcripts: server,
 			Classifier:  campaign.NewClassifier(streams.LLM),
+			Shard:       shardClaim,
+			Activity:    activityRecord,
 			Logger:      logger,
 		})
 		if err != nil {
@@ -1647,25 +1926,20 @@ func run(settings config.Config, logger *slog.Logger) error {
 		logger.Warn("campaigns will not dial: the dialer needs postgres, sessions and an llm",
 			"postgres", pgStore != nil, "sessions", sessions != nil, "llm", streams.LLM != nil)
 	}
-	// Every router answers the Stream Chat messages queued for it, whichever one queued them,
-	// where Stream Chat deliveries are set up (chat.inbound_keys): nothing else queues one.
-	var deliveries *chatinbound.Worker
-	if pgStore != nil && len(chatInboundKeys) > 0 {
-		deliveries, err = chatinbound.NewWorker(chatinbound.Options{Store: pgStore, Answer: server.AnswerChatInbound, Logger: logger})
-		if err != nil {
-			return err
-		}
-		server.SetChatInboundKick(deliveries.Kick)
-		deliveries.Start(ctx)
-		defer deliveries.Close()
+	routeDeps := server.RouteDeps()
+	apiRouter := server.NewRouter()
+	routes.All(apiRouter, routeDeps)
+
+	wrapUnread := func(h http.Handler) http.Handler {
+		return slowclient.UnreadBodies(h, bodyTimeout)
 	}
 
-	handler := server.Handler()
 	public, err := listen(settings.Addr, settings.ListenFD, "listen_fd")
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	httpServer := &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)
 	listening := make(chan error, 3)
 	serve := func(httpServer *http.Server, listener net.Listener) {
 		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1675,7 +1949,7 @@ func run(settings config.Config, logger *slog.Logger) error {
 		listening <- nil
 	}
 	logger.Info("listening", "address", public.Addr().String(), "modalities", len(routers))
-	go serve(httpServer, public)
+	go serve(httpServer, slowclient.Listener(public, sendTimeout))
 
 	// Peers get a listener of their own when one is asked for, so a node still answers for
 	// its sessions after it has stopped taking new work on the public one.
@@ -1685,9 +1959,10 @@ func run(settings config.Config, logger *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		peerServer = &http.Server{Handler: handler, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+		peerServer = &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+		apiRouter.Bind(peerServer, server.WrapHTTP(apiRouter), wrapUnread)
 		logger.Info("listening for peers", "address", peers.Addr().String(), "setting", "node.listen")
-		go serve(peerServer, peers)
+		go serve(peerServer, slowclient.Listener(peers, sendTimeout))
 	}
 
 	stopSandboxProxy, handOverSandboxProxy, err := serveSandboxProxy(sandboxProxy, settings.CodeSandbox.ProxyAddr,
@@ -1698,21 +1973,31 @@ func run(settings config.Config, logger *slog.Logger) error {
 	defer stopSandboxProxy()
 
 	if settings.PprofAddr != "" {
-		go servePprof(settings.PprofAddr, idleTimeout, logger)
+		go servePprof(settings.PprofAddr, idleTimeout, sendTimeout, bodyTimeout, logger)
 	}
-	stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, logger)
-	defer stopMetrics()
+	stopMetrics, handOverMetrics := serveMetrics(settings.MetricsAddr, settings.ListenFD != 0 && !settings.MetricsOwn, logger)
+	if settings.MetricsOwn {
+		stopOwnMetrics = stopMetrics
+	} else {
+		defer stopMetrics()
+	}
 
 	select {
 	case err := <-listening:
 		return err
 	case <-ctx.Done():
 		logger.Info("shutting down", "drain", settings.Shutdown.Drain)
+		if settings.MetricsOwn && settings.Shutdown.Drain > 0 {
+			stopOwnMetrics = lingerMetrics(stopMetrics, metricsLinger, logger)
+		}
 		return stopServing(stopping{
-			public:          httpServer,
-			peers:           peerServer,
-			drainWork:       server.Drain,
-			held:            func() int { return running(sessions, scheduler, bridge, deliveries, server, dialer, drawings) },
+			public:            httpServer,
+			peers:             peerServer,
+			drainWork:         server.Drain,
+			asyncStopClaiming: asyncRuntime.StopClaiming,
+			held: func() int {
+				return running(sessions, scheduler, bridge, server, dialer, drawings) + asyncRuntime.Running()
+			},
 			telephony:       telephony,
 			handOverMetrics: handOverMetrics,
 			stopTaking:      stopTakingTrunkCalls,
@@ -1751,11 +2036,14 @@ type stopping struct {
 	telephony *phone.Service
 	// handOverMetrics stops the metrics listener when a drain starts, so the router taking
 	// over on the same address is the one scraped. Without a drain the caller stops it at
-	// exit.
+	// exit. It does nothing without an overlap deploy, or with metrics_own: the drain is then
+	// scraped until exit.
 	handOverMetrics func()
 	// stopTaking stops this node taking calls through customers' own SIP trunks over from
 	// other nodes when a drain starts, while it keeps relaying its own.
 	stopTaking func()
+	// asyncStopClaiming stops the shared async runtime from claiming new tasks during drain.
+	asyncStopClaiming func()
 	// handOverProxy stops the sandbox egress proxy taking connections when a drain starts,
 	// so the router taking over on the same address serves the sandboxes; the tunnels already
 	// open stay until the process ends. Without a drain the caller stops it at exit. It does
@@ -1771,17 +2059,29 @@ type stopping struct {
 // drainPoll is how often a draining router looks at how many sessions it still holds.
 const drainPoll = 250 * time.Millisecond
 
+// metricsLinger is how long a draining router whose metrics address is its own keeps serving
+// them after it has ended its sessions and finished its last writes. Prometheus scrapes a
+// hosted router every 15 s (the chart's ServiceMonitor interval), and the Datadog Agent runs its
+// checks every 15 s by default
+// (https://docs.datadoghq.com/developers/custom_checks/write_agent_check/#collection-interval),
+// so two scrapes of each read what the router counted last.
+const metricsLinger = 30 * time.Second
+
 // stopServing stops taking work, then lets what is running finish.
 //
 // Without a drain it hands the calls through customers' own SIP trunks to another node (or
 // hangs them up without Redis), then drains HTTP, both inside the grace: the drain gets
 // whatever that left of it, and metrics and the sandbox egress proxy are served until the
-// process exits. With one, the metrics, sandbox egress proxy and public listeners close first
-// and the sessions this process holds, phone calls included, keep going until they end or the
-// drain runs out, still answering their peers' requests. A second signal stops waiting. The
-// sessions left are ended by the caller's sessions.Shutdown either way.
+// process exits. With one, the public listener closes first, and so do the metrics and sandbox
+// egress proxy ones in an overlap deploy (the proxy's also with proxy_listen_fd), for the router
+// taking over; the sessions this process holds, phone calls included, keep going until they end
+// or the drain runs out, still answering their peers' requests. A second signal stops waiting.
+// The sessions left are ended by the caller's sessions.Shutdown either way.
 func stopServing(s stopping) error {
 	s.drainWork()
+	if s.asyncStopClaiming != nil {
+		s.asyncStopClaiming()
+	}
 	grace := cmp.Or(s.grace, shutdownGrace)
 	if s.drain <= 0 {
 		deadline := time.Now().Add(grace)
@@ -1833,13 +2133,33 @@ func stopServing(s stopping) error {
 	return shutdown(peerCtx, s.peers, "peers", grace, s.logger)
 }
 
+// lingerMetrics wraps stop for a draining router whose metrics address is its own, which calls it
+// at exit: it serves metrics for linger more before it calls stop, so a scrape reads what the
+// router counted last. A second signal ends the wait, also one that came during the drain.
+func lingerMetrics(stop func(), linger time.Duration, logger *slog.Logger) func() {
+	again := make(chan os.Signal, 1)
+	signal.Notify(again, os.Interrupt, syscall.SIGTERM)
+	return func() {
+		defer stop()
+		defer signal.Stop(again)
+		logger.Info("sessions ended, serving metrics a while longer before exiting", "linger", linger, "setting", "metrics_own")
+		lingered := time.NewTimer(linger)
+		defer lingered.Stop()
+		select {
+		case <-lingered.C:
+		case <-again:
+			logger.Info("told again to stop, exiting without waiting for a last scrape")
+		}
+	}
+}
+
 // running is how many sessions, scheduled deliveries, inbound writes and the turns they handed
 // over, chat answers, the app chat's episode cards, campaign calls and pictures being drawn a
 // router holds; one
 // without one of them holds none of its work. A turn counts until it ends, also before the
 // session it opens is counted, and so does a campaign call placed before its session exists.
 func running(sessions *session.Manager, scheduler *scheduling.Scheduler, bridge *channelbridge.Bridge,
-	deliveries *chatinbound.Worker, server *api.Server, dialer *campaign.Runner, drawings *imagejobs.Service) int {
+	server *api.Server, dialer *campaign.Runner, drawings *imagejobs.Service) int {
 	held := 0
 	if drawings != nil {
 		held += drawings.Running()
@@ -1856,9 +2176,6 @@ func running(sessions *session.Manager, scheduler *scheduling.Scheduler, bridge 
 	if bridge != nil {
 		held += bridge.Running()
 	}
-	if deliveries != nil {
-		held += deliveries.Running()
-	}
 	if server != nil {
 		held += server.ChatCardsRunning()
 	}
@@ -1866,9 +2183,9 @@ func running(sessions *session.Manager, scheduler *scheduling.Scheduler, bridge 
 }
 
 // servePprof serves the runtime profiles on an address of their own, with lock contention
-// and blocking sampled so the mutex and block profiles have something in them. The idle
-// timeout is read by the caller, as the server is built on a goroutine of its own.
-func servePprof(addr string, idleTimeout time.Duration, logger *slog.Logger) {
+// and blocking sampled so the mutex and block profiles have something in them. The idle, send
+// and body timeouts are read by the caller, as the server is built on a goroutine of its own.
+func servePprof(addr string, idleTimeout, sendTimeout, bodyTimeout time.Duration, logger *slog.Logger) {
 	runtime.SetMutexProfileFraction(100)
 	runtime.SetBlockProfileRate(int(time.Millisecond))
 	mux := http.NewServeMux()
@@ -1878,14 +2195,24 @@ func servePprof(addr string, idleTimeout time.Duration, logger *slog.Logger) {
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	logger.Info("serving pprof", "address", addr, "setting", "pprof_addr")
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	server := &http.Server{Addr: addr, Handler: slowclient.UnreadBodies(mux, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout: idleTimeout}
 	// A router taking over from one still draining its calls finds the address held until
 	// that one ends, so it keeps trying rather than going without.
 	for {
-		err := server.ListenAndServe()
+		err := listenAndServe(server, sendTimeout)
 		logger.Warn("pprof is not serving, trying again", "error", err)
 		time.Sleep(5 * time.Second)
 	}
+}
+
+// listenAndServe is server.ListenAndServe with the send timeout on each connection the server takes.
+func listenAndServe(server *http.Server, sendTimeout time.Duration) error {
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		return err
+	}
+	return server.Serve(slowclient.Listener(listener, sendTimeout))
 }
 
 // shutdown drains a server that may not exist. A request still open when ctx runs out is
@@ -1905,116 +2232,76 @@ func shutdown(ctx context.Context, server *http.Server, listener string, grace t
 	return err
 }
 
-// pruneDataChanges drops the recorded changes nobody can resume from any more, and which rows
-// counted toward grants long ended, hourly until the process stops.
-func pruneDataChanges(ctx context.Context, pgStore *store.Store, retention time.Duration, logger *slog.Logger) {
-	ticker := time.NewTicker(time.Hour)
-	defer ticker.Stop()
-	for {
-		removed, err := pgStore.PruneDataChanges(ctx, retention)
-		if err != nil {
-			logger.Error("could not prune recorded changes", "error", err)
-		} else if removed > 0 {
-			logger.Debug("pruned recorded changes", "rows", removed)
-		}
-		if removed, err := pgStore.PruneGrantUses(ctx); err != nil {
-			logger.Error("could not prune the uses of ended grants", "error", err)
-		} else if removed > 0 {
-			logger.Debug("pruned the uses of ended grants", "rows", removed)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// pruneScheduledTasks deletes the runs and tasks of scheduled tasks that are past
-// store.ScheduledTasksKept, daily until the process stops.
-func pruneScheduledTasks(ctx context.Context, pgStore *store.Store, logger *slog.Logger) {
-	ticker := time.NewTicker(24 * time.Hour)
-	defer ticker.Stop()
-	for {
-		runs, tasks, err := pgStore.PruneScheduledTasks(ctx)
-		if err != nil {
-			logger.Error("could not prune scheduled tasks", "error", err)
-		} else if runs > 0 || tasks > 0 {
-			logger.Info("pruned scheduled tasks", "runs", runs, "tasks", tasks)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
 // How often and how much tool output redaction does. A run stops at a ceiling, so one
 // shard's backlog after a long outage is worked off over several runs instead of in one
 // burst of writes; 100 batches of 1,000 every ten minutes keeps up with 600,000 tool items
 // an hour falling due on a shard.
 const (
-	redactInterval = 10 * time.Minute
-	redactBatch    = 1000
-	redactBatches  = 100
+	redactBatch   = 1000
+	redactBatches = 100
 )
 
-// redactToolOutput takes the arguments and output out of the tool items in this router's
-// shard whose retention has run out, every redactInterval until the process stops.
-func redactToolOutput(ctx context.Context, pgStore *store.Store, logger *slog.Logger) {
-	ticker := time.NewTicker(redactInterval)
-	defer ticker.Stop()
-	for {
-		var redacted int64
-		for range redactBatches {
-			rows, err := pgStore.RedactToolOutput(ctx, time.Now().UTC(), redactBatch)
-			if err != nil {
-				logger.Error("could not redact tool output", "error", err)
-				break
-			}
-			redacted += rows
-			if rows < redactBatch {
-				break
-			}
-		}
-		if redacted > 0 {
-			logger.Info("redacted tool output", "rows", redacted, "ceiling", redactBatch*redactBatches)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-// openStore opens the database and brings the schema up to date. Every command that
-// touches a customer's rows starts here, so migrating is part of opening rather than
-// something only serving does.
+// openStore opens the database and brings the schema up to date, or checks that it is when
+// router migrate does that (postgres.migrate_dsn). Every command that touches a customer's rows
+// starts here, so migrating is part of opening rather than something only serving does.
 func openStore(ctx context.Context, settings config.Config) (*store.Store, error) {
-	if settings.Postgres.DSN == "" {
-		return nil, errors.New("this needs a database: set postgres.dsn")
-	}
-	pgStore, err := store.OpenShards(store.Options{
-		DSN:      settings.Postgres.DSN,
-		ShardDSN: settings.Postgres.ShardDSN,
-		Shards:   settings.Postgres.Shards,
-	})
+	pgStore, err := openShards(settings)
 	if err != nil {
 		return nil, err
 	}
-	if err := pgStore.Migrate(ctx); err != nil {
+	prepare := pgStore.Migrate
+	if settings.Postgres.MigrateDSN != "" {
+		prepare = pgStore.CheckMigrated
+	}
+	if err := prepare(ctx); err != nil {
 		pgStore.Close()
 		return nil, err
 	}
 	// Seeded whether connectors are on or not: the built-ins are data with no secret in
 	// them, and a deployment that turns connectors on later finds them already there.
-	if err := pgStore.SeedConnectorDefinitions(ctx, providers.FS); err != nil {
+	if err := pgStore.ConnectorDefinitions.Seed(ctx, providers.FS); err != nil {
 		pgStore.Close()
 		return nil, err
 	}
+	// An import, through the API or router replicate, holds the configs it writes to the
+	// identity and sensitive-connector rules a config write holds them to.
+	pgStore.SetConfigRule(api.ImportRule())
 	return pgStore, nil
+}
+
+// runMigrate brings the schema up to date, then checks it as a start does: with the serving
+// DSNs, which may name another database, or a role that cannot read this one.
+func runMigrate(ctx context.Context, settings config.Config) error {
+	pgStore, err := openShards(settings)
+	if err != nil {
+		return err
+	}
+	defer pgStore.Close()
+	if err := pgStore.Migrate(ctx); err != nil {
+		return err
+	}
+	return pgStore.CheckMigrated(ctx)
+}
+
+// openShards opens the databases and their Redis.
+func openShards(settings config.Config) (*store.Store, error) {
+	if settings.Postgres.DSN == "" {
+		return nil, errors.New("this needs a database: set postgres.dsn")
+	}
+	return store.OpenShards(store.Options{
+		Shard:           settings.Shard,
+		DSN:             settings.Postgres.DSN,
+		ShardDSN:        settings.Postgres.ShardDSN,
+		Shards:          settings.Shards,
+		MigrateDSN:      settings.Postgres.MigrateDSN,
+		ShardMigrateDSN: settings.Postgres.ShardMigrateDSN,
+		Redis:           store.Redis{Address: settings.Redis.Addr, Username: settings.Redis.Username, Password: settings.Redis.Password},
+		ShardRedis: store.Redis{
+			Address:  settings.Redis.Shard.Addr,
+			Username: settings.Redis.Shard.Username,
+			Password: settings.Redis.Shard.Password,
+		},
+	})
 }
 
 // newDirectory wires the register of which node of this deployment is running which
@@ -2031,6 +2318,7 @@ func openStore(ctx context.Context, settings config.Config) (*store.Store, error
 func newDirectory(
 	settings config.Config,
 	liveClient *live.Client,
+	workerOnly bool,
 	logger *slog.Logger,
 ) (*node.Directory, error) {
 	// The absence is already reported where the relay is built, which is missing for the
@@ -2052,14 +2340,19 @@ func newDirectory(
 		}
 		address = found
 	}
-	logger.Info("reachable by this deployment's other nodes", "address", address,
-		"setting", "node.advertise")
+	if workerOnly {
+		logger.Info("observing peer directory without advertising as a router peer", "address", address)
+	} else {
+		logger.Info("reachable by this deployment's other nodes", "address", address,
+			"setting", "node.advertise")
+	}
 
 	return node.NewDirectory(node.DirectoryOptions{
-		Redis:   liveClient.Redis(),
-		Address: address,
-		Shard:   settings.Shard,
-		Logger:  logger,
+		Redis:          liveClient.Redis(),
+		Address:        address,
+		Shard:          settings.Shard,
+		DoNotAdvertise: workerOnly,
+		Logger:         logger,
 	})
 }
 
@@ -2073,7 +2366,6 @@ func buildSessions(
 	settings config.Config,
 	streams *api.Streams,
 	pgStore *store.Store,
-	configs *appconfig.Store,
 	liveClient *live.Client,
 	usageWriter *routing.Writer,
 	directory *node.Directory,
@@ -2088,17 +2380,29 @@ func buildSessions(
 	policies *policy.Enforcer,
 	keys routing.CustomerKeys,
 	drawings *imagejobs.Service,
+	agentLog *session.AgentLog,
+	permissions *permission.Checker,
 	logger *slog.Logger,
 ) (*session.Manager, error) {
 	if streams.LLM == nil {
 		logger.Warn("not serving sessions, which need an llm router configured")
 		return nil, nil
 	}
+	edges, err := edgeFor(stream, settings.Phone)
+	if err != nil {
+		return nil, err
+	}
 
 	// Without a mem0 key a session starts every call knowing nothing but its
 	// instructions, which is the behaviour before memory existed.
 	var remembering *metered.Memory
-	if recall, err := mem0.New(mem0.Options{Logger: logger}); err != nil {
+	// A session's deletion waits for the adds mem0 is still extracting, which the routers note
+	// where all of them read: one written after the deletion would be recalled later (AI-4845).
+	var pending mem0.Pending
+	if pgStore != nil {
+		pending = pgStore.MemoryExtractions
+	}
+	if recall, err := mem0.New(mem0.Options{Logger: logger, Pending: pending}); err != nil {
 		logger.Debug("sessions will not remember anything between calls", "error", err)
 	} else {
 		remembering = metered.NewMemory(recall, routing.NewRecorderOn(routing.Memory, usageWriter, prices, logger))
@@ -2131,9 +2435,9 @@ func buildSessions(
 		Live:               liveClient,
 		Writer:             usageWriter,
 		Logger:             logger,
-		Edge:               edgeFor(stream),
+		Edge:               edges,
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
-		Configs:            configs,
+		AgentLog:           agentLogPublisher(agentLog),
 		Directory:          directory,
 		// The session's dispatcher shares the validate endpoint's transports, so each
 		// connection has one outbound client in the router.
@@ -2142,9 +2446,10 @@ func buildSessions(
 	if err := sandboxBroker(settings.CodeSandbox, liveClient, &options); err != nil {
 		return nil, err
 	}
-	options.Sandboxes = newSandboxes(settings, usageWriter, prices, keys, logger)
+	options.Sandboxes = newSandboxes(settings, usageWriter, prices, keys, policies, logger)
 	options.SandboxLimits = policies
 	options.ResumeHistories = policies
+	options.Permissions = permissions
 	return session.NewManager(options)
 }
 
@@ -2167,9 +2472,21 @@ func buildKnowledgeURLs(
 	limits ingest.Limits,
 	logger *slog.Logger,
 ) (*urls.Service, error) {
-	if pgStore == nil || shared == nil || base == nil {
+	return buildKnowledgeURLsWithTasks(pgStore, redis, shared, nil, base, limits, logger)
+}
+
+func buildKnowledgeURLsWithTasks(
+	pgStore *store.Store,
+	redis config.Redis,
+	shared rueidis.Client,
+	taskManager tasks.Manager,
+	base *metered.Knowledge,
+	limits ingest.Limits,
+	logger *slog.Logger,
+) (*urls.Service, error) {
+	if pgStore == nil || (shared == nil && taskManager == nil) || base == nil {
 		logger.Debug("not serving knowledge urls",
-			"database", pgStore != nil, "redis", shared != nil, "knowledge", base != nil)
+			"database", pgStore != nil, "redis", shared != nil, "async", taskManager != nil, "knowledge", base != nil)
 		return nil, nil
 	}
 
@@ -2179,48 +2496,57 @@ func buildKnowledgeURLs(
 		return nil, nil
 	}
 
-	return urls.New(urls.Options{
+	opts := urls.Options{
 		Store:     pgStore,
-		Redis:     queueRedis(redis, shared),
+		Tasks:     taskManager,
 		Reader:    reader,
 		Knowledge: base,
 		Limits:    limits,
 		Logger:    logger,
-	})
+	}
+	if taskManager == nil && shared != nil {
+		opts.Redis = queueRedis(redis, shared)
+	}
+	return urls.New(opts)
 }
 
-// buildKnowledgeFiles is the service that reads files uploaded to a knowledge base, or nil
+// buildKnowledgeFilesWithTasks is the service that reads files uploaded to a knowledge base, or nil
 // when a file would have nowhere to wait, nowhere to be queued or nowhere to be written.
 // Without scans, a file whose pages are all scans is refused as having no text.
 //
 // redis and shared are this shard's own Redis, not the one every shard shares: a task names
 // a row of this shard's database and a file in this shard's bucket, so a worker of another
 // shard would find no row, take the upload for one overtaken and delete its file.
-func buildKnowledgeFiles(
+func buildKnowledgeFilesWithTasks(
 	pgStore *store.Store,
 	redis config.Redis,
 	shared rueidis.Client,
+	taskManager tasks.Manager,
 	base *metered.Knowledge,
 	bucket *blob.Bucket,
 	scans files.Reader,
 	limits ingest.Limits,
 	logger *slog.Logger,
 ) (*files.Service, error) {
-	if pgStore == nil || shared == nil || base == nil || bucket == nil {
+	if pgStore == nil || (shared == nil && taskManager == nil) || base == nil || bucket == nil {
 		logger.Debug("not taking knowledge files",
-			"database", pgStore != nil, "redis", shared != nil, "knowledge", base != nil, "bucket", bucket != nil)
+			"database", pgStore != nil, "redis", shared != nil, "async", taskManager != nil, "knowledge", base != nil, "bucket", bucket != nil)
 		return nil, nil
 	}
-	return files.New(files.Options{
+	opts := files.Options{
 		Store:     pgStore,
-		Redis:     queueRedis(redis, shared),
+		Tasks:     taskManager,
 		Bucket:    bucket,
 		Extractor: extract.New(extract.Options{Logger: logger}),
 		Knowledge: base,
 		OCR:       scans,
 		Limits:    limits,
 		Logger:    logger,
-	})
+	}
+	if taskManager == nil && shared != nil {
+		opts.Redis = queueRedis(redis, shared)
+	}
+	return files.New(opts)
 }
 
 // shardRedis is this shard's own Redis, or the shared one when the shard has none, as
@@ -2243,7 +2569,7 @@ func queueRedis(redis config.Redis, shared rueidis.Client) asynq.RedisConnOpt {
 }
 
 // newKnowledge is the knowledge base every lookup and write goes through, a backend in each
-// region the settings map, recorded by recorder, each write admitted by gate, and the place
+// region the settings map, recorded by recorder, each read and write admitted by gate, and the place
 // each base is kept recorded in pgStore: its region, and the customer's own account there when
 // keys holds their turbopuffer key for it as the base is first written. Nil without a
 // turbopuffer key of the deployment's.
@@ -2254,10 +2580,10 @@ func newKnowledge(settings config.Config, recorder *routing.Recorder, gate routi
 		logger.Debug("nothing will be looked up or written down", "error", err)
 		return nil
 	}
-	// A nil *store.Store in the interface would not be a nil interface.
+	// A nil *store.KnowledgeNamespaces in the interface would not be a nil interface.
 	var places metered.NamespacePlaces
 	if pgStore != nil {
-		places = pgStore
+		places = pgStore.KnowledgeNamespaces
 	}
 	base := metered.NewRegionalKnowledge(backends, recorder, gate, places)
 	if keys != nil {
@@ -2394,9 +2720,11 @@ func buildLibrary(logger *slog.Logger) *voices.Catalogue {
 // teach them to. The voice paths report the absence rather than failing halfway through an
 // upload.
 func buildVoices(
-	configs *appconfig.Store,
+	configs *store.Store,
 	bucket *blob.Bucket,
 	recorder *routing.Recorder,
+	gate routing.Gate,
+	models []routing.ProviderConfig,
 	logger *slog.Logger,
 ) (*voices.Service, error) {
 	if configs == nil || bucket == nil {
@@ -2424,6 +2752,8 @@ func buildVoices(
 		Bucket:   bucket,
 		Cloners:  cloners,
 		Recorder: recorder,
+		Gate:     gate,
+		Models:   models,
 		Logger:   logger,
 	})
 }
@@ -2450,7 +2780,7 @@ func newPrices(capabilities routing.Config, files store.PriceLoad, version strin
 func newActivePrices(ctx context.Context, pgStore *store.Store, capabilities routing.Config, fallback *pricing.List,
 	requireEntries bool, interval time.Duration, logger *slog.Logger) *pricing.Active {
 	return pricing.NewActive(ctx, pricing.ActiveOptions{
-		Source:         pgStore.PriceSource(),
+		Source:         pgStore.PriceEntries.Source(),
 		Fallback:       fallback,
 		Local:          routing.LocalItems(capabilities),
 		Interval:       interval,
@@ -2472,6 +2802,8 @@ func buildPhone(
 	stream *streamapp.Clients,
 	gate *dlc.Gate,
 	secrets *auth.Sealer,
+	dataKeys *appkeys.Keys,
+	workerOnly bool,
 	logger *slog.Logger,
 ) (service *phone.Service, stopTaking func(), err error) {
 	if settings.Stream.APIKey == "" || settings.Stream.APISecret == "" {
@@ -2497,7 +2829,6 @@ func buildPhone(
 
 	service, err = phone.NewService(phone.ServiceOptions{
 		Registry:  vendors.Registry(vendorConfig),
-		Redis:     shared,
 		Store:     pgStore,
 		Apps:      phone.AppsOf(stream),
 		Recorder:  recorder,
@@ -2505,12 +2836,15 @@ func buildPhone(
 		PublicURL: settings.PublicURL,
 		Logger:    logger,
 		Sealer:    secrets,
+		DataKeys:  dataKeys,
 		SIPTrunks: trunks,
+
+		AgentJoinTimeout: settings.Phone.AgentJoinTimeout,
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	if trunkCalls != nil {
+	if trunkCalls != nil && !workerOnly {
 		trunkCalls.Start(service)
 		stopTaking = trunkCalls.StopTaking
 	}

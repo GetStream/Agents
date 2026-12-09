@@ -58,7 +58,7 @@ final readonly class AgentConfigRequest
         public ?SandboxOptions $sandboxOptions = null,
         // Whether the agent may schedule tasks for its users, and the defaults those tasks take. Left out on an updat...
         public ?AgentScheduling $scheduling = null,
-        // What the agent finds out today's answers with, as a provider/model or a capability shortcut. Empty leaves t...
+        // The model that the agent searches the web with, as a provider/model or a shortcut such as search-fast. Send...
         public ?string $search = null,
         // Skill names, either the customer's own or one of the built-in think, recall and explain. Omit for the built...
         /** @var list<string>|null */
@@ -72,8 +72,9 @@ final readonly class AgentConfigRequest
         // Cost labels, carried onto every request a session using it makes. The team tag is also the team those sessi...
         /** @var array<string, string>|null */
         public ?array $tags = null,
-        // How the agent is offered its connector tools. Left out on an update, the stored settings stay.
-        public ?AgentTools $tools = null,
+        // The functions an SDK provides that the agent may offer, in named groups, each with how it is loaded. A func...
+        /** @var list<ToolGroup>|null */
+        public ?array $tools = null,
         public ?string $tts = null,
         public ?SessionVideo $video = null,
         // Tools whose steps end users see on a persistent conversation's replies, as tool names or path.Match pattern...
@@ -92,6 +93,14 @@ final readonly class AgentConfigRequest
         public ?array $agents = null,
         // What the agent draws pictures with, as a provider/model or a capability shortcut such as image-fast. Naming...
         public ?string $image = null,
+        // What teaches the agent's model to answer with UI, such as the section the SDK compiles from agent.yaml's ui...
+        public ?string $uiInstructions = null,
+        // Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's...
+        public RoutingPolicy|string|null $routingPolicy = null,
+        // Who the agent is in Stream Chat in a session that names nobody: the agent id a new conversation is kept und...
+        public ?AgentIdentity $identity = null,
+        // Left out on a create, the provider's default, which at Anthropic is 5m; left out on an update, the stored o...
+        public PromptCacheTtl|string|null $promptCacheTtl = null,
     ) {
     }
 
@@ -132,7 +141,7 @@ final readonly class AgentConfigRequest
             stt: array_key_exists('stt', $data) && $data['stt'] !== null ? Json::string($data, 'stt') : null,
             subagent: array_key_exists('subagent', $data) && $data['subagent'] !== null ? Json::string($data, 'subagent') : null,
             tags: array_key_exists('tags', $data) && $data['tags'] !== null ? Json::stringMap($data, 'tags') : null,
-            tools: array_key_exists('tools', $data) && $data['tools'] !== null ? AgentTools::fromArray(Json::object($data, 'tools')) : null,
+            tools: array_key_exists('tools', $data) && $data['tools'] !== null ? array_map(ToolGroup::fromArray(...), Json::objects($data, 'tools')) : null,
             tts: array_key_exists('tts', $data) && $data['tts'] !== null ? Json::string($data, 'tts') : null,
             video: array_key_exists('video', $data) && $data['video'] !== null ? SessionVideo::fromArray(Json::object($data, 'video')) : null,
             visibleTools: array_key_exists('visible_tools', $data) && $data['visible_tools'] !== null ? Json::strings($data, 'visible_tools') : null,
@@ -141,6 +150,10 @@ final readonly class AgentConfigRequest
             chatChannels: array_key_exists('chat_channels', $data) && $data['chat_channels'] !== null ? array_map(AgentChatChannel::fromArray(...), Json::objects($data, 'chat_channels')) : null,
             agents: array_key_exists('agents', $data) && $data['agents'] !== null ? array_map(ChildAgent::fromArray(...), Json::objects($data, 'agents')) : null,
             image: array_key_exists('image', $data) && $data['image'] !== null ? Json::string($data, 'image') : null,
+            uiInstructions: array_key_exists('ui_instructions', $data) && $data['ui_instructions'] !== null ? Json::string($data, 'ui_instructions') : null,
+            routingPolicy: array_key_exists('routing_policy', $data) && $data['routing_policy'] !== null ? Json::enum($data, 'routing_policy', RoutingPolicy::class) : null,
+            identity: array_key_exists('identity', $data) && $data['identity'] !== null ? AgentIdentity::fromArray(Json::object($data, 'identity')) : null,
+            promptCacheTtl: array_key_exists('prompt_cache_ttl', $data) && $data['prompt_cache_ttl'] !== null ? Json::enum($data, 'prompt_cache_ttl', PromptCacheTtl::class) : null,
         );
     }
 
@@ -244,7 +257,7 @@ final readonly class AgentConfigRequest
             $out['tags'] = $this->tags;
         }
         if ($this->tools !== null) {
-            $out['tools'] = $this->tools->toArray();
+            $out['tools'] = array_map(static fn (ToolGroup $each): array => $each->toArray(), $this->tools);
         }
         if ($this->tts !== null) {
             $out['tts'] = $this->tts;
@@ -269,6 +282,18 @@ final readonly class AgentConfigRequest
         }
         if ($this->image !== null) {
             $out['image'] = $this->image;
+        }
+        if ($this->uiInstructions !== null) {
+            $out['ui_instructions'] = $this->uiInstructions;
+        }
+        if ($this->routingPolicy !== null) {
+            $out['routing_policy'] = Json::enumValue($this->routingPolicy);
+        }
+        if ($this->identity !== null) {
+            $out['identity'] = $this->identity->toArray();
+        }
+        if ($this->promptCacheTtl !== null) {
+            $out['prompt_cache_ttl'] = Json::enumValue($this->promptCacheTtl);
         }
         return $out;
     }

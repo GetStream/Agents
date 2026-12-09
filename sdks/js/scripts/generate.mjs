@@ -19,8 +19,8 @@
  *
  * The output is committed, so installing the package needs no code generation.
  *
- *     npm run types
- *     npm run types -- --check
+ *     yarn types
+ *     yarn types --check
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -36,7 +36,7 @@ const redocly = join(here, "redocly.yaml");
 const header = `/**
  * Generated from acceleration/api/openapi.yaml. Do not edit.
  *
- * Regenerate with \`npm run types\` in sdks/js.
+ * Regenerate with \`yarn types\` in sdks/js.
  */
 
 `;
@@ -69,7 +69,7 @@ const shown = relative(join(pkg, "..", ".."), output);
 if (process.argv.includes("--check")) {
   const stored = readFileSync(output, "utf8");
   if (stored !== generated) {
-    console.error(`${shown} is out of step with the spec; run npm run types in sdks/js`);
+    console.error(`${shown} is out of step with the spec; run yarn types in sdks/js`);
     process.exit(1);
   }
   console.log(`${shown} is in step with the spec`);

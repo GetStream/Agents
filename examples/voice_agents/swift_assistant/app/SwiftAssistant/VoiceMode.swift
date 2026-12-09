@@ -1,24 +1,26 @@
 import Combine
-import StreamChatAI
+import StreamAgentsUI
 import StreamVideo
 import StreamVideoSwiftUI
 import StreamWebRTC
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
+import StreamAgentsVoice
 
 /// Talking to Juno, full screen, in the conversation that was open.
 ///
 /// Voice is started on the chat's own session, so the agent joins its call with everything
 /// said so far, and what is said on the call is written into the same channel: the chat shows
-/// it once voice mode is closed. The chat's socket stays open the whole time and is what runs
-/// this phone's tools, so the call is followed with a second, tool-less session of its own.
+/// it once voice mode is closed. The call is followed on the chat's session too, whose socket
+/// runs this phone's tools and carries the person's answers to the ones that ask first.
 ///
 /// The camera button shows Juno what the phone is pointing at: the call's session answers its
 /// vision skill's requests to look with what the camera showed, and the preview is that view.
 ///
 /// What Juno shows while it talks, such as a restaurant's tables, appears under the glow as the
 /// call's session streams it: the router keeps the UI out of what is spoken, and tapping it asks
-/// Juno in the conversation, as in the chat.
+/// Juno in the conversation, as in the chat. The tools it calls for its answer show there too,
+/// as the chat shows them, until it starts to talk.
 struct VoiceMode: View {
     let chat: AgentChat
     /// The chat's session, which voice is started on.
@@ -33,6 +35,10 @@ struct VoiceMode: View {
     @State private var ui: AgentChat.UI?
     /// The turns there were before the call, whose UI the chat already showed.
     @State private var before: Set<String> = []
+    /// Voice starting and the call being joined, which hanging up waits for, so stopping voice
+    /// cannot reach the router before starting it does.
+    @State private var starting: Task<Void, Never>?
+    @State private var isHangingUp = false
 
     private var voice: VoiceSession? { current.session }
 
@@ -64,6 +70,16 @@ struct VoiceMode: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
+            let toolCalls = current.toolCalls(excluding: before)
+            if !toolCalls.isEmpty {
+                ScrollView {
+                    ToolCallsPanel(toolCalls: toolCalls, showToolCalls: true)
+                        .padding(.horizontal)
+                }
+                .frame(maxHeight: 132)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
             if let request = chat.approvals.first {
                 ApprovalCard(request: request, session: session)
                     .id(request.id)
@@ -85,9 +101,21 @@ struct VoiceMode: View {
         }
         // The card grows as Juno writes it, which moves the glow above it: both ease into place.
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: latestTurnWithUI?.ui?.customData)
-        .task { await start() }
+        .task {
+            let starting = Task { await start() }
+            self.starting = starting
+            await withTaskCancellationHandler { await starting.value } onCancel: { starting.cancel() }
+        }
         .onChange(of: voice?.session.state) { _, state in
-            if state == .ended { dismiss() }
+            // Juno left, or the call's socket stopped: hang up, rather than leave this phone and
+            // Juno on a call nothing shows.
+            if state == .ended { Task { await hangUp() } }
+        }
+        .onChange(of: voice?.session.isOnCall) { wasOnCall, isOnCall in
+            // Voice stopped, here or on another device, which carries the conversation on in
+            // writing: leave the call Juno left. Voice is not stopped again, which would end a
+            // call started since. Only Juno leaving counts, not the call's session arriving.
+            if wasOnCall == true, isOnCall == false { Task { await hangUp(stoppingVoice: false) } }
         }
     }
 
@@ -102,11 +130,11 @@ struct VoiceMode: View {
         ui = chat.makeUI()
         do {
             try await session.startVoice()
-            let voice = try await VoiceSession.attach(
-                agents: Assistant.agents, sessionID: session.id)
+            // On the chat's own session, so the call has the chat's socket, tools and approvals
+            // rather than a second socket of its own.
+            let voice = try VoiceSession(session)
             before = Set(voice.session.turns.map(\.id))
             current.session = voice
-            await voice.session.start()
             await voice.join()
         } catch is CancellationError {
         } catch {
@@ -114,12 +142,18 @@ struct VoiceMode: View {
         }
     }
 
-    /// Leaves the call and takes the agent off it, which carries the conversation on in
-    /// writing. Leaving an attached call keeps the session, and so does not closing the call's
-    /// own `AgentSession`: closing one ends the session, the chat's included.
-    private func hangUp() async {
+    /// Leaves the call and, with `stoppingVoice`, takes the agent off it, which carries the
+    /// conversation on in writing. Leaving a voice session made on the chat's session leaves only
+    /// the call: the chat keeps following the session, which `end()` would close.
+    private func hangUp(stoppingVoice: Bool = true) async {
+        guard !isHangingUp else { return }
+        isHangingUp = true
+        starting?.cancel()
+        await starting?.value
         await voice?.leave()
-        _ = try? await session.stopVoice()
+        if stoppingVoice {
+            _ = try? await session.stopVoice()
+        }
         dismiss()
     }
 }
@@ -131,11 +165,21 @@ struct VoiceMode: View {
 private final class CurrentVoice: ObservableObject {
     @Published var session: VoiceSession? {
         didSet {
+            toolCallStarts = [:]
             following = session?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         }
     }
 
     private var following: AnyCancellable?
+    /// When each tool call shown began, on this phone's clock.
+    private var toolCallStarts: [String: Date] = [:]
+
+    /// The tools Juno calls for its answer on the call, until it starts to talk: the turns in
+    /// `before`, said before the call, show theirs in the chat.
+    func toolCalls(excluding before: Set<String>) -> [ToolCall] {
+        guard let session else { return [] }
+        return ToolCall.latestAnswer(in: session.session.conversation, excluding: before, startedAt: &toolCallStarts)
+    }
 }
 
 /// The UI of one of Juno's turns on the call, as it streams, in a card that scrolls when it is
@@ -145,9 +189,15 @@ private struct VoiceUI: View {
     let turn: Turn
 
     var body: some View {
-        if let ui = turn.ui, let document = AIUIDocument(customData: [AIUIDocument.customDataKey: ui.customData]) {
+        if let ui = turn.ui {
+            let document = MessagePart.UI(
+                format: ui.format, content: ui.content, isStreaming: ui.isStreaming, version: ui.version)
             // The engines take the turn's UI before its view is asked for, as a conversation's do.
-            let _ = host.receive([CallTurn(turn: turn, uiDocument: document)])
+            let _ = host.receive([
+                AIMessage(
+                    id: turn.id, role: .assistant, text: turn.text, isGenerating: ui.isStreaming,
+                    parts: [.ui(document)])
+            ])
             let view = AIUIView(host: host, document: document, messageID: turn.id)
             if view.canShow {
                 ScrollView {
@@ -158,17 +208,6 @@ private struct VoiceUI: View {
             }
         }
     }
-}
-
-/// One of Juno's turns on the call, as the renderers read a reply.
-private struct CallTurn: AIMessage {
-    let turn: Turn
-    let uiDocument: AIUIDocument?
-
-    var id: String { turn.id }
-    var role: AIMessageRole { .assistant }
-    var text: String { turn.text }
-    var isGenerating: Bool { turn.ui?.isStreaming == true }
 }
 
 /// What the camera shows, which is what Juno sees when it looks.
@@ -272,7 +311,7 @@ private struct AgentPresence: View {
     var body: some View {
         VStack(spacing: 16) {
             Spacer()
-            AIVoiceGlowView(
+            VoiceGlow(
                 state: state,
                 colors: heard?.speaker == .person ? Self.personColors : nil,
                 audioLevel: heard?.level)
@@ -344,7 +383,7 @@ private struct AgentPresence: View {
         }
     }
 
-    private var state: AIVoiceAgentState {
+    private var state: CallConnectionState {
         guard let voice else { return isStarting ? .connecting : .idle }
         guard voice.call != nil else { return .connecting }
         switch heard?.speaker {
@@ -392,24 +431,29 @@ private struct ApprovalCard: View {
     let request: ToolApprovalRequest
     let session: AgentSession
 
-    @State private var state = AIToolApprovalState()
+    @State private var isSending = false
+    @State private var failed = false
 
     var body: some View {
-        AIToolApprovalCard(
-            approval: AIToolApproval(
+        ToolApprovalCard(
+            approval: ToolApproval(
+                id: request.id,
                 title: request.approval.title,
-                message: request.approval.message,
+                message: request.approval.message ?? "",
                 reason: request.reason.isEmpty ? nil : request.reason,
-                allowTitle: request.approval.allowTitle,
-                declineTitle: request.approval.declineTitle),
-            state: state
+                allowTitle: request.approval.allowTitle ?? "Allow",
+                declineTitle: request.approval.declineTitle ?? "Decline",
+                isSending: isSending,
+                failed: failed)
         ) { allowed in
-            state = AIToolApprovalState(isSending: true)
+            isSending = true
+            failed = false
             Task {
                 do {
                     try await session.decide(request.id, allowed: allowed)
                 } catch {
-                    state = AIToolApprovalState(failed: true)
+                    isSending = false
+                    failed = true
                 }
             }
         }

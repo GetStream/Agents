@@ -56,10 +56,14 @@ struct BackendError: LocalizedError {
     }
 }
 
-/// The app's settings: how the agent answers, and the brand its UI wears.
+/// The app's settings: how the agent answers, and the brand applied to its UI.
 struct SettingsScreen: View {
+    /// Where whether this device's new conversations may have UI is kept.
+    static let cardsKey = "cardsInNewConversations"
+
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Brand.storageKey) private var brand = Brand.stream
+    @AppStorage(SettingsScreen.cardsKey) private var cards = true
     @State private var format: ReplyFormat?
     @State private var isChoosing = false
     @State private var failure: String?
@@ -96,6 +100,14 @@ struct SettingsScreen: View {
                     }
                 }
                 Section {
+                    Toggle("Interactive UI", isOn: $cards)
+                } footer: {
+                    Text("""
+                    Off leaves the UI instructions the replies above chose out of this device's \
+                    new conversations, so the agent is expected to answer in text.
+                    """)
+                }
+                Section {
                     ForEach(Brand.allCases) { choice in
                         Button {
                             brand = choice
@@ -124,7 +136,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Brand")
                 } footer: {
-                    Text("The accent and corners the agent's UI wears, in every conversation, straight away.")
+                    Text("The accent and corners of the agent's UI, in every conversation, straight away.")
                 }
             }
             .navigationTitle("Settings")

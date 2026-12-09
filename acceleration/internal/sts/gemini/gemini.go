@@ -17,11 +17,13 @@ package gemini
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -31,6 +33,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -69,6 +72,22 @@ const maxDuration = 15 * time.Minute
 // conversation is given up on.
 const resumeAttempts = 3
 
+// resumeBackoff is the base delay between resume attempts, scaled by attempt number.
+const resumeBackoff = 500 * time.Millisecond
+
+// geminiState is the connection lifecycle of a session.
+type geminiState int
+
+const (
+	stateUnstarted geminiState = iota
+	stateConnecting
+	stateConnected
+	stateResuming
+	stateFailed
+	stateClosing
+	stateClosed
+)
+
 // requiredThinking is the level a model that refuses a setup without one is given when
 // nobody asked: its floor, since thinking spends the latency budget before the first word.
 // 3.8 Live Extended Thinking takes LOW, MEDIUM or HIGH and closes the socket otherwise.
@@ -76,11 +95,16 @@ var requiredThinking = map[string]string{"gemini-3.8-live-extended-thinking": "L
 
 // nonBlockingModels are the models whose NON_BLOCKING calls have been heard keeping the
 // conversation going and saying an update's detail (probed 2026-10-24). 3.8 Live Extended
-// Thinking times out answering a tool call either way, so it is left blocking.
-var nonBlockingModels = map[string]bool{"gemini-3.1-flash-live-preview": true, "gemini-3.8-live": true}
+// Thinking times out answering a tool call either way, so it is left blocking. 4 Live is one
+// of them only at its fast default: thinking at LOW or above it closes the socket on an
+// answer's scheduling (probed 2026-12-02), and runs the call in the background undeclared.
+var nonBlockingModels = map[string]bool{"gemini-3.1-flash-live-preview": true, "gemini-3.8-live": true, "gemini-4-live": true}
 
-// TakesNonBlocking reports whether a model's tools are best declared NON_BLOCKING.
-func TakesNonBlocking(model string) bool { return nonBlockingModels[model] }
+// TakesNonBlocking reports whether a model's tools are best declared NON_BLOCKING at the
+// thinking level asked for, where empty or MINIMAL is the fast default.
+func TakesNonBlocking(model, thinkingLevel string) bool {
+	return nonBlockingModels[model] && (thinkingLevel == "" || strings.EqualFold(thinkingLevel, "MINIMAL"))
+}
 
 // activityStart and activityEnd are the detector's "Start of sentence" and "End of sentence"
 // signals (https://ai.google.dev/api/live#VoiceActivity). The end arrives with the reply
@@ -289,17 +313,19 @@ type voiceActivity struct {
 }
 
 type serverContent struct {
-	ModelTurn           *content       `json:"modelTurn"`
-	InputTranscription  *transcription `json:"inputTranscription"`
-	OutputTranscription *transcription `json:"outputTranscription"`
-	TurnComplete        bool           `json:"turnComplete"`
-	GenerationComplete  bool           `json:"generationComplete"`
-	Interrupted         bool           `json:"interrupted"`
-	InteractionStatus   string         `json:"interactionStatus"`
+	ModelTurn               *content       `json:"modelTurn"`
+	InputTranscription      *transcription `json:"inputTranscription"`
+	InterimInputTranscription *transcription `json:"interimInputTranscription"`
+	OutputTranscription     *transcription `json:"outputTranscription"`
+	TurnComplete            bool           `json:"turnComplete"`
+	GenerationComplete      bool           `json:"generationComplete"`
+	Interrupted             bool           `json:"interrupted"`
+	InteractionStatus       string         `json:"interactionStatus"`
 }
 
 type transcription struct {
-	Text string `json:"text"`
+	Text     string `json:"text"`
+	Finished *bool  `json:"finished,omitempty"`
 }
 
 type toolCall struct {
@@ -347,6 +373,14 @@ type STS struct {
 	emitter *sts.Emitter
 
 	mu sync.Mutex
+	// state tracks the connection lifecycle. sessionCtx is derived from the call context
+	// passed to Start without inheriting its cancellation, and is cancelled by Close so
+	// in-flight dials and resume backoffs abort immediately. loopDone closes when readLoop
+	// exits.
+	state         geminiState
+	sessionCtx    context.Context
+	sessionCancel context.CancelFunc
+	loopDone      chan struct{}
 	// conn is the live connection. It changes when the session is resumed, so every use
 	// reads it under the lock.
 	conn *websocket.Conn
@@ -360,6 +394,7 @@ type STS struct {
 	// the caller stopped, which lastHeardAt stands in for when it said nothing.
 	hearing     strings.Builder
 	listening   bool
+	interimSent bool
 	lastHeardAt time.Time
 	endedAt     time.Time
 	heardAt     time.Time
@@ -372,6 +407,8 @@ type STS struct {
 	// spans several cost, since the server reports each turn on its own.
 	turn       *sts.Turn
 	generation int
+	said       strings.Builder
+	saidClosed bool
 	usage      sts.Usage
 	carried    sts.Usage
 	// muted drops the rest of a reply the caller cut off from this side, since the API
@@ -386,9 +423,7 @@ type STS struct {
 	// carry back.
 	calls map[string]string
 	// handle is what the session can be resumed with, once the server has issued one.
-	handle  string
-	started bool
-	closed  bool
+	handle string
 }
 
 // New validates the options and returns an unstarted provider.
@@ -458,30 +493,85 @@ func CapabilitiesFor(model string) sts.Capabilities {
 // reports the session is ready for audio.
 func (s *STS) Start(ctx context.Context) error {
 	s.mu.Lock()
-	if s.started {
+	if s.state == stateClosing || s.state == stateClosed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("gemini: session closed"))
+	}
+	if s.state != stateUnstarted {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("gemini: already started"))
 	}
-	s.started = true
+	sessionCtx, sessionCancel := context.WithCancel(context.WithoutCancel(ctx))
+	s.state = stateConnecting
+	s.sessionCtx = sessionCtx
+	s.sessionCancel = sessionCancel
 	s.mu.Unlock()
 
-	conn, err := s.connect(ctx, "")
+	dialCtx, cancelDial := context.WithCancel(ctx)
+	stopCancel := context.AfterFunc(sessionCtx, cancelDial)
+	conn, err := s.connect(dialCtx, "")
+	stopCancel()
+	cancelDial()
 	if err != nil {
+		sessionCancel()
+		s.mu.Lock()
+		if s.state == stateConnecting {
+			s.state = stateUnstarted
+			s.sessionCtx = nil
+			s.sessionCancel = nil
+		}
+		s.mu.Unlock()
 		return err
 	}
+
 	s.mu.Lock()
+	if s.state != stateConnecting {
+		s.mu.Unlock()
+		conn.Close()
+		return stack.Wrap(errors.New("gemini: session closed"))
+	}
+	done := make(chan struct{})
+	s.state = stateConnected
 	s.conn = conn
+	s.loopDone = done
 	s.mu.Unlock()
 
 	s.emitter.Send(sts.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-	go s.readLoop(conn)
+	goroutine.Go(sessionCtx, func() {
+		defer close(done)
+		s.readLoop(conn)
+	})
 	return nil
 }
 
 // connect dials and configures one connection, resuming an earlier session when given its
 // handle.
 func (s *STS) connect(ctx context.Context, handle string) (*websocket.Conn, error) {
-	dialer := &websocket.Dialer{HandshakeTimeout: s.options.HandshakeTimeout}
+	// gorilla/websocket ignores ctx cancellation while waiting on the HTTP upgrade
+	// response; closing the underlying net.Conn on ctx.Done aborts both the upgrade and
+	// the setup handshake when Close cancels the session context.
+	var baseDialer net.Dialer
+	var stopDial func() bool
+	defer func() {
+		if stopDial != nil {
+			stopDial()
+		}
+	}()
+	dialer := &websocket.Dialer{
+		HandshakeTimeout: s.options.HandshakeTimeout,
+		NetDialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			if stopDial != nil {
+				stopDial()
+				stopDial = nil
+			}
+			nc, err := baseDialer.DialContext(dialCtx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			stopDial = context.AfterFunc(ctx, func() { _ = nc.Close() })
+			return nc, nil
+		},
+	}
 	conn, response, _, err := s.keys.Dial(ctx, dialer, func(key string) (string, http.Header) {
 		return s.endpoint(key), nil
 	})
@@ -491,9 +581,7 @@ func (s *STS) connect(ctx context.Context, handle string) (*websocket.Conn, erro
 		}
 		return nil, stack.Wrap(fmt.Errorf("gemini: dial: %w", err))
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-	if err := s.handshake(conn, handle); err != nil {
+	if err := s.handshake(ctx, conn, handle); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -619,31 +707,72 @@ func (s *STS) Events() <-chan sts.Event { return s.emitter.Events() }
 // came, so it is billed once like every other.
 func (s *STS) Close() error {
 	s.mu.Lock()
-	if s.closed {
+	if s.state == stateClosing || s.state == stateClosed {
 		s.mu.Unlock()
 		return nil
 	}
-	s.closed = true
+	prev := s.state
+	s.state = stateClosing
 	conn := s.conn
-	if s.turn != nil && conn != nil {
+	cancel := s.sessionCancel
+	loopDone := s.loopDone
+	if prev == stateConnected && s.turn != nil && conn != nil {
 		s.quiet = make(chan struct{})
 	}
 	quiet := s.quiet
 	s.mu.Unlock()
 
+	if prev == stateConnected && conn != nil {
+		if err := s.trySendCloseFrame(conn, clientMessage{RealtimeInput: &realtimeInput{AudioStreamEnd: true}}, time.Now().Add(closeGrace)); err != nil {
+			s.logger.Debug("could not signal audio stream end on close", "error", err)
+		}
+	}
+
 	if quiet != nil {
 		grace := time.NewTimer(closeGrace)
 		select {
 		case <-quiet:
+		case <-loopDone:
 		case <-grace.C:
 		}
 		grace.Stop()
 	}
-	s.settleTurn(true)
+	if cancel != nil {
+		cancel()
+	}
 	if conn != nil {
 		conn.Close()
 	}
+	// Give a behind consumer up to closeGrace to accept the final billing event without
+	// deadlocking on one that stopped reading, then close the emitter before waiting for
+	// readLoop so a readLoop blocked in emitter.Send unblocks.
+	s.flushHearing(sts.CaptureIncomplete, func(ev sts.Event) {
+		_ = s.emitter.SendWithin(ev, closeGrace)
+	})
+	s.settle(true, func(ev sts.Event) {
+		if !s.emitter.SendWithin(ev, closeGrace) {
+			s.logger.Warn("the reply open at close was not billed: its events were not read")
+		}
+	})
+	// If readLoop already took over settling the turn on a server disconnect, give a behind
+	// consumer up to closeGrace to drain its final events before closing the emitter.
+	if (prev == stateFailed || prev == stateResuming) && loopDone != nil {
+		grace := time.NewTimer(closeGrace)
+		select {
+		case <-loopDone:
+		case <-grace.C:
+		}
+		grace.Stop()
+	}
 	s.emitter.Close()
+	if loopDone != nil {
+		<-loopDone
+	}
+
+	s.mu.Lock()
+	s.conn = nil
+	s.state = stateClosed
+	s.mu.Unlock()
 	return nil
 }
 
@@ -681,7 +810,7 @@ func refusesKey(err error) bool {
 }
 
 // handshake configures the session and waits for the server to accept it.
-func (s *STS) handshake(conn *websocket.Conn, handle string) error {
+func (s *STS) handshake(ctx context.Context, conn *websocket.Conn, handle string) error {
 	payload, err := json.Marshal(clientMessage{Setup: s.setup(handle)})
 	if err != nil {
 		return stack.Wrap(err)
@@ -696,7 +825,7 @@ func (s *STS) handshake(conn *websocket.Conn, handle string) error {
 	_, raw, err := conn.ReadMessage()
 	if err != nil {
 		if refusesKey(err) {
-			s.keys.InvalidKey()
+			s.keys.InvalidKey(ctx)
 		}
 		return stack.Wrap(fmt.Errorf("gemini: read setup: %w", err))
 	}
@@ -786,15 +915,27 @@ func (s *STS) turnOf(text string) error {
 
 func (s *STS) send(frame clientMessage) error {
 	s.mu.Lock()
-	conn, started, closed := s.conn, s.started, s.closed
+	conn, state := s.conn, s.state
 	s.mu.Unlock()
-	if closed {
+	switch state {
+	case stateClosing, stateClosed:
 		return stack.Wrap(errors.New("gemini: session closed"))
-	}
-	if !started || conn == nil {
+	case stateResuming:
+		return stack.Wrap(errors.New("gemini: reconnecting"))
+	case stateFailed:
+		return stack.Wrap(errors.New("gemini: session failed"))
+	case stateConnected:
+		if conn == nil {
+			return stack.Wrap(errors.New("gemini: not started"))
+		}
+	default:
 		return stack.Wrap(errors.New("gemini: not started"))
 	}
 
+	return s.sendOn(conn, frame)
+}
+
+func (s *STS) sendOn(conn *websocket.Conn, frame clientMessage) error {
 	payload, err := json.Marshal(frame)
 	if err != nil {
 		return stack.Wrap(err)
@@ -807,14 +948,37 @@ func (s *STS) send(frame clientMessage) error {
 	return nil
 }
 
+// trySendCloseFrame sends a best-effort frame during Close without blocking behind a
+// stalled audio write: if writeMu is already held, Close skips straight to conn.Close(),
+// which unblocks the stuck writer immediately without racing on conn.SetWriteDeadline.
+func (s *STS) trySendCloseFrame(conn *websocket.Conn, frame clientMessage, deadline time.Time) error {
+	payload, err := json.Marshal(frame)
+	if err != nil {
+		return stack.Wrap(err)
+	}
+	if !s.writeMu.TryLock() {
+		return nil
+	}
+	defer s.writeMu.Unlock()
+	_ = conn.SetWriteDeadline(deadline)
+	if err := conn.WriteMessage(websocket.TextMessage, payload); err != nil {
+		return stack.Wrap(fmt.Errorf("gemini: write: %w", err))
+	}
+	return nil
+}
+
 // readLoop translates server frames into events until the connection ends, then resumes
 // the session if it can.
 func (s *STS) readLoop(conn *websocket.Conn) {
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
-			s.handleReadError(err)
-			return
+			_ = conn.Close()
+			conn = s.handleReadError(err)
+			if conn == nil {
+				return
+			}
+			continue
 		}
 
 		var message serverMessage
@@ -829,48 +993,83 @@ func (s *STS) readLoop(conn *websocket.Conn) {
 // handleReadError resumes the session where the server has given it a handle, and reports
 // the loss where it has not. A reply cut off by a dropped connection is settled either way,
 // because the audio the model was about to send is not coming.
-func (s *STS) handleReadError(err error) {
+func (s *STS) handleReadError(err error) *websocket.Conn {
 	s.mu.Lock()
-	closed, handle := s.closed, s.handle
-	s.mu.Unlock()
-	if closed {
-		return
+	if s.state == stateClosing || s.state == stateClosed {
+		s.mu.Unlock()
+		return nil
 	}
+	handle := s.handle
+	s.conn = nil
+	if handle != "" {
+		s.state = stateResuming
+	} else {
+		s.state = stateFailed
+	}
+	s.mu.Unlock()
 
+	if handle != "" {
+		s.flushHearing(sts.CaptureGapDetected, s.emitter.Send)
+	} else {
+		s.flushHearing(sts.CaptureIncomplete, s.emitter.Send)
+	}
 	s.settleTurn(true)
-	if handle != "" && s.resume(handle) {
-		return
+	// Clear mute after settling the turn: s.turn is now nil so a concurrent Interrupt
+	// cannot re-mute before the resumed connection opens a new reply.
+	s.unmute()
+	if handle != "" {
+		return s.resume(handle)
 	}
 	if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 		s.emitter.Send(sts.Disconnected{Provider: ProviderName, Model: s.options.Model, Clean: true, At: time.Now()})
-		return
+		return nil
 	}
 	s.emitter.Send(sts.Error{Provider: ProviderName, Model: s.options.Model, Err: err, Context: "read", Fatal: true})
+	return nil
 }
 
 // resume dials the session again with its handle, so the conversation carries on where it
-// was. It reports whether it managed to.
-func (s *STS) resume(handle string) bool {
+// was. It returns the live connection, or nil when closed or retries are exhausted.
+func (s *STS) resume(handle string) *websocket.Conn {
+	s.mu.Lock()
+	sessionCtx := s.sessionCtx
+	s.mu.Unlock()
+	if sessionCtx.Err() != nil {
+		return nil
+	}
+
 	s.emitter.Send(sts.Disconnected{Provider: ProviderName, Model: s.options.Model, Reason: "resuming", Clean: true, At: time.Now()})
 
 	var err error
 	for attempt := 0; attempt < resumeAttempts; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), s.options.HandshakeTimeout)
+		ctx, cancel := context.WithTimeout(sessionCtx, s.options.HandshakeTimeout)
 		var conn *websocket.Conn
 		conn, err = s.connect(ctx, handle)
 		cancel()
 		if err != nil {
+			if sessionCtx.Err() != nil {
+				return nil
+			}
 			s.logger.Warn("could not resume the session", "attempt", attempt+1, "error", err)
-			time.Sleep(time.Duration(attempt+1) * 500 * time.Millisecond)
+			if attempt+1 < resumeAttempts {
+				backoff := time.NewTimer(time.Duration(attempt+1) * resumeBackoff)
+				select {
+				case <-sessionCtx.Done():
+					backoff.Stop()
+					return nil
+				case <-backoff.C:
+				}
+			}
 			continue
 		}
 
 		s.mu.Lock()
-		if s.closed {
+		if s.state != stateResuming {
 			s.mu.Unlock()
 			conn.Close()
-			return true
+			return nil
 		}
+		s.state = stateConnected
 		s.conn = conn
 		// Whether a resumed connection restarts the offsets is not documented. Counting
 		// afresh is right if it does, and if it does not, detected drops offsets past what
@@ -879,12 +1078,19 @@ func (s *STS) resume(handle string) bool {
 		s.mu.Unlock()
 
 		s.emitter.Send(sts.Connected{Provider: ProviderName, Model: s.options.Model, At: time.Now()})
-		go s.readLoop(conn)
-		return true
+		return conn
 	}
 
+	s.mu.Lock()
+	if s.state != stateResuming {
+		s.mu.Unlock()
+		return nil
+	}
+	s.state = stateFailed
+	s.mu.Unlock()
+
 	s.emitter.Send(sts.Error{Provider: ProviderName, Model: s.options.Model, Err: err, Context: "resume", Fatal: true})
-	return false
+	return nil
 }
 
 func (s *STS) handleMessage(message serverMessage) {
@@ -926,11 +1132,24 @@ func (s *STS) handleMessage(message serverMessage) {
 	}
 }
 
+func finalityOf(t transcription) sts.Finality {
+	if t.Finished != nil && *t.Finished {
+		return sts.FinalityFinal
+	}
+	return sts.FinalityUnspecified
+}
+
 // handleContent is where the conversation happens: what the caller said, what the model
 // said back, and where each turn ended.
 func (s *STS) handleContent(server serverContent) {
+	heardInFrame := false
+	if server.InterimInputTranscription != nil && server.InterimInputTranscription.Text != "" {
+		s.heardInterim(server.InterimInputTranscription.Text)
+		heardInFrame = true
+	}
 	if server.InputTranscription != nil && server.InputTranscription.Text != "" {
-		s.heard(server.InputTranscription.Text)
+		s.heard(*server.InputTranscription)
+		heardInFrame = true
 	}
 	if server.OutputTranscription != nil && server.OutputTranscription.Text != "" {
 		// The words can come before the audio, so they settle the caller's turn first,
@@ -944,11 +1163,26 @@ func (s *STS) handleContent(server serverContent) {
 			s.finishHearing()
 			turn := s.currentTurn()
 			turn.Said(server.OutputTranscription.Text)
-			s.emitter.Send(sts.OutputTranscript{ResponseID: turn.ID, Mode: stt.ModeDelta, Text: server.OutputTranscription.Text})
+			s.mu.Lock()
+			s.said.WriteString(server.OutputTranscription.Text)
+			s.mu.Unlock()
+			s.emitter.Send(sts.OutputTranscript{
+				ResponseID:       turn.ID,
+				Generation:       turn.Generation,
+				Mode:             stt.ModeDelta,
+				Text:             server.OutputTranscription.Text,
+				SegmentID:        turn.ID,
+				ProviderFinality: finalityOf(*server.OutputTranscription),
+			})
 		}
 	}
 	if server.ModelTurn != nil {
 		s.spoke(*server.ModelTurn)
+	}
+	// Only close output transcripts on generationComplete when the reply is not an
+	// IN_PROGRESS extended-thinking filler whose final answer is still to come on the same turn.
+	if server.GenerationComplete && server.InteractionStatus != interactionInProgress {
+		s.finishGeneratedOutput()
 	}
 	// Either boundary is the model's turn ending, so whatever was being dropped after a
 	// local interrupt has now all arrived, and the next turn starts unmuted.
@@ -959,18 +1193,52 @@ func (s *STS) handleContent(server serverContent) {
 	// A turn that ends with the interaction still in progress is a filler spoken while
 	// the model reasons or waits on a tool, so the reply stays open and a local interrupt
 	// in the pause still has something to cut off.
-	if server.TurnComplete && server.InteractionStatus == interactionInProgress {
-		s.finishHearing()
-		s.carryUsage()
-	} else if server.TurnComplete {
-		s.finishHearing()
-		// A reply muted here was cut off, whether or not the model noticed before it ended.
-		s.mu.Lock()
-		cut := s.muted
-		s.mu.Unlock()
-		s.settleTurn(cut)
-		s.unmute()
+	// If the caller just barged in inside the same frame (Interrupted + InputTranscription),
+	// do not close their fresh speech with the old reply's turnComplete.
+	if server.TurnComplete {
+		if !(server.Interrupted && heardInFrame) {
+			s.finishHearing()
+		}
+		if server.InteractionStatus == interactionInProgress {
+			s.carryUsage()
+		} else {
+			// A reply muted here was cut off, whether or not the model noticed before it ended.
+			s.mu.Lock()
+			cut := s.muted
+			s.mu.Unlock()
+			s.settleTurn(cut)
+			s.unmute()
+		}
 	}
+}
+
+// finishGeneratedOutput closes the current reply's output transcript as soon as the model
+// reports generationComplete, which can arrive seconds before turnComplete.
+func (s *STS) finishGeneratedOutput() {
+	s.mu.Lock()
+	if s.turn == nil || s.muted || s.saidClosed {
+		s.mu.Unlock()
+		return
+	}
+	text := strings.TrimSpace(s.said.String())
+	if text == "" {
+		s.mu.Unlock()
+		return
+	}
+	s.saidClosed = true
+	turnID := s.turn.ID
+	gen := s.turn.Generation
+	s.mu.Unlock()
+
+	s.emitter.Send(sts.OutputTranscript{
+		ResponseID:       turnID,
+		Generation:       gen,
+		Mode:             stt.ModeFinal,
+		Text:             text,
+		SegmentID:        turnID,
+		ProviderFinality: sts.FinalityFinal,
+		GroupClosed:      true,
+	})
 }
 
 // carryUsage keeps what the turn that just ended cost for the reply it belongs to.
@@ -978,6 +1246,7 @@ func (s *STS) carryUsage() {
 	s.mu.Lock()
 	if s.turn != nil {
 		s.carried = sumUsage(s.carried, s.usage)
+		s.saidClosed = false
 	}
 	s.usage = sts.Usage{}
 	s.mu.Unlock()
@@ -989,32 +1258,85 @@ func (s *STS) unmute() {
 	s.mu.Unlock()
 }
 
-// heard is a piece of what the caller is saying. The first piece of a turn is also the
-// only word this API gives that the caller started talking.
-func (s *STS) heard(text string) {
+// heardInterim forwards a provisional during-speech hypothesis only before committed
+// deltas have started accumulating, so it never wipes already-committed prefix text.
+func (s *STS) heardInterim(text string) {
 	s.mu.Lock()
 	first := !s.listening
 	s.listening = true
 	s.lastHeardAt = time.Now()
-	s.hearing.WriteString(text)
+	hasCommitted := s.hearing.Len() > 0
+	if !hasCommitted {
+		s.interimSent = true
+	}
 	participant := s.participant
 	s.mu.Unlock()
 
 	if first {
 		s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
 	}
-	s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeDelta, Text: text})
+	if !hasCommitted {
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeReplacement,
+			Text:             text,
+			ProviderFinality: sts.FinalityProvisional,
+		})
+	}
 }
 
-// detected keeps the moment the server's detector says the caller stopped: the wall time the
-// audio at its offset was sent. A start clears an end the turn before left unused.
+// heard is a piece of what the caller is saying. The first piece of a turn opens speech
+// when the server's voice activity detector did not already announce ACTIVITY_START.
+func (s *STS) heard(t transcription) {
+	s.mu.Lock()
+	first := !s.listening
+	s.listening = true
+	s.lastHeardAt = time.Now()
+	replacingInterim := s.interimSent && s.hearing.Len() == 0
+	s.interimSent = false
+	s.hearing.WriteString(t.Text)
+	participant := s.participant
+	s.mu.Unlock()
+
+	if first {
+		s.emitter.Send(sts.SpeechStarted{Participant: participant, At: time.Now()})
+	}
+	mode := stt.ModeDelta
+	if replacingInterim {
+		mode = stt.ModeReplacement
+	}
+	s.emitter.Send(sts.InputTranscript{
+		Participant:      participant,
+		Mode:             mode,
+		Text:             t.Text,
+		ProviderFinality: finalityOf(t),
+	})
+}
+
+// detected keeps the moment the server's detector says the caller started or stopped: the
+// wall time the audio at its offset was sent. ACTIVITY_START opens speech immediately (even
+// before any transcript arrives or when input transcription is off) and clears any stale
+// timing from the turn before.
 func (s *STS) detected(activity voiceActivity) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if activity.Type == activityStart {
 		s.endedAt = time.Time{}
+		s.lastHeardAt = time.Time{}
+		first := !s.listening
+		s.listening = true
+		participant := s.participant
+		s.mu.Unlock()
+		if first {
+			var startMs *int64
+			if offset, err := time.ParseDuration(activity.AudioOffset); err == nil {
+				ms := offset.Milliseconds()
+				startMs = &ms
+			}
+			s.emitter.Send(sts.SpeechStarted{Participant: participant, AudioStartMs: startMs, At: time.Now()})
+		}
 		return
 	}
+	defer s.mu.Unlock()
 	if activity.Type != activityEnd {
 		return
 	}
@@ -1029,21 +1351,35 @@ func (s *STS) detected(activity voiceActivity) {
 	s.endedAt = s.sentAt.Add(-time.Duration(behindMs * float64(time.Millisecond)))
 }
 
+func (s *STS) drainHearingLocked() (text string, interimOnly bool, stoppedAt time.Time, participant sts.Participant, ok bool) {
+	if !s.listening {
+		return "", false, time.Time{}, sts.Participant{}, false
+	}
+	s.listening = false
+	text = strings.TrimSpace(s.hearing.String())
+	s.hearing.Reset()
+	interimOnly = text == "" && s.interimSent
+	s.interimSent = false
+	stoppedAt = s.lastHeardAt
+	s.lastHeardAt = time.Time{}
+	if !s.endedAt.IsZero() {
+		stoppedAt = s.endedAt
+		s.endedAt = time.Time{}
+	}
+	if stoppedAt.IsZero() {
+		stoppedAt = time.Now()
+	}
+	return text, interimOnly, stoppedAt, s.participant, true
+}
+
 // finishHearing settles the caller's turn: the transcript so far becomes the final one, and
 // the detector's end of speech, or else the last piece heard, is the moment they stopped.
 func (s *STS) finishHearing() {
 	s.mu.Lock()
-	if !s.listening {
+	text, interimOnly, stoppedAt, participant, ok := s.drainHearingLocked()
+	if !ok {
 		s.mu.Unlock()
 		return
-	}
-	s.listening = false
-	text := strings.TrimSpace(s.hearing.String())
-	s.hearing.Reset()
-	stoppedAt := s.lastHeardAt
-	if !s.endedAt.IsZero() {
-		stoppedAt = s.endedAt
-		s.endedAt = time.Time{}
 	}
 	// A reply already open takes the stop: none that follows answers it.
 	answered := s.turn != nil
@@ -1052,17 +1388,61 @@ func (s *STS) finishHearing() {
 	} else {
 		s.heardAt = stoppedAt
 	}
-	participant := s.participant
 	s.mu.Unlock()
 
 	if text != "" {
-		s.emitter.Send(sts.InputTranscript{Participant: participant, Mode: stt.ModeFinal, Text: text})
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+		})
+	} else if interimOnly {
+		s.emitter.Send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             "",
+			ProviderFinality: sts.FinalityProvisional,
+			GroupClosed:      true,
+		})
 	}
 	s.emitter.Send(sts.SpeechStopped{Participant: participant, At: stoppedAt, Answered: answered})
 }
 
+// flushHearing drains any uncommitted caller transcript across a disconnect, resume or
+// close so buffered words are not silently dropped or merged into a later utterance.
+func (s *STS) flushHearing(status sts.CaptureStatus, send func(sts.Event)) {
+	s.mu.Lock()
+	text, interimOnly, _, participant, ok := s.drainHearingLocked()
+	s.mu.Unlock()
+
+	if !ok {
+		return
+	}
+	if text != "" {
+		send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             text,
+			ProviderFinality: sts.FinalityUnspecified,
+			GroupClosed:      true,
+			CaptureStatus:    status,
+		})
+	} else if interimOnly {
+		send(sts.InputTranscript{
+			Participant:      participant,
+			Mode:             stt.ModeFinal,
+			Text:             "",
+			ProviderFinality: sts.FinalityProvisional,
+			GroupClosed:      true,
+			CaptureStatus:    status,
+		})
+	}
+}
+
 // spoke forwards the audio in a model turn. Text parts are the model's thoughts and are
-// not spoken, so they are not forwarded as anything.
+// not spoken, so they are not forwarded as anything and must not prematurely close caller speech.
 func (s *STS) spoke(turn content) {
 	// The rest of a reply the caller cut off from this side is not a new reply, so it is
 	// dropped before it can end the caller's turn or open one.
@@ -1072,11 +1452,14 @@ func (s *STS) spoke(turn content) {
 	if muted {
 		return
 	}
-	s.finishHearing()
-
+	finishedHearing := false
 	for _, piece := range turn.Parts {
 		if piece.InlineData == nil || !strings.HasPrefix(piece.InlineData.MimeType, "audio/") {
 			continue
+		}
+		if !finishedHearing {
+			s.finishHearing()
+			finishedHearing = true
 		}
 		raw, err := base64.StdEncoding.DecodeString(piece.InlineData.Data)
 		if err != nil {
@@ -1093,6 +1476,8 @@ func (s *STS) spoke(turn content) {
 func (s *STS) asked(call toolCall) {
 	s.finishHearing()
 	turn := s.currentTurn()
+	// One reply can chain several toolCall messages, so each message is a round of its own.
+	round := rand.Text()
 
 	for _, function := range call.FunctionCalls {
 		s.mu.Lock()
@@ -1103,7 +1488,7 @@ func (s *STS) asked(call toolCall) {
 		if arguments == "" {
 			arguments = "{}"
 		}
-		s.emitter.Send(sts.ToolCall{ResponseID: turn.ID, CallID: function.ID, Name: function.Name, Arguments: arguments})
+		s.emitter.Send(sts.ToolCall{ResponseID: turn.ID, Round: round, CallID: function.ID, Name: function.Name, Arguments: arguments})
 	}
 }
 
@@ -1120,6 +1505,8 @@ func (s *STS) currentTurn() *sts.Turn {
 	turn := sts.NewTurn("", s.generation, s.heardAt)
 	s.heardAt = time.Time{}
 	s.turn = turn
+	s.said.Reset()
+	s.saidClosed = false
 	s.mu.Unlock()
 
 	s.emitter.Send(sts.ResponseStarted{ResponseID: turn.ID, Generation: turn.Generation, At: time.Now()})
@@ -1129,6 +1516,10 @@ func (s *STS) currentTurn() *sts.Turn {
 // settleTurn closes the reply in flight, if there is one, and reports it with what the
 // server said it cost, or an estimate from what it streamed where the server said nothing.
 func (s *STS) settleTurn(interrupted bool) {
+	s.settle(interrupted, s.emitter.Send)
+}
+
+func (s *STS) settle(interrupted bool, deliver func(sts.Event)) {
 	s.mu.Lock()
 	turn := s.turn
 	usage := sumUsage(s.carried, s.usage)
@@ -1149,7 +1540,7 @@ func (s *STS) settleTurn(interrupted bool) {
 	} else {
 		usage = s.estimator.Estimate(turn)
 	}
-	s.emitter.Send(turn.Complete(ProviderName, s.options.Model, interrupted, usage))
+	deliver(turn.Complete(ProviderName, s.options.Model, interrupted, usage))
 }
 
 // usageOf is what the server's count means in this package's words. Google bills each

@@ -5,6 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
@@ -80,6 +83,20 @@ func TestAHostedCallGoesToWhicheverHostHasTheLeastToAnswer(t *testing.T) {
 	}
 }
 
+func TestAHostedCallsOwnFailureIsToldToTheModelInItsWords(t *testing.T) {
+	pool := NewPool()
+	worker, _ := pool.Register("acme", Registration{Capacity: 1})
+	require.NoError(t, pool.Host(worker, "support", []Tool{investigate}, time.Minute))
+
+	go func() {
+		call := <-worker.ToolCalls()
+		worker.Resolve(call.ID, ToolResult{Failure: "the SDK repository is private"})
+	}()
+	_, err := pool.RunHosted(context.Background(), "acme", "support", ToolCall{ID: "call-1", Name: "investigate_sdk"})
+
+	require.Equal(t, "the SDK repository is private", harness.ToolFailure(err))
+}
+
 func TestAHostedCallFailsWhenItsWorkerGoesAway(t *testing.T) {
 	pool := NewPool()
 	worker, release := pool.Register("acme", Registration{Capacity: 1})
@@ -132,7 +149,7 @@ func (p *progressHeard) HoldTool(id string) bool {
 	return p.holds
 }
 
-func (p *progressHeard) ToolUpdate(id, text string, verbatim bool) {
+func (p *progressHeard) ToolUpdate(id, text string, verbatim bool, custom map[string]any) {
 	p.updates = append(p.updates, id+": "+text)
 }
 
@@ -146,7 +163,7 @@ func TestAWorkerRunningAHostedCallReachesItsConversation(t *testing.T) {
 
 	go func() {
 		call := <-worker.ToolCalls()
-		worker.Update(call.ID, "reading the gradle files", false)
+		worker.Update(call.ID, "reading the gradle files", false, nil)
 		if _, held := worker.Hold(call.ID); !held {
 			t.Error("a call its conversation holds was not held")
 		}
@@ -163,7 +180,7 @@ func TestAWorkerRunningAHostedCallReachesItsConversation(t *testing.T) {
 	if _, held := worker.Hold("call-1"); held {
 		t.Error("an answered call was held")
 	}
-	worker.Update("call-1", "late", false)
+	worker.Update("call-1", "late", false, nil)
 	if len(heard.updates) != 1 {
 		t.Errorf("an answered call's update reached the conversation: %+v", heard.updates)
 	}

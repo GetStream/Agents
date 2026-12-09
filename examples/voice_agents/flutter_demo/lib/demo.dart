@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:http/http.dart' as http;
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 /// Where the router is, where this app's own backend is, and the tools it answers itself.
 ///
@@ -37,7 +37,8 @@ abstract final class Demo {
 
   /// The customer id the router was started with.
   ///
-  /// `compose.yaml` builds the dashboard with `examples`, and a config belongs to one customer.
+  /// A config belongs to one customer. The Volt dashboard shows a numeric app id's configs,
+  /// not those under `examples`.
   static const customerId = 'examples';
 
   /// The `STREAM_API_KEY` the router runs with, passed as
@@ -54,7 +55,7 @@ abstract final class Demo {
     url: routerUrl,
     customerId: customerId,
     apiKey: streamApiKey,
-    userId: userId,
+    user: const StreamUser(id: userId, name: 'Demo caller'),
     token: _streamToken,
   );
 

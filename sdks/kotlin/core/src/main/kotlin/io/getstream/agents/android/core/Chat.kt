@@ -1,3 +1,5 @@
+@file:OptIn(InternalAgentsApi::class)
+
 package io.getstream.agents.android.core
 
 import android.content.Context
@@ -34,7 +36,9 @@ public fun StreamAgents.use(client: ChatClient) {
  * It opens on the client handed over with [use], or else on one built here and connected as the
  * user `setUser` named, with the agents' key, which every session then shares. `ChatClient` is
  * one per process, so one the app built without handing it over is used if it is connected as
- * the same user and refused otherwise, rather than replaced.
+ * the same user and refused otherwise, rather than replaced. A client handed over and connected as
+ * somebody else is refused, and so is one still connected once no user is set, as after signing
+ * out: it can only be the last user's.
  */
 public suspend fun AgentSession.chat(context: Context): ChannelClient {
     val (client, channel) = open(context)
@@ -65,11 +69,10 @@ private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String
     val channel = session.conversationId
     if (channel.isEmpty()) {
         throw AgentsException.Configuration(
-            "this session keeps no transcript, so there is no channel to read: only a text " +
-                "session has one, and an incognito session never does",
+            "this session keeps no transcript, so there is no channel to read: an incognito " +
+                "session never has one",
         )
     }
-    val user = backend.user
     if (ChatClient.isInitialized && ChatClient.instance() !== builtHere) {
         adopt(backend, ChatClient.instance())
     }
@@ -78,13 +81,7 @@ private suspend fun AgentSession.open(context: Context): Pair<ChatClient, String
         open = { connect(context, backend, it.apiKey, it.user, it.token) },
         disconnect = { it.disconnect(flushPersistence = false).await() },
     )
-    val connected = client.getCurrentUser()?.id
-    if (connected != null && user != null && connected != user.id) {
-        throw AgentsException.Configuration(
-            "the chat client is connected as $connected but setUser named ${user.id}: connect " +
-                "it as the same user, or the conversation is somebody else's",
-        )
-    }
+    client.getCurrentUser()?.id?.let { backend.checkConnectedAs("chat", it, "conversation") }
     return client to channel
 }
 
@@ -112,10 +109,12 @@ private suspend fun connect(
     val client = ChatClient.Builder(apiKey, context.applicationContext).build()
     builtHere = client
     val unused = AtomicReference<String?>(token)
+    // The token the client holds, which asking again says was refused.
+    val holding = AtomicReference(token)
     // Stream calls this on a worker thread of its own, and waits for the answer.
     val tokens = object : TokenProvider {
         override fun loadToken(): String =
-            unused.getAndSet(null) ?: runBlocking { backend.streamCredentials(refresh = true).token }
+            unused.getAndSet(null) ?: runBlocking { backend.refreshedStreamToken(holding.get()) }.also(holding::set)
     }
     val connecting = client.connectUser(
         User(id = user.id, name = user.name, image = user.image),
@@ -134,3 +133,10 @@ public fun LiveReasoning.read(message: Message) {
     add(text, offset.toInt(), message.id, id)
 }
 
+/**
+ * The custom data of each agent reply in [messages], oldest first, that shows the socket's UI,
+ * by message id: its own `extraData`, with `ai_ui` replaced. A message missing from it shows its
+ * own.
+ */
+public fun LiveUI.overlay(messages: List<Message>): Map<String, Map<String, Any?>> =
+    overlayCustom(messages.map { it.id to it.extraData })

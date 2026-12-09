@@ -42,12 +42,14 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagegen"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/imagejobs/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/imagerouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // Lease is how far a claim pushes a job's next attempt: the longest draw, imagerouter.Deadline,
@@ -165,7 +167,9 @@ type Options struct {
 	PostBackoff []time.Duration
 	// UntakenWait is how long a draw no provider took waits. Zero is untakenWait. Tests shorten it.
 	UntakenWait time.Duration
-	Logger      *slog.Logger
+	// Tasks enqueues image draw/post tasks onto the shared async runtime.
+	Tasks  tasks.Manager
+	Logger *slog.Logger
 }
 
 // Service queues the pictures agents are asked for and, once started, draws and posts them.
@@ -176,6 +180,7 @@ type Service struct {
 	poll        time.Duration
 	postBackoff []time.Duration
 	untakenWait time.Duration
+	tasks       tasks.Manager
 	logger      *slog.Logger
 
 	// kick wakes the loop: a job was queued, or a slot freed.
@@ -197,7 +202,8 @@ func New(options Options) (*Service, error) {
 	}
 	s := &Service{
 		store: options.Store, images: options.Images, lease: options.Lease, poll: options.Poll,
-		postBackoff: options.PostBackoff, untakenWait: options.UntakenWait, logger: options.Logger, kick: make(chan struct{}, 1),
+		postBackoff: options.PostBackoff, untakenWait: options.UntakenWait, tasks: options.Tasks,
+		logger: options.Logger, kick: make(chan struct{}, 1),
 		drawing: make(chan struct{}, drawSlots), posting: make(chan struct{}, postSlots),
 	}
 	if s.lease <= 0 {
@@ -228,18 +234,51 @@ func (s *Service) Queue(ctx context.Context, request Request) (bool, error) {
 		return false, stack.Wrap(err)
 	}
 	job := store.ImageJob{
-		ID: uuid.NewString(), CustomerID: request.CustomerID, StreamApp: request.StreamApp, CID: request.CID,
+		ID: uuid.NewString(), CustomerID: request.CustomerID, StreamAppPK: request.StreamApp, CID: request.CID,
 		AgentUser: request.AgentUser, SessionID: request.SessionID, TurnID: request.TurnID, ToolCallID: request.ToolCallID,
 		RequestKey: requestKey(request),
 		AgentID:    request.AgentID, CallID: request.CallID, Region: request.Region, Target: request.Target,
 		Tags: request.Tags, Attribution: attribution, Prompt: request.Prompt, AspectRatio: request.AspectRatio,
 	}
-	queued, err := s.store.QueueImageJob(ctx, &job)
+	queued, err := s.store.ImageJobs.Queue(ctx, &job)
 	if err != nil {
 		return false, err
 	}
+	if s.tasks != nil && queued {
+		if _, err := s.tasks.Publish(ctx, imgtasks.DrawImage{JobID: job.ID},
+			tasks.WithTaskID("imagejobs:draw:"+job.ID)); err != nil &&
+			!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
+			s.logger.Warn("could not enqueue image job async task; periodic sweep will pick it up", "job", job.ID, "error", err)
+		}
+	}
 	s.Kick()
 	return queued, nil
+}
+
+// SetPoster attaches the Stream Chat poster without starting the legacy polling goroutine.
+// Used when imagejobs runs under the shared async worker (QueueImageDraw / QueueImagePost).
+func (s *Service) SetPoster(poster Poster) {
+	s.poster = poster
+}
+
+// ProcessDueOnce claims and runs due image jobs until none are immediately due, then
+// schedules a delayed wake if a queued retry or backlogged draw is due before the next
+// periodic tick. Invoked by the shared async worker.
+func (s *Service) ProcessDueOnce(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil || s.ctx.Err() != nil {
+			return nil
+		}
+		claimed, wait := s.runDuePass(ctx)
+		s.working.Wait()
+		if claimed > 0 {
+			continue
+		}
+		if s.tasks != nil && wait > 0 && wait < look && ctx.Err() == nil {
+			_, _ = s.tasks.Publish(ctx, imgtasks.ProcessDue{}, tasks.WithProcessIn(wait))
+		}
+		return nil
+	}
 }
 
 // Start draws the jobs due until ctx ends or Close, posting each into its conversation with
@@ -293,9 +332,14 @@ func (s *Service) Close() {
 	s.working.Wait()
 }
 
-// runDue claims as many jobs as there are free slots of each kind and runs each on its own
-// goroutine, and returns how long to wait before looking again.
 func (s *Service) runDue(ctx context.Context) time.Duration {
+	_, wait := s.runDuePass(ctx)
+	return wait
+}
+
+// runDuePass claims as many jobs as there are free slots of each kind and runs each on its
+// own goroutine, returning how many jobs were claimed and how long to wait before looking again.
+func (s *Service) runDuePass(ctx context.Context) (totalClaimed int, wait time.Duration) {
 	s.prune(ctx)
 	for _, kind := range []struct {
 		slots   chan struct{}
@@ -305,14 +349,14 @@ func (s *Service) runDue(ctx context.Context) time.Duration {
 		if free == 0 {
 			continue
 		}
-		now := time.Now()
-		claimed, err := s.store.ClaimImageJobs(ctx, now, free, now.Add(s.lease), kind.decided)
+		claimed, err := s.store.ImageJobs.Claim(ctx, free, s.lease, kind.decided)
 		if err != nil {
 			if ctx.Err() == nil {
 				s.logger.Error("could not take the image jobs due", "error", err)
 			}
-			return s.poll
+			return totalClaimed, s.poll
 		}
+		totalClaimed += len(claimed)
 		for _, job := range claimed {
 			kind.slots <- struct{}{}
 			s.working.Add(1)
@@ -328,7 +372,7 @@ func (s *Service) runDue(ctx context.Context) time.Duration {
 	}
 	// Only a kind with a free slot is worth waking for: a job due behind full slots waits for
 	// one to free, which kicks the loop, rather than having it ask again every poll.
-	wait := look
+	wait = look
 	for _, kind := range []struct {
 		slots   chan struct{}
 		decided bool
@@ -336,18 +380,18 @@ func (s *Service) runDue(ctx context.Context) time.Duration {
 		if len(kind.slots) == cap(kind.slots) {
 			continue
 		}
-		next, queued, err := s.store.NextImageJobAt(ctx, kind.decided)
+		next, queued, err := s.store.ImageJobs.NextDue(ctx, kind.decided)
 		switch {
 		case err != nil:
 			if ctx.Err() == nil {
 				s.logger.Error("could not find when the next image job is due", "error", err)
 			}
-			return s.poll
+			return totalClaimed, s.poll
 		case queued:
 			wait = min(wait, max(time.Until(next), s.poll))
 		}
 	}
-	return wait
+	return totalClaimed, wait
 }
 
 // prune deletes the rows past their keep, once every pruneEvery.
@@ -356,14 +400,14 @@ func (s *Service) prune(ctx context.Context) {
 		return
 	}
 	s.pruned = time.Now()
-	if _, err := s.store.PruneImageJobs(ctx, s.pruned); err != nil && ctx.Err() == nil {
+	if _, err := s.store.ImageJobs.Prune(ctx, s.pruned); err != nil && ctx.Err() == nil {
 		s.logger.Error("could not delete the image jobs past their keep", "error", err)
 	}
 }
 
 // run takes one claimed job as far as it goes.
 func (s *Service) run(job store.ImageJob) {
-	log := s.logger.With("job", job.ID, "customer", job.CustomerID, "channel", job.CID, "attempts", job.Attempts)
+	log := s.logger.With("job", job.ID, "app_id", job.CustomerID, "channel", job.CID, "attempts", job.Attempts)
 	switch {
 	case job.Attempts-job.Released > maxClaims:
 		log.Error("gave up an image job claimed more times than any job should be")
@@ -390,7 +434,7 @@ func (s *Service) draw(log *slog.Logger, job store.ImageJob) {
 		return
 	}
 	if !s.write(log, "start an image job's draw", func(ctx context.Context) (bool, error) {
-		return s.store.StartImageJobDraw(ctx, job)
+		return s.store.ImageJobs.StartDraw(ctx, job)
 	}) {
 		return
 	}
@@ -442,7 +486,7 @@ func (s *Service) keep(log *slog.Logger, job store.ImageJob) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), keepFor)
 	defer cancel()
 	for wait := 100 * time.Millisecond; ; wait = min(2*wait, 5*time.Second) {
-		kept, err := s.store.KeepImageJobDrawing(ctx, job, job.Drawn, job.DrawnType, job.Message)
+		kept, err := s.store.ImageJobs.KeepDrawing(ctx, job, job.Drawn, job.DrawnType, job.Message)
 		switch {
 		case err == nil && !kept:
 			log.Warn("an image job's lease ran out while it was drawn; it is kept by no claim")
@@ -462,7 +506,7 @@ func (s *Service) keep(log *slog.Logger, job store.ImageJob) bool {
 // decideFailure decides the job posts message, why there is no picture, and delivers it.
 func (s *Service) decideFailure(log *slog.Logger, job store.ImageJob, message string) {
 	if !s.write(log, "decide an image job's failure", func(ctx context.Context) (bool, error) {
-		return s.store.DecideImageJobFailure(ctx, job, message)
+		return s.store.ImageJobs.DecideFailure(ctx, job, message)
 	}) {
 		return
 	}
@@ -485,7 +529,7 @@ func (s *Service) deliver(log *slog.Logger, job store.ImageJob) {
 		files = []sandbox.Attachment{*picture}
 	}
 
-	err := s.poster.Post(s.ctx, job.CustomerID, job.StreamApp, job.CID, job.AgentUser, messageID(job), job.CreatedAt, job.Message, files)
+	err := s.poster.Post(s.ctx, job.CustomerID, job.StreamAppPK, job.CID, job.AgentUser, messageID(job), job.CreatedAt, job.Message, files)
 	switch {
 	case err == nil:
 		state, outcome := store.ImageJobDone, ""
@@ -517,7 +561,7 @@ func (s *Service) upload(log *slog.Logger, job store.ImageJob) (_ *sandbox.Attac
 		return &picture, true
 	}
 	if job.Drawn == nil {
-		drawn, err := s.store.ImageJobDrawn(s.ctx, job.ID)
+		drawn, err := s.store.ImageJobs.Drawn(s.ctx, job.ID)
 		switch {
 		case err != nil && s.ctx.Err() != nil:
 			s.release(log, job, false, time.Now())
@@ -532,7 +576,7 @@ func (s *Service) upload(log *slog.Logger, job store.ImageJob) (_ *sandbox.Attac
 		job.Drawn = drawn
 	}
 	file := sandbox.File{Name: "picture." + strings.TrimPrefix(job.DrawnType, "image/"), MIME: job.DrawnType, Data: job.Drawn}
-	picture, err := s.poster.UploadTo(s.ctx, job.CustomerID, job.StreamApp, job.CID, job.AgentUser, file)
+	picture, err := s.poster.UploadTo(s.ctx, job.CustomerID, job.StreamAppPK, job.CID, job.AgentUser, file)
 	switch {
 	case err == nil:
 	case s.ctx.Err() != nil:
@@ -549,7 +593,7 @@ func (s *Service) upload(log *slog.Logger, job store.ImageJob) (_ *sandbox.Attac
 	kept, err := json.Marshal(picture)
 	if err == nil {
 		s.write(log, "keep an image job's uploaded picture", func(ctx context.Context) (bool, error) {
-			return s.store.SaveImageJobPicture(ctx, job, kept)
+			return s.store.ImageJobs.SetPicture(ctx, job, kept)
 		})
 	}
 	// Posted even when not kept: the drawn picture is still on the row, so a later claim uploads
@@ -567,7 +611,7 @@ func (s *Service) retryPost(log *slog.Logger, job store.ImageJob, failure error)
 	next := time.Now().Add(s.postBackoff[job.Posts])
 	log.Warn("could not post an image job's message; it is tried again", "posts", job.Posts, "next", next, "error", failure)
 	s.write(log, "make an image job's post due again", func(ctx context.Context) (bool, error) {
-		return s.store.RetryImageJobPost(ctx, job, next)
+		return s.store.ImageJobs.RetryPost(ctx, job, next)
 	})
 }
 
@@ -575,14 +619,14 @@ func (s *Service) retryPost(log *slog.Logger, job store.ImageJob, failure error)
 // undraw.
 func (s *Service) release(log *slog.Logger, job store.ImageJob, undraw bool, next time.Time) {
 	s.write(log, "give an image job back", func(ctx context.Context) (bool, error) {
-		return s.store.ReleaseImageJob(ctx, job, undraw, next)
+		return s.store.ImageJobs.Release(ctx, job, undraw, next)
 	})
 }
 
 // finish records that the claim is done with the job.
 func (s *Service) finish(log *slog.Logger, job store.ImageJob, state, outcome string) {
 	if s.write(log, "record an image job's outcome", func(ctx context.Context) (bool, error) {
-		return s.store.FinishImageJob(ctx, job, state, outcome, time.Now())
+		return s.store.ImageJobs.Finish(ctx, job, state, outcome, time.Now())
 	}) {
 		log.Info("finished an image job", "state", state)
 	}
@@ -625,12 +669,13 @@ func usageID(job store.ImageJob) uuid.UUID {
 	return routing.UsageID("image_job", job.ID)
 }
 
-// requestKey is the request a job is queued once for: its session, turn and call, and the
-// picture asked for. Each part goes after its length, so no two requests share a key however
+// requestKey is the request a job is queued once for: its customer's session, turn and call,
+// and the picture asked for. Two customers may each have a session of one id, and a turn's id
+// is its time. Each part goes after its length, so no two requests share a key however
 // their parts split.
 func requestKey(request Request) string {
 	digest := sha256.New()
-	for _, part := range []string{request.SessionID, request.TurnID, request.ToolCallID, request.Prompt, request.AspectRatio} {
+	for _, part := range []string{request.CustomerID, request.SessionID, request.TurnID, request.ToolCallID, request.Prompt, request.AspectRatio} {
 		_, _ = fmt.Fprintf(digest, "%d:%s", len(part), part)
 	}
 	return hex.EncodeToString(digest.Sum(nil))

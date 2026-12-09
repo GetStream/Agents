@@ -27,7 +27,7 @@ func (s *UsersSuite) SetupTest() {
 // recorded is the kind a caller was written down as, and whether they were at all.
 func (s *UsersSuite) recorded(userID string) (string, bool) {
 	var kind string
-	err := s.store.DB().QueryRowContext(s.T().Context(),
+	err := s.store.GlobalDB().QueryRowContext(s.T().Context(),
 		"SELECT kind FROM users WHERE customer_id = ? AND id = ?", s.customerID(), userID).Scan(&kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false
@@ -52,6 +52,19 @@ func (s *UsersSuite) TestAGuestIsWrittenDownAsOne() {
 	kind, found := s.recorded(guest.userID)
 	s.True(found)
 	s.Equal(store.UserKindGuest, kind, "only a guest is claimable, so the kind has to survive")
+}
+
+// A backend acting for a guest names them and does not prove they hold an account, so the guest
+// stays a guest.
+func (s *UsersSuite) TestABackendActingForAGuestLeavesThemAGuest() {
+	guest := s.data.createGuest()
+	guest.querySessions(SessionQuery{})
+	s.serverClient.actingFor(guest).querySessions(SessionQuery{})
+
+	kind, found := s.recorded(guest.userID)
+
+	s.True(found)
+	s.Equal(store.UserKindGuest, kind)
 }
 
 func (s *UsersSuite) TestAnAnonymousCallerIsNotWrittenDown() {

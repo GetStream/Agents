@@ -96,6 +96,10 @@ type fakeServer struct {
 	// wordsGate, when set, holds the words of the next decision asked for them until it is
 	// closed: that decision's alone, the ones after it answering as they come.
 	wordsGate chan struct{}
+	// decideGate, when set, holds the next decision until it is closed, and decideHeld counts
+	// the decisions that waited at it.
+	decideGate chan struct{}
+	decideHeld int
 	// unfinishedAfter is how long a decision about words still coming, a check over the
 	// agent, takes on top of decideAfter.
 	unfinishedAfter time.Duration
@@ -234,6 +238,13 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if after := f.decideAfter + map[bool]time.Duration{true: f.unfinishedAfter}[turn.Unfinished]; after > 0 {
 			f.mu.Unlock()
 			time.Sleep(after)
+			f.mu.Lock()
+		}
+		if gate := f.decideGate; gate != nil {
+			f.decideGate = nil
+			f.decideHeld++
+			f.mu.Unlock()
+			<-gate
 			f.mu.Lock()
 		}
 		decision, words := f.decision, f.words
@@ -888,8 +899,26 @@ func (s *transcribing) answered() {
 	s.Eventually(func() bool {
 		s.transcriber.mu.Lock()
 		defer s.transcriber.mu.Unlock()
-		return !s.transcriber.pause.inFlight
+		return s.transcriber.pause.state != pauseChecking
 	}, 5*time.Second, time.Millisecond)
+}
+
+// idle waits for the goroutines the transcriber has set going to be done: a pause's words, kept
+// off the check's own goroutine (await), are written by then, however long it takes to be run, so
+// the next frame is the one after them, as it is on a call where they are written within a frame
+// or so. The frames come from the test, so none starts a goroutine while it waits.
+func (s *transcribing) idle() {
+	s.T().Helper()
+	done := make(chan struct{})
+	go func() {
+		s.transcriber.running.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		s.FailNow("the transcriber's goroutines did not finish")
+	}
 }
 
 // next is the next event of type E.

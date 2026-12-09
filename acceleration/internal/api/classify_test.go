@@ -3,10 +3,17 @@
 package api
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionmodel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // ClassifySuite covers asking a classifier several questions at once: how the answers come
@@ -49,6 +56,64 @@ func (s *ClassifySuite) TestEachQuestionComesBackUnderItsOwnId() {
 	s.Equal(ClassifyUsage{InputTokens: 406, OutputTokens: 69}, result.Usage)
 }
 
+func (s *ClassifySuite) TestAClassificationIsRecordedAsTheCustomersOwn() {
+	// The suite's classifiers record nowhere, so this node's record to the store.
+	logger := slog.New(slog.DiscardHandler)
+	recording, err := decisionrouter.New(decisionrouter.Options{
+		Config: classifyConfig(), Registry: classifierRegistry(), Logger: logger,
+		Writer: s.routerWriter(s.store, s.live, nil, logger),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(recording.Close)
+	streams := *s.streams
+	streams.DecisionModel = recording
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, logger, func(o *Options) { o.Streams = &streams })
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/classify", s.allThree(s.complaint()))
+	s.Require().Equal(http.StatusOK, status, string(body))
+
+	var rows []store.Request
+	s.Require().Eventually(func() bool {
+		rows = nil
+		s.Require().NoError(s.store.ShardDB().NewSelect().Model(&rows).
+			Where("customer_id = ? AND modality = 'decision_model' AND success", s.customerID()).Scan(context.Background()))
+		return len(rows) > 0
+	}, settleFor, 25*time.Millisecond, "the classification recorded nothing")
+	s.Require().Len(rows, 1)
+	s.Equal("classify", rows[0].Purpose, "what keeps it from being named as one of the router's own checks")
+}
+
+func (s *ClassifySuite) TestAClassificationWhoseClassifierCannotBeBuiltIsRecordedAsTheCustomersOwn() {
+	logger := slog.New(slog.DiscardHandler)
+	registry := decisionrouter.NewRegistry()
+	registry.Register("quick", func(routing.Spec) (decisionmodel.Provider, error) {
+		return nil, errors.New("quick: no key")
+	})
+	recording, err := decisionrouter.New(decisionrouter.Options{
+		Config: classifyConfig(), Registry: registry, Logger: logger,
+		Writer: s.routerWriter(s.store, s.live, nil, logger),
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(recording.Close)
+	streams := *s.streams
+	streams.DecisionModel = recording
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, logger, func(o *Options) { o.Streams = &streams })
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/classify", s.allThree(s.complaint()))
+	s.Require().NotEqual(http.StatusOK, status, string(body))
+
+	var rows []store.Request
+	s.Require().Eventually(func() bool {
+		rows = nil
+		s.Require().NoError(s.store.ShardDB().NewSelect().Model(&rows).
+			Where("customer_id = ? AND modality = 'decision_model' AND error_code = 'build_failed'", s.customerID()).
+			Scan(context.Background()))
+		return len(rows) > 0
+	}, settleFor, 25*time.Millisecond, "the failed build recorded nothing")
+	s.Require().Len(rows, 1)
+	s.Equal("classify", rows[0].Purpose, "what keeps it from being named as one of the router's own checks")
+}
+
 func (s *ClassifySuite) TestEveryQuestionIsAskedInOneRequest() {
 	complaint := s.complaint()
 
@@ -89,24 +154,30 @@ func (s *ClassifySuite) TestATargetPicksTheClassifier() {
 	s.False(ruled, "the default classifier was not asked")
 }
 
+// A judgement the vendor did not give is the vendor's failure, not the caller's.
 func (s *ClassifySuite) TestAFailedJudgementIsAnErrorRatherThanAnEmptyAnswer() {
 	status, failure := s.refused(s.allThree("unanswerable"))
 
-	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "was not answered")
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal(internalError().Message, failure)
 }
 
 func (s *ClassifySuite) TestAClassifierAskedTooOftenSaysToComeBack() {
 	status, failure := s.refused(s.allThree("rate limited"))
 
 	s.Equal(http.StatusTooManyRequests, status)
-	s.Contains(failure, "429")
+	s.Contains(failure, "try again shortly")
+	s.NotContains(failure, "typesafe", "what the provider said is for the log")
+	s.NotContains(failure, "429")
 }
 
 func (s *ClassifySuite) TestAClassifierThatIsDownIsAServiceUnavailable() {
-	status, _ := s.refused(s.allThree("unavailable"))
+	status, failure := s.refused(s.allThree("unavailable"))
 
 	s.Equal(http.StatusServiceUnavailable, status)
+	s.Contains(failure, "try again shortly")
+	s.NotContains(failure, "typesafe", "what the provider said is for the log")
+	s.NotContains(failure, "529")
 }
 
 func (s *ClassifySuite) TestATargetNobodyRoutesIsNotFound() {
@@ -181,6 +252,17 @@ func (s *ClassifySuite) TestOnlyTheCustomersOwnBackendMayClassify() {
 		status, _ := as.call(http.MethodPost, "/v1/classify", s.allThree(s.complaint()))
 		return status
 	})
+}
+
+func (s *ClassifySuite) TestARouterWithNoClassifierIsNotConfigured() {
+	streams := *s.streams
+	streams.DecisionModel = nil
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Streams = &streams })
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/classify", s.allThree(s.complaint()))
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 // complaint is a support message of this test's own, since the classifiers are shared.

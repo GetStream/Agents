@@ -2,6 +2,7 @@ package elevenlabs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
 
 // recorded is one request the stub synthesis endpoint was sent.
@@ -90,4 +93,40 @@ func (s *RecorderSuite) TestAStyleIsRefusedByTheV3RecordingModel() {
 
 	s.ErrorIs(err, ErrStyle)
 	s.ErrorContains(err, "style is not taken by eleven_v3")
+}
+
+func (s *RecorderSuite) TestAVoiceIdThatIsNotElevenLabsIsRefusedBeforeAnyRequest() {
+	recorder, err := NewRecorder(RecorderOptions{APIKey: "k", BaseURL: s.server.URL})
+	s.Require().NoError(err)
+	for _, id := range badVoiceIDs {
+		_, err := NewRecorder(RecorderOptions{APIKey: "k", VoiceID: id})
+		s.ErrorIs(err, ErrRefused, "%q", id)
+
+		_, err = recorder.Record(context.Background(), tts.Recording{Text: "hello", Voice: id})
+		s.ErrorIs(err, ErrRefused, "%q", id)
+		s.ErrorIs(err, voiceid.ErrInvalid, "%q", id)
+	}
+	s.mu.Lock()
+	sent := s.last
+	s.mu.Unlock()
+	s.Equal(recorded{}, sent, "nothing was sent")
+
+	s.Equal("/21m00Tcm4TlvDq8ikWAM",
+		s.record(RecorderOptions{VoiceID: "v1"}, tts.Recording{Voice: "21m00Tcm4TlvDq8ikWAM"}).path)
+}
+
+// Defect: a failed recording job says that the router failed when ElevenLabs refused the text.
+func (s *RecorderSuite) TestARefusalOfElevenLabsIsAFailureOfTheVendor() {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"detail":"internal"}`))
+	}))
+	defer refusing.Close()
+	recorder, err := NewRecorder(RecorderOptions{APIKey: "k", BaseURL: refusing.URL, VoiceID: "v1"})
+	s.Require().NoError(err)
+
+	_, err = recorder.Record(context.Background(), tts.Recording{Text: "hello"})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }

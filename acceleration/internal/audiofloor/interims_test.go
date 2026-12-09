@@ -400,3 +400,21 @@ func (s *InterimSuite) TestInterimsCanBeTurnedOff() {
 	s.Equal(stt.ModeFinal, end.Mode)
 	s.Zero(s.transcribed())
 }
+
+// A digit-only first interim ("123") has scripts == 0; subsequent interims that add letters
+// ("123 Main Street") must not be dropped as "unstable".
+func (s *InterimSuite) TestDigitFirstInterimAllowsSubsequentLetters() {
+	participant := stt.Participant{ID: "p"}
+	s.Equal("written", s.transcriber.send(stt.Transcript{
+		Participant: participant, Mode: stt.ModeReplacement, Interim: true,
+		Utterance: 1, Text: "123", AudioDurationMs: 400,
+	}))
+	s.Equal("written", s.transcriber.send(stt.Transcript{
+		Participant: participant, Mode: stt.ModeReplacement, Interim: true,
+		Utterance: 1, Text: "123 Main Street", AudioDurationMs: 900,
+	}))
+	first := next[stt.Transcript](&s.transcribing)
+	second := next[stt.Transcript](&s.transcribing)
+	s.Equal("123", first.Text)
+	s.Equal("123 Main Street", second.Text)
+}

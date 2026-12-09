@@ -26,6 +26,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -60,13 +61,10 @@ func NewDocumentReader(options extract.Options) *extract.Extractor {
 }
 
 var (
-	errNoDocuments = notConfigured("this deployment does not read files sent with a question")
-	// errDocumentWithVoiceNote keeps a request within its body limit: a file and a voice note
-	// as data URIs would not fit together.
-	errDocumentWithVoiceNote = invalidRequest("a file and a voice note go in separate responses")
-	errDocumentNative        = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
-	errDocumentShared        = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
-	errDocumentRefused       = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
+	errNoDocuments     = notConfigured("documents", "this deployment does not read files sent with a question")
+	errDocumentNative  = invalidRequest("a speech-to-speech session takes no files: the model hears and speaks for itself and reads nothing")
+	errDocumentShared  = invalidRequest("a file can only be sent in a person's own conversation, not in a thread or a channel others write in")
+	errDocumentRefused = APIError{Type: ErrorTypeInvalidRequest, Code: codePromptInjection,
 		Message: "the file reads as a prompt injection, so the agent did not read it"}
 	errDocumentUnscreened = unavailable("the file could not be screened for prompt injection, so the agent did not read it; try again")
 )
@@ -121,14 +119,20 @@ func (s *Server) readDocument(ctx context.Context, found *session.Session, sourc
 	if retry {
 		return sentDocument{file: sandbox.File{Name: name, MIME: http.DetectContentType(data), Data: data}, sha: hex.EncodeToString(digest[:])}, nil
 	}
-	read, err := s.documents.Extract(ctx, name, data)
+	// A format that is refused is refused before it is read: reading a workbook is work the
+	// person's file has no use for.
+	format, err := extract.Detect(data)
 	if err != nil {
-		return sentDocument{}, documentFailure(err)
+		return sentDocument{}, documentFailure(ctx, err)
 	}
-	mime, accepted := documentFormats[read.Format]
+	mime, accepted := documentFormats[format]
 	if !accepted {
 		return sentDocument{}, newAPIError(ErrorTypeUnsupportedMediaType,
-			fmt.Sprintf("the file is %s: a PDF or a Word document (DOCX or DOC) can be sent", read.Format))
+			fmt.Sprintf("the file is %s: a PDF or a Word document (DOCX or DOC) can be sent", format))
+	}
+	read, err := s.documents.Extract(ctx, name, data)
+	if err != nil {
+		return sentDocument{}, documentFailure(ctx, err)
 	}
 	if failure := s.readDocumentPictures(ctx, spec, &read); failure != nil {
 		return sentDocument{}, failure
@@ -153,6 +157,7 @@ func (s *Server) readDocument(ctx context.Context, found *session.Session, sourc
 	case errors.Is(err, policy.ErrPromptInjection):
 		return sentDocument{}, errDocumentRefused
 	case err != nil:
+		recordFailure(ctx, err, stack.Trace(err))
 		return sentDocument{}, errDocumentUnscreened
 	}
 
@@ -181,7 +186,7 @@ func (s *Server) keepDocument(ctx context.Context, found *session.Session, respo
 		return
 	}
 	// The turn is running whether or not the caller is still there to hear it started.
-	err := s.store.AddConversationDocument(context.WithoutCancel(ctx), &store.ConversationDocument{
+	err := s.store.ConversationDocuments.Insert(context.WithoutCancel(ctx), &store.ConversationDocument{
 		ID: sent.read.ID, CustomerID: spec.CustomerID, OwnerUserID: spec.Caller.UserID, SessionID: found.ID(),
 		ConversationID: spec.ConversationID, ResponseID: responseID, Name: sent.read.Name, Pages: sent.read.Pages,
 		SHA256: sent.sha, Markdown: sent.read.Text,
@@ -225,7 +230,7 @@ func (s *Server) readDocumentPictures(ctx context.Context, spec session.Spec, re
 	if answer, money := moneyError(err); money {
 		return answer
 	}
-	return modelFailed(err)
+	return modelFailed(ctx, err)
 }
 
 // fetchDocument is the bytes of the file at source, a data URI or a URL, and its name.
@@ -247,11 +252,12 @@ func (s *Server) fetchDocument(ctx context.Context, source FileSource) ([]byte, 
 		return nil, "", documentTooLarge(fmt.Sprintf("a file fetched by URL is at most %d MiB", maxFetchedDocument>>20))
 	}
 	if err != nil {
-		return nil, "", invalidRequest(fmt.Sprintf("the file could not be fetched: %v", err))
+		recordFailure(ctx, withoutURL(err), "")
+		return nil, "", invalidRequest(fmt.Sprintf("the file could not be used: %v", err))
 	}
 	fallback := "document"
-	if parsed, err := url.Parse(source.Url); err == nil && path.Base(parsed.Path) != "/" && path.Base(parsed.Path) != "." {
-		fallback = path.Base(parsed.Path)
+	if parsed, err := url.Parse(source.Url); err == nil {
+		fallback = documentName(parsed.Path, fallback)
 	}
 	return data, documentName(name, fallback), nil
 }
@@ -263,7 +269,7 @@ const maxDocumentName = 255
 // than a name sent in the request may be, since one taken from a URL is the URL's.
 func documentName(name, fallback string) string {
 	name = path.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
-	if name == "" || name == "." || name == "/" {
+	if name == "" || name == "." || name == ".." || name == "/" {
 		name = fallback
 	}
 	if runes := []rune(name); len(runes) > maxDocumentName {
@@ -273,7 +279,7 @@ func documentName(name, fallback string) string {
 }
 
 // documentFailure is the answer to a file the reader refused.
-func documentFailure(err error) error {
+func documentFailure(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return documentTooLarge(fmt.Sprintf("the file took longer than the %s a file sent with a question may take to read", documentReadTimeout))
 	}
@@ -283,13 +289,18 @@ func documentFailure(err error) error {
 	}
 	switch reason {
 	case extract.TooLarge:
-		return documentTooLarge(fmt.Sprintf("the file is larger than a file sent with a question may be (at most %d pages): %v", maxDocumentPages, err))
+		var pages extract.PageLimit
+		if errors.As(err, &pages) {
+			return documentTooLarge(fmt.Sprintf("the file is larger than a file sent with a question may be (at most %d pages): %v", maxDocumentPages, err))
+		}
+		return documentTooLarge(fmt.Sprintf("the file is too large or too deeply nested for a file sent with a question: %v", err))
 	case extract.Unsupported:
 		return newAPIError(ErrorTypeUnsupportedMediaType, "the file is no format that can be read: a PDF or a Word document (DOCX or DOC) can be sent")
 	case extract.Encrypted:
 		return documentUnreadable("the file needs a password to open")
 	default:
-		return documentUnreadable(fmt.Sprintf("the file could not be read: %v", err))
+		recordFailure(ctx, err, "")
+		return documentUnreadable("the file could not be read: it is damaged")
 	}
 }
 

@@ -90,9 +90,9 @@ def sync_detailed(
      The tools the conversation model is offered on every request, with the description and schema each
     is sent with: the agent's own, its connectors' and the built-in ones this session can carry out,
     each with where it came from. A worker's tools are here only if a worker hosting them was connected
-    when the session opened, so a session missing them was opened while none was. A session the router
-    no longer holds answers what it was offered when it last opened; one that ended before that was
-    kept, or kept nothing, is a 404.
+    when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names
+    those that no group names. A session the router no longer holds answers what it was offered when it
+    last opened; one that ended before that was kept, or kept nothing, is a 404.
 
     Args:
         id (str): The resource, as returned when it was created.
@@ -126,9 +126,9 @@ def sync(
      The tools the conversation model is offered on every request, with the description and schema each
     is sent with: the agent's own, its connectors' and the built-in ones this session can carry out,
     each with where it came from. A worker's tools are here only if a worker hosting them was connected
-    when the session opened, so a session missing them was opened while none was. A session the router
-    no longer holds answers what it was offered when it last opened; one that ended before that was
-    kept, or kept nothing, is a 404.
+    when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names
+    those that no group names. A session the router no longer holds answers what it was offered when it
+    last opened; one that ended before that was kept, or kept nothing, is a 404.
 
     Args:
         id (str): The resource, as returned when it was created.
@@ -157,9 +157,9 @@ async def asyncio_detailed(
      The tools the conversation model is offered on every request, with the description and schema each
     is sent with: the agent's own, its connectors' and the built-in ones this session can carry out,
     each with where it came from. A worker's tools are here only if a worker hosting them was connected
-    when the session opened, so a session missing them was opened while none was. A session the router
-    no longer holds answers what it was offered when it last opened; one that ended before that was
-    kept, or kept nothing, is a 404.
+    when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names
+    those that no group names. A session the router no longer holds answers what it was offered when it
+    last opened; one that ended before that was kept, or kept nothing, is a 404.
 
     Args:
         id (str): The resource, as returned when it was created.
@@ -191,9 +191,9 @@ async def asyncio(
      The tools the conversation model is offered on every request, with the description and schema each
     is sent with: the agent's own, its connectors' and the built-in ones this session can carry out,
     each with where it came from. A worker's tools are here only if a worker hosting them was connected
-    when the session opened, so a session missing them was opened while none was. A session the router
-    no longer holds answers what it was offered when it last opened; one that ended before that was
-    kept, or kept nothing, is a 404.
+    when the session opened and a tool group of the agent names them; `ungrouped_worker_tools` names
+    those that no group names. A session the router no longer holds answers what it was offered when it
+    last opened; one that ended before that was kept, or kept nothing, is a 404.
 
     Args:
         id (str): The resource, as returned when it was created.

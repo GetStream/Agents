@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/sipbridge"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/redisscript"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -122,7 +123,7 @@ return 1
 // go would hang up a call no node could take over without its record. Past the lease another
 // node may have taken the call and ended it, so it says 0.
 // KEYS: record, owner, calls. ARGV: node, record, recordFor ms, holdFor ms, lapse ms, id, leased.
-var renewScript = rueidis.NewLuaScript(`
+var renewScript = redisscript.New(`
 local owner = redis.call('GET', KEYS[2])
 if owner == ARGV[1] then
   redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
@@ -161,7 +162,7 @@ return 1
 // giveBackScript lets go of ARGV[1]'s claim on a call it could not take over, and marks the
 // call lapsing at ARGV[2].
 // KEYS: owner, calls. ARGV: node, lapse ms, id.
-var giveBackScript = rueidis.NewLuaScript(`
+var giveBackScript = redisscript.New(`
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then
   return 0
 end
@@ -204,29 +205,72 @@ redis.call('ZREM', KEYS[3], ARGV[2])
 return 1
 `)
 
-// Start renews this node's claims until Close and, with r to open a call's credentials,
-// takes over the calls other nodes gave up or stopped renewing until StopTaking. It takes no
-// context: a signal starts a drain, through which this node still relays its calls and must
-// keep its claims on them. Without Redis it does nothing.
+// takeScript claims for ARGV[1] the calls whose claims lapsed by ARGV[3], at most ARGV[4] of
+// them, skipping the ones ARGV[1] holds itself, ARGV[6] on. It says each call won, with its
+// record, and forgets a call won without one. The keys of a call are ARGV[5] and its id, all in
+// the hash slot of KEYS[1].
+// KEYS: calls. ARGV: node, holdFor ms, now ms, scanBatch, keys, held ids...
+var takeScript = rueidis.NewLuaScript(`
+local held = {}
+for i = 6, #ARGV do
+  held[ARGV[i]] = true
+end
+local won = {}
+for _, id in ipairs(redis.call('ZRANGEBYSCORE', KEYS[1], '-inf', ARGV[3], 'LIMIT', 0, ARGV[4])) do
+  if not held[id] then
+    local owner = ARGV[5] .. ':owner:' .. id
+    if redis.call('SET', owner, ARGV[1], 'NX', 'PX', ARGV[2]) then
+      local record = redis.call('GET', ARGV[5] .. ':call:' .. id)
+      if record then
+        table.insert(won, id)
+        table.insert(won, record)
+      else
+        redis.call('DEL', owner)
+        redis.call('ZREM', KEYS[1], id)
+      end
+    end
+  end
+end
+return won
+`)
+
+// Start renews this node's claims until Close. If r is set, it also takes over calls that other
+// nodes gave up or stopped renewing, until StopTaking. Start takes no context because a signal
+// starts a drain, and a draining node still relays its calls and must keep renewing its claims.
+// Without Redis, on a second call, or after Close, it does nothing.
 func (p *Provider) Start(r Resumer) {
 	if p.redis == nil {
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	p.mu.Lock()
-	p.stopLoops = cancel
-	p.mu.Unlock()
-	p.loops.Go(func() { p.renewLoop(ctx) })
-	if r == nil {
+	if p.state != providerIdle {
+		p.mu.Unlock()
 		return
 	}
-	p.resumer = r
-	taking, stopTaking := context.WithCancel(ctx)
-	p.mu.Lock()
-	p.stopTaking = stopTaking
+	p.state = providerRunning
+	ctx, cancel := context.WithCancel(context.Background())
+	p.stopLoops = cancel
+	p.loops.Go(func() { p.renewLoop(ctx) })
+	var taking context.Context
+	if r != nil {
+		p.resumer = r
+		var stopTaking context.CancelFunc
+		taking, stopTaking = context.WithCancel(ctx)
+		p.stopTaking = stopTaking
+		// Add to loops before unlocking, so Close's loops.Wait cannot return before
+		// listen and scanLoop have started.
+		p.loops.Add(1)
+	}
 	p.mu.Unlock()
+	if taking == nil {
+		return
+	}
+	defer p.loops.Done()
 	// Before any call can be offered: a node stopping now must see this one to hand its calls on.
 	p.advertise(taking)
+	if taking.Err() != nil {
+		return
+	}
 	offered := make(chan struct{}, 1)
 	p.loops.Go(func() { p.listen(taking, offered) })
 	p.loops.Go(func() { p.scanLoop(taking, offered) })
@@ -273,68 +317,125 @@ func (p *Provider) renew(ctx context.Context) {
 	p.mu.Lock()
 	held := make(map[string]*heldCall, len(p.calls))
 	for id, h := range p.calls {
-		if h.movable {
+		if h.isMovable() {
 			held[id] = h
 		}
 	}
 	p.mu.Unlock()
 
+	// The calls whose writing lock is free are renewed in one round trip. One that is taken is
+	// being rewritten or ended, and is renewed on its own after, so hold never waits on another
+	// call's write to delete its keys.
+	var renewals []renewal
+	var busy []string
 	for id, h := range held {
-		p.renewOne(ctx, id, h)
+		if !h.writing.TryLock() {
+			busy = append(busy, id)
+			continue
+		}
+		if r, ok := p.prepareRenewal(id, h); ok {
+			renewals = append(renewals, r)
+		} else {
+			h.writing.Unlock()
+		}
+	}
+	p.renewLocked(ctx, renewals)
+	for _, id := range busy {
+		p.renewOne(ctx, id, held[id])
 	}
 }
 
-// renewOne holds the call's writing lock across the script, so a call that ends meanwhile is not
-// written back after hold deleted its keys, and its mu only around reading and applying, so the
-// BYE at stop never waits on Redis.
+// renewOne renews one call, waiting for its writing lock.
 func (p *Provider) renewOne(ctx context.Context, id string, h *heldCall) {
 	h.writing.Lock()
-	defer h.writing.Unlock()
+	r, ok := p.prepareRenewal(id, h)
+	if !ok {
+		h.writing.Unlock()
+		return
+	}
+	p.renewLocked(ctx, []renewal{r})
+}
+
+// renewal is one call's renewal, read under its writing lock.
+type renewal struct {
+	id     string
+	held   *heldCall
+	leased bool
+	record string
+}
+
+// prepareRenewal reads what renewing a call whose writing lock is held writes, and says false
+// when the call is not to be renewed.
+func (p *Provider) prepareRenewal(id string, h *heldCall) (renewal, bool) {
 	h.mu.Lock()
 	// A call being handed over may look lost once a failed take moved its score off the given-up
 	// 0, and claiming it back would undo the offer.
-	skip := h.ended || h.handingOver
+	if h.state != heldMovable {
+		h.mu.Unlock()
+		return renewal{}, false
+	}
 	lapse := h.lapse
 	h.mu.Unlock()
-	if skip {
-		return
-	}
 	record, err := json.Marshal(callRecord{ID: id, Ref: *h.ref, State: h.call.State(), PostDialDelay: h.postDialDelay})
 	if err != nil {
 		p.logger.Warn("could not record a call through a customer's sip trunk to renew its claim",
 			"vendor_call_id", id, "error", err)
+		return renewal{}, false
+	}
+	return renewal{id: id, held: h, leased: time.Now().Before(lapse), record: string(record)}, true
+}
+
+// renewLocked runs the renewals in one round trip and releases their writing locks. Each lock
+// is held across the script, so a call that ends meanwhile is not written back after hold
+// deleted its keys, and each call's mu only around applying, so the BYE at stop never waits on
+// Redis.
+func (p *Provider) renewLocked(ctx context.Context, renewals []renewal) {
+	if len(renewals) == 0 {
 		return
+	}
+	defer func() {
+		for _, r := range renewals {
+			r.held.writing.Unlock()
+		}
+	}()
+	lapse := time.Now().Add(p.holdFor)
+	execs := make([]rueidis.LuaExec, len(renewals))
+	for i, r := range renewals {
+		leased := "0"
+		if r.leased {
+			leased = "1"
+		}
+		execs[i] = rueidis.LuaExec{
+			Keys: []string{p.keys.record(r.id), p.keys.owner(r.id), p.keys.calls()},
+			Args: []string{p.node, r.record, ms(recordFor), ms(p.holdFor), strconv.FormatInt(lapse.UnixMilli(), 10), r.id, leased},
+		}
 	}
 	// Bounded: hold waits on the writing lock to delete the call's keys.
 	scriptCtx, cancel := context.WithTimeout(ctx, lockedRedisTimeout)
 	defer cancel()
-	now := time.Now()
-	leased := "0"
-	if now.Before(lapse) {
-		leased = "1"
-	}
-	lapse = now.Add(p.holdFor)
-	kept, err := renewScript.Exec(scriptCtx, p.redis, []string{p.keys.record(id), p.keys.owner(id), p.keys.calls()},
-		[]string{p.node, string(record), ms(recordFor), ms(p.holdFor), strconv.FormatInt(lapse.UnixMilli(), 10), id, leased}).AsInt64()
-	if err != nil {
-		if ctx.Err() == nil {
-			p.logger.Warn("could not renew the claim on a call through a customer's sip trunk",
-				"vendor_call_id", id, "error", err)
+	for i, resp := range renewScript.ExecMulti(scriptCtx, p.redis, execs...) {
+		r := renewals[i]
+		kept, err := resp.AsInt64()
+		if err != nil {
+			if ctx.Err() == nil {
+				p.logger.Warn("could not renew the claim on a call through a customer's sip trunk",
+					"vendor_call_id", r.id, "error", err)
+			}
+			continue
 		}
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	switch kept {
-	case 0:
-		// Another node took it, or will: two nodes relaying one call would answer each
-		// other's re-INVITEs out of order.
-		h.call.Release()
-	case 1:
-		h.lapse = lapse
-	case 3:
-		h.lapse = lapse
-		p.logger.Warn("claimed a call again after its claim went missing", "vendor_call_id", id)
+		r.held.mu.Lock()
+		switch kept {
+		case 0:
+			// Another node took it, or will: two nodes relaying one call would answer each
+			// other's re-INVITEs out of order.
+			r.held.call.Release()
+		case 1:
+			r.held.lapse = lapse
+		case 3:
+			r.held.lapse = lapse
+			p.logger.Warn("claimed a call again after its claim went missing", "vendor_call_id", r.id)
+		}
+		r.held.mu.Unlock()
 	}
 }
 
@@ -444,56 +545,80 @@ func (p *Provider) withdraw(ctx context.Context) bool {
 
 // scan takes over the calls whose claims lapsed.
 func (p *Provider) scan(ctx context.Context) {
-	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
-	ids, err := p.redis.Do(ctx, p.redis.B().Zrangebyscore().Key(p.keys.calls()).Min("-inf").Max(now).
-		Limit(0, scanBatch).Build()).AsStrSlice()
+	won, err := p.claimLapsed(ctx)
 	if err != nil {
 		if ctx.Err() == nil {
-			p.logger.Warn("could not look for calls through customers' sip trunks no node holds", "error", err)
+			p.logger.Warn("could not take calls through customers' sip trunks no node holds", "error", err)
 		}
 		return
 	}
-	for _, id := range ids {
+	for i, call := range won {
 		if ctx.Err() != nil {
+			p.giveBackAll(won[i:])
 			return
 		}
-		p.take(id)
+		p.take(call.id, call.record, call.lapse)
 	}
 }
 
-// take continues a call no node holds, if this node wins it.
-func (p *Provider) take(id string) {
+// lapsedCall is a call whose claim lapsed and this node won, with its record and the lapse of
+// the claim takeScript wrote.
+type lapsedCall struct {
+	id, record string
+	lapse      time.Time
+}
+
+// claimLapsed claims at most scanBatch of the calls whose claims lapsed, in one round trip.
+func (p *Provider) claimLapsed(ctx context.Context) ([]lapsedCall, error) {
+	now := time.Now()
+	lapse := now.Add(p.holdFor)
 	p.mu.Lock()
-	_, mine := p.calls[id]
-	p.mu.Unlock()
-	if mine {
-		return
+	args := make([]string, 0, 5+len(p.calls))
+	args = append(args, p.node, ms(p.holdFor), strconv.FormatInt(now.UnixMilli(), 10), strconv.Itoa(scanBatch), string(p.keys))
+	for id := range p.calls {
+		args = append(args, id)
 	}
+	p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, redisTimeout)
+	defer cancel()
+	pairs, err := takeScript.Exec(ctx, p.redis, []string{p.keys.calls()}, args).AsStrSlice()
+	if err != nil {
+		return nil, err
+	}
+	won := make([]lapsedCall, 0, len(pairs)/2)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		won = append(won, lapsedCall{id: pairs[i], record: pairs[i+1], lapse: lapse})
+	}
+	return won, nil
+}
+
+// giveBackAll gives back the claims won on calls a stopping scan will not take over, so the
+// next node to scan takes them without waiting for the claims to lapse.
+func (p *Provider) giveBackAll(calls []lapsedCall) {
+	ctx, cancel := context.WithTimeout(context.Background(), redisTimeout)
+	defer cancel()
+	lapse := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	execs := make([]rueidis.LuaExec, len(calls))
+	for i, call := range calls {
+		execs[i] = rueidis.LuaExec{Keys: []string{p.keys.owner(call.id), p.keys.calls()}, Args: []string{p.node, lapse, call.id}}
+	}
+	for _, resp := range giveBackScript.ExecMulti(ctx, p.redis, execs...) {
+		if err := resp.Error(); err != nil {
+			// The claims lapse unrenewed, and a scan takes the calls then.
+			p.logger.Warn("could not give back calls through customers' sip trunks this node stopped before taking over", "error", err)
+			return
+		}
+	}
+}
+
+// take continues a call no node held, which this node won, from its record raw.
+func (p *Provider) take(id, raw string, takenLapse time.Time) {
 	log := p.logger.With("vendor", phone.SIPTrunkVendor, "vendor_call_id", id)
 	// Not the loop's context: stopping this node mid-resume would hang the call up. It ends
 	// before the claim won here lapses, so no other node resumes the call meanwhile.
 	ctx, cancel := context.WithTimeout(context.Background(), p.holdFor-p.renewEvery)
 	defer cancel()
 
-	err := p.redis.Do(ctx, p.redis.B().Set().Key(p.keys.owner(id)).Value(p.node).Nx().
-		PxMilliseconds(p.holdFor.Milliseconds()).Build()).Error()
-	if rueidis.IsRedisNil(err) {
-		return
-	}
-	if err != nil {
-		log.Warn("could not claim a call through a customer's sip trunk no node holds", "error", err)
-		return
-	}
-
-	raw, err := p.redis.Do(ctx, p.redis.B().Get().Key(p.keys.record(id)).Build()).ToString()
-	if rueidis.IsRedisNil(err) {
-		p.forget(id, log)
-		return
-	}
-	if err != nil {
-		log.Warn("could not read a call through a customer's sip trunk to take it over", "error", err)
-		return
-	}
 	var rec callRecord
 	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
 		log.Error("dropping a call record no node can read", "error", err)
@@ -577,11 +702,13 @@ func (p *Provider) take(id string) {
 	}
 	log.Info("continued a call through a customer's sip trunk another node held")
 	// Adopted before this returns, so a Close waiting for the scan hands the call on.
-	held := p.adopt(id, bridged, &rec.Ref, rec.PostDialDelay, true, log)
+	held := p.adopt(id, bridged, &rec.Ref, rec.PostDialDelay, takenLapse, log)
 	if held == nil {
 		return
 	}
-	p.running.Go(func() { p.hold(id, held, changed, log, report) })
+	// No request asked for this call, and hold hangs it up once p.ctx ends, so that hang-up
+	// must not end with p.ctx. Nor with this resume's deadline, which would end the call.
+	p.running.Go(func() { p.hold(context.WithoutCancel(p.ctx), id, held, changed, log, report) })
 }
 
 // giveBack lets go of a claim won on a call this node failed to take over before it sent
@@ -595,23 +722,22 @@ func (p *Provider) giveBack(ctx context.Context, id string, log *slog.Logger) {
 	}
 }
 
-// claim records a call this node holds and claims it, and says false when another node holds
-// it.
-func (p *Provider) claim(id string, held *heldCall) (bool, error) {
+// claim records a call this node holds and claims it, returning its lapse, and says false when
+// another node holds it.
+func (p *Provider) claim(id string, held *heldCall) (bool, time.Time, error) {
 	record, err := json.Marshal(callRecord{ID: id, Ref: *held.ref, State: held.call.State(), PostDialDelay: held.postDialDelay})
 	if err != nil {
-		return false, err
+		return false, time.Time{}, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), redisTimeout)
 	defer cancel()
 	lapse := time.Now().Add(p.holdFor)
 	claimed, err := claimScript.Exec(ctx, p.redis, []string{p.keys.record(id), p.keys.owner(id), p.keys.calls()},
 		[]string{p.node, string(record), ms(recordFor), ms(p.holdFor), strconv.FormatInt(lapse.UnixMilli(), 10), id}).AsInt64()
-	if err == nil && claimed == 1 {
-		// Not shared yet: adopt adds the call to the ones renewed only after this.
-		held.lapse = lapse
+	if err != nil || claimed != 1 {
+		return false, time.Time{}, err
 	}
-	return claimed == 1, err
+	return true, lapse, nil
 }
 
 // rewrite writes a held call's record again after its dialogs changed.
@@ -658,7 +784,12 @@ func (p *Provider) handOver(ctx context.Context, id string, held *heldCall) {
 	// call up instead of handing it over.
 	held.writing.Lock()
 	held.mu.Lock()
-	held.handingOver = true
+	if held.state != heldMovable {
+		held.mu.Unlock()
+		held.writing.Unlock()
+		return
+	}
+	held.state = heldHandingOver
 	held.mu.Unlock()
 	held.writing.Unlock()
 	record, err := json.Marshal(callRecord{ID: id, Ref: *held.ref, State: held.call.State(), PostDialDelay: held.postDialDelay})

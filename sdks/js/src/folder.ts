@@ -1,9 +1,9 @@
-import { readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, posix, relative, sep } from "node:path";
 
 import type { ConnectorDeclaration, Declaration, Folder, Skill, SyncStamp } from "./agent.js";
 import type { Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import {
   compileUIPrompt,
   type UIBlueprint,
@@ -82,19 +82,17 @@ export async function loadFolder(path: string): Promise<Folder> {
   if (!info?.isDirectory()) {
     throw new ConfigurationError(`${path} is not an agent directory`);
   }
-  const declaration = await readFile(join(path, AGENT_FILE), "utf8").catch(missing);
+  // What is loaded is what the directory holds: a link out of it is refused wherever it is.
+  const root = await realpath(path);
+  const declaration = await readInside(root, join(path, AGENT_FILE));
   if (declaration === undefined) {
     throw new ConfigurationError(`${path} has no ${AGENT_FILE}, so it is not an agent directory`);
   }
   const settings = parseDeclaration(declaration, join(path, AGENT_FILE));
-  const simulations = await loadSimulations(join(path, SIMULATIONS_DIR));
-  const baseInstructions = (await maybeRead(join(path, INSTRUCTIONS_FILE))).trim();
-  const uiPrompt = settings.ui ? await loadUIPrompt(path, settings.ui) : "";
-  const instructions = uiPrompt
-    ? baseInstructions
-      ? `${baseInstructions}\n\n${uiPrompt}`
-      : uiPrompt
-    : baseInstructions;
+  const simulations = await loadSimulations(join(path, SIMULATIONS_DIR), root);
+  const instructions = ((await readInside(root, join(path, INSTRUCTIONS_FILE))) ?? "").trim();
+  // Kept apart from instructions.md, so a session opened with `ui: false` is not told it.
+  const uiInstructions = settings.ui ? await loadUIPrompt(path, settings.ui) : "";
 
   return {
     path,
@@ -102,11 +100,12 @@ export async function loadFolder(path: string): Promise<Folder> {
     settings,
     stamp: stampAt(join(path, AGENT_STAMP)),
     instructions,
-    guardrail: (await maybeRead(join(path, GUARDRAIL_FILE))).trim(),
-    skills: await loadSkills(join(path, SKILLS_DIR)),
-    knowledge: await loadKnowledge(join(path, KNOWLEDGE_DIR)),
+    ...(uiInstructions ? { uiInstructions } : {}),
+    guardrail: ((await readInside(root, join(path, GUARDRAIL_FILE))) ?? "").trim(),
+    skills: await loadSkills(join(path, SKILLS_DIR), root),
+    knowledge: await loadKnowledge(join(path, KNOWLEDGE_DIR), root),
     knowledgeURLs: parsePages(
-      await maybeRead(join(path, KNOWLEDGE_DIR, KNOWLEDGE_URLS_FILE)),
+      (await readInside(root, join(path, KNOWLEDGE_DIR, KNOWLEDGE_URLS_FILE))) ?? "",
       join(path, KNOWLEDGE_DIR, KNOWLEDGE_URLS_FILE),
     ),
     ...(simulations ? { simulations } : {}),
@@ -122,6 +121,7 @@ export async function loadFolder(path: string): Promise<Folder> {
  */
 async function loadSimulations(
   path: string,
+  root: string,
 ): Promise<Schemas["SimulationDeclaration"][] | undefined> {
   const info = await stat(path).catch(missing);
   if (!info) {
@@ -130,16 +130,22 @@ async function loadSimulations(
   if (!info.isDirectory()) {
     throw new ConfigurationError(`${path} is not a directory`);
   }
+  await insideAgent(root, path);
 
   const simulations: Schemas["SimulationDeclaration"][] = [];
   const named = new Map<string, string>();
   const entries = await readdir(path, { withFileTypes: true });
   for (const entry of entries.sort((one, other) => one.name.localeCompare(other.name))) {
     const extension = extname(entry.name).toLowerCase();
-    if (!entry.isFile() || (extension !== ".yaml" && extension !== ".yml")) {
+    const file = join(path, entry.name);
+    if (
+      skipped(entry.name) ||
+      (!entry.isFile() && !entry.isSymbolicLink()) ||
+      (extension !== ".yaml" && extension !== ".yml") ||
+      !(await syncedFile(root, file, entry))
+    ) {
       continue;
     }
-    const file = join(path, entry.name);
     for (const simulation of parseSimulations(await readFile(file, "utf8"), file)) {
       const first = named.get(simulation.name);
       if (first) {
@@ -158,22 +164,32 @@ async function loadSimulations(
  * Reads skills/: a skill is either a markdown file, or a folder holding a SKILL.md and
  * whatever files it comes with, nested as deep as they are.
  */
-async function loadSkills(path: string): Promise<Skill[]> {
+async function loadSkills(path: string, root: string): Promise<Skill[]> {
+  await insideAgent(root, path);
   const entries = (await readdir(path, { withFileTypes: true }).catch(missing)) ?? [];
   const skills: Skill[] = [];
   const declared = new Map<string, string>();
 
   for (const entry of entries.sort((one, other) => one.name.localeCompare(other.name))) {
+    if (skipped(entry.name)) {
+      continue;
+    }
     let name = entry.name;
     let file = join(path, name);
     if (entry.isDirectory()) {
       file = join(file, SKILL_FILE);
-    } else if (entry.isFile() && extname(name) === ".md") {
+    } else if (
+      (entry.isFile() || entry.isSymbolicLink()) &&
+      extname(name) === ".md" &&
+      (await syncedFile(root, file, entry))
+    ) {
       name = name.replace(/\.md$/, "");
     } else {
       continue;
     }
 
+    // A skill folder's SKILL.md may itself be a link, which a walk of its other files never sees.
+    await insideAgent(root, file);
     const content = await readFile(file, "utf8").catch(missing);
     if (content === undefined) {
       throw new ConfigurationError(
@@ -190,7 +206,7 @@ async function loadSkills(path: string): Promise<Skill[]> {
 
     const skill = parseSkill(name, content, file);
     if (entry.isDirectory()) {
-      const files = await loadSkillFiles(join(path, entry.name));
+      const files = await loadSkillFiles(join(path, entry.name), root);
       if (Object.keys(files).length > 0) {
         skill.files = files;
       }
@@ -200,8 +216,11 @@ async function loadSkills(path: string): Promise<Skill[]> {
   return skills;
 }
 
-/** Reads every file in a skill folder but its SKILL.md, by slash path relative to the folder. */
-async function loadSkillFiles(path: string): Promise<Record<string, string>> {
+/**
+ * Reads every file in a skill folder but its SKILL.md, by slash path relative to the folder.
+ * `root` is the agent directory's real path, which no file read here may be outside of.
+ */
+async function loadSkillFiles(path: string, root: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   const text = new TextDecoder("utf-8", { fatal: true });
 
@@ -214,6 +233,9 @@ async function loadSkillFiles(path: string): Promise<Record<string, string>> {
       }
       if (entry.isDirectory()) {
         await walk(file);
+        continue;
+      }
+      if (!(await syncedFile(root, file, entry))) {
         continue;
       }
       const raw = await readFile(file);
@@ -232,11 +254,63 @@ async function loadSkillFiles(path: string): Promise<Record<string, string>> {
 }
 
 /**
- * Whether a file or folder in a skill folder is left behind: hidden ones such as .DS_Store,
- * and the __pycache__ that running a skill's Python scripts locally leaves.
+ * Whether a file or folder in skills/, a skill folder, knowledge/ or simulations/ is left behind:
+ * hidden ones such as .DS_Store, .git, a .env or an editor's lock file, and what running a
+ * skill's scripts locally leaves, __pycache__ and node_modules.
  */
 function skipped(name: string): boolean {
-  return name.startsWith(".") || name === "__pycache__";
+  return name.startsWith(".") || name === "__pycache__" || name === "node_modules";
+}
+
+/**
+ * Whether an entry a walk found that is not a directory is a file to sync, refusing a symbolic
+ * link that leads out of the agent directory `root`: what is synced is what the directory holds,
+ * never a file elsewhere on the machine a link was left pointing at. A link to a directory is not
+ * followed, so a link back up the tree cannot make a walk go round.
+ */
+async function syncedFile(root: string, file: string, entry: { isSymbolicLink(): boolean }): Promise<boolean> {
+  if (!entry.isSymbolicLink()) {
+    return true;
+  }
+  const target = await insideAgent(root, file);
+  if (target === undefined) {
+    throw new ConfigurationError(`${file} is a link to nothing`);
+  }
+  return !(await stat(target)).isDirectory();
+}
+
+/**
+ * Refuses `path` when it resolves outside the agent directory `root`, as a `skills/` or
+ * `knowledge/` that is itself a link would, taking every file under it along, and hands back
+ * where it really is. A link that goes round in a loop leads nowhere inside it either. A path
+ * that does not exist passes as undefined, for whoever reads it to say so.
+ */
+async function insideAgent(root: string, path: string): Promise<string | undefined> {
+  const target = await realpath(path).catch((cause: unknown) => {
+    if (cause instanceof Error && "code" in cause && cause.code === "ELOOP") {
+      throw new ConfigurationError(`${path} links outside the agent directory`);
+    }
+    return missing(cause);
+  });
+  if (target !== undefined && leaves(root, target)) {
+    throw new ConfigurationError(`${path} links outside the agent directory`);
+  }
+  return target;
+}
+
+/**
+ * Reads `path` from where it really is, once `insideAgent` has let it through; undefined when it
+ * is not there.
+ */
+async function readInside(root: string, path: string): Promise<string | undefined> {
+  const target = await insideAgent(root, path);
+  return target === undefined ? undefined : await readFile(target, "utf8");
+}
+
+/** Whether `target` is outside `root`, both real paths. */
+function leaves(root: string, target: string): boolean {
+  const inside = relative(root, target);
+  return inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
 }
 
 /**
@@ -329,7 +403,7 @@ function cutFrontmatter(content: string): [frontmatter: string, body: string] {
   return [rest.slice(0, end), rest.slice(end + 4).replace(/^[-\r\n]+/, "")];
 }
 
-async function loadKnowledge(path: string): Promise<{ source: string; text: string }[]> {
+async function loadKnowledge(path: string, root: string): Promise<{ source: string; text: string }[]> {
   const info = await stat(path).catch(missing);
   if (!info) {
     return [];
@@ -337,6 +411,7 @@ async function loadKnowledge(path: string): Promise<{ source: string; text: stri
   if (!info.isDirectory()) {
     throw new ConfigurationError(`${path} is not a directory`);
   }
+  await insideAgent(root, path);
 
   const documents: { source: string; text: string }[] = [];
   const declaration = join(path, KNOWLEDGE_URLS_FILE);
@@ -345,11 +420,14 @@ async function loadKnowledge(path: string): Promise<{ source: string; text: stri
     const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries.sort((one, other) => one.name.localeCompare(other.name))) {
       const file = join(directory, entry.name);
+      if (skipped(entry.name)) {
+        continue;
+      }
       if (entry.isDirectory()) {
         await walk(file);
         continue;
       }
-      if (!READABLE.has(extname(entry.name).toLowerCase())) {
+      if (!READABLE.has(extname(entry.name).toLowerCase()) || !(await syncedFile(root, file, entry))) {
         continue;
       }
       // Only the declaration at the root is a declaration; deeper, urls.yaml is a document
@@ -579,6 +657,7 @@ const SCALARS = new Set([
   "search",
   "image",
   "sandbox",
+  "prompt_cache_ttl",
 ]);
 const LISTS = new Set(["keyterms"]);
 
@@ -609,7 +688,7 @@ const REPLACED = new Map([
  *   text: enabled
  * greeting:
  *   text: Hello, how can I help?
- *   mode: variation
+ *   mode: exact
  * floor_control:
  *   model: stream/chorus-asr
  *   max_wait_ms: 800
@@ -674,9 +753,19 @@ export function parseDeclaration(content: string, where = AGENT_FILE): Declarati
     } else if (key === "dispatch") {
       declared.dispatch = dispatch(mapping(nested, inline, key, where), where);
     } else if (key === "greeting") {
-      declared.greeting = greeting(mapping(nested, inline, key, where), where);
+      // Its text alone, `greeting: Hello`, or a mapping of text and mode.
+      if (inline.startsWith("[") || inline.startsWith("{")) {
+        throw new ConfigurationError(`${where}: greeting is its text, or a mapping of text and mode`);
+      }
+      const text = nested.length === 0 ? scalar(inline) : undefined;
+      declared.greeting = greeting(text !== undefined ? { text } : mapping(nested, inline, key, where), where);
     } else if (key === "connectors") {
       declared.connectors = connectors(indented, inline, where);
+    } else if (key === "tools") {
+      const groups = toolGroups(indented, inline, where);
+      if (groups) {
+        declared.tools = groups;
+      }
     } else if (key === "channels") {
       const lines = channels(indented, inline, where);
       if (lines) {
@@ -800,6 +889,123 @@ function listed(
     item.keys.set(entry[1] as string, value);
   }
   return items;
+}
+
+const TOOL_GROUP_KEYS = ["name", "loading", "tools", "output_retention"];
+const TOOL_LOADINGS = ["full", "summary", "deferred"];
+
+/**
+ * Reads `tools:`, the groups of functions this process registers that the agent may offer, each
+ * with its name, its functions and how they are offered, as the Go SDK reads it:
+ *
+ * ```yaml
+ * tools:
+ *   - name: booking
+ *     loading: full
+ *     tools: [lookup_booking, cancel_booking]
+ *   - {name: search, loading: deferred, tools: [find_place], output_retention: 30d}
+ * ```
+ *
+ * Undefined when the key says nothing, which leaves the stored groups; empty for `tools: []`,
+ * which removes them. A function no group names is never offered.
+ */
+function toolGroups(lines: string[], inline: string, where: string): Schemas["ToolGroup"][] | undefined {
+  // The mapping tools was before groups is refused with where each of its settings went.
+  const shape = (): ConfigurationError =>
+    new ConfigurationError(
+      `${where}: tools is a list of groups, each with a name and its tools, such as ` +
+        "- {name: booking, loading: full, tools: [lookup_booking]}; progressive: true is now " +
+        "loading: summary, and output_retention moves onto each group and connector",
+    );
+  if (inline) {
+    const read = scalar(inline) === undefined ? undefined : flow(inline, "tools", where);
+    if (read === undefined) {
+      return undefined;
+    }
+    if (!Array.isArray(read)) {
+      throw shape();
+    }
+    return read.map((item) => toolGroupOf(item, where));
+  }
+  const written = lines.map((line) => uncomment(line).trim()).filter((line) => line && !line.startsWith("#"));
+  if (written.length === 0) {
+    return undefined;
+  }
+  if (!(written[0] as string).startsWith("-")) {
+    throw shape();
+  }
+  return listed(lines, "tools", "tool group", where).map(({ alias, keys }) => {
+    if (alias !== undefined) {
+      return toolGroupOf(alias.startsWith("{") ? flow(alias, "tools", where) : scalar(alias), where);
+    }
+    return toolGroupOf(new Map([...keys].map(([key, value]) => [key, writtenTree(value, where)])), where);
+  });
+}
+
+/** What a key of an item written as a block says, as `flow` would read it written inline. */
+function writtenTree({ inline, nested }: Written, where: string): Tree {
+  const said = uncomment(inline).trim();
+  if (said.startsWith("[") || said.startsWith("{")) {
+    // A flow list or mapping may carry on over the lines indented under it.
+    return flow([said, ...nested].join(" "), "tools", where);
+  }
+  if (nested.length > 0) {
+    // A block list under the key. Anything else under it is a mapping, which no key here takes.
+    return nested.every((line) => line.startsWith("-"))
+      ? nested.map((line) => listItem(line, "tools", where))
+      : new Map<string, Tree>();
+  }
+  return scalar(said);
+}
+
+/** One tool group, refused with the reason Go gives when it would have to be guessed at. */
+function toolGroupOf(item: Tree, where: string): Schemas["ToolGroup"] {
+  if (!(item instanceof Map)) {
+    throw new ConfigurationError(`${where}: a tool group is a mapping with a name and its tools`);
+  }
+  for (const key of item.keys()) {
+    if (!TOOL_GROUP_KEYS.includes(key)) {
+      throw new ConfigurationError(
+        `${where}: ${JSON.stringify(key)} is not something a tool group says; ${TOOL_GROUP_KEYS.join(", ")} are`,
+      );
+    }
+  }
+  const one = (key: string): string | undefined => {
+    const value = item.get(key);
+    if (value !== undefined && typeof value !== "string") {
+      throw new ConfigurationError(`${where}: a tool group's ${key} is one value, not a list`);
+    }
+    return value;
+  };
+
+  const name = one("name");
+  if (!name) {
+    throw new ConfigurationError(`${where}: a tool group needs a name`);
+  }
+  const listedTools = item.get("tools");
+  if (
+    listedTools !== undefined &&
+    (!Array.isArray(listedTools) || listedTools.some((tool) => tool !== undefined && typeof tool !== "string"))
+  ) {
+    throw new ConfigurationError(`${where}: tool group ${JSON.stringify(name)}: tools should be a list`);
+  }
+  const tools = (listedTools ?? []).filter((tool): tool is string => typeof tool === "string" && tool !== "");
+  if (tools.length === 0) {
+    throw new ConfigurationError(`${where}: tool group ${JSON.stringify(name)} names no tools`);
+  }
+  const loading = one("loading");
+  if (loading !== undefined && !TOOL_LOADINGS.includes(loading)) {
+    throw new ConfigurationError(
+      `${where}: tool group ${JSON.stringify(name)}: loading is ${TOOL_LOADINGS.join(", ")}, not ${JSON.stringify(loading)}`,
+    );
+  }
+  const retention = one("output_retention");
+  return {
+    name,
+    ...(loading ? { loading: loading as Schemas["ToolLoading"] } : {}),
+    tools,
+    ...(retention ? { output_retention: retention } : {}),
+  };
 }
 
 const CHANNEL_LINES = new Set(["whatsapp", "sms", "imessage"]);
@@ -1288,6 +1494,9 @@ function assign(declared: Declaration, key: string, value: string, where: string
     case "harness":
       declared.harness = value as Schemas["Harness"];
       break;
+    case "prompt_cache_ttl":
+      declared.promptCacheTtl = value as Schemas["PromptCacheTtl"];
+      break;
     default:
       declared[key as "name"] = value;
   }
@@ -1392,7 +1601,13 @@ function dispatch(declared: Record<string, string>, where: string): Schemas["Age
   return { ...(incoming ? { incoming_call: incoming } : {}), ...(text ? { text } : {}) };
 }
 
-/** What the agent says as it joins: `text`, and a `mode` of `exact` or `variation`. */
+/**
+ * What the agent says as it joins: `text`, and a `mode` of `exact` or `variation`.
+ *
+ * One that names no mode is a variation, as Go's loader reads agent.yaml, so the same file
+ * greets the same way whichever SDK syncs it. The API's own default, for a greeting built in
+ * code, stays `exact`.
+ */
 function greeting(declared: Record<string, string>, where: string): Schemas["Greeting"] {
   for (const key of Object.keys(declared)) {
     if (key !== "text" && key !== "mode") {
@@ -1402,8 +1617,8 @@ function greeting(declared: Record<string, string>, where: string): Schemas["Gre
   if (!declared["text"]) {
     throw new ConfigurationError(`${where}: a greeting needs text`);
   }
-  const mode = declared["mode"] as Schemas["GreetingMode"] | "" | undefined;
-  return { text: declared["text"], ...(mode ? { mode } : {}) };
+  const mode = (declared["mode"] || "variation") as Schemas["GreetingMode"];
+  return { text: declared["text"], mode };
 }
 
 const DEFAULT_UI_COMPONENTS = "ui/components.json";
@@ -1474,8 +1689,8 @@ function parseUIDeclaration(indented: string[], inline: string, where: string): 
       case "format": {
         const fmt = scalar(val);
         if (fmt) {
-          if (fmt !== "openui") {
-            throw new ConfigurationError(`${where}: ui.format must be openui, not ${JSON.stringify(fmt)}`);
+          if (fmt !== "openui" && fmt !== "a2ui") {
+            throw new ConfigurationError(`${where}: ui.format must be openui or a2ui, not ${JSON.stringify(fmt)}`);
           }
           out.format = fmt;
         }
@@ -1512,6 +1727,10 @@ function parseUIDeclaration(indented: string[], inline: string, where: string): 
         break;
       }
     }
+  }
+  // The router and the apps merge only OpenUI patches; an A2UI reply writes a new surface.
+  if (out.format === "a2ui" && out.patchMode) {
+    throw new ConfigurationError(`${where}: ui.patch_mode is for openui: an A2UI reply writes its UI on a new surface`);
   }
   return out;
 }
@@ -1578,8 +1797,7 @@ async function readInsideFolder(root: string, rel: string): Promise<{ text: stri
   if (!targetReal) {
     throw new ConfigurationError(`${full} does not exist`);
   }
-  const relCheck = relative(rootReal, targetReal);
-  if (relCheck === ".." || relCheck.startsWith(`..${sep}`) || isAbsolute(relCheck)) {
+  if (leaves(rootReal, targetReal)) {
     throw new ConfigurationError(`ui path ${JSON.stringify(rel)} leaves the agent directory`);
   }
   const info = await stat(targetReal);
@@ -1680,10 +1898,19 @@ export function parseBlueprints(content: string, where = DEFAULT_UI_BLUEPRINTS):
   });
 }
 
-/** `.agent_sync`: the fingerprint a directory was last synced under, and when. */
+/**
+ * `.agent_sync`: the fingerprint a directory was last synced under, and when.
+ *
+ * Only a file of the directory's own: a link there would have a sync read a fingerprint from,
+ * and write one over, whatever it points at. A link is read as no stamp and never written.
+ */
 function stampAt(path: string): SyncStamp {
+  const linked = async () => (await lstat(path).catch(missing))?.isSymbolicLink() === true;
   return {
     async read() {
+      if (await linked()) {
+        return "";
+      }
       const content = await readFile(path, "utf8").catch(missing);
       let recorded: unknown;
       try {
@@ -1695,14 +1922,15 @@ function stampAt(path: string): SyncStamp {
       return typeof hash === "string" ? hash : "";
     },
     async write(hash) {
+      // Not written through a link: the sync itself went through, and with no stamp the next
+      // one is simply sent again.
+      if (await linked()) {
+        return;
+      }
       const syncedAt = new Date().toISOString().replace(/\.\d+Z$/, "+00:00");
       await writeFile(path, `${JSON.stringify({ hash, synced_at: syncedAt })}\n`);
     },
   };
-}
-
-async function maybeRead(path: string): Promise<string> {
-  return (await readFile(path, "utf8").catch(missing)) ?? "";
 }
 
 function missing(cause: unknown): undefined {

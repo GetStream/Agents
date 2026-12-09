@@ -3,11 +3,16 @@
 package api
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 )
 
 // lookupOrder is the tool the caller runs itself, which the tooling model reaches for on
@@ -96,6 +101,86 @@ func (s *SessionEventsSuite) TestAToolTheCallerCouldNotRunIsToldToTheModelInWord
 		"the model has to be told in words it can repeat to the caller")
 }
 
+func (s *SessionEventsSuite) TestAToolResultThatIsNotContentIsRefusedInItsWords() {
+	opened := s.withATool()
+	watching := s.watch(opened.Id)
+	s.respond(opened.Id)
+	asked := s.await(watching, "tool_call")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_result", "tool_call_id": asked["id"], "output": 42,
+	}))
+
+	refused := s.await(watching, "error")
+	s.Equal("tool", refused["context"])
+	s.Contains(refused["error"], "parts: ")
+}
+
+func (s *SessionEventsSuite) TestAPhotoOnRespondThatCannotBeReadIsRefusedInItsWords() {
+	watching := s.watch(s.inWriting(CreateSessionRequest{Llm: pointerTo("vision/vision-model")}).Id)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "respond", "text": "What is this?", "images": []map[string]any{{"url": "data:image/png,abc"}},
+	}))
+
+	s.Equal("llm: image_url must be a base64 data URI", s.await(watching, "error")["error"])
+}
+
+func (s *SessionEventsSuite) TestBytesOnRespondThatAreNotAnImageAreRefusedAsAnInvalidImage() {
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+	watching := s.watch(s.inWriting(CreateSessionRequest{Llm: pointerTo("vision/vision-model")}).Id)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "respond", "text": "What is this?", "images": []map[string]any{{"url": page}},
+	}))
+
+	refused := s.await(watching, "error")
+	s.Equal("invalid_image", refused["code"])
+	s.Equal("llm: invalid image: the image bytes are not a JPEG, PNG, WebP or GIF. Send the image in one of those formats", refused["error"])
+}
+
+func (s *SessionEventsSuite) TestBytesOnRespondOverHTTPThatAreNotAnImageAreRefusedAsAnInvalidImage() {
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+	opened := s.inWriting(CreateSessionRequest{Llm: pointerTo("vision/vision-model")})
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/respond",
+		RespondRequest{Text: "What is this?", Images: &[]ImageSource{{Url: page}}})
+
+	s.Equal(http.StatusBadRequest, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered), string(body))
+	s.Equal(codeInvalidImage, answered.Error.Code)
+}
+
+func (s *SessionEventsSuite) TestAToolResultImageThatIsNotAnImageIsRefusedAsAnInvalidImage() {
+	page := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte("<!doctype html><html><body>Not found</body></html>"))
+	opened := s.withATool()
+	watching := s.watch(opened.Id)
+	s.respond(opened.Id)
+	asked := s.await(watching, "tool_call")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_result", "tool_call_id": asked["id"],
+		"output": []map[string]any{{"type": "image_url", "image_url": map[string]any{"url": page}}},
+	}))
+
+	refused := s.await(watching, "error")
+	s.Equal("tool", refused["context"])
+	s.Equal(codeInvalidImage, refused["code"])
+}
+
+// The socket refuses a photo the agent cannot see in the words the HTTP respond does.
+func (s *SessionEventsSuite) TestAPhotoOnRespondToAnAgentThatCannotSeeIsRefusedInItsWords() {
+	photo := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"))
+	watching := s.watch(s.inWriting(CreateSessionRequest{Llm: pointerTo("noted/noted-model")}).Id)
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "respond", "text": "What is this?", "images": []map[string]any{{"url": photo}},
+	}))
+
+	s.Equal(agent.ErrCannotSeeImages.Error(), s.await(watching, "error")["error"])
+}
+
 func (s *SessionEventsSuite) TestATurnLeftWaitingOnAToolIsHandedToTheNextSocketThatAsksForIt() {
 	// A page that reloaded mid-answer has to be able to pick the tool call back up, and
 	// asking for it is what says the new socket can run it. It is a call, because a turn
@@ -133,6 +218,52 @@ func (s *SessionEventsSuite) TestTheSocketCanMakeTheAgentSpeak() {
 		}
 		return false
 	}, settleFor, 5*time.Millisecond, "the socket could not make the agent talk")
+}
+
+func (s *SessionEventsSuite) TestAUsersDeviceCannotMakeTheAgentSpeakWordsTheModelDidNotChoose() {
+	said := "one moment, " + s.utils.uuid()
+	owner := s.data.createUser()
+	backend := s.serverClient.actingFor(owner)
+	opened := backend.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+	watching := owner.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": said}))
+
+	refused := s.await(watching, "error")
+	s.Equal("command", refused["context"])
+	s.Contains(refused["error"], "server-side only")
+	// Speech reaches the voice asynchronously: a line said after it shows the refused one never came.
+	next := "next, " + s.utils.uuid()
+	s.Require().Equal(http.StatusNoContent, backend.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/say", SayRequest{Text: next}, nil))
+	s.Require().Eventually(func() bool { return slices.Contains(s.voice.spoken(), next) },
+		settleFor, 5*time.Millisecond)
+	s.NotContains(s.voice.spoken(), said, "a refused say never reaches the voice")
+}
+
+// A guest has no session.voice, so its backend opens the call for it.
+func (s *SessionEventsSuite) TestAGuestsDeviceCannotMakeTheAgentSpeak() {
+	s.assertSayIsRefusedTo(s.guestClient,
+		s.serverClient.actingFor(s.guestClient).createSession(CreateSessionRequest{StartVoice: pointerTo(true)}))
+}
+
+// An anonymous device has no session.voice, and a session its backend opens for the name it goes
+// by is not its own, so it sends say on a written session of its own: say is refused a device
+// whatever the session.
+func (s *SessionEventsSuite) TestAnAnonymousDeviceCannotMakeTheAgentSpeak() {
+	s.assertSayIsRefusedTo(s.anonymousClient, s.anonymousClient.createSession(CreateSessionRequest{}))
+}
+
+// assertSayIsRefusedTo has device send say on the socket of its session opened and be refused it
+// as server-side only.
+func (s *SessionEventsSuite) assertSayIsRefusedTo(device *testClient, opened Session) {
+	watching := device.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": "one moment, " + s.utils.uuid()}))
+
+	refused := s.await(watching, "error")
+	s.Equal("command", refused["context"])
+	s.Contains(refused["error"], "server-side only")
 }
 
 func (s *SessionEventsSuite) TestTheCallDoesNotOutliveASocketThatEndsIt() {
@@ -238,7 +369,7 @@ func (s *SessionEventsSuite) TestACallerThatClosesTheSocketIsAnsweredWithItsOwnC
 
 	read, ended := s.socketEnd(watching)
 
-	s.Empty(read)
+	s.Empty(afterJoined(read))
 	s.closedWith(ended, websocket.CloseGoingAway)
 }
 
@@ -261,7 +392,7 @@ func (s *SessionEventsSuite) TestASessionNobodyOpenedHasNothingToWatch() {
 // with an events socket: nothing is recorded and no agent is holding a line open.
 func (s *SessionEventsSuite) inWriting(request CreateSessionRequest) Session {
 	request.Incognito = pointerTo(true)
-	if request.Llm == nil {
+	if request.Llm == nil && request.ConfigId == nil {
 		request.Llm = pointerTo("llm-flow")
 	}
 	return s.serverClient.createSession(request)
@@ -286,7 +417,7 @@ func (s *SessionEventsSuite) callWithATool() CreateSessionRequest {
 
 func (s *SessionEventsSuite) askingForATool() CreateSessionRequest {
 	return CreateSessionRequest{
-		Llm: pointerTo("tooling/tool-model"),
+		ConfigId: pointerTo(s.orderConfig(s.serverClient)),
 		Tools: &[]SessionTool{{
 			Name: lookupOrder, Description: "find an order by its number",
 			Parameters: &map[string]any{"type": "object"},

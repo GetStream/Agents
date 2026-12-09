@@ -47,7 +47,7 @@ func (s *SandboxGrantsSuite) askingSandbox(spec Spec, owner string, begun Consen
 		seen.begun = append(seen.begun, request)
 		if !seen.stored[begun.AuthorizationID] && time.Now().Before(begun.ExpiresAt) {
 			seen.stored[begun.AuthorizationID] = true
-			s.Require().NoError(s.store.CreateConnectorAuthorizationAttempt(ctx, &store.ConnectorAuthorizationAttempt{
+			s.Require().NoError(s.store.ConnectorAuthorizationAttempts.Insert(ctx, &store.ConnectorAuthorizationAttempt{
 				ID: begun.AuthorizationID, CustomerID: s.customerID, ConnectionID: begun.ConnectionID, Kind: store.AttemptConsent,
 				StateHash: store.AuthorizationStateHash(begun.AuthorizationID), AttemptSealed: []byte("sealed"), KEKVersion: 1,
 				ExpiresAt: begun.ExpiresAt,
@@ -201,13 +201,13 @@ func (s *SandboxGrantsSuite) TestARunShowsANewConsentOnlyOnceTheOpenOneEnded() {
 // new one.
 func (s *SandboxGrantsSuite) TestAConsentEndedOnAnotherRouterShowsNoNewOne() {
 	s.daytonaAPI()
-	expiring := func(mine string) Consent { return card(mine, time.Now().Add(loginPoll+loginPoll/2)) }
+	expiring := func(mine string) Consent { return card(mine, time.Now().Add(testLoginPoll+testLoginPoll/2)) }
 	box, d, seen, mine := s.lateChat(true, "alice", expiring)
 	s.held(d)
 	_, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 
-	_, err = s.store.ConsumeConnectorAuthorizationAttempt(s.ctx, attemptOn(mine))
+	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
 	s.Require().NoError(err)
 	time.Sleep(time.Until(expiring(mine).ExpiresAt)) // past the watch's first read, and the consent's expiry
 	afterExpiry, err := box.Run(s.ctx, "print(1)", nil)
@@ -229,20 +229,20 @@ func (s *SandboxGrantsSuite) TestAConsentConnectedAfterItsAttemptWasUsedUpCarrie
 	_, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 
-	_, err = s.store.ConsumeConnectorAuthorizationAttempt(s.ctx, attemptOn(mine))
+	_, err = s.store.ConnectorAuthorizationAttempts.Consume(s.ctx, attemptOn(mine))
 	s.Require().NoError(err)
-	time.Sleep(loginPoll + loginPoll/2) // a poll inside the token exchange
+	time.Sleep(testLoginPoll + testLoginPoll/2) // a poll inside the token exchange
 	s.Require().Zero(s.carriedOn())
 	s.connect(mine, "primary")
 
-	s.Eventually(func() bool { return s.carriedOn() > 0 }, 2*loginPoll+5*time.Second, 50*time.Millisecond)
+	s.Eventually(func() bool { return s.carriedOn() > 0 }, 2*testLoginPoll+5*time.Second, 20*time.Millisecond)
 	bound, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 	s.Equal(sandbox.Result{Connected: []string{"crm"}}, bound)
 	s.Equal(tokenOf("primary"), api.value("CRM_TOKEN"))
 	begun, cards, _ := seen.counts()
 	s.Equal([]int{1, 1}, []int{begun, cards})
-	never(s.T(), func() bool { return s.carriedOn() > 1 }, loginPoll+time.Second, 100*time.Millisecond)
+	never(s.T(), func() bool { return s.carriedOn() > 1 }, testLoginPoll+200*time.Millisecond, 20*time.Millisecond)
 }
 
 // TestAConsentToReconnectCarriesOnOnlyOnceItConnectedAnew: alice's chosen connection needs
@@ -263,12 +263,12 @@ func (s *SandboxGrantsSuite) TestAConsentToReconnectCarriesOnOnlyOnceItConnected
 	_, cards, _ := seen.counts()
 	s.Require().Equal(1, cards)
 
-	time.Sleep(loginPoll + loginPoll/2) // a read before she reconnects finds the old connected_at
+	time.Sleep(testLoginPoll + testLoginPoll/2) // a read before she reconnects finds the old connected_at
 	s.Require().False(d.logins.byAlias["crm"].loggedIn())
 	s.Require().Zero(s.carriedOn())
 	s.connect(stale, "primary")
 
-	s.Eventually(func() bool { return s.carriedOn() > 0 }, 2*loginPoll+5*time.Second, 50*time.Millisecond)
+	s.Eventually(func() bool { return s.carriedOn() > 0 }, 2*testLoginPoll+5*time.Second, 20*time.Millisecond)
 	s.True(d.logins.byAlias["crm"].loggedIn())
 }
 
@@ -287,7 +287,7 @@ func (s *SandboxGrantsSuite) TestARunShowsNoConsentWhereNobodyCanAnswerIt() {
 		"in bob's conversation": {text: true, owner: "bob"},
 		"with a rejected token": {text: true, owner: "alice", spoil: func(d *dispatcher) { d.logins.byAlias["crm"].rejected = true }},
 		"after the config dropped it": {text: true, owner: "alice", spoil: func(d *dispatcher) {
-			config, err := s.store.AgentConfig(s.ctx, s.customerID, d.spec.ConfigID)
+			config, err := s.store.AgentConfigs.Get(s.ctx, s.customerID, d.spec.ConfigID)
 			s.Require().NoError(err)
 			s.rebind(config, sandboxed(s.chosen("other", "whoami")))
 		}},
@@ -325,10 +325,10 @@ func (s *SandboxGrantsSuite) held(d *dispatcher) {
 	s.manager.mu.Lock()
 	defer s.manager.mu.Unlock()
 	if s.handedBack == nil {
-		s.handedBack, s.manager.sessions = &lockedBuffer{}, map[string]*Session{}
+		s.handedBack, s.manager.sessions = &lockedBuffer{}, map[Key]*Session{}
 		s.manager.logger = slog.New(slog.NewTextHandler(s.handedBack, nil))
 	}
-	s.manager.sessions[d.spec.ID] = &Session{id: d.spec.ID, spec: d.spec, connectors: d}
+	s.manager.sessions[Key{d.spec.CustomerID, d.spec.ID}] = &Session{id: d.spec.ID, spec: d.spec, connectors: d}
 }
 
 // carriedOn is how many times the session was told to carry on after a login.
@@ -361,7 +361,7 @@ func (s *SandboxGrantsSuite) TestAConsentARunShowedCarriesOnOnceAndTheNextRunBin
 	s.Equal(tokenOf("primary"), api.value("CRM_TOKEN"))
 	begun, cards, _ := seen.counts()
 	s.Equal([]int{1, 1}, []int{begun, cards})
-	never(s.T(), func() bool { return s.carriedOn() > 1 }, loginPoll+time.Second, 100*time.Millisecond)
+	never(s.T(), func() bool { return s.carriedOn() > 1 }, testLoginPoll+200*time.Millisecond, 20*time.Millisecond)
 }
 
 // TestAConsentFinishedOnAnotherRouterCarriesOnHere: the callback that finishes alice's consent
@@ -374,9 +374,9 @@ func (s *SandboxGrantsSuite) TestAConsentFinishedOnAnotherRouterCarriesOnHere() 
 	_, err := box.Run(s.ctx, "print(1)", nil)
 	s.Require().NoError(err)
 
-	time.Sleep(loginPoll + loginPoll/2) // a read before she connects finds nothing to hand back
+	time.Sleep(testLoginPoll + testLoginPoll/2) // a read before she connects finds nothing to hand back
 	s.connect(mine, "primary")
-	s.Require().Eventually(func() bool { return s.carriedOn() > 0 }, 2*loginPoll+5*time.Second, 50*time.Millisecond)
+	s.Require().Eventually(func() bool { return s.carriedOn() > 0 }, 2*testLoginPoll+5*time.Second, 20*time.Millisecond)
 	bound, err := box.Run(s.ctx, "print(1)", nil)
 
 	s.Require().NoError(err)
@@ -391,7 +391,7 @@ func (s *SandboxGrantsSuite) TestAConsentFinishedOnAnotherRouterCarriesOnHere() 
 func (s *SandboxGrantsSuite) TestAConsentNoLongerWatchedOpensNothing() {
 	s.daytonaAPI()
 	closed, closing, _, closedMine := s.lateChat(true, "alice", openFor)
-	expiring := func(mine string) Consent { return card(mine, time.Now().Add(loginPoll/2)) }
+	expiring := func(mine string) Consent { return card(mine, time.Now().Add(testLoginPoll/2)) }
 	lapsed, lapsing, _, lapsedMine := s.lateChat(true, "alice", expiring)
 	for _, d := range []*dispatcher{closing, lapsing} {
 		s.held(d)
@@ -402,13 +402,13 @@ func (s *SandboxGrantsSuite) TestAConsentNoLongerWatchedOpensNothing() {
 	}
 	closing.closeLogins()
 
-	time.Sleep(loginPoll / 2)
+	time.Sleep(testLoginPoll / 2)
 	s.connect(closedMine, "primary")
 	s.connect(lapsedMine, "primary")
 
 	s.Never(func() bool {
 		return closing.logins.byAlias["crm"].loggedIn() || lapsing.logins.byAlias["crm"].loggedIn()
-	}, loginPoll+time.Second, 100*time.Millisecond)
+	}, testLoginPoll+200*time.Millisecond, 20*time.Millisecond)
 	s.Zero(s.carriedOn())
 }
 

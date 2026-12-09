@@ -47,12 +47,3 @@ func Registry(config phone.Config) *phone.Registry {
 	})
 	return registry
 }
-
-// Default returns a registry over the built-in vendor list.
-func Default() (*phone.Registry, error) {
-	config, err := phone.DefaultConfig()
-	if err != nil {
-		return nil, err
-	}
-	return Registry(config), nil
-}

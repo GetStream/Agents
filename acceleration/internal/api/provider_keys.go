@@ -10,23 +10,24 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // errNoProviderKeys is what the provider key paths say on a deployment without a database.
-var errNoProviderKeys = notConfigured("provider keys are not available: no database configured")
+var errNoProviderKeys = notConfigured("provider_keys", "provider keys are not available: no database configured")
 
 // errNoProviderKeySealer is a provider key put on a deployment that could only store it in the
 // clear.
-var errNoProviderKeySealer = notConfigured("a provider key cannot be stored: no key encryption key configured")
+var errNoProviderKeySealer = notConfigured("provider_keys", "a provider key cannot be stored: no key encryption key configured")
+
+var errProviderKeyUnavailable = apierr.ErrProviderKeyUnavailable
 
 // errUnknownProviderKey is a delete of a key the customer does not keep.
-var errUnknownProviderKey = APIError{
-	Type: ErrorTypeNotFound, Code: codeProviderKeyNotFound,
-	Message: "there is no key for that provider in that region",
-}
+var errUnknownProviderKey = notFound("there is no key for that provider in that region")
 
 // listProviderKeys returns a page of the keys the calling customer keeps, by provider and then
 // region. A key itself is never returned, only its last four characters.
@@ -35,7 +36,7 @@ func (s *Server) listProviderKeys(ctx context.Context, request *listProviderKeys
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	after, err := decodeCursor[store.ProviderKeyPosition](request.Cursor.ptr())
@@ -43,14 +44,14 @@ func (s *Server) listProviderKeys(ctx context.Context, request *listProviderKeys
 		return nil, invalidRequest(err.Error())
 	}
 	limit := store.ProviderKeyLimit(value(request.Limit.ptr()))
-	rows, err := s.store.ProviderKeyPage(ctx, customerID, limit, after)
+	rows, err := s.store.ProviderKeys.Select(ctx, customerID, store.ProviderKeyFilter{Limit: limit, After: after})
 	if err != nil {
 		return nil, err
 	}
 	rows, more := page(rows, limit)
 	listed := ProviderKeyPage{Items: make([]ProviderKey, 0, len(rows)), HasMore: more}
 	for _, row := range rows {
-		listed.Items = append(listed.Items, providerKeyOf(row))
+		listed.Items = append(listed.Items, toProviderKey(row))
 	}
 	if more {
 		last := rows[len(rows)-1]
@@ -66,13 +67,10 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	sent := request.Body
-	if sent == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	region := value(sent.Region)
 	if region == "" {
 		region = pricing.DefaultRegion
@@ -84,16 +82,16 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		return nil, failure
 	}
 	if !providerkeys.Valid(sent.ApiKey) {
-		return nil, invalidRequest("api_key is up to 1024 characters, with no space, comma or control character")
+		return nil, invalidRequest("api_key is " + providerkeys.KeyShape)
 	}
 	if s.secrets == nil {
 		return nil, errNoProviderKeySealer
 	}
-	sealed, err := providerkeys.Seal(s.secrets, customerID, sent.Provider, region, sent.ApiKey)
+	sealed, err := providerkeys.Seal(ctx, s.secrets, s.dataKeys, customerID, sent.Provider, region, sent.ApiKey)
 	if err != nil {
 		return nil, err
 	}
-	was, replaced, err := s.configs.PutProviderKey(ctx, &sealed)
+	was, replaced, err := s.store.ProviderKeys.Upsert(ctx, &sealed)
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +105,7 @@ func (s *Server) putProviderKey(ctx context.Context, request *putProviderKeyRequ
 		record.Changes = []store.AuditChange{{Field: "api_key", Before: maskedKey(was.KeyHint), After: maskedKey(sealed.KeyHint)}}
 	}
 	s.audit(ctx, record)
-	return &putProviderKeyResponse{Body: providerKeyOf(sealed)}, nil
+	return &putProviderKeyResponse{Body: toProviderKey(sealed)}, nil
 }
 
 // deleteProviderKey forgets the key the calling customer keeps for a provider in a region. Work
@@ -117,7 +115,7 @@ func (s *Server) deleteProviderKey(ctx context.Context, request *deleteProviderK
 	if !ok {
 		return nil, errMissingCustomer
 	}
-	if s.configs == nil {
+	if s.store == nil {
 		return nil, errNoProviderKeys
 	}
 	region := value(request.Region.ptr())
@@ -127,7 +125,7 @@ func (s *Server) deleteProviderKey(ctx context.Context, request *deleteProviderK
 	if !pricing.ValidRegion(region) {
 		return nil, invalidRequest("region is a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu")
 	}
-	deleted, err := s.configs.DeleteProviderKey(ctx, customerID, request.Provider, region)
+	deleted, err := s.store.ProviderKeys.Delete(ctx, customerID, request.Provider, region)
 	if errors.Is(err, store.ErrNoProviderKey) {
 		return nil, errUnknownProviderKey
 	}
@@ -185,8 +183,8 @@ func auditedProviderKey(key store.ProviderKey) map[string]string {
 	return map[string]string{"provider": key.Provider, "region": key.Region, "api_key": maskedKey(key.KeyHint)}
 }
 
-// providerKeyOf renders a key for the wire. The key itself never goes back out.
-func providerKeyOf(key store.ProviderKey) ProviderKey {
+// toProviderKey renders a key for the wire. The key itself never goes back out.
+func toProviderKey(key store.ProviderKey) ProviderKey {
 	return ProviderKey{
 		Provider:  key.Provider,
 		Region:    key.Region,
@@ -197,11 +195,9 @@ func providerKeyOf(key store.ProviderKey) ProviderKey {
 }
 
 // registerProviderKeys declares the operations served in provider_keys.go.
-func (s *Server) registerProviderKeys(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerProviderKeys(route *apirouting.Router) {
+	route.Get("/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listProviderKeys",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/provider-keys",
 		Summary:     "The keys the calling customer keeps for their own accounts at the vendors",
 		Description: "Each key's provider, region, last four characters and when it was put. A key itself is " +
 			"never returned.\nServer-side only: it needs a server-side token, so it cannot be reached from an " +
@@ -210,11 +206,9 @@ func (s *Server) registerProviderKeys(api huma.API) {
 			"200": {Description: "The customer's keys, by provider and then region"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listProviderKeys)
-	huma.Register(api, huma.Operation{
+	}, s.listProviderKeys))
+	route.Put("/agents/provider-keys", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "putProviderKey",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/provider-keys",
 		Summary:     "Keep a key for the customer's own account at a vendor",
 		Description: "Bring your own key (BYOK). The key replaces the one kept for the provider in the region, " +
 			"and is stored sealed and never returned. From the next request, each model of that provider in " +
@@ -231,11 +225,9 @@ func (s *Server) registerProviderKeys(api huma.API) {
 			"200": {Description: "The key is kept"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.putProviderKey)
-	huma.Register(api, huma.Operation{
+	}, s.putProviderKey))
+	route.Delete("/agents/provider-keys/{provider}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteProviderKey",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/provider-keys/{provider}",
 		Summary:     "Forget a key the customer keeps for a vendor",
 		Description: "Work is routed on the deployment's own keys from the next request. A knowledge base kept " +
 			"in the customer's own turbopuffer account is refused until a key for its region is put back: it " +
@@ -246,7 +238,7 @@ func (s *Server) registerProviderKeys(api huma.API) {
 			"204": {Description: "The key is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteProviderKey)
+	}, s.deleteProviderKey))
 }
 
 type listProviderKeysRequest struct {
@@ -259,7 +251,7 @@ type listProviderKeysResponse struct {
 }
 
 type putProviderKeyRequest struct {
-	Body *ProviderKeyRequest `required:"true"`
+	Body ProviderKeyRequest
 }
 
 type putProviderKeyResponse struct {

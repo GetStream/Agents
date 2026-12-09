@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -81,23 +82,25 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnANamedCallJoinsIt() {
 
 func (s *SessionVoiceSuite) TestACallNamedForASessionHeldInWritingIsRefused() {
 	call := s.namedCall()
+	for _, request := range []CreateSessionRequest{{Call: &call}, {Call: &call, StartVoice: pointerTo(false)}} {
+		status, code, message := s.refusedWith(s.serverClient, http.MethodPost, "/v1/agents/sessions", request)
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
-		CreateSessionRequest{Call: &call})
-
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithoutVoice.Message, failure)
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(codeValidationFailed, code)
+		s.Equal("validation failed: needs start_voice set to true (body.call)", message)
+	}
 }
 
 func (s *SessionVoiceSuite) TestACallNamedForAPhoneSessionIsRefused() {
 	call := s.namedCall()
 
-	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{
+	status, code, message := s.refusedWith(s.serverClient, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{
 		StartVoice: pointerTo(true), Call: &call, Phone: &SessionPhone{Number: "+15551234567"},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(codeValidationFailed, code)
+	s.Equal("validation failed: cannot be sent with phone: leave call out of a phone session (body.call)", message)
 }
 
 func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
@@ -113,7 +116,7 @@ func (s *SessionVoiceSuite) TestVoiceOnAPhoneSessionTakesNoCall() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallWithPhone.Message, failure)
+	s.Equal(apierr.ErrCallWithPhone.Message, failure)
 }
 
 func (s *SessionVoiceSuite) TestADeviceMayNotNameACall() {
@@ -126,9 +129,9 @@ func (s *SessionVoiceSuite) TestADeviceMayNotNameACall() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusForbidden, created)
-	s.Equal(errDeviceCall.Message, createFailure)
+	s.Equal(deviceRefusal("call").Message, createFailure)
 	s.Equal(http.StatusForbidden, started)
-	s.Equal(errDeviceCall.Message, startFailure)
+	s.Equal(deviceRefusal("call").Message, startFailure)
 	s.Empty(s.client.getSession(opened.Id).CallId, "the device's session stays in writing")
 }
 
@@ -228,7 +231,7 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnACallInAnotherAppIsRefused() {
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallInAnotherApp.Message, failure)
+	s.Equal(apierr.ErrCallInAnotherApp.Message, failure)
 }
 
 // Another session runs the call in the app it was created in, and the call's lines have
@@ -243,7 +246,21 @@ func (s *SessionVoiceSuite) TestCreatingASessionOnACallInAnotherAppIsRefused() {
 		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(errCallInAnotherApp.Message, failure)
+	s.Equal(apierr.ErrCallInAnotherApp.Message, failure)
+}
+
+// The lines of a call are looked up by its type and its id. Looked up the other way round, the call would be in no app,
+// and the caller would be told that it is in another one.
+func (s *SessionVoiceSuite) TestCreatingASessionOnACallWhoseLinesAreInASharedAppIsRefused() {
+	s.inOwnApp()
+	call := s.namedCall()
+	s.pinCall(call, 4242)
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
+		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 }
 
 // The session ended, so voice is started on it again from its row alone, as another process
@@ -254,7 +271,7 @@ func (s *SessionVoiceSuite) TestASessionCarriedOnFromItsRowGoesBackToTheNamedCal
 	opened := s.serverClient.createSession(CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 	// The row is written off the request path, and the session is carried on from it.
 	s.Require().Eventually(func() bool {
-		_, err := s.store.StoredSession(context.Background(), s.customerID(), opened.Id)
+		_, err := s.store.Sessions.Get(context.Background(), s.customerID(), opened.Id)
 		return err == nil
 	}, settleFor, 10*time.Millisecond, "the session was never written down")
 	s.serverClient.stopSession(opened.Id)
@@ -346,7 +363,7 @@ func (s *SessionVoiceSuite) TestACustomerInASharedAppMayNotNameACall() {
 			CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 		s.Equal(http.StatusForbidden, status, call.Type)
-		s.Equal(errCallInSharedApp.Message, failure, call.Type)
+		s.Equal(apierr.ErrCallInSharedApp.Message, failure, call.Type)
 	}
 	s.Equal(Live, otherCustomer.getSession(other.Id).State, "the other customer's agent stays on its call")
 }
@@ -359,7 +376,7 @@ func (s *SessionVoiceSuite) TestStartingVoiceOnANamedCallInASharedAppIsRefused()
 		StartSessionVoiceRequest{Call: &call})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errCallInSharedApp.Message, failure)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 	s.Empty(s.serverClient.getSession(opened.Id).CallId, "the session stays in writing")
 }
 
@@ -378,7 +395,7 @@ func (s *SessionVoiceSuite) namedCall() SessionCall {
 
 // pinCall gives a call lines made in the app given, as a placed call's are.
 func (s *SessionVoiceSuite) pinCall(call SessionCall, app int64) {
-	s.Require().NoError(s.store.RecordCallResource(context.Background(), &store.CallResource{
+	s.Require().NoError(s.store.CallResources.Insert(context.Background(), &store.CallResource{
 		TrunkID: "trunk-" + s.utils.uuid(), RouteID: "route-" + s.utils.uuid(),
 		CallType: call.Type, CallID: call.Id, CustomerID: s.customerID(), StreamAppPK: app,
 	}))
@@ -455,7 +472,7 @@ func (s *DeploymentNamedCallSuite) TestAnotherCustomerOfTheDeploymentAppMayNotNa
 		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errCallInSharedApp.Message, failure)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 }
 
 // The control: another customer of the shared app still opens a session on its own call.
@@ -471,7 +488,7 @@ func (s *DeploymentNamedCallSuite) TestAnotherCustomerStillJoinsItsSessionsOwnCa
 // asTheDeploymentsCustomer makes the suite's clients the customer whose app the deployment's
 // is, which an earlier run may have made already.
 func (s *DeploymentNamedCallSuite) asTheDeploymentsCustomer() {
-	app, err := s.store.AppByID(context.Background(), strconv.Itoa(suiteStreamApp))
+	app, err := s.store.Apps.Get(context.Background(), strconv.Itoa(suiteStreamApp))
 	if errors.Is(err, store.ErrNoApp) {
 		s.useApp(s.numberedApp(suiteStreamApp))
 		return
@@ -510,12 +527,14 @@ func (s *AppModeNamedCallSuite) TestACustomerInItsOwnAppNamesACall() {
 
 func (s *AppModeNamedCallSuite) TestACustomerFallingBackToTheDeploymentAppMayNotNameACall() {
 	s.chat.SetAppFor(suiteStreamKey, chattest.App{ID: suiteStreamApp})
-	s.useApp(s.numberedApp(streamAppID()))
+	id := streamAppID()
+	s.refuseMintFor(id)
+	s.useApp(s.numberedApp(id))
 	call := SessionCall{Type: "default", Id: "practice-" + s.utils.uuid()}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions",
 		CreateSessionRequest{StartVoice: pointerTo(true), Call: &call})
 
 	s.Equal(http.StatusForbidden, status)
-	s.Equal(errCallInSharedApp.Message, failure)
+	s.Equal(apierr.ErrCallInSharedApp.Message, failure)
 }

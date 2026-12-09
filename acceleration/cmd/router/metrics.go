@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -30,23 +31,29 @@ var rateLimitedKeyVars = []string{
 // serveMetrics serves Prometheus metrics at /metrics on an address of their own, until stop
 // or handOver stops it. An empty address serves nothing: the server would listen on ":http".
 //
-// handOver is stop for a router that starts draining: it frees the address for the router
-// taking over, which runs with the same one, and says so once. Either may be called more
-// than once, and after the other.
-func serveMetrics(addr string, logger *slog.Logger) (stop, handOver func()) {
+// overlap is true when a supervisor starts this router beside the one it replaces, on the same
+// address, as an overlap deploy does. Then handOver is stop for a router that starts draining: it
+// frees the address for the router taking over and logs that once. Without overlap handOver does
+// nothing, so the drain is served until stop, though a scrape through a Service's endpoints does
+// not reach a terminating pod.
+// Either may be called more than once, and after the other.
+func serveMetrics(addr string, overlap bool, logger *slog.Logger) (stop, handOver func()) {
 	if addr == "" {
 		return func() {}, func() {}
 	}
 	keypool.ServeRateLimited(rateLimitedKeyVars...)
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(prometheus.DefaultGatherer, promhttp.HandlerOpts{EnableOpenMetrics: true}))
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	server := &http.Server{Addr: addr, Handler: slowclient.UnreadBodies(mux, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
+		IdleTimeout: idleTimeout}
 	logger.Info("serving metrics", "address", addr, "setting", "metrics_addr")
+	// We copy sendTimeout into a local first, since a test shortens it while the goroutine below may still be running.
+	sendTimeout := sendTimeout
 	go func() {
 		// A router taking over finds the address held until the one before it starts
 		// draining and hands it over, or ends, so it keeps trying rather than going without.
 		for {
-			err := server.ListenAndServe()
+			err := listenAndServe(server, sendTimeout)
 			if errors.Is(err, http.ErrServerClosed) {
 				return
 			}
@@ -64,6 +71,9 @@ func serveMetrics(addr string, logger *slog.Logger) (stop, handOver func()) {
 				logger.Warn("could not close the metrics listener", "error", err)
 			}
 		})
+	}
+	if !overlap {
+		return func() { closeServer(false) }, func() {}
 	}
 	return func() { closeServer(false) }, func() { closeServer(true) }
 }

@@ -1,8 +1,8 @@
 import type { Client, Schemas } from "./client.js";
 import { checkTeam } from "./backend.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError, NoCallError } from "./errors/index.js";
 import { Responses } from "./responses.js";
-import { Session, type ForkOptions, type ResumeOptions, type SessionOptions } from "./session.js";
+import { Session, type ForkOptions, type AttachOptions, type SessionOptions } from "./session.js";
 
 /**
  * What a session can be opened with, beyond which agent is holding it.
@@ -23,7 +23,10 @@ export interface SessionSpec
    * the wire's `return_url`, which this wins over when both are given.
    */
   returnUrl?: string;
-  /** What to change about the models for this conversation alone. */
+  /**
+   * What to change about the models for this conversation alone. Server side only: a device
+   * sending it is refused with a 403.
+   */
   modelOverwrites?: Schemas["ModelOverwrites"];
   /**
    * The person's IANA zone, such as `Europe/Lisbon`. The agent tells the date and the hour in
@@ -168,7 +171,7 @@ export class Sessions {
    * otherwise.
    */
   async create(options: CreateSessionOptions = {}): Promise<Session> {
-    const { tools, interim, decisions, watch, modelOverwrites, timezone, memory, returnUrl, team, ...rest } =
+    const { tools, interim, decisions, watch, reconnect, modelOverwrites, timezone, memory, returnUrl, team, ...rest } =
       options;
     const zone = timezone ?? deviceTimezone();
     const request: Schemas["CreateSessionRequest"] = {
@@ -180,7 +183,7 @@ export class Sessions {
       ...(returnUrl ? { return_url: returnUrl } : {}),
       ...(team ? { team: checkTeam(team) } : {}),
     };
-    return Session.open(this.client, request, watching({ tools, interim, decisions, watch }));
+    return Session.open(this.client, request, watching({ tools, interim, decisions, watch, reconnect }));
   }
 
   /**
@@ -193,25 +196,40 @@ export class Sessions {
    * given then are not offered to its model. Unwatched (`watch: false`), nothing here runs a
    * tool, so none is declared, and only a `tool_timeout_ms` asks the router to carry it on;
    * otherwise it is read as it is. Needs a router that has `resumeSession`.
+   *
+   * With `start: false` it returns once the session is read, before anything carries it on:
+   * `session.start()` declares the tools and `tool_timeout_ms` given here and opens the socket,
+   * so the conversation's channel can be read while the router carries it on.
    */
-  async resume(id: string, options: ResumeOptions = {}): Promise<Session> {
-    const { tool_timeout_ms, ...rest } = options;
+  async attach(id: string, options: AttachOptions = {}): Promise<Session> {
+    const { tool_timeout_ms, start, ...rest } = options;
     // Unwatched, no tool is run here, so none is declared.
     const declared = rest.watch === false ? [] : (rest.tools?.declared() ?? []);
     // With nothing to say, the conversation is read as it is, which a call that kept no
     // conversation can be too. No declared tools leaves the ones it has: another watcher may
     // run them.
-    const resumed =
+    const resume: Schemas["ResumeSessionRequest"] | undefined =
       tool_timeout_ms === undefined && declared.length === 0
-        ? await this.get(id)
-        : await this.client.post("/v1/agents/sessions/{id}/resume", {
-            path: { id },
-            body: {
-              ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
-              ...(declared.length > 0 ? { tools: declared } : {}),
-            },
-          });
+        ? undefined
+        : {
+            ...(tool_timeout_ms === undefined ? {} : { tool_timeout_ms }),
+            ...(declared.length > 0 ? { tools: declared } : {}),
+          };
+    // The resume POST carries the conversation on before it answers, which for one that ended
+    // takes seconds: not started, it is sent by `start()`, so this returns at once. Unwatched,
+    // there is nothing to start, so `start` is ignored and it is sent here.
+    if (start === false && rest.watch !== false) {
+      return Session.unstarted(this.client, await this.get(id), watching(rest), resume);
+    }
+    const resumed = resume
+      ? await this.client.post("/v1/agents/sessions/{id}/resume", { path: { id }, body: resume })
+      : await this.get(id);
     return Session.watching(this.client, resumed, watching(rest));
+  }
+
+  /** `attach`, under the name the Swift and Kotlin SDKs give it. */
+  resume(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.attach(id, options);
   }
 
   /**
@@ -227,7 +245,7 @@ export class Sessions {
    *
    * What comes back are the rows rather than live handles: reading a conversation back is
    * not the same as holding one, and most of these are over. `responses` reads the turns of
-   * one, and `resume` carries one on. A `cursor` is only good with the sort it came from.
+   * one, and `attach` carries one on. A `cursor` is only good with the sort it came from.
    */
   query(query: SessionQuery = {}): Promise<Schemas["SessionPage"]> {
     return this.client.post("/v1/agents/sessions/query", { body: this.queryOf(query) });
@@ -326,12 +344,12 @@ export class Sessions {
    * the fork. `session.fork` does the same for one that is held, and passes its tools on.
    */
   async fork(id: string, options: ForkOptions = {}): Promise<Session> {
-    const { tools, interim, decisions, watch, modelOverwrites, ...rest } = options;
+    const { tools, interim, decisions, watch, reconnect, modelOverwrites, ...rest } = options;
     const forked = await this.client.post("/v1/agents/sessions/{id}/fork", {
       path: { id },
       body: { ...rest, ...(modelOverwrites ? { model_overwrites: modelOverwrites } : {}) },
     });
-    return Session.startWatching(this.client, forked, watching({ tools, interim, decisions, watch }));
+    return Session.startWatching(this.client, forked, watching({ tools, interim, decisions, watch, reconnect }));
   }
 
   /**
@@ -348,6 +366,49 @@ export class Sessions {
    */
   deleteMemories(id: string): Promise<void> {
     return this.client.delete("/v1/agents/sessions/{id}/memories", { path: { id } });
+  }
+
+  /**
+   * What one conversation's models read and wrote, per model, with the prompt split into
+   * instructions, messages, tool definitions, tool use, images and video. Unlike the session's
+   * `usage` it is answered while the conversation runs. Server side only.
+   */
+  tokens(id: string): Promise<Schemas["CallTokens"]> {
+    return this.client.get("/v1/agents/sessions/{id}/tokens", { path: { id } });
+  }
+
+  /**
+   * The exchanges of a session's newest call, with what was said in each and how long the
+   * answer took to start, its transcription, model and voice timings kept apart. The timings
+   * are kept for an hour. Server side only.
+   *
+   * A session starts a new call each time voice is started or stopped on it, so the session's
+   * id is not a call's: this reads the newest call's, and fails with `NoCallError` when the
+   * session has none.
+   */
+  async timeline(id: string): Promise<readonly Schemas["TimelineEntry"][]> {
+    const call = await this.newestCall(id);
+    return this.client.get("/v1/agents/calls/{id}/timeline", { path: { id: call } });
+  }
+
+  /**
+   * What a session's newest call decided, oldest first: why the agent waited rather than
+   * answering, why it read something as not meant for it, why it stopped mid-sentence. They
+   * are kept for an hour. Server side only; `NoCallError` when the session has no call.
+   */
+  async decisions(id: string): Promise<readonly Schemas["CallEvent"][]> {
+    const call = await this.newestCall(id);
+    return this.client.get("/v1/agents/calls/{id}/events", { path: { id: call } });
+  }
+
+  /** The id of the session's newest call: the router lists a session's calls newest first. */
+  private async newestCall(id: string): Promise<string> {
+    const calls = await this.client.get("/v1/agents/calls", { query: { session_id: id, limit: 1 } });
+    const newest = calls[0]?.id;
+    if (!newest) {
+      throw new NoCallError(id);
+    }
+    return newest;
   }
 
   private memoryOf(memory: Schemas["SessionMemory"]): Schemas["SessionMemory"] {
@@ -370,24 +431,29 @@ export class Sessions {
 }
 
 /**
- * The memory a session is opened with, for whom it is remembered.
+ * The memory to open a session with.
  *
- * A device remembers for the user `setUser` named and nobody else, whatever `user_id` it was
- * handed, since the router refuses a device naming another user. A backend may name any of its
- * users, and names the one it acts for when it names none.
+ * A device sends no `user_id`: the router refuses it and uses the user in the device's token. A backend may
+ * name any of its users. When it names none, this function sends the user the backend acts for, or the
+ * backend's own user.
  */
 function memoryFor(
   client: Client,
   memory: Schemas["SessionMemory"],
 ): Schemas["SessionMemory"] {
   const backend = client.backend;
-  const user = backend.serverSide ? memory.user_id || backend.actsFor || backend.userId : backend.userId;
-  if (!user) {
-    throw new ConfigurationError(
-      "memory is remembered for a user: call setUser first, or on a server name user_id",
-    );
+  const { user_id: named, ...sent } = memory;
+  if (!backend.serverSide) {
+    return sent;
   }
-  return { ...memory, user_id: user };
+  if (!memory.enabled) {
+    return memory;
+  }
+  const user = named || backend.actsFor || backend.userId;
+  if (!user) {
+    throw new ConfigurationError("memory is remembered for a user: on a server, name user_id");
+  }
+  return { ...sent, user_id: user };
 }
 
 /**
@@ -424,12 +490,14 @@ function watching(options: {
   interim?: boolean | undefined;
   decisions?: boolean | undefined;
   watch?: boolean | undefined;
+  reconnect?: SessionOptions["reconnect"] | undefined;
 }): SessionOptions {
-  const { tools, interim, decisions, watch } = options;
+  const { tools, interim, decisions, watch, reconnect } = options;
   return {
     ...(tools ? { tools } : {}),
     ...(interim === undefined ? {} : { interim }),
     ...(decisions === undefined ? {} : { decisions }),
     ...(watch === undefined ? {} : { watch }),
+    ...(reconnect === undefined ? {} : { reconnect }),
   };
 }

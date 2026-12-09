@@ -11,6 +11,8 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -20,6 +22,21 @@ import (
 
 const noOAuthClient = "the app has no OAuth client of its own for this connector"
 
+// These are the record labels the appkeys counters use for the two secrets of an OAuth client
+// record. Each secret has its own label, so one cannot be opened as the other under the app's
+// data key.
+const (
+	clientSecretRecord  = "connector_oauth_client_secrets"
+	signingSecretRecord = "connector_signing_secrets"
+)
+
+// Both series start at 0 when the router starts, so a dashboard has a series to read before
+// the first secret opens under the router's key.
+func init() {
+	appkeys.StartCounting(clientSecretRecord)
+	appkeys.StartCounting(signingSecretRecord)
+}
+
 // noStoredOAuthClient is a read of a connector for which the router keeps no client for the
 // app: neither the app's own, nor one it created, nor the operator's recorded for the app.
 const noStoredOAuthClient = "the router keeps no OAuth client or provider app for the app and this connector"
@@ -27,7 +44,8 @@ const noStoredOAuthClient = "the router keeps no OAuth client or provider app fo
 // errClientIDRequired is what Huma answered for a put without client_id while the schema required
 // it. Without connectors no provider app exists, so the put keeps answering it.
 var errClientIDRequired = APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-	Message: "validation failed: expected required property client_id to be present (body)"}
+	Message: "validation failed: expected required property client_id to be present (body)"}.
+	WithExceptionFields(map[string]string{"client_id": "Enter a value."})
 
 // errProviderAppTaken is the answer to a record naming a provider app another customer's
 // record of the connector already names (store.ErrProviderAppTaken). 409: the request
@@ -146,11 +164,9 @@ type getOAuthClientResponse struct {
 // registerOAuthClients declares the operations on an app's own OAuth client. All are
 // server-side only: the client secret is the app's backend's to hold, as every connector
 // operation is (registerConnectors).
-func (s *Server) registerOAuthClients(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerOAuthClients(route *apirouting.Router) {
+	route.Put("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setConnectorOAuthClient",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/connectors/{id}/oauth-client",
 		Summary:     "Set the app's own OAuth client for a connector",
 		Description: "Stores the OAuth client the app registered with the connector's provider, " +
 			"for every consent and refresh of the app's connections to it. Putting it again " +
@@ -174,11 +190,9 @@ func (s *Server) registerOAuthClients(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.setConnectorOAuthClient)
-	huma.Register(api, huma.Operation{
+	}, s.setConnectorOAuthClient))
+	route.Get("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConnectorOAuthClient",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connectors/{id}/oauth-client",
 		Summary:     "Read the OAuth client the router keeps for the app and a connector",
 		Description: "Says which OAuth client and provider app the app's connections to the " +
 			"connector use: the app's own, the one the router created for it, or this " +
@@ -189,11 +203,9 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The client"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getConnectorOAuthClient)
-	huma.Register(api, huma.Operation{
+	}, s.getConnectorOAuthClient))
+	route.Delete("/agents/connectors/{id}/oauth-client", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorOAuthClient",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connectors/{id}/oauth-client",
 		Summary:       "Remove the app's own OAuth client for a connector",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Drops the client and its secret. Connections consented with it stop " +
@@ -204,7 +216,7 @@ func (s *Server) registerOAuthClients(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The client is removed"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteConnectorOAuthClient)
+	}, s.deleteConnectorOAuthClient))
 }
 
 // setConnectorOAuthClient stores the caller's own client for a connector that takes one.
@@ -220,9 +232,9 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil {
-		return nil, notConfigured("OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
+		return nil, notConfigured("connectors", "OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
 	}
-	definition, err := s.store.LatestConnectorDefinition(ctx, customerID, request.ID)
+	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, request.ID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil, notFound("no such connector")
 	}
@@ -243,7 +255,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 		ProviderAppID: sent.ProviderAppID,
 	}
 	// The app the customer acts in now is the record's pin when this put creates it; a put
-	// that replaces the record keeps the pin it has (store.PutConnectorOAuthClient).
+	// that replaces the record keeps the pin it has (store.ConnectorOAuthClients.Upsert).
 	if s.stream != nil {
 		record.StreamAppPK, err = s.stream.Pin(ctx, customerID)
 		if err != nil {
@@ -251,23 +263,23 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 		}
 	}
 	if sent.ClientSecret != "" {
-		record.SecretSealed, err = s.connectorSecrets.SealWithAAD(sent.ClientSecret, oauthClientAAD(customerID, definition.ID))
+		record.SecretSealed, record.KEKVersion, record.SecretDataKeyVersion, err = sealOAuthSecret(ctx, s.connectorSecrets,
+			s.connectorDataKeys, newClientSecretRecord(*record), sent.ClientSecret, oauthClientAAD(customerID, definition.ID))
 		if err != nil {
 			return nil, err
 		}
-		record.KEKVersion = s.connectorSecrets.CurrentVersion()
 	}
 	// Bound to the app it signs for, as sealProviderApp seals it and ProviderApp opens it.
 	if sent.SigningSecret != "" {
-		record.SigningSecretSealed, err = s.connectorSecrets.SealWithAAD(sent.SigningSecret,
+		record.SigningSecretSealed, record.SigningKEKVersion, record.SigningSecretDataKeyVersion, err = sealOAuthSecret(ctx,
+			s.connectorSecrets, s.connectorDataKeys, newSigningSecretRecord(*record), sent.SigningSecret,
 			providerAppAAD(customerID, definition.ID, sent.ProviderAppID))
 		if err != nil {
 			return nil, err
 		}
-		record.SigningKEKVersion = s.connectorSecrets.CurrentVersion()
 	}
-	created, err := s.store.PutConnectorOAuthClient(ctx, record)
-	// Deleted since it was read above (DeleteConnectorDefinition), so answered as one never made.
+	created, err := s.store.ConnectorOAuthClients.Upsert(ctx, record)
+	// Deleted since it was read above (store.ConnectorDefinitions.Delete), so answered as one never made.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil, notFound("no such connector")
 	}
@@ -287,7 +299,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	if created {
 		status = http.StatusCreated
 	}
-	return &oauthClientResponse{Status: status, Body: oauthClientOf(*record)}, nil
+	return &oauthClientResponse{Status: status, Body: toOAuthClient(*record)}, nil
 }
 
 // getConnectorOAuthClient reads the record of the caller's client for a connector, of
@@ -300,7 +312,7 @@ func (s *Server) getConnectorOAuthClient(ctx context.Context, request *getOAuthC
 	if s.store == nil {
 		return nil, errNoConnectors
 	}
-	record, err := s.store.ConnectorOAuthClient(ctx, customerID, request.ID)
+	record, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, request.ID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		return nil, notFound(noStoredOAuthClient)
 	}
@@ -332,7 +344,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 	if err := s.revokeClientGrants(ctx, customerID, request.ID); err != nil {
 		return nil, err
 	}
-	err := s.store.DeleteConnectorOAuthClient(ctx, customerID, request.ID, core.ClientCustomer)
+	err := s.store.ConnectorOAuthClients.Delete(ctx, customerID, request.ID, core.ClientCustomer)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		return nil, notFound(noOAuthClient)
 	}
@@ -350,7 +362,7 @@ func (s *Server) deleteConnectorOAuthClient(ctx context.Context, request *delete
 // refused refresh would mark it later, so its export and its use answer the reconnect error, not
 // the access token the provider just revoked.
 func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID string) error {
-	record, err := s.store.ConnectorOAuthClient(ctx, customerID, connectorID)
+	record, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		return nil
 	}
@@ -361,23 +373,40 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if record.ClientID == "" {
 		return nil
 	}
-	granted, err := s.store.GrantedConnectorConnectionsOfClient(ctx, customerID, connectorID, core.ClientCustomer, record.ClientID)
+	granted, err := s.store.ConnectorConnections.SelectGrantedOfClient(ctx, customerID, connectorID, core.ClientCustomer, record.ClientID)
 	if err != nil {
 		return err
 	}
-	revoked := s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete")
+	// No held: a grant a consent got during the revokes came from the client that goes now, so
+	// it ends too.
+	s.markRevoked(ctx, s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete"), nil)
+	return nil
+}
+
+// markRevoked marks each of connections, whose grant the provider just revoked, as needing a
+// reconnect, as a refused refresh would mark it later. Its export and its use then answer the
+// reconnect error, not the access token the provider revoked. With held, the grants read
+// before the revokes, a connection connected again since then keeps its newer grant; without
+// it, every one is marked.
+func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState) {
 	if s.connectorResolver == nil {
-		return nil
+		return
 	}
 	// Detached as the revoke is: the grant is gone at the provider whatever the caller does.
 	ctx = context.WithoutCancel(ctx)
-	for _, connection := range revoked {
+	for _, connection := range connections {
 		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, time.Time{}); err != nil {
+		// A consent may have connected it again since its grant was read, and the revoke did not
+		// end that newer grant. Revoke keeps a connection connected more than a second after
+		// endedAt, so a second is taken off to keep every grant newer than the one read.
+		var endedAt time.Time
+		if held != nil {
+			endedAt = held[connection.ID].ConnectedAt.Add(-time.Second)
+		}
+		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, endedAt); err != nil {
 			s.logger.Error("could not mark a revoked connection as needing a reconnect", "connection", connection.ID, "error", err)
 		}
 	}
-	return nil
 }
 
 // checkOAuthClient is why the connector cannot use the client sent, or nil. The method checked
@@ -417,7 +446,7 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 			"set auth_method to none, client_secret_basic or client_secret_post", method))
 	}
 	// RFC 3986 section 3.3: a dot segment would be removed from the events URL it is in. The
-	// store refuses it too (store.checkOAuthClient); checked here so it is a 400.
+	// store refuses it too (store.ConnectorOAuthClient.Validate); checked here so it is a 400.
 	if sent.ProviderAppID == "." || sent.ProviderAppID == ".." {
 		return stack.Wrap(errors.New("provider_app_id is a dot segment, which an events URL cannot carry (RFC 3986 section 3.3)"))
 	}
@@ -436,23 +465,37 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	return nil
 }
 
-// ConnectorClients is how oauth2_code finds a client registered in advance (oauth2code.Config.Clients):
-// the app's own from its record (setConnectorOAuthClient), the one the router created for the
-// app (managed, T54) from its record, and the operator's from a record
-// this deployment keeps for the app, else from the environment, <client.env>_MCP_CLIENT_ID and
-// _SECRET (oauth2code.EnvClients). It is called at every exchange, refresh and revocation, so
-// a secret put again is the one the next refresh sends. Without a store or a keyring no record
-// is read.
-func ConnectorClients(records *store.Store, secrets *auth.Sealer, getenv func(string) string) oauth2code.ClientLookup {
+// errClientUnreadable is the error when the router cannot read or open the stored OAuth client
+// of a connector. This error is a failure of the router, not a mistake of the caller.
+var errClientUnreadable = errors.New("api: read the stored OAuth client")
+
+// ConnectorClients tells oauth2_code which clients are registered in advance
+// (oauth2code.Config.Clients): the app's own, the one the router created for the app, and the
+// operator's. It runs on every exchange, refresh and revocation, so a secret saved again is the
+// one the next refresh sends. Without a store or a keyring it reads no record, and dataKeys is
+// nil when no KMS key wraps data keys.
+//
+// The operator's client comes from a record or from the environment (oauth2code.EnvClients),
+// and only for a built-in connector (m.Builtin). A custom manifest belongs to its customer,
+// whose client.env could name any of the operator's clients.
+func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	getenv func(string) string) oauth2code.ClientLookup {
 	environment := oauth2code.EnvClients(getenv)
 	return func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		if registration == core.ClientOperator && !m.Builtin {
+			return oauth2code.Client{}, false, nil
+		}
 		if records != nil && secrets != nil {
-			record, err := records.ConnectorOAuthClient(ctx, ref.CustomerID, m.ConnectorID)
+			record, err := records.ConnectorOAuthClients.Get(ctx, ref.CustomerID, m.ConnectorID)
 			if err != nil && !errors.Is(err, store.ErrNoConnectorOAuthClient) {
-				return oauth2code.Client{}, false, err
+				return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
 			}
 			if err == nil && record.Registration == registration {
-				return openOAuthClient(ctx, records, secrets, record)
+				client, ok, err := openOAuthClient(ctx, records, secrets, dataKeys, record)
+				if err != nil {
+					return oauth2code.Client{}, false, fmt.Errorf("%w: %w", errClientUnreadable, err)
+				}
+				return client, ok, nil
 			}
 		}
 		if registration == core.ClientOperator {
@@ -462,40 +505,42 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, getenv func(st
 	}
 }
 
-// openOAuthClient is a record as oauth2code takes it, its secret opened. A secret sealed under
-// an older key version is sealed again under the current one, as pgsealed does for a
-// connection's credentials, so an old key can be removed once every record was used
-// (auth.NewSealerWithKeyring). A managed or operator record has no put through the API to do it.
-func openOAuthClient(ctx context.Context, records *store.Store, secrets *auth.Sealer, record store.ConnectorOAuthClient) (oauth2code.Client, bool, error) {
+// openOAuthClient returns the record in the form oauth2code takes, with its secret opened. A
+// secret still under the router's key is sealed again on use, under the app's data key when
+// sealing is on, otherwise under the keyring's current version. An old router key can be
+// removed once every record has been used (auth.NewSealerWithKeyring).
+func openOAuthClient(ctx context.Context, records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	record store.ConnectorOAuthClient) (oauth2code.Client, bool, error) {
 	client := oauth2code.Client{ID: record.ClientID, AuthMethod: record.AuthMethod}
 	if len(record.SecretSealed) == 0 {
 		return client, true, nil
 	}
-	secret, err := secrets.OpenWithAADVersion(record.SecretSealed, oauthClientAAD(record.CustomerID, record.ConnectorID), record.KEKVersion)
+	aad := oauthClientAAD(record.CustomerID, record.ConnectorID)
+	secret, err := openOAuthSecret(ctx, secrets, dataKeys, newClientSecretRecord(record), record.SecretSealed, record.KEKVersion,
+		record.SecretDataKeyVersion, aad)
 	if err != nil {
 		// Not the opener's error alone: it would not say whose client failed to open.
 		return oauth2code.Client{}, false, stack.Wrap(fmt.Errorf("api: the %s OAuth client of %s does not open: %w", record.Registration, record.ConnectorID, err))
 	}
 	client.Secret = secret
-	if record.KEKVersion != secrets.CurrentVersion() {
-		rewrapOAuthClient(ctx, record, "client secret", secret, oauthClientAAD(record.CustomerID, record.ConnectorID), secrets,
-			func(sealed []byte, version int) (bool, error) {
-				return records.RewrapConnectorOAuthClientSecret(ctx, record.CustomerID, record.ConnectorID, record.SecretSealed, sealed, version)
+	if record.SecretDataKeyVersion == nil {
+		rewrapOAuthClient(ctx, record, newClientSecretRecord(record), secret, aad, record.KEKVersion, secrets, dataKeys,
+			func(sealed []byte, version int, dataKeyVersion *int) (bool, error) {
+				return records.ConnectorOAuthClients.RewrapSecret(ctx, record.CustomerID, record.ConnectorID, record.SecretSealed,
+					sealed, version, dataKeyVersion)
 			})
 	}
 	return client, true, nil
 }
 
-// ProviderApp is the record of the provider app an inbound request names, with the secret the
-// provider signs that app's requests with, opened: what the events route for one provider app
-// (T38) hands the verifier (secret source provider_app, core.SecretProviderApp). The record
-// says whose app it is, and its StreamAppPK the Stream app the app's events are written into.
-// A signing secret sealed under an older key version is sealed again under the current one, as
-// openOAuthClient does for a client secret. A record without a signing secret is
-// store.ErrNoConnectorOAuthClient, as a missing one is: an HMAC under an empty key is one
-// anybody can compute.
-func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer, connectorID, providerAppID string) (store.ConnectorOAuthClient, string, error) {
-	record, err := records.ConnectorOAuthClientByProviderApp(ctx, connectorID, providerAppID)
+// ProviderApp returns the provider app record that an inbound request names, with its signing
+// secret opened for the verifier. A record without a signing secret is
+// store.ErrNoConnectorOAuthClient, because an HMAC under an empty key is one anybody can
+// compute. It does not seal the secret again: the events route does that once the request has
+// verified (resealSigningSecret).
+func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	connectorID, providerAppID string) (store.ConnectorOAuthClient, string, error) {
+	record, err := records.ConnectorOAuthClients.GetByProviderApp(ctx, connectorID, providerAppID)
 	if err != nil {
 		return store.ConnectorOAuthClient{}, "", err
 	}
@@ -503,34 +548,110 @@ func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer
 		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("%w: provider app %s of %s has no signing secret",
 			store.ErrNoConnectorOAuthClient, providerAppID, connectorID))
 	}
-	secret, err := secrets.OpenWithAADVersion(record.SigningSecretSealed,
-		providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID), record.SigningKEKVersion)
+	aad := providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID)
+	secret, err := openOAuthSecret(ctx, secrets, dataKeys, newSigningSecretRecord(record), record.SigningSecretSealed,
+		record.SigningKEKVersion, record.SigningSecretDataKeyVersion, aad)
 	if err != nil {
 		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("api: the signing secret of provider app %s of %s does not open: %w",
 			providerAppID, connectorID, err))
 	}
-	if record.SigningKEKVersion != secrets.CurrentVersion() {
-		rewrapOAuthClient(ctx, record, "signing secret", secret, providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID), secrets,
-			func(sealed []byte, version int) (bool, error) {
-				return records.RewrapConnectorOAuthClientSigningSecret(ctx, record.CustomerID, record.ConnectorID, record.SigningSecretSealed, sealed, version)
-			})
-	}
 	return record, secret, nil
 }
 
-// rewrapOAuthClient seals an opened secret of a record again under the keyring's current version and
-// writes it with write, which leaves a secret replaced meanwhile as it is. A chore, not a
-// condition of using the secret: the old seal still opens, so a failure is logged and the
-// next use tries again.
-func rewrapOAuthClient(ctx context.Context, record store.ConnectorOAuthClient, what, secret string, aad []byte, secrets *auth.Sealer,
-	write func(sealed []byte, version int) (bool, error)) {
+// resealSigningSecret seals a provider app's signing secret again once a request has been
+// verified with it, under the app's data key when sealing is on, or under the keyring's current
+// version. It is not part of ProviderApp: an unsigned request must not make the router create
+// the app's data key or rewrite the row.
+func resealSigningSecret(ctx context.Context, records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	record store.ConnectorOAuthClient, secret string) {
+	if record.SigningSecretDataKeyVersion != nil {
+		return
+	}
+	rewrapOAuthClient(ctx, record, newSigningSecretRecord(record), secret,
+		providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID), record.SigningKEKVersion, secrets, dataKeys,
+		func(sealed []byte, version int, dataKeyVersion *int) (bool, error) {
+			return records.ConnectorOAuthClients.RewrapSigningSecret(ctx, record.CustomerID, record.ConnectorID,
+				record.SigningSecretSealed, sealed, version, dataKeyVersion)
+		})
+}
+
+// newClientSecretRecord returns the appkeys.Record of the client secret: its Kind is the label of the
+// counters, and its Attrs are the ids the log lines carry.
+func newClientSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
+	return appkeys.Record{Kind: clientSecretRecord, CustomerID: record.CustomerID,
+		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID)}}
+}
+
+// newSigningSecretRecord is newClientSecretRecord for the signing secret.
+func newSigningSecretRecord(record store.ConnectorOAuthClient) appkeys.Record {
+	return appkeys.Record{Kind: signingSecretRecord, CustomerID: record.CustomerID,
+		Attrs: []slog.Attr{slog.String("connector_id", record.ConnectorID), slog.String("provider_app", record.ProviderAppID)}}
+}
+
+// sealOAuthSecret seals one OAuth secret and returns the blob, the key version and the data
+// key version to store. It uses the app's data key when sealing is on, and falls back to the
+// router's key when KMS is down, so a put never fails because of KMS. The key version is always
+// the keyring's current one, because the table's CHECK requires one. For that reason a rollback
+// must stay on a build that opens data-key secrets (README).
+func sealOAuthSecret(ctx context.Context, secrets *auth.Sealer, dataKeys *appkeys.Keys, record appkeys.Record, secret string,
+	aad []byte) ([]byte, int, *int, error) {
+	sealed, err := dataKeys.SealRecord(ctx, record, []byte(secret), aad, func() ([]byte, int, error) {
+		blob, err := secrets.SealWithAAD(secret, aad)
+		return blob, secrets.CurrentVersion(), err
+	})
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	return sealed.Blob, secrets.CurrentVersion(), sealed.DataKeyVersion, nil
+}
+
+// openOAuthSecret opens one sealed secret of an OAuth client record: under the app's data key
+// when dataKeyVersion is set, and under the router's key at kekVersion otherwise. Any failure
+// under the data key is returned and never retried under the router's key. A data key that
+// cannot be used is core.ErrKeyUnavailable, so the transport answers with fixed text
+// (core.KeyFault) and never with the cause, which names a setting or the KMS key.
+func openOAuthSecret(ctx context.Context, secrets *auth.Sealer, dataKeys *appkeys.Keys, record appkeys.Record, sealed []byte,
+	kekVersion int, dataKeyVersion *int, aad []byte) (string, error) {
+	plain, err := dataKeys.OpenRecord(ctx, record, dataKeyVersion, sealed, aad, func() ([]byte, error) {
+		secret, err := secrets.OpenWithAADVersion(sealed, aad, kekVersion)
+		return []byte(secret), err
+	})
+	if errors.Is(err, appkeys.ErrUnavailable) || errors.Is(err, appkeys.ErrNoKeys) {
+		return "", fmt.Errorf("%w: %w", core.ErrKeyUnavailable, err)
+	}
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// rewrapOAuthClient seals the opened secret again, under the app's data key when sealing is on,
+// otherwise under the keyring's current version if the stored one is older. A failure is only
+// logged, because the old seal still opens and the next use tries again. write leaves a secret
+// that was replaced meanwhile as it is.
+func rewrapOAuthClient(ctx context.Context, client store.ConnectorOAuthClient, record appkeys.Record, secret string, aad []byte,
+	kekVersion int, secrets *auth.Sealer, dataKeys *appkeys.Keys, write func(sealed []byte, version int, dataKeyVersion *int) (bool, error)) {
+	if dataKeys != nil && dataKeys.Seals() {
+		resealed, err := dataKeys.ResealRecord(ctx, record, []byte(secret), aad)
+		if err == nil {
+			_, err = write(resealed.Blob, secrets.CurrentVersion(), resealed.DataKeyVersion)
+		}
+		if err == nil {
+			return
+		}
+		slog.WarnContext(ctx, "connectors: could not move an OAuth client's secret under the app's data key",
+			"customer_id", client.CustomerID, "connector_id", client.ConnectorID, "record", record.Kind, "error", err)
+	}
+	if kekVersion == secrets.CurrentVersion() {
+		return
+	}
 	sealed, err := secrets.SealWithAAD(secret, aad)
 	if err == nil {
-		_, err = write(sealed, secrets.CurrentVersion())
+		_, err = write(sealed, secrets.CurrentVersion(), nil)
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "connectors: could not seal an OAuth client's secret again under the current key version",
-			"customer_id", record.CustomerID, "connector_id", record.ConnectorID, "secret", what, "error", err)
+			"customer_id", client.CustomerID, "connector_id", client.ConnectorID, "record", record.Kind, "error", err)
 	}
 }
 
@@ -552,7 +673,7 @@ func oauthClientAAD(customerID, connectorID string) []byte {
 		len(customerID), customerID, len(connectorID), connectorID)
 }
 
-func oauthClientOf(record store.ConnectorOAuthClient) ConnectorOAuthClient {
+func toOAuthClient(record store.ConnectorOAuthClient) ConnectorOAuthClient {
 	return ConnectorOAuthClient{
 		ConnectorID:   record.ConnectorID,
 		Registration:  ConnectorClientRegistrationMethod(record.Registration),

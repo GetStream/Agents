@@ -1,9 +1,11 @@
 // Package activity counts the requests each app makes, by area of the API and by client, and
-// writes the sums to customer_activity (store.RecordActivity).
+// writes the sums to customer_activity (store.Activities.Add).
 //
-// Every authenticated request is one, so the counting is in memory and the writing is not on
-// the request path: a minute's requests for one app, area, client and day are one row's
-// update. Nothing here fails a request: counting it is not what the caller asked for.
+// Every authenticated request is one, and so is a hook checked as an app's (NoteCustomer), and
+// the work the router does for an app on its own: a forward to its endpoint, a scheduled task's
+// occurrence, a campaign's dial and a simulation run. So the counting is in memory and the
+// writing is not on the request path: a minute's requests for one app, area, client and day are
+// one row's update. Nothing here fails a request: counting it is not what the caller asked for.
 package activity
 
 import (
@@ -38,6 +40,45 @@ const (
 	AreaOther = "other"
 )
 
+// ClientRouter is the client work the router starts itself is counted under, such as a forward to
+// a customer's own endpoint or a scheduled task's occurrence. It has a value of its own, so the
+// digest tells a reminder the router sent apart from a request the customer's code made. No
+// caller can name itself router: store.AuditSource reads that header as api.
+const ClientRouter = "router"
+
+// Note is who a request no credential named was for: a hook a vendor or Stream signed carries
+// no customer, and the app it is for is known only once the handler has checked it.
+type Note struct {
+	AppID string
+	Area  string
+}
+
+type noteKey struct{}
+
+// WithNote returns ctx with room for NoteCustomer, and the note it fills.
+func WithNote(ctx context.Context) (context.Context, *Note) {
+	note := &Note{}
+	return context.WithValue(ctx, noteKey{}, note), note
+}
+
+// NoteCustomer says the request ctx serves is for appID, counted under area. Call it on the
+// request's goroutine, once the request is known to come from whom it says: an unchecked hook
+// would put rows under whatever app it names. Without WithNote it does nothing.
+func NoteCustomer(ctx context.Context, appID, area string) {
+	if note, ok := ctx.Value(noteKey{}).(*Note); ok {
+		note.AppID, note.Area = appID, area
+	}
+}
+
+// NotedCustomer is the app NoteCustomer last noted on ctx, and "" when none was, so a handler
+// that refuses a hook after its app is known can name the app on its log line.
+func NotedCustomer(ctx context.Context) string {
+	if note, ok := ctx.Value(noteKey{}).(*Note); ok {
+		return note.AppID
+	}
+	return ""
+}
+
 // DefaultInterval is how often the sums are written. A row is then written at most once a
 // minute per app, area, client and day, which is the rate the activity record was asked to
 // keep to; a router that stops loses at most that much, and not even that when it stops
@@ -45,7 +86,7 @@ const (
 const DefaultInterval = time.Minute
 
 // DefaultCapacity is how many rows one process holds between writes. There are 14 areas and
-// 4 clients, so it is every area and client of about 180 apps in one minute. A judgement, not
+// 5 clients, so it is every area and client of about 140 apps in one minute. A judgement, not
 // a measurement: past it a request is dropped and counted, and the write is brought forward.
 const DefaultCapacity = 10_000
 
@@ -58,10 +99,12 @@ type Request struct {
 	OrganizationID string
 	AppID          string
 	Area           string
-	// Client is one of the audit sources a client may name itself as (store.AuditSource).
+	// Client is one of the audit sources a client may name itself as (store.AuditSource), or
+	// ClientRouter for work the router started itself.
 	Client string
 	At     time.Time
-	// Refused is an answer of 400 or more, and Code the error code it carried, if any.
+	// Refused is an answer of 400 or more, or a refusal said otherwise, such as in a socket's
+	// frame, and Code the error code it carried, if any.
 	Refused bool
 	Code    string
 }
@@ -149,9 +192,22 @@ func (r *Recorder) Close() {
 	})
 }
 
-// Record counts one request. A request naming no app is nobody's and is not counted.
+// Record counts one request. A request naming no app is nobody's and is not counted, and a nil
+// Recorder, a router with no database, counts nothing.
 func (r *Recorder) Record(request Request) {
-	if request.AppID == "" {
+	r.record(request, 1)
+}
+
+// RecordRefusal counts a refusal of a request already counted, such as a hook answered before
+// the work it asked for failed: one request, so it adds the refusal and no second request.
+func (r *Recorder) RecordRefusal(request Request) {
+	request.Refused = true
+	r.record(request, 0)
+}
+
+// record adds request to its row as requests more requests.
+func (r *Recorder) record(request Request, requests int64) {
+	if r == nil || request.AppID == "" {
 		return
 	}
 	at := request.At.UTC()
@@ -161,7 +217,7 @@ func (r *Recorder) Record(request Request) {
 		Area:           request.Area,
 		Client:         request.Client,
 		Day:            time.Date(at.Year(), at.Month(), at.Day(), 0, 0, 0, 0, time.UTC),
-		Requests:       1,
+		Requests:       requests,
 		FirstAt:        at,
 		LastAt:         at,
 	}
@@ -218,9 +274,9 @@ func (r *Recorder) run() {
 	}
 }
 
-// write writes what is held and reports whether it did. What a failed write held is kept for
-// the next one, as far as there is room: a database that did not answer this minute may next
-// minute.
+// write writes what is held and reports whether it holds nothing back for the next write. What
+// a failed write held is kept for the next one, as far as there is room: a database that did not
+// answer this minute may next minute. A write whose commit may have landed is dropped instead.
 func (r *Recorder) write() bool {
 	r.mu.Lock()
 	pending, dropped := r.pending, r.dropped
@@ -240,7 +296,15 @@ func (r *Recorder) write() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
-	if err := r.db.RecordActivity(ctx, deltas); err != nil {
+	err := r.db.Activities.Add(ctx, deltas)
+	if errors.Is(err, store.ErrActivityUnsure) {
+		// Kept for the next write, rows the database did record would be counted twice: a count
+		// lost reads better than one doubled.
+		r.logger.Error("could not tell whether the activity record was written; dropped it", "rows", len(deltas), "error", err)
+		// Nothing is held for the next write, so a full record is written again at once.
+		return true
+	}
+	if err != nil {
 		r.logger.Error("could not write the activity record", "rows", len(deltas), "error", err)
 		r.mu.Lock()
 		defer r.mu.Unlock()

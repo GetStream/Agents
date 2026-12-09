@@ -38,10 +38,7 @@ func (s *AccountSuite) SetupSuite() {
 // SetupTest gives every test an organization of its own.
 func (s *AccountSuite) SetupTest() {
 	s.useApp(s.data.createApp())
-	s.staff = &testClient{suite: &s.RouterSuite, kind: noCredential, header: http.Header{
-		manageKeyHeader: {suiteManageKey},
-		actorIDHeader:   {"staff:" + s.utils.uuid()},
-	}}
+	s.staff = s.staffClient()
 }
 
 func (s *AccountSuite) organization() string { return s.app.organization.ID }
@@ -248,7 +245,7 @@ func (s *AccountSuite) TestCreditsPage() {
 
 func (s *AccountSuite) TestUsageEventsAreTheAppsOwnAsTheCustomerMaySeeThem() {
 	sibling := store.App{OrganizationID: s.organization(), Name: "app-" + s.utils.uuid()}
-	s.Require().NoError(s.store.CreateApp(context.Background(), &sibling))
+	s.Require().NoError(s.store.Apps.Insert(context.Background(), &sibling))
 	at := time.Now().UTC().Truncate(time.Second)
 	own := s.spend(1_500_000, func(event *usage.Event) {
 		event.OccurredAt, event.UserID, event.UsageCategories = at, "u1", []string{"support", "team:finance"}
@@ -288,6 +285,34 @@ func (s *AccountSuite) TestUsageEventsAreTheAppsOwnAsTheCustomerMaySeeThem() {
 	s.Equal([]string{theirs.UsageID.String()}, usageIDs(s.events("scope=organization&app_id="+url.QueryEscape(sibling.ID))))
 	s.Equal([]string{own.UsageID.String()}, usageIDs(s.events("scope=organization&app_id="+url.QueryEscape(s.customerID())+"&user_id=u1")))
 	s.Equal(usageIDs(page), usageIDs(s.events("app_id="+url.QueryEscape(s.customerID()))), "the calling app named is the default")
+}
+
+// Defect: the usage log named the decision model behind the router's checks
+// (typesafe/jev-latest) as though the customer had chosen it.
+func (s *AccountSuite) TestTheDecisionModelsUsageIsNamedForWhatItDidAndKeepsItsModel() {
+	at := time.Now().UTC().Truncate(time.Second)
+	checked := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.AgentID = at, "agent-1"
+		event.Meter, event.Provider, event.Model = "decision_model", "typesafe", "jev-latest"
+	})
+	classified := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.Meter, event.Provider, event.Model = at.Add(-time.Second), "decision_model", "typesafe", "jev-latest"
+		event.Purpose = "classify"
+	})
+	// The prompt injection screen of a model call made with no agent, such as a review's.
+	screened := s.spend(1_000, func(event *usage.Event) {
+		event.OccurredAt, event.Meter, event.Provider, event.Model = at.Add(-2*time.Second), "decision_model", "typesafe", "jev-latest"
+	})
+	answered := s.spend(1_000, func(event *usage.Event) { event.OccurredAt, event.AgentID = at.Add(-time.Minute), "agent-1" })
+
+	page := s.events("")
+	s.Require().Equal([]string{checked.UsageID.String(), classified.UsageID.String(), screened.UsageID.String(), answered.UsageID.String()}, usageIDs(page))
+	s.Equal("Guardrail and turn-taking checks", page.Items[0].Label)
+	s.Equal("typesafe", page.Items[0].Provider, "billing and support still read the real model")
+	s.Equal("jev-latest", page.Items[0].Model)
+	s.Empty(page.Items[1].Label, "a customer's own classify request named the model it asked for")
+	s.Equal("Guardrail and turn-taking checks", page.Items[2].Label, "a check the router made for no agent is still its own")
+	s.Empty(page.Items[3].Label, "a model the customer chose is shown as it is")
 }
 
 func (s *AccountSuite) TestUsageEventsFilter() {
@@ -456,7 +481,7 @@ func (s *AccountSuite) TestTheThresholdComesFromThePolicyFirst() {
 
 func (s *AccountSuite) TestTeamsListsEveryTeamWithALimitOrSpend() {
 	sibling := store.App{OrganizationID: s.organization(), Name: "app-" + s.utils.uuid()}
-	s.Require().NoError(s.store.CreateApp(context.Background(), &sibling))
+	s.Require().NoError(s.store.Apps.Insert(context.Background(), &sibling))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/spend/limits",
 		map[string]any{"subject": "team", "team": "legal", "interval": "weekly", "limit_micros": 250_000_000}, nil))
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/spend/limits",
@@ -525,19 +550,39 @@ func (s *SelfHostedAccountSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-func (s *SelfHostedAccountSuite) TestNoUsageServiceAnswersNotEnabled() {
+func (s *SelfHostedAccountSuite) TestNoUsageServiceAnswersNotConfigured() {
 	for _, path := range []string{"/v1/account", "/v1/account/credits", "/v1/usage/events"} {
 		status, payload := s.serverClient.call(http.MethodGet, path, nil)
-		s.Equal(http.StatusNotFound, status, path)
+		s.Equal(http.StatusBadRequest, status, path)
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-		s.Equal(codeBillingNotEnabled, answered.Error.Code, path)
+		s.Equal("not_configured", answered.Error.Code, path)
+		s.Require().NotNil(answered.Error.Context, path)
+		s.Equal("billing", answered.Error.Context.Feature, path)
 	}
+}
+
+// An organization's teams are its apps' work's, not an app's whose id is the organization's,
+// which is another customer's.
+func (s *SelfHostedAccountSuite) TestTeamsLeaveOutAnAppWhoseIdIsTheOrganizations() {
+	for app, team := range map[string]string{s.customerID(): "finance", s.app.organization.ID: "stranger"} {
+		s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
+			Modality: "llm", CustomerID: app, APIKey: "key_a", Provider: "stub", Model: "stub-llm",
+			StartedAt: time.Now(), CostMicros: 500_000, Billable: true, Success: true, UsageCategories: []string{"team:" + team},
+		}))
+	}
+
+	var teams []Team
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/teams", nil, &teams))
+
+	s.Require().Len(teams, 1, "%+v", teams)
+	s.Equal("finance", teams[0].Name)
+	s.Equal([]string{s.customerID()}, teams[0].Apps)
 }
 
 func (s *SelfHostedAccountSuite) TestTeamsSumTheRequestsThisMonth() {
 	record := func(at time.Time, micros int64, team string) {
-		s.Require().NoError(s.store.RecordRequest(context.Background(), &store.Request{
+		s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
 			Modality: "llm", CustomerID: s.customerID(), OrganizationID: s.app.organization.ID, Provider: "stub", Model: "stub-llm",
 			StartedAt: at, CostMicros: micros, Billable: true, Success: true, UsageCategories: []string{"support", "team:" + team},
 		}))
