@@ -18,10 +18,20 @@ const NODE_CLIENT = `stream-agents-js-v${VERSION}-node`;
 /** The stand-in's page size, below what `list` asks for, so a longer list shows the cursor is followed. */
 const STAND_IN_PAGE = 2;
 
+/** Extracts the user_id claim from a request's Authorization: Bearer <jwt> header. */
+function jwtUserOf(request: Received): string {
+  const auth = request.headers["authorization"] ?? "";
+  const token = auth.replace(/^Bearer /, "");
+  if (!token || token.split(".").length !== 3) {
+    return "";
+  }
+  const userId = claimsOf(token)["user_id"];
+  return typeof userId === "string" ? userId : "";
+}
+
 /**
- * Answers the connection routes with the router's owner rule (acceleration/internal/api/connections.go,
- * `ownerOf` and `mayReach`): a user's connection is created and reached only by a backend naming that user in
- * `X-Stream-User-Id`, the app's by any backend whatever it names.
+ * Answers the connection routes with the router's owner rule:
+ * a user's connection is created and reached only by a backend naming that user in the JWT `user_id` claim.
  */
 class StandIn {
   /** The stored connections, oldest first. */
@@ -34,7 +44,7 @@ class StandIn {
 
   private create(request: Received): Reply {
     const sent = request.body as Schemas["ConnectionRequest"];
-    const acting = request.headers["x-stream-user-id"] ?? "";
+    const acting = jwtUserOf(request);
     const named = sent.owner.user_id;
     if (sent.owner.type === "app" ? named !== undefined : !named || named !== acting) {
       return refused(400, "invalid_request", "owner.user_id must be the user this backend acts for");
@@ -72,7 +82,7 @@ class StandIn {
 
   private list(request: Received): Reply {
     const ownerType = request.query.get("owner_type") ?? "app";
-    const acting = request.headers["x-stream-user-id"] ?? "";
+    const acting = jwtUserOf(request);
     const connector = request.query.get("connector_id");
     const matched = [...this.connections].reverse().filter(
       (one) =>
@@ -95,7 +105,7 @@ class StandIn {
     if (!this.connections.includes(connection)) {
       return refused(404, "not_found", "no such connection");
     }
-    const acting = request.headers["x-stream-user-id"] ?? "";
+    const acting = jwtUserOf(request);
     if (connection.owner.type === "app" || (acting && connection.owner.user_id === acting)) {
       return undefined;
     }
@@ -136,9 +146,9 @@ const TRANSPORT = new Set([
   "user-agent",
 ]);
 
-/** The `X-Stream-User-Id` of every request the router got, in order; the empty string where none was sent. */
+/** The JWT `user_id` claim of every request the router got, in order; empty string where none. */
 function usersSent(router: TestRouter): string[] {
-  return router.received.map((one) => one.headers["x-stream-user-id"] ?? "");
+  return router.received.map((one) => jwtUserOf(one));
 }
 
 describe("Connections", () => {
@@ -178,9 +188,9 @@ describe("Connections", () => {
 
       for (const request of router.received.splice(0)) {
         const claims = claimsOf((request.headers["authorization"] ?? "").replace(/^Bearer /, ""));
-        assert.equal(claims["server"], true, `${request.method} ${request.path} authenticate=${authenticate}`);
-        assert.equal(claims["user_id"], undefined, `${request.method} ${request.path} authenticate=${authenticate}`);
-        assert.equal(request.headers["x-stream-user-id"], "anya");
+        assert.equal(claims["kind"], "server", `${request.method} ${request.path} authenticate=${authenticate}`);
+        assert.equal(claims["user_id"], "anya", `${request.method} ${request.path} authenticate=${authenticate}`);
+        assert.equal(request.headers["x-stream-user-id"], undefined);
       }
     }
   });
@@ -358,7 +368,7 @@ describe("Connections", () => {
 
     const sent = router.requestsTo("POST", `/v1/agents/connections/${created.id}/authorizations`);
     assert.deepEqual(sent.map((one) => one.body), [{ return_url: "https://other.example.com/back" }, undefined]);
-    assert.deepEqual(sent.map((one) => one.headers["x-stream-user-id"]), ["anya", "anya"]);
+    assert.deepEqual(sent.map((one) => jwtUserOf(one)), ["anya", "anya"]);
   });
 
   it("asks for the connector it was given, and every connector's for an empty one", async () => {
@@ -405,35 +415,25 @@ describe("Connections", () => {
     assert.deepEqual(router.requestsTo("POST", "/v1/agents/connections")[0]?.body, { connector_id: "github", owner: { type: "app" } });
   });
 
-  it("is still reached through the deprecated actingFor, sending what it sent before userId", async () => {
+  it("is still reached through the deprecated actingFor, sending kind: server and user_id in the JWT", async () => {
     router.serve("GET", "/v1/agents/configs", { body: { items: [], has_more: false } });
-    // Each expected request is what the base commit (fa2a6a66d) sent for the same shape, read off its test router,
-    // plus the X-Stream-Client every request has said since, which names the release since AI-3641.
-    const shapes: [BackendOptions, Record<string, string>][] = [
-      [{ apiKey: "k", apiSecret: "s" }, { "x-api-key": "k", "x-stream-client": NODE_CLIENT, "x-stream-user-id": "anya", "stream-auth-type": "server" }],
-      [
-        { apiKey: "k", apiSecret: "s", authenticate: true },
-        { api_key: "k", "stream-auth-type": "jwt", "x-stream-client": NODE_CLIENT, "x-stream-user-id": "anya" },
-      ],
-      [{ customerId: "local" }, { "x-customer-id": "local", "x-stream-client": NODE_CLIENT, "x-stream-user-id": "anya" }],
-      [
-        { apiKey: "k", apiSecret: "s", userId: "jim" },
-        { "x-api-key": "k", "x-stream-client": NODE_CLIENT, "x-stream-user-id": "anya", "stream-auth-type": "server" },
-      ],
+    const shapes: [BackendOptions, string | null][] = [
+      [{ apiKey: "k", apiSecret: "s" }, "k"],
+      [{ apiKey: "k", apiSecret: "s", authenticate: true }, "k"],
+      [{ customerId: "local" }, null],
+      [{ apiKey: "k", apiSecret: "s", userId: "jim" }, "k"],
     ];
-    for (const [shape, expected] of shapes) {
+    for (const [shape, expectedKey] of shapes) {
       await new Client(new Client({ url: router.url, ...shape }).backend.actingFor("anya")).get("/v1/agents/configs");
 
       const { authorization, ...sent } = router.last.headers;
       const kept = Object.fromEntries(Object.entries(sent).filter(([name]) => !TRANSPORT.has(name)));
-      assert.deepEqual(kept, expected, JSON.stringify(shape));
-      if (authorization) {
-        const { iat: _iat, exp: _exp, ...claims } = claimsOf(authorization.replace(/^Bearer /, ""));
-        assert.deepEqual(claims, { server: true }, JSON.stringify(shape));
-      } else {
-        assert.equal(shape.customerId, "local", "only a router reached by customer id is shown no token");
-      }
-      assert.equal(router.last.query.toString(), "");
+      assert.deepEqual(kept, { "x-stream-client": NODE_CLIENT }, JSON.stringify(shape));
+      assert.equal(router.last.query.get("api_key"), expectedKey, JSON.stringify(shape));
+      assert.ok(authorization?.startsWith("Bearer "), JSON.stringify(shape));
+      const claims = claimsOf((authorization ?? "").replace(/^Bearer /, ""));
+      assert.equal(claims["kind"], "server", JSON.stringify(shape));
+      assert.equal(claims["user_id"], "anya", JSON.stringify(shape));
     }
   });
 });

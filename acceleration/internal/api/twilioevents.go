@@ -14,13 +14,14 @@ import (
 
 	"github.com/redis/rueidis"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/twiliosig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/vendorevent"
 )
 
 // twilioEventsHookPath is where the Twilio account sends its Monitor alerts (the Console
 // Debugger webhook) and its usage triggers' callbacks.
-const twilioEventsHookPath = "/v1/phone/hooks/twilio/events"
+const twilioEventsHookPath = routes.Version + routes.TwilioEventsHookPath
 
 // twilioEventLimit is the largest event read. Twilio documents no size, and an alert's Payload
 // carries the request and response of the webhook that failed
@@ -67,7 +68,7 @@ func (s *Server) receiveTwilioEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.twilioConfigured() {
 		// Without the token anyone could raise the counter a monitor pages on, and without the
 		// public URL no signature Twilio made over it can match.
-		writeError(w, notFound("Twilio events are not configured"))
+		writeError(w, notConfigured("Twilio events are not configured"))
 		return
 	}
 

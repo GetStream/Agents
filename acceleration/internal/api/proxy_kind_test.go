@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/suite"
 
@@ -15,22 +16,33 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 )
 
-// ProxyKindSuite runs a proxy-mode router and sends it requests shaped the way the hosted
-// gateway forwards them: the app and the user named in headers, the kind declared or not.
-// No Stream keys are configured, so an operation that gets past the server-side check
-// answers 400 for want of them, and one stopped at the check answers 403.
+// ProxyKindSuite runs a proxy-mode router and sends it HS256-signed JWTs shaped the way the
+// hosted gateway forwards them. No Stream keys are configured, so an operation that gets past
+// the server-side check answers 400 for want of them, and one stopped at the check answers 403.
 type ProxyKindSuite struct {
 	suite.Suite
+	signingKey string
 }
 
 func TestProxyKindSuite(t *testing.T) {
 	suite.Run(t, new(ProxyKindSuite))
 }
 
-func (s *ProxyKindSuite) router(declares bool) *httptest.Server {
+func (s *ProxyKindSuite) SetupTest() {
+	s.signingKey = "proxy-kind-test-signing-key-32-bytes!!"
+}
+
+func (s *ProxyKindSuite) router() *httptest.Server {
+	keys, err := auth.ParseKeySet("k1:" + s.signingKey)
+	s.Require().NoError(err)
+	authenticator, err := auth.New(auth.Options{
+		Mode:        auth.Proxy,
+		SigningKeys: keys,
+	})
+	s.Require().NoError(err)
 	server, err := NewServer(Options{
 		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Auth:     auth.NewProxy(auth.ProxyOptions{DeclaresKind: declares}),
+		Auth:     authenticator,
 		AuthMode: auth.Proxy,
 		Logger:   slog.New(slog.DiscardHandler),
 	})
@@ -40,66 +52,37 @@ func (s *ProxyKindSuite) router(declares bool) *httptest.Server {
 	return running
 }
 
-// chatToken asks for a server-only operation as the gateway forwards a guest's token.
-func (s *ProxyKindSuite) chatToken(router *httptest.Server, declared string) int {
+// chatToken asks for a server-only operation with a proxy-signed JWT carrying the given kind.
+func (s *ProxyKindSuite) chatToken(router *httptest.Server, kind auth.Kind, userID string) int {
 	body, err := json.Marshal(map[string]string{"agent_id": "support-agent", "user_id": "someone-else"})
+	s.Require().NoError(err)
+	tok, err := auth.SignTokenHS256("k1", s.signingKey, auth.TokenClaims{
+		Kind:           kind,
+		UserID:         userID,
+		OrganizationID: "7",
+		AppID:          "42",
+		IssuedAt:       time.Now(),
+		ExpiresAt:      time.Now().Add(time.Minute),
+	})
 	s.Require().NoError(err)
 	request, err := http.NewRequest(http.MethodPost, router.URL+"/v1/agents/chat-token", bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set(auth.AppHeader, "42")
-	request.Header.Set(auth.OrganizationHeader, "7")
-	request.Header.Set(auth.UserHeader, "guest-visitor")
-	if declared != "" {
-		request.Header.Set(auth.AuthTypeHeader, declared)
-	}
+	request.Header.Set("Authorization", "Bearer "+tok)
 	response, err := http.DefaultClient.Do(request)
 	s.Require().NoError(err)
 	s.Require().NoError(response.Body.Close())
 	return response.StatusCode
 }
 
-func (s *ProxyKindSuite) TestAnUndeclaredKindIsClientSideWhenTheProxyDeclaresKinds() {
-	router := s.router(true)
+func (s *ProxyKindSuite) TestOnlyServerKindReachesServerOnlyOperations() {
+	router := s.router()
 
-	s.Equal(http.StatusForbidden, s.chatToken(router, ""), "a guest's token must not reach a server-only operation")
-	s.Equal(http.StatusForbidden, s.chatToken(router, auth.AuthTypeJWT))
-	s.Equal(http.StatusBadRequest, s.chatToken(router, auth.AuthTypeServer), "a declared backend gets past the check")
-}
-
-func (s *ProxyKindSuite) TestAProxyThatDeclaresNothingKeepsTreatingEveryCallerAsABackend() {
-	// The default is what deployments behind a proxy that never declares rely on.
-	router := s.router(false)
-
-	s.Equal(http.StatusBadRequest, s.chatToken(router, ""))
-	s.Equal(http.StatusForbidden, s.chatToken(router, auth.AuthTypeJWT))
-}
-
-func (s *ProxyKindSuite) TestOnlyAProxyThatDeclaresKindsNamesTheKeyARequestCameWith() {
-	// The key a user token is minted for is believed where the server token it came with
-	// is; anywhere else the header is the caller's own.
-	for _, mode := range []struct {
-		name     string
-		mode     auth.Mode
-		declares bool
-		want     string
-	}{
-		{"proxy that declares kinds", auth.Proxy, true, "key-a"},
-		{"proxy that declares nothing", auth.Proxy, false, ""},
-		{"api key", auth.APIKey, true, ""},
-		{"no auth", auth.NoAuth, true, ""},
-	} {
-		server := &Server{authMode: mode.mode, proxyDeclaresKind: mode.declares}
-		request := httptest.NewRequest(http.MethodPost, "/v1/agents/guests", nil)
-		request.Header.Set(auth.ServerTokenKeyHeader, " key-a ")
-
-		s.Equal(mode.want, server.vouchedKey(request, auth.Principal{}), mode.name)
-
-		// With no server token key, the key the proxy authenticated the caller with is believed
-		// under the same rule.
-		request.Header.Del(auth.ServerTokenKeyHeader)
-		s.Equal(mode.want, server.vouchedKey(request, auth.Principal{APIKey: "key-a"}), mode.name)
-	}
+	s.Equal(http.StatusForbidden, s.chatToken(router, auth.KindGuest, "guest-visitor"), "a guest token must not reach a server-only operation")
+	s.Equal(http.StatusForbidden, s.chatToken(router, auth.KindAuthenticated, "user-1"), "an end-user token must not reach a server-only operation")
+	s.Equal(http.StatusForbidden, s.chatToken(router, auth.KindAnonymous, ""), "an anonymous token must not reach a server-only operation")
+	s.Equal(http.StatusBadRequest, s.chatToken(router, auth.KindServer, ""), "a server token gets past the check")
+	s.Equal(http.StatusBadRequest, s.chatToken(router, auth.KindServer, "user-1"), "a server token acting for a user also gets past the check")
 }
 
 // idleInspector is a router with nothing to route, which is all a server needs to start.

@@ -65,6 +65,7 @@ func (s *ConnectorSealerSuite) TestProxyStartsWithoutAKEKWhenConnectorsAreOff() 
 	s.Require().NoError(err)
 	s.Nil(sealer)
 
+	s.settings.Auth.SigningKeys = "v1:test-signing-key-at-least-32-bytes"
 	_, err = newAuthenticator(s.settings, nil, sealer, slog.New(slog.DiscardHandler))
 	s.NoError(err)
 }

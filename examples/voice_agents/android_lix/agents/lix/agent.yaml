@@ -1,0 +1,209 @@
+# yaml-language-server: $schema=../agent.schema.json
+# General configuration for a Stream Agent
+# Sync it by running getstream agents sync lix
+# Omitting a key leaves the value unchanged
+
+name: lix             # under agents/, the folder's name
+description: LIX — a creative personal AI assistant supporting both text and voice.
+
+# voice joins a call; text holds the conversation in writing (and upgrades to voice via startVoice()):
+mode: text
+
+# Region for the agent's knowledge base, sandbox and model endpoints. A new agent defaults to us:
+# region: us
+# region: eu
+
+# Models are a capability shortcut, or a provider/model such as openai/gpt-5.6.
+
+# Model holding the conversation:
+llm: llm-fast
+stt: stt-fast
+tts: tts-fast
+# llm: llm-smart
+# llm: llm-thinking
+# llm: llm-conversational
+# llm: llm-flow
+# llm: llm-analysis
+# llm: llm-judge
+# llm: llm-scenario-runner
+# llm: vlm
+# llm: en-low-latency
+# llm: en-high-accuracy
+# llm: multilingual-low-latency
+# llm: multilingual-high-accuracy
+# llm: provider/model
+
+# Model that skills are handed to. Without one, a voice agent hands them to
+# llm-thinking when the deployment routes it, and answers everything itself when it does not:
+# subagent: llm-thinking
+# subagent: llm-smart
+# subagent: llm-fast
+# subagent: llm-conversational
+# subagent: llm-flow
+# subagent: llm-analysis
+# subagent: llm-judge
+# subagent: llm-scenario-runner
+# subagent: vlm
+# subagent: en-low-latency
+# subagent: en-high-accuracy
+# subagent: multilingual-low-latency
+# subagent: multilingual-high-accuracy
+# subagent: provider/model
+
+# What hands work to the subagent, loads skills and compacts the conversation:
+# harness: default
+
+# What the agent is for in the app beyond answering people. One agent per app holds a role:
+# role: agent_moderator
+
+# Model used for speech recognition:
+# stt: stt-fast
+# stt: stt-accurate
+# stt: en-realtime-best
+# stt: en-slow-best
+# stt: en-recorded
+# stt: multi-language-realtime-best
+# stt: multi-language-slow-best
+# stt: multilingual-recorded
+# stt: en-low-latency
+# stt: en-high-accuracy
+# stt: multilingual-low-latency
+# stt: multilingual-high-accuracy
+# stt: provider/model
+
+# Model used for speech generation:
+# tts: tts-fast
+# tts: tts-quality
+# tts: en-recorded
+# tts: multilingual-recorded
+# tts: en-low-latency
+# tts: en-high-accuracy
+# tts: multilingual-low-latency
+# tts: multilingual-high-accuracy
+# tts: provider/model
+
+# Provider-specific voice id:
+# voice: Zephyr
+
+# Model the agent finds out today's answers with:
+# search: search-fast
+# search: en-low-latency
+# search: en-high-accuracy
+# search: multilingual-low-latency
+# search: multilingual-high-accuracy
+# search: provider/model
+
+# Said on joining a call:
+greeting: Hi! I'm LIX, how can I help today?
+
+# Where the subagent may run code it writes:
+# sandbox: daytona
+
+# How the sandbox is built, what code in it may reach and how long it may run:
+# sandbox_options:
+#   image: python:3.13-slim-bookworm
+#   setup:
+#     - pip install pypdf
+#   timeout: 5m
+#   cpu: 2
+#   memory_gb: 4
+#   disk_gb: 10
+#   network: false
+#   allowed_domains:
+#     - api.example.com
+#   # network_allow_list:
+#   #   - 10.0.0.0/8
+
+# Connectors the agent may call. A name is a session binding offering every tool.
+# A connection is the id or the label of one shared account made on the dashboard (Library > Connectors):
+# connectors:
+#   - linear
+#   - name: github
+#     tools:
+#       - list_*
+#       - get_issue
+#     require_approval:
+#       - create_*
+#     loading: summary
+#     output_retention: 12h
+#   - name: slack_bot
+#     connection: company
+
+# Functions your own dispatch worker or client provides, in groups. A function no group names is never offered.
+# loading is full, summary (the first line until the tool is first called) or deferred (once the model finds it):
+tools:
+  - name: assistant
+    loading: full
+    tools:
+      - get_weather
+      - search_portfolio
+
+# Model the agent draws pictures with. An empty string turns drawing off:
+# image: image-fast
+
+# Lines the agent answers on besides its Stream Chat channel, each a number connected on Stream:
+# channels:
+#   whatsapp:
+#     number: "+15551234567"
+#   sms:
+#     number: "+15551234567"
+#   imessage:
+#     number: "+15551234567"
+#   identity: phone
+#   # identity: link
+
+# Words the transcriber would otherwise get wrong:
+# keyterms:
+#   - Vision Agents
+
+# Stream Chat channel types the agent answers in besides agent channels.
+# answer is always, or mentioned for only the messages that mention the agent:
+# chat_channels:
+#   - type: team
+#     answer: mentioned
+
+# Tools the agent has on a phone call. A sync sends them whole: a tool left out
+# here goes back to its default, which is off for end_call and on for press and transfer:
+# calls:
+#   end_call:
+#     enabled: true
+#     when: The caller says goodbye.
+#   press:
+#     enabled: true
+#   transfer:
+#     enabled: true
+#     destinations:
+#       - name: billing
+#         number: "+15551234567"
+#         when: The caller has a billing question.
+#         warm: true
+
+# Model that hears when the caller has finished, and the most they may wait for the answer:
+# floor_control:
+#   model: stream/chorus-asr
+#   # model: flow-controller
+#   max_wait_ms: 800
+
+# Cost labels on every request the agent makes:
+# tags:
+#   project: lix
+
+# What a skill with capture_video sees:
+# video:
+#   source: camera
+#   max_frames: 1
+
+# Work left to your own dispatch worker, each enabled or disabled:
+# dispatch:
+#   incoming_call: enabled
+#   text: enabled
+
+# Tasks your users ask the agent to do later, such as reminders. Off unless enabled:
+# scheduling:
+#   enabled: true
+#   max_tasks_per_user: 25
+#   default_timezone: America/New_York
+
+# The application's own section, never sent to Stream:
+# app:
+#   any: thing

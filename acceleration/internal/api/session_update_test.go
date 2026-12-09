@@ -46,7 +46,8 @@ func (s *SessionUpdateSuite) TestAUserRenamesASessionThatEnded() {
 
 // stallTheRecordWriter holds another session's row FOR UPDATE so the writer stalls on that
 // session's rename, ahead of every row queued after it, until the returned release runs
-// (or recordWriteTimeout, 5s in internal/session/records.go, gives the writer its own way out).
+// (or lock_timeout, 3s in internal/store/store.go, gives the writer its own way out: the rename
+// is dropped, not retried).
 func (s *RouterSuite) stallTheRecordWriter() (release func()) {
 	ctx := context.Background()
 	earlier := s.client.createSession(textSession(nil))
@@ -94,13 +95,13 @@ func (s *SessionUpdateSuite) TestAUserRenamesASessionThatEndedBeforeItsRowWasWri
 
 	began := time.Now()
 	s.Equal("Live", value(s.client.updateSession(live.Id, UpdateSessionRequest{Title: pointerTo("Live")}).Title))
-	// Well under recordWriteTimeout, so only a live rename waiting for the writer takes this long.
+	// Well under lock_timeout, so only a live rename waiting for the writer takes this long.
 	s.Less(time.Since(began), time.Second, "a live session's rename waited for the writer")
 
 	s.client.stopSession(opened.Id)
 	answered := s.askInBackground(http.MethodPatch, "/v1/agents/sessions/"+opened.Id,
 		UpdateSessionRequest{Title: pointerTo("Kept")})
-	// Well under recordWriteTimeout, the writer's own way out of the lock, so only the rename
+	// Well under lock_timeout, the writer's own way out of the lock, so only the rename
 	// waiting for the writer keeps it unanswered this long.
 	s.Never(func() bool { return len(answered) > 0 }, 300*time.Millisecond, 10*time.Millisecond,
 		"the rename answered before the writer had written the session's row")

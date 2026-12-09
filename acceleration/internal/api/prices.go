@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
@@ -57,10 +58,10 @@ type getPricesRequest struct {
 
 type pricesResponse struct{ Body Prices }
 
-func (s *Server) registerPrices(api huma.API) {
-	register(api, huma.Operation{
-		OperationID: "getPrices", Method: http.MethodGet, Path: "/v1/prices",
-		Summary: "Read the price list",
+func (s *Server) registerPrices(route *apirouting.Router) {
+	route.Get("/prices", apirouting.LegacyHumaController(huma.Operation{
+		OperationID: "getPrices",
+		Summary:     "Read the price list",
 		Description: "Every item this router prices, at the rates a customer is charged, which are what every " +
 			"answer's X-Stream-Cost-Micros is worked out from: a rate is USD for every per units of its meter, " +
 			"and a long prompt is priced whole at its tier's rates. Each item is priced in its `region`, and " +
@@ -73,7 +74,7 @@ func (s *Server) registerPrices(api huma.API) {
 		Tags:       []string{pricesTag},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getPrices)
+	}, s.getPrices))
 }
 
 func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*pricesResponse, error) {
@@ -95,7 +96,7 @@ func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*price
 	}
 	answer := Prices{At: time.Now().UTC(), Entries: []Price{}, Upcoming: []Price{}}
 	for _, entry := range list.Entries() {
-		if price := priceOf(entry, entry.EffectiveAt); wanted(price.PriceItem) {
+		if price := toPrice(entry, entry.EffectiveAt); wanted(price.PriceItem) {
 			answer.Entries = append(answer.Entries, price)
 		}
 	}
@@ -107,8 +108,8 @@ func (s *Server) getPrices(_ context.Context, request *getPricesRequest) (*price
 	return &pricesResponse{Body: answer}, nil
 }
 
-// priceOf is an entry at the price a customer is charged: never the vendor's cost.
-func priceOf(entry pricing.Entry, effectiveAt time.Time) Price {
+// toPrice is an entry at the price a customer is charged: never the vendor's cost.
+func toPrice(entry pricing.Entry, effectiveAt time.Time) Price {
 	price := Price{
 		PriceItem: priceItemOfEntry(entry), SKU: entry.SKU, Free: entry.Free, Local: entry.Local,
 		Rates: priceRates(entry.Prices), Tiers: priceTiers(entry.PriceTiers), Change: entry.Version,
@@ -139,7 +140,7 @@ func upcomingPrices(upcoming []pricing.UpcomingEntry, local []pricing.Item) []Pr
 			}
 			name := prices.Name(entry.Entry)
 			entry.Local = isLocal(entry.Entry, local)
-			price := priceOf(entry.Entry, at)
+			price := toPrice(entry.Entry, at)
 			price.Withdrawn, price.Description = entry.Withdrawn, entry.Reason
 			if entry.Withdrawn {
 				price.Rates, price.Tiers = nil, nil

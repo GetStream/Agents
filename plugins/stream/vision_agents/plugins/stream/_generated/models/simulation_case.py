@@ -39,6 +39,9 @@ class SimulationCase:
         score (int | Unset): How sure the judge was, from 1 to 5.
         transcript (list[SimulationLine] | Unset):
         verdict (str | Unset): What in the conversation decided it.
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example model_failed, not_configured or insufficient_credits. The field is absent when error
+            is absent. An older conversation can have error and no error_code.
     """
 
     id: str
@@ -55,6 +58,7 @@ class SimulationCase:
     score: int | Unset = UNSET
     transcript: list[SimulationLine] | Unset = UNSET
     verdict: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -95,6 +99,8 @@ class SimulationCase:
 
         verdict = self.verdict
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -123,6 +129,8 @@ class SimulationCase:
             field_dict["transcript"] = transcript
         if verdict is not UNSET:
             field_dict["verdict"] = verdict
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -176,6 +184,8 @@ class SimulationCase:
 
         verdict = d.pop("verdict", UNSET)
 
+        error_code = d.pop("error_code", UNSET)
+
         simulation_case = cls(
             id=id,
             scenario=scenario,
@@ -191,6 +201,7 @@ class SimulationCase:
             score=score,
             transcript=transcript,
             verdict=verdict,
+            error_code=error_code,
         )
 
         simulation_case.additional_properties = d

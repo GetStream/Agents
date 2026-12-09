@@ -328,6 +328,9 @@ func label(stat *routing.Stat, params llm.ResponseParams, hedge *hedgeAttempt) {
 	stat.Attribute(routing.AttributeHedge, id)
 	kept = kept && stat.Attributes[routing.AttributeKept] != "false"
 	stat.Attribute(routing.AttributeKept, strconv.FormatBool(kept))
+	if stat.HedgeLost {
+		stat.Attribute(routing.AttributeHedgeLost, "true")
+	}
 }
 
 // Provider is the provider serving this session.

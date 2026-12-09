@@ -4,24 +4,23 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 )
 
 // A request that is wrong in two ways is told of the same one as before. A caller who handles that answer would be
 // told another one.
 func (s *SessionCreateSuite) TestTheFirstThingWrongWithARequestIsTheOneItIsToldOf() {
 	call := &SessionCall{Type: "default", Id: "call-" + s.utils.uuid()}
-	floor := &FloorControl{MaxWaitMs: new(5)}
+	floor := &FloorControl{Model: new("stream/chorus-asr")}
 	missing := new(s.utils.uuid())
+	const callWithoutVoice = "validation failed: needs start_voice set to true (body.call)"
 	for _, row := range []struct {
 		name    string
 		request CreateSessionRequest
 		status  int
 		message string
 	}{
-		{"call before config", CreateSessionRequest{Call: call, ConfigId: missing}, http.StatusBadRequest, apierr.ErrCallWithoutVoice.Message},
-		{"call before floor control", CreateSessionRequest{Call: call, FloorControl: floor}, http.StatusBadRequest, apierr.ErrCallWithoutVoice.Message},
+		{"call before config", CreateSessionRequest{Call: call, ConfigId: missing}, http.StatusBadRequest, callWithoutVoice},
+		{"call before floor control", CreateSessionRequest{Call: call, FloorControl: floor}, http.StatusBadRequest, callWithoutVoice},
 		{"config before floor control", CreateSessionRequest{ConfigId: missing, FloorControl: floor}, http.StatusNotFound, errUnknownConfig.Message},
 	} {
 		status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", row.request)

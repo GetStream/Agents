@@ -102,7 +102,7 @@ func (s *SocketEndSuite) TestAnEventTheCallerCannotBeSentIsClientGone() {
 	events <- agent.Said{TurnID: "a-turn", Text: "hello"}
 	server := &Server{logger: slog.New(slog.DiscardHandler)}
 
-	ended := server.writeEvents(s.brokenSocket(), events, wanted{}, make(chan error), endingOf(resuming{}, func() bool { return false }))
+	ended := server.writeEvents(s.brokenSocket(), events, wanted{}, make(chan error), resolveEnding(resuming{}, func() bool { return false }))
 
 	s.Equal(socketEnd{cause: clientGone}, ended)
 }
@@ -113,7 +113,7 @@ func (s *SocketEndSuite) TestARelayedFrameTheCallerCannotBeSentIsClientGone() {
 	server := &Server{logger: slog.New(slog.DiscardHandler), relayRefreshEvery: pingEvery}
 
 	ended := server.writeRelayedEvents(s.T().Context(), s.brokenSocket(), nil, socket, "a-watcher", "a-session", wanted{}, make(chan error),
-		endingOf(resuming{}, func() bool { return false }))
+		resolveEnding(resuming{}, func() bool { return false }))
 
 	s.Equal(socketEnd{cause: clientGone}, ended)
 }

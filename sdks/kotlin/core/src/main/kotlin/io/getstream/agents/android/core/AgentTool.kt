@@ -2,6 +2,7 @@ package io.getstream.agents.android.core
 
 import io.getstream.agents.android.core.generated.SessionTool
 import io.getstream.agents.android.core.generated.SessionToolApproval
+import kotlin.time.Duration
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialInfo
@@ -51,6 +52,13 @@ public class AgentTool private constructor(
      * A call that asks waits in [AgentSession.approvals] until [AgentSession.decide] answers it.
      */
     public val approval: Approval?,
+    /**
+     * How long one call may take, in place of the session's [SessionOptions.toolTimeout]: up to
+     * 30 minutes. A call still unanswered then fails: the model is told so and the router cancels
+     * it. In a written conversation a call that asks first waits for the person's answer within
+     * it too. Null or zero takes the session's.
+     */
+    public val timeout: Duration?,
 ) {
     /** A tool that answers in words. For one that shows pictures too, see [withPictures]. */
     public constructor(
@@ -60,9 +68,10 @@ public class AgentTool private constructor(
         executor: Executor? = null,
         displayTitle: String? = null,
         approval: Approval? = null,
+        timeout: Duration? = null,
         run: suspend (arguments: JsonObject) -> String,
     ) : this(
-        { ToolOutput(run(it)) }, name, description, parameters, executor, displayTitle, approval,
+        { ToolOutput(run(it)) }, name, description, parameters, executor, displayTitle, approval, timeout,
     )
 
     /** Who runs a tool. Either way, this session answers it over its socket. */
@@ -129,6 +138,7 @@ public class AgentTool private constructor(
                     declineTitle = it.declineTitle,
                 )
             },
+            timeoutMs = timeout?.wholeMilliseconds,
         )
 
     public companion object {
@@ -146,9 +156,10 @@ public class AgentTool private constructor(
             executor: Executor? = null,
             displayTitle: String? = null,
             approval: Approval? = null,
+            timeout: Duration? = null,
             run: suspend (arguments: JsonObject) -> ToolOutput,
         ): AgentTool =
-            AgentTool(run, name, description, parameters, executor, displayTitle, approval)
+            AgentTool(run, name, description, parameters, executor, displayTitle, approval, timeout)
 
         /**
          * A tool whose arguments are a `@Serializable` class, which is also its schema.
@@ -170,8 +181,9 @@ public class AgentTool private constructor(
             executor: Executor? = null,
             displayTitle: String? = null,
             approval: Approval? = null,
+            timeout: Duration? = null,
             noinline run: suspend (arguments: T) -> String,
-        ): AgentTool = decoding(serializer<T>(), name, description, executor, displayTitle, approval, run)
+        ): AgentTool = decoding(serializer<T>(), name, description, executor, displayTitle, approval, timeout, run)
 
         @PublishedApi
         internal fun <T> decoding(
@@ -181,6 +193,7 @@ public class AgentTool private constructor(
             executor: Executor?,
             displayTitle: String?,
             approval: Approval?,
+            timeout: Duration?,
             run: suspend (arguments: T) -> String,
         ): AgentTool {
             require(serializer.descriptor.kind == StructureKind.CLASS) {
@@ -188,7 +201,7 @@ public class AgentTool private constructor(
             }
             return AgentTool(
                 { ToolOutput(run(wire.decodeFromJsonElement(serializer, it))) },
-                name, description, schemaOf(serializer.descriptor), executor, displayTitle, approval,
+                name, description, schemaOf(serializer.descriptor), executor, displayTitle, approval, timeout,
             )
         }
 
@@ -274,6 +287,13 @@ public data class ToolOutput(
     /** What the tool shows. */
     val images: List<ImageSource> = emptyList(),
 )
+
+/**
+ * This duration as the router's whole milliseconds. Any time above zero is at least 1, since 0 is
+ * the router's default; an infinite one is the longest a `Long` holds, for the router to judge.
+ */
+internal val Duration.wholeMilliseconds: Long
+    get() = if (isPositive()) inWholeMilliseconds.coerceAtLeast(1) else inWholeMilliseconds
 
 /** The most of a tool's failure the model is told, in UTF-16 units, as the other SDKs count it. */
 private const val MAX_FAILURE_CHARS = 1024

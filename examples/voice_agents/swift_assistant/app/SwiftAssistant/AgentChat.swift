@@ -1,33 +1,33 @@
 import Foundation
 import Combine
 import Observation
-import StreamChat
-import StreamChatA2UI
-import StreamChatAI
-import StreamChatOpenUI
-import StreamAgents
-import SwiftUI
+import StreamAgentsCore
+import StreamAgentsA2UI
+import StreamAgentsOpenUI
+import StreamAgentsUI
 
-/// How Stream's `AIConversation` reaches Juno: the session that answers the conversation, and
-/// the channel the router keeps it in.
+/// One of Juno's conversations: the SDK's `AgentSessionState`, which opens the session, shows
+/// its channel and answers its tools' questions and sign-ins, and what is Juno's own beside it.
 ///
-/// The router writes everything here. Asking goes through the session, which records the
-/// question in the channel and answers it there: the reply's text, and its steps (each round
-/// of reasoning and each tool call) as attachments. The session's socket is what runs this
-/// phone's tools and carries the person's answers to the ones that ask first, on a call too.
+/// The router writes everything in the channel. Asking goes through the session, which records
+/// the question in the channel and answers it there: the reply's text, and its steps (each
+/// round of reasoning and each tool call) as attachments. The session's socket is what runs
+/// this phone's tools and carries the person's answers to the ones that ask first, on a call
+/// too.
 ///
 /// A new conversation has no session until it is first written or talked to, which opens one.
 /// The router keeps a conversation in Chat and cannot rewind it, so a reply is not written
 /// again and a message is not edited: asking for either asks the question again.
 ///
 /// An incognito conversation has no channel: its session keeps nothing. Its messages are the
-/// session's turns, as its socket carries them (`turnMessages`), with every step and the whole
-/// of the reply's thinking, and they are gone once the conversation closes.
+/// session's turns, as its socket carries them, and they are gone once the conversation closes.
 @MainActor
 @Observable
-final class AgentChat: AIConversationTransport {
-    /// The session, once the conversation has one.
-    private(set) var session: AgentSession?
+final class AgentChat {
+    /// The conversation: its messages, what the agent is doing, and its session once it has
+    /// one. A sign-in a connector's tool waits for opens in a web authentication sheet, which
+    /// the router hands back to this app once the provider has answered.
+    let state: AgentSessionState
 
     /// The session once something was asked in it or said on its call. A new conversation
     /// joins the list then.
@@ -40,12 +40,7 @@ final class AgentChat: AIConversationTransport {
     /// What the session last said went wrong, followed the same way.
     private(set) var sessionFailure: String?
 
-    /// Whether a carried-on conversation's messages are still being read, so the screen waits
-    /// for them rather than greeting a new conversation. It is false once they are published,
-    /// in the same update.
-    private(set) var isReading: Bool
-
-    /// Why telling the agent what the person did in a reply's UI failed, or nil.
+    /// Why bringing a card's tool to the session, or taking it back, failed, or nil.
     private(set) var failure: String?
 
     /// The UI the agent writes for some replies, in A2UI or OpenUI, whichever it was told.
@@ -56,130 +51,55 @@ final class AgentChat: AIConversationTransport {
     /// the brand changes, so the conversation shows the new one at once.
     private(set) var ui: UI?
 
-    /// The brand the conversation's UI wears.
+    /// The brand applied to the conversation's UI.
     private(set) var brand = Brand.chosen
 
     /// The table the seat selector's tool reserved in this conversation, or nil.
     private(set) var reservation: Reservation?
 
-    /// The composer option that asks with a higher reasoning effort.
-    static let thinkHarder = "think_harder"
-
     /// The conversation to carry on, or nil for a new one.
     @ObservationIgnored private let sessionID: String?
     /// Whether a new conversation keeps nothing: no channel, no list, nothing remembered.
     @ObservationIgnored private let isIncognito: Bool
-    /// The session followed, and an incognito conversation as its socket last left it.
-    @ObservationIgnored private var followed: AgentSession?
-    @ObservationIgnored private var unkept = Conversation()
-    @ObservationIgnored private var feed: AIConversationFeed<AgentMessage>?
-    @ObservationIgnored private var channel: ChatChannelController?
-    @ObservationIgnored private var events: EventsController?
-    /// Each reply's thinking in full, from its live updates. A stored step only keeps its
-    /// opening.
-    @ObservationIgnored private var reasoning = LiveReasoning()
-    /// Each reply's UI as the session's socket streams it, which shows before the reply's
-    /// message in the channel catches up.
-    @ObservationIgnored private var liveUI = LiveUI()
-    /// What the conversation was last told the agent is doing.
-    @ObservationIgnored private var activity: AIAgentActivity?
     @ObservationIgnored private var following: Set<AnyCancellable> = []
-    /// The session being opened, so asking while it opens waits for it rather than opening a
-    /// second one.
-    @ObservationIgnored private var opening: Task<AgentSession, any Error>?
+    @ObservationIgnored private var followingSession: Set<AnyCancellable> = []
     /// The tools the cards in the conversation brought to its session, by name, so a card shown
     /// again, such as after scrolling back to it, does not bring its tool twice.
     @ObservationIgnored private var brought: Set<String> = []
 
-    init(sessionID: String?, isIncognito: Bool = false) {
+    /// Opens nothing yet: SwiftUI makes a screen's state each time the screen is made, and keeps
+    /// the first, so the screen opens the session once it shows.
+    init(sessionID: String?, isIncognito: Bool) {
         self.sessionID = sessionID
         self.isIncognito = isIncognito
-        isReading = sessionID != nil
+        state = .connect(
+            startsImmediately: false,
+            signIn: AIWebAuthentication.signIn(callbackURLScheme: Assistant.callbackScheme)
+        ) {
+            try await Self.openSession(sessionID: sessionID, isIncognito: isIncognito)
+        }
         ui = makeUI()
+        follow()
     }
 
     /// A host for the agent's UI in the conversation's brand, whose actions ask the agent in
-    /// this conversation. Voice mode shows the UI of what is said on the call with one of its own.
+    /// this conversation: the person's message says what they did in words, and carries the
+    /// action for the agent. Voice mode shows the UI of what is said on the call with one of its
+    /// own.
     func makeUI() -> UI {
         AIUIHost(components: TripComponents.all) {
             A2UIRenderer(theme: brand.a2uiTheme)
             OpenUIRenderer(theme: brand.openUITheme)
         } send: { [weak self] action in
-            try await self?.answer(action)
+            self?.state.createResponse(action.label, uiAction: action.json)
         }
     }
 
-    /// Has the conversation's UI wear `brand`.
-    func wear(_ brand: Brand) {
+    /// Applies `brand` to the conversation's UI.
+    func apply(_ brand: Brand) {
         guard brand != self.brand else { return }
         self.brand = brand
         ui = makeUI()
-    }
-
-    /// Answers the questions of the tools that ask first, and the sign-ins the agent's
-    /// connectors wait for, as the person signed in here. A sign-in opens in a web
-    /// authentication sheet, which the router hands back to this app once the provider has
-    /// answered; "Not now" ends the call without it.
-    var approver: AIToolApprover {
-        AIToolApprover(
-            userID: Assistant.user.id, clientID: AIClientIdentity.installID,
-            authorizer: AIToolAuthorizer(callbackScheme: Assistant.callbackScheme) { [weak self] call in
-                try await self?.open().declineLogin(call.id)
-            }
-        ) { [weak self] call, allowed in
-            try await self?.decide(call, allowed: allowed)
-        }
-    }
-
-    /// Answers a tool call's question from the card that shows it. A call the router holds
-    /// itself, such as a connector's that asks first or the agent's scheduling of a repeating
-    /// task, and a card restored from the channel after the conversation was carried on or the
-    /// app restarted, name a call this session's socket was never asked, so the answer carries
-    /// what the reply shows of it, and the request and turn the reply was written for. Only a
-    /// call whose step still waits for the person is answered: one answered elsewhere is not
-    /// run here. Only the agent's own reply is read, and the call as that reply shows it: anybody
-    /// else in the channel can post a step under a real call's id, with arguments they chose.
-    /// Throws when no reply of the agent's shows the call waiting and the session holds none by
-    /// its id, so the card can be answered again.
-    private func decide(_ call: AIToolCallPart, allowed: Bool) async throws {
-        let session = try await open()
-        let agentID = session.session.agentID
-        let shown = channel?.messages.lazy.compactMap { message -> (reply: ChatMessage, step: AIToolCallPart)? in
-            guard message.author.id == agentID,
-                let step = message.parts.lazy.compactMap(\.toolCall)
-                    .first(where: { $0.id == call.id && $0.status == .awaitingApproval })
-            else { return nil }
-            return (message, step)
-        }.first
-        guard let (reply, step) = shown else {
-            guard session.approvals.contains(where: { $0.id == call.id }) else {
-                throw ToolFailure("No reply shows the tool call \(call.id) waiting.")
-            }
-            return try await session.decide(call.id, allowed: allowed)
-        }
-        let runtime = reply.extraData["support_runtime"]?.dictionaryValue
-        try await session.decide(
-            ShownToolCall(
-                id: step.id, name: step.name,
-                arguments: step.arguments.map { String(decoding: $0, as: UTF8.self) },
-                writtenBy: reply.author.id, targetUserID: step.targetUserID ?? "",
-                requestID: runtime?["command_id"]?.stringValue ?? "",
-                turnID: runtime?["turn_id"]?.stringValue ?? ""),
-            allowed: allowed)
-    }
-
-    func connect(_ feed: AIConversationFeed<AgentMessage>) {
-        self.feed = feed
-        publish()
-    }
-
-    /// Asks, with the photos the composer holds and, for Think harder, more time to reason.
-    func send(_ request: AIConversationRequest<AgentMessage>) async throws {
-        let session = try await use()
-        let images = await Photos.sources(for: request.attachments)
-        _ = try await session.responses.create(
-            request.text, images: images,
-            reasoningEffort: request.chatOption?.id == Self.thinkHarder ? "high" : nil)
     }
 
     /// Gives the agent a tool a card in the conversation brings, the first time the card shows.
@@ -211,36 +131,34 @@ final class AgentChat: AIConversationTransport {
         Task { await withdraw(SeatSelector.reserveTableTool) }
     }
 
-    /// Stops the reply in flight. What was written so far is kept.
-    func stop() async throws {
-        try await open().interrupt()
-    }
-
-    /// Loads the messages before the oldest one loaded.
-    func loadOlderMessages() async throws {
-        guard let channel else { return }
-        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-            channel.loadPreviousMessages { error in
-                if let error { done.resume(throwing: error) } else { done.resume() }
+    /// The conversation's session, opened the first time it is asked for, or again when it
+    /// could not be: the one it carries on, or a new one for a new conversation. A carried-on
+    /// conversation shows while its socket opens, and this waits for the socket too.
+    func open() async throws -> AgentSession {
+        if case .failed = state.connection {
+            state.retry()
+        } else {
+            state.open()
+        }
+        var opened: AgentSession?
+        for await connection in state.$connection.values {
+            if case .failed(let message, let cause, _) = connection {
+                throw cause ?? AgentsError.configuration(message)
+            }
+            if connection == .ready, let session = state.session {
+                opened = session
+                break
             }
         }
-        publish()
+        guard let session = opened else { throw CancellationError() }
+        for await (isConnected, failure) in session.$isConnected.combineLatest(session.$failure).values {
+            if isConnected { return session }
+            if let failure { throw failure }
+        }
+        throw CancellationError()
     }
 
-    /// The conversation's session, opened the first time it is asked for: the one it carries on,
-    /// or a new one for a new conversation.
-    @discardableResult
-    func open() async throws -> AgentSession {
-        if let session { return session }
-        if let opening { return try await opening.value }
-        let task = Task { try await start() }
-        opening = task
-        defer { opening = nil }
-        return try await task.value
-    }
-
-    /// The session, open and written or talked to.
-    @discardableResult
+    /// The session, open and talked to.
     func use() async throws -> AgentSession {
         let session = try await open()
         usedSessionID = session.id
@@ -251,259 +169,71 @@ final class AgentChat: AIConversationTransport {
     /// written, and never used, is deleted, so it is not left in the list. An incognito one has
     /// nothing kept to delete.
     func close() async {
-        if let opening {
-            _ = try? await opening.value
+        // A session being opened is waited for, so a new conversation's is deleted too.
+        for await connection in state.$connection.values where connection != .connecting {
+            break
         }
-        guard let session else { return }
-        await session.close()
-        if sessionID == nil, usedSessionID == nil, !isIncognito {
+        let session = state.session
+        await state.close()
+        if let session, sessionID == nil, usedSessionID == nil, !isIncognito {
             try? await Assistant.sessions.delete(session.id)
         }
     }
 
-    /// Carries on the conversation's session, or starts one for a new conversation, and opens
-    /// its channel, which an incognito one has none of. A carried-on conversation shows from its
-    /// channel while its socket opens, which takes seconds while the router carries an ended one
-    /// on; if the socket cannot open, what it said stays shown and asking attaches again.
-    private func start() async throws -> AgentSession {
-        // Also when it could not be opened, so the screen says why rather than waiting.
-        defer { isReading = false }
-        let session: AgentSession
-        var watching: Task<Void, Never>?
+    /// Carries on the conversation's session, or starts one for a new conversation. A
+    /// carried-on conversation shows from its channel while its socket opens, which takes
+    /// seconds while the router carries an ended one on; if the socket cannot open, what it
+    /// said stays shown and trying again attaches again.
+    private static func openSession(sessionID: String?, isIncognito: Bool) async throws -> AgentSession {
         if let sessionID {
-            session = try await Assistant.agents.sessions.attach(sessionID, tools: Assistant.tools, start: false)
-            watching = Task { await session.start() }
-        } else {
-            var options = SessionOptions(agent: Assistant.agentName)
-            options.tools = Assistant.tools
-            options.returnURL = Assistant.returnURL
-            // Off leaves the UI instructions the backend chose out of this conversation.
-            if UserDefaults.standard.object(forKey: SettingsScreen.cardsKey) as? Bool == false {
-                options.ui = false
-            }
-            if isIncognito {
-                options.incognito = true
-            }
-            session = try await Assistant.agents.sessions.create(options)
+            let session = try await Assistant.agents.sessions.attach(sessionID, tools: Assistant.tools, start: false)
+            Task { await session.start() }
+            return session
         }
-        if !isIncognito {
-            do {
-                let channel = try await session.chat()
-                try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, any Error>) in
-                    channel.synchronize { error in
-                        if let error { done.resume(throwing: error) } else { done.resume() }
-                    }
-                }
-                read(channel)
-                publish()
-                isReading = false
-            } catch {
-                // A session opened just now has nobody else to stop it, and nothing in it to keep
-                // in the list. One carried on is left running.
-                if sessionID == nil {
-                    await session.close()
-                    try? await Assistant.sessions.delete(session.id)
-                } else {
-                    await session.detach()
-                }
-                throw error
-            }
+        var options = SessionOptions(agent: Assistant.agentName)
+        options.tools = Assistant.tools
+        options.returnURL = Assistant.returnURL
+        // Off leaves the UI instructions the backend chose out of this conversation.
+        if UserDefaults.standard.object(forKey: SettingsScreen.cardsKey) as? Bool == false {
+            options.ui = false
         }
-        if let watching {
-            await watching.value
-            if let failure = session.failure {
-                await session.detach()
-                throw failure
-            }
+        if isIncognito {
+            options.incognito = true
         }
-        follow(session)
-        self.session = session
-        publish()
-        return session
+        return try await Assistant.agents.sessions.create(options)
     }
 
-    private func read(_ channel: ChatChannelController) {
-        self.channel = channel
-        // The client's events rather than the channel's list: the list can fold several live
-        // updates into one, and each update carries its own window of the reply's thinking.
-        let events = channel.client.eventsController()
-        self.events = events
-        channel.delegate = self
-        events.delegate = self
-    }
-
-    private func follow(_ session: AgentSession) {
-        followed = session
-        // Published from the main actor, which is where the session changes. Each comes before
-        // the session holds it, so the value is what is read.
-        session.$conversation
-            .sink { [weak self] conversation in MainActor.assumeIsolated { self?.sessionChanged(conversation) } }
+    private func follow() {
+        // Published from the main actor, which is where the state changes. Each comes before
+        // the state holds it, so the value is what is read.
+        state.$session
+            .sink { [weak self] session in MainActor.assumeIsolated { self?.follow(session) } }
             .store(in: &following)
+        // Used once the person asked something in it, as soon as the question is on its way.
+        state.$messages.combineLatest(state.$session)
+            .sink { [weak self] messages, session in
+                MainActor.assumeIsolated {
+                    guard let self, self.usedSessionID == nil, let session,
+                        messages.contains(where: { $0.role == .user })
+                    else { return }
+                    self.usedSessionID = session.id
+                }
+            }
+            .store(in: &following)
+    }
+
+    private func follow(_ session: AgentSession?) {
+        followingSession = []
+        approvals = []
+        sessionFailure = nil
+        guard let session else { return }
+        session.$failure
+            .sink { [weak self] failure in
+                MainActor.assumeIsolated { self?.sessionFailure = failure?.localizedDescription }
+            }
+            .store(in: &followingSession)
         session.$approvals
-            .sink { [weak self] approvals in MainActor.assumeIsolated { self?.approvalsChanged(approvals) } }
-            .store(in: &following)
-    }
-
-    /// Tells the conversation what the channel holds: its messages, each reply with the whole
-    /// of its thinking and, while it is written, the UI the socket streamed for it, and whether
-    /// there are older ones. An incognito conversation's messages are its session's turns.
-    private func publish() {
-        if isIncognito {
-            guard let followed else { return }
-            let messages = TurnMessage.messages(
-                of: unkept, approvals: approvals, userID: followed.session.userID,
-                isConnected: followed.isConnected)
-            feed?.update(messages: messages.map(AgentMessage.init))
-            feed?.update(hasOlderMessages: false)
-            return
-        }
-        guard let channel else { return }
-        let messages = Array(channel.messages.reversed())
-        let live = liveUI.overlay(messages)
-        feed?.update(messages: messages.map { AgentMessage($0, reasoning: reasoning, customData: live[$0.id]) })
-        feed?.update(hasOlderMessages: channel.state == .remoteDataFetched && !channel.hasLoadedAllPreviousMessages)
-    }
-
-    /// Tells the conversation what the agent is doing, which keeps it waiting for a reply that
-    /// takes long, such as one that runs a skill.
-    private func sessionChanged(_ conversation: Conversation) {
-        sessionFailure = conversation.failure?.localizedDescription
-        if isIncognito {
-            unkept = conversation
-            publish()
-        } else if liveUI.observe(conversation) {
-            // A reply's UI grows a statement at a time: the reply makes room for each, and its
-            // text gives way to the UI, rather than jumping.
-            withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : .smooth(duration: 0.35)) {
-                publish()
-            }
-        }
-        let activity: AIAgentActivity? = switch conversation.state {
-        case .responding:
-            AIAgentActivity(state: .thinking)
-        case .working(let skills):
-            AIAgentActivity(
-                state: .checkingExternalSources,
-                text: "Working on " + skills.map { $0.replacingOccurrences(of: "_", with: " ") }
-                    .joined(separator: " and "))
-        default:
-            nil
-        }
-        guard activity != self.activity else { return }
-        self.activity = activity
-        feed?.update(activity: activity)
-    }
-
-    /// Follows the calls waiting for the person, which an incognito conversation shows on their
-    /// steps itself.
-    private func approvalsChanged(_ approvals: [ToolApprovalRequest]) {
-        self.approvals = approvals
-        if isIncognito {
-            publish()
-        }
-    }
-
-    /// Tells the agent what the person did in the UI of a reply, such as tapping a place on its
-    /// map: their message says it in words, and carries the action for the agent. A request of
-    /// the conversation carries no action, so this asks the session itself, and the conversation
-    /// follows the question and its reply in the channel.
-    private func answer(_ action: AIUIAction) async throws {
-        failure = nil
-        do {
-            _ = try await use().responses.create(action.label, uiAction: action.json)
-        } catch is CancellationError {
-        } catch {
-            failure = error.localizedDescription
-            throw error
-        }
-    }
-}
-
-extension AgentChat: ChatChannelControllerDelegate {
-    func channelController(
-        _ channelController: ChatChannelController,
-        didUpdateMessages changes: [ListChange<ChatMessage>]
-    ) {
-        publish()
-    }
-}
-
-extension AgentChat: EventsControllerDelegate {
-    func eventsController(_ controller: EventsController, didReceiveEvent event: Event) {
-        guard let event = event as? MessageUpdatedEvent, event.cid == channel?.cid else { return }
-        let before = reasoning
-        reasoning.read(event.message)
-        if reasoning != before {
-            publish()
-        }
-    }
-}
-
-extension ChatMessage {
-    /// A reply the agent wrote, which Stream's AI components render.
-    var isAgentReply: Bool {
-        extraData["ai_generated"]?.boolValue == true
-    }
-
-    /// Whether the agent is still writing it.
-    var isGenerating: Bool {
-        extraData["generating"]?.boolValue == true
-    }
-
-    /// The reply's steps, in the order they happened.
-    var parts: [AIMessagePart] {
-        AIMessagePart.parts(from: allAttachments.map { ($0.type.rawValue, $0.payload) })
-    }
-}
-
-/// A message of the conversation as Stream's AI components show it: one of the channel's, or
-/// of an incognito conversation, which no channel keeps.
-struct AgentMessage: AIMessage {
-    let id: String
-    let role: AIMessageRole
-    let text: String
-    let isGenerating: Bool
-    let parts: [AIMessagePart]
-    let attachments: [AIMessageAttachment]
-    /// The UI the agent wrote for the reply, which shows in place of its text.
-    let uiDocument: AIUIDocument?
-    private let reasoning: LiveReasoning
-    /// The whole of each round of an incognito reply's thinking, by its step.
-    private let thinking: [String: String]
-
-    /// One of the channel's messages, with the UI the socket streamed for it while it is written
-    /// in `customData`.
-    init(_ message: ChatMessage, reasoning: LiveReasoning, customData: [String: RawJSON]? = nil) {
-        id = message.id
-        role = message.isAgentReply ? .assistant : .user
-        text = message.text
-        isGenerating = message.isGenerating
-        parts = message.parts
-        attachments = message.imageAttachments.map { .image($0.imageURL, name: $0.title) }
-            + message.fileAttachments.map {
-                .file($0.assetURL, name: $0.title, size: $0.file.size, mimeType: $0.file.mimeType)
-            }
-        uiDocument = AIUIDocument(customData: customData ?? message.extraData)
-        self.reasoning = reasoning
-        thinking = [:]
-    }
-
-    /// One of an incognito conversation's, whose steps and thinking are its session's.
-    init(_ message: TurnMessage) {
-        id = message.id
-        role = message.isAgentReply ? .assistant : .user
-        text = message.text
-        isGenerating = message.isGenerating
-        parts = AIMessagePart.parts(from: message.steps.map { ($0.type, $0.payload) })
-        attachments = []
-        uiDocument = AIUIDocument(customData: message.customData)
-        reasoning = LiveReasoning()
-        thinking = message.reasoning
-    }
-
-    /// A stored step keeps only the opening of its thinking; the whole of it came with the live
-    /// updates, while the reply was being written.
-    func reasoningText(for step: AIReasoningPart) -> String? {
-        thinking[step.id] ?? reasoning[message: id, step: step.id]
+            .sink { [weak self] approvals in MainActor.assumeIsolated { self?.approvals = approvals } }
+            .store(in: &followingSession)
     }
 }

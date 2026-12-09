@@ -380,8 +380,7 @@ Work counts under a team, and so against its limits, three ways. Whichever comes
 and a session is counted under one team at most:
 
 1. The team signed into the client's tokens, `VisionAgentsOptions.Team`, with any
-   `UsageCategories`. They are sent as `X-Stream-Usage-Categories` to a router with no proxy in
-   front of it, and cannot be set beside a `Token` handed in, which carries its own. A session
+   `UsageCategories`. They are signed into every token, and cannot be set beside a `Token` handed in, which carries its own. A session
    cannot be moved off it, so a `SessionOptions.Team` naming another is refused with a 400.
 2. `SessionOptions.Team`, from a backend. A device sending a team is refused with a 403.
 3. The agent's tag: `tags: team: finance` in its `agent.yaml` counts that agent's sessions under
@@ -410,8 +409,8 @@ var hers = await connections.ListAsync(new ConnectionFilter { UserId = "alice" }
 await connections.DeleteAsync(connection.Id, userId: "alice");
 ```
 
-Each call takes the user (`GetAsync` and `DeleteAsync` as `userId`, the others as the `UserId` of their options), and the SDK sends it as the owner and as `X-Stream-User-Id`, so the
-two never differ. Another user's connection is not found, the same as one that does not exist.
+Each call takes the user (`GetAsync` and `DeleteAsync` as `userId`, the others as the `UserId` of their options), and the SDK sends it as the owner and signs it into the token as the user the call acts
+for, so the two never differ. Another user's connection is not found, the same as one that does not exist.
 An app's connection is reached by every call of a backend, one naming a user included, but
 `ListAsync` with a `UserId` lists only that user's. Leave the user out for the app's own
 connection, which any of its agents may be bound to. Connections are server side only.

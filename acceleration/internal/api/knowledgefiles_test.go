@@ -22,6 +22,7 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -36,7 +37,8 @@ type KnowledgeFilesSuite struct {
 }
 
 func TestKnowledgeFilesSuite(t *testing.T) {
-	runSuite(t, new(KnowledgeFilesSuite))
+	// A database of its own: its tests put triggers on knowledge_documents.
+	runSuite(t, &KnowledgeFilesSuite{RouterSuite: RouterSuite{withKnowledgeFiles: true, database: "knowledge_files"}})
 }
 
 func (s *KnowledgeFilesSuite) SetupTest() {
@@ -123,6 +125,8 @@ func (s *KnowledgeFilesSuite) TestAFileWithAPasswordFailsSayingSo() {
 	s.Equal(KnowledgeDocumentStateFailed, read.State)
 	s.Require().NotNil(read.Error)
 	s.Contains(*read.Error, "protected with a password")
+	s.Require().NotNil(read.ErrorCode, "a client uses the code to identify the failure")
+	s.Equal(errcode.DocumentUnreadable, *read.ErrorCode)
 	s.Zero(read.Passages)
 }
 
@@ -310,6 +314,8 @@ func (s *KnowledgeFilesSuite) TestARemovalThatFailsIsListedAndCanBeAskedAgain() 
 	s.Equal(KnowledgeDocumentStateFailed, listed[0].State)
 	s.Require().NotNil(listed[0].Error)
 	s.Equal("Its removal did not finish. Delete it again.", *listed[0].Error)
+	s.Require().NotNil(listed[0].ErrorCode)
+	s.Equal(errcode.InternalError, *listed[0].ErrorCode)
 	s.Zero(s.removals(sent.Id), "what was not removed is not recorded as removed")
 
 	s.Require().Equal(http.StatusNoContent, s.remove(sent.Id))
@@ -1882,7 +1888,7 @@ func (s *KnowledgeFilesSuite) upload(name string, data []byte, source string) (i
 // postKnowledgeFile sends body to the upload endpoint as the client as, and returns the status
 // and what it answered.
 func (s *RouterSuite) postKnowledgeFile(as *testClient, body []byte, contentType string, query url.Values) (int, []byte) {
-	request, err := http.NewRequest(http.MethodPost, as.base()+knowledgeFilesPath+"?"+query.Encode(), bytes.NewReader(body))
+	request, err := http.NewRequest(http.MethodPost, as.requestURL(as.base(), knowledgeFilesPath+"?"+query.Encode()), bytes.NewReader(body))
 	s.Require().NoError(err)
 	request.Header = as.header.Clone()
 	request.Header.Set("Content-Type", contentType)

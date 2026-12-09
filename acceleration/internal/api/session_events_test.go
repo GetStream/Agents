@@ -365,7 +365,7 @@ func (s *SessionEventsSuite) TestACallerThatClosesTheSocketIsAnsweredWithItsOwnC
 
 	read, ended := s.socketEnd(watching)
 
-	s.Empty(read)
+	s.Empty(afterJoined(read))
 	s.closedWith(ended, websocket.CloseGoingAway)
 }
 

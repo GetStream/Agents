@@ -9,7 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 )
 
-// RefusalTextSuite covers what a frame of the session socket says of a refusal (refusalText).
+// RefusalTextSuite tests the text that socketFailure gives a refusal.
 type RefusalTextSuite struct {
 	suite.Suite
 }
@@ -23,12 +23,12 @@ func TestRefusalTextSuite(t *testing.T) {
 func (s *RefusalTextSuite) TestRefusalTextReturnsTheMessageOfARefusalWithHeaders() {
 	s.Require().IsType(refusal.MoneyAnswer{}, refusedRequest(policy.ErrSpendCheckUnavailable))
 
-	s.Equal("could not share spend with the other routers; retry shortly", refusalText(policy.ErrSpendCheckUnavailable))
+	s.Equal("could not share spend with the other routers; retry shortly", socketFailure(policy.ErrSpendCheckUnavailable).Message)
 }
 
 // A match that finds only a type embedding an APIError would tell the caller only that something went wrong.
 func (s *RefusalTextSuite) TestRefusalTextReturnsTheMessageOfAPlainRefusal() {
 	s.Require().IsType(APIError{}, refusedRequest(policy.ErrNoCredits))
 
-	s.Equal("no credit left", refusalText(policy.ErrNoCredits))
+	s.Equal("no credit left", socketFailure(policy.ErrNoCredits).Message)
 }

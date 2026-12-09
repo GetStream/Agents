@@ -49,5 +49,5 @@ func (c CreateSimulation) Handle(ctx context.Context, in *payload.CreateSimulati
 	if err := c.Deps.Store().Simulations.Insert(ctx, &simulation); err != nil {
 		return nil, err
 	}
-	return &payload.CreateSimulationOutput{Body: payload.SimulationOf(simulation)}, nil
+	return &payload.CreateSimulationOutput{Body: payload.SimulationFromStore(simulation)}, nil
 }

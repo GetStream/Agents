@@ -7,6 +7,8 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..types import UNSET, Unset
+
 if TYPE_CHECKING:
     from ..models.offered_tool import OfferedTool
 
@@ -21,10 +23,14 @@ class OfferedTools:
     Attributes:
         tokens (int): Roughly what offering them all costs on every request, in tokens.
         tools (list[OfferedTool] | None): Every tool, in the order the model is offered them.
+        ungrouped_worker_tools (list[str] | Unset): The names of the tools a connected worker hosted when the session
+            opened that the model is not offered, because no tool group of the agent names them. Absent for a session the
+            router no longer holds.
     """
 
     tokens: int
     tools: list[OfferedTool] | None
+    ungrouped_worker_tools: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -40,6 +46,10 @@ class OfferedTools:
         else:
             tools = self.tools
 
+        ungrouped_worker_tools: list[str] | Unset = UNSET
+        if not isinstance(self.ungrouped_worker_tools, Unset):
+            ungrouped_worker_tools = self.ungrouped_worker_tools
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -48,6 +58,8 @@ class OfferedTools:
                 "tools": tools,
             }
         )
+        if ungrouped_worker_tools is not UNSET:
+            field_dict["ungrouped_worker_tools"] = ungrouped_worker_tools
 
         return field_dict
 
@@ -78,9 +90,12 @@ class OfferedTools:
 
         tools = _parse_tools(d.pop("tools"))
 
+        ungrouped_worker_tools = cast(list[str], d.pop("ungrouped_worker_tools", UNSET))
+
         offered_tools = cls(
             tokens=tokens,
             tools=tools,
+            ungrouped_worker_tools=ungrouped_worker_tools,
         )
 
         offered_tools.additional_properties = d

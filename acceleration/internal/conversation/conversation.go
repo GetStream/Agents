@@ -91,6 +91,8 @@ type Message struct {
 	Error                   string                   `json:"persistence_error,omitempty"`
 	// Refused is a reply the prompt injection screen refused (RefusedField).
 	Refused bool `json:"refused,omitempty"`
+	// Blocked is a reply that is a guardrail's refusal, and which guardrail (BlockedField).
+	Blocked *Blocked `json:"blocked,omitempty"`
 	// Branch is the message's place among the conversation's branches (BranchField), nil on
 	// a message written without a response id.
 	Branch *Branch `json:"branch,omitempty"`
@@ -105,6 +107,14 @@ type Message struct {
 	mentioned []string
 	// refusal is the refusal for money a reply failed on (moneyRefusalField).
 	refusal error
+	// templateSent is a reply whose turn sent its person a WhatsApp template (templateSentField).
+	templateSent bool
+	// templateUnconfirmed is true once a template send has started and Meta has not refused it, so
+	// the reply's turn may have sent the template (templateUnconfirmedField).
+	templateUnconfirmed bool
+	// templateTried is a reply whose turn started a template send. Every later write of it carries
+	// templateUnconfirmedField, so a write after Meta refused the template clears the mark in Stream.
+	templateTried bool
 }
 type Page struct {
 	memoryScope memory.Scope
@@ -166,6 +176,12 @@ type commandRecord struct {
 	// Heard is what the voice note sent with the command said, for a retry to carry rather
 	// than hear it again (CheckBegin).
 	Heard string `json:",omitempty"`
+	// TemplateSent is whether the command's turn sent its person a WhatsApp template
+	// (FollowUpSentTemplate).
+	TemplateSent bool `json:",omitempty"`
+	// TemplateUnconfirmed is whether the command's turn may have sent its person a WhatsApp
+	// template (FollowUpTemplateUnconfirmed).
+	TemplateUnconfirmed bool `json:",omitempty"`
 	// Failure is the error the agent.Error that failed the command's reply carried
 	// (FollowUpFailure). A conversation opened again reads back a refusal for money alone,
 	// which the reply's message keeps (moneyRefusalField), and none of a regenerated reply.
@@ -327,9 +343,11 @@ type Conversation struct {
 	created  map[string]bool
 	emit     func(Updated)
 	dirty    bool
-	// tools describes the caller's tools for this session: titles, and which a person's
-	// device runs.
+	// tools describes the caller's tools for this session: which a person's device runs,
+	// and which ask a person first.
 	tools map[string]ToolDisplay
+	// titles is what a call of a tool is shown doing, by the tool's name (TitleTools).
+	titles func(name string) string
 	// asked are the finished replies that asked the end user for a login (authorizations.go).
 	asked []Message
 	// expiring is the reply whose calls still waiting for a person expire when it ends
@@ -419,28 +437,11 @@ type threadOpen struct{}
 
 // RouterOpensThread is ctx carrying the Router's word that it opens the conversation on the
 // thread channel cid itself, having found the channel's channel_threads row
-// (internal/api/threadhooks.go and internal/api/sessions/controller/thread.go). A conversation id a request names is a session command
+// (internal/api/threadhooks.go and internal/session/manager.go). A conversation id a request names is a session command
 // channel, as it always was: only a ctx from here opens one on a thread channel, and only on
 // the one channel it names.
 func RouterOpensThread(ctx context.Context, cid string) context.Context {
 	return context.WithValue(ctx, threadOpen{}, cid)
-}
-
-// threadBarred is the context key BarThread keeps its channel under.
-type threadBarred struct{}
-
-// BarThread is ctx carrying the Router's word that cid is a thread channel the caller may not
-// write in: an end user's device named it by its agent id
-// (internal/api/sessions/controller/thread.go). A session it opens writes no transcript there
-// (Barred), as a request naming it opens no conversation there (Openable).
-func BarThread(ctx context.Context, cid string) context.Context {
-	return context.WithValue(ctx, threadBarred{}, cid)
-}
-
-// Barred is whether ctx bars the caller from writing in the channel cid (BarThread).
-func Barred(ctx context.Context, cid string) bool {
-	barred, _ := ctx.Value(threadBarred{}).(string)
-	return barred != "" && barred == cid
 }
 
 // Openable is whether cid names a channel a conversation can be held on: an agent channel,
@@ -575,11 +576,42 @@ const SessionCommandTrigger = "session_commands"
 // settles in, and a refused reply has failed as far as it is concerned.
 const RefusedField = "refused"
 
+// BlockedField marks a reply that is a guardrail's refusal rather than the model's answer. A
+// refused turn completes as any other does, so without it the refusal reads as an answer.
+const BlockedField = "blocked"
+
+// Blocked is the guardrail that refused a turn, by its kind: decision_model, llm or webhook.
+// The model that answered is internal to Stream and is not written where end users read.
+type Blocked struct {
+	Kind string `json:"kind"`
+}
+
+// blockedFrom reads BlockedField back as Chat returns it, a JSON object. One with no kind is
+// not the router's: a person's message can carry a custom field of the same name.
+func blockedFrom(custom map[string]any) *Blocked {
+	field, _ := custom[BlockedField].(map[string]any)
+	kind, _ := field["kind"].(string)
+	if kind == "" {
+		return nil
+	}
+	return &Blocked{Kind: kind}
+}
+
 // moneyRefusalField keeps, on a reply that failed on a refusal for money, the refusal's code
 // (policy.Code) and whether the money could not be checked (policy.Transient), so a conversation
 // opened again reads the failure back (commandsIn): a scheduled delivery retried after a reopen
 // ends under the money as the attempt that ran the turn would have.
 const moneyRefusalField = "support_money_refusal"
+
+// templateSentField marks a reply whose turn sent its person a WhatsApp template
+// (MarkTemplateSent). The mark stays on the message, so a scheduled delivery tried again after a
+// reopen still knows the person got the template (commandsIn).
+const templateSentField = "support_template_sent"
+
+// templateUnconfirmedField marks a reply whose turn may have sent its person a WhatsApp template
+// (MarkTemplateUnconfirmed). It is in Stream before the send starts, so a scheduled delivery tried
+// again after the router stopped mid-send knows Meta may have billed one (commandsIn).
+const templateUnconfirmedField = "support_template_unconfirmed"
 
 // ownerKindField is the channel field saying what sort of caller support_owner_id was when the
 // conversation was made. A channel made before the field has none (ownedBy).
@@ -1261,7 +1293,8 @@ func commandsIn(messages []Message) map[string]commandRecord {
 			continue
 		}
 		if !ok {
-			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal}
+			record = commandRecord{CommandReceipt: CommandReceipt{CommandID: m.CommandID, AssistantMessageID: m.ID, State: m.State}, Failure: m.refusal,
+				TemplateSent: m.templateSent, TemplateUnconfirmed: m.templateUnconfirmed}
 			if readBack(m.CommandID) {
 				record.Reply, record.Files = m.Text, m.Files
 			}
@@ -1271,6 +1304,10 @@ func commandsIn(messages []Message) map[string]commandRecord {
 		record.AssistantMessageID = m.ID
 		record.State = m.State
 		record.Failure = m.refusal
+		// An earlier message of the same command may have sent the template, so keep the mark
+		// when a later message does not carry it.
+		record.TemplateSent = record.TemplateSent || m.templateSent
+		record.TemplateUnconfirmed = record.TemplateUnconfirmed || m.templateUnconfirmed
 		// Only a follow-up, which has no message of a person's, is read back; its
 		// latest message is the one a retry after an abandoned turn answered with.
 		if record.UserMessageID == "" && readBack(m.CommandID) {
@@ -1413,6 +1450,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			msg.ConnectorAuthorizations = connectorAuthorizationsFromAttachments(m.Attachments)
 			msg.Saved = true
 			msg.Refused = m.Custom[RefusedField] == true
+			msg.Blocked = blockedFrom(m.Custom)
 			msg.authorID = m.User.ID
 			if m.User.Name != nil {
 				msg.authorName = *m.User.Name
@@ -2202,6 +2240,11 @@ func (c *Conversation) Observe(event agent.Event) {
 		}
 		c.finish("cancelled")
 		return
+	case agent.Blocked:
+		if !c.acceptTurn(e.TurnID, false) {
+			return
+		}
+		m.Blocked = &Blocked{Kind: e.Kind}
 	default:
 		return
 	}
@@ -2515,8 +2558,17 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	if m.Refused {
 		fields[RefusedField] = true
 	}
+	if m.Blocked != nil {
+		fields[BlockedField] = m.Blocked
+	}
 	if m.refusal != nil {
 		fields[moneyRefusalField] = map[string]any{"code": policy.Code(m.refusal), "unchecked": policy.Transient(m.refusal)}
+	}
+	if m.templateSent {
+		fields[templateSentField] = true
+	}
+	if m.templateTried {
+		fields[templateUnconfirmedField] = m.templateUnconfirmed
 	}
 	if m.Branch != nil {
 		fields[BranchField] = m.Branch

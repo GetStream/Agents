@@ -14,6 +14,7 @@ on:
       - '.github/actions/build-python-packages/**'
       - '.github/actions/python-uv-setup/**'
       - '.github/scripts/check-release-version.sh'
+      - '.github/scripts/quickstart-smoke.sh'
       - '.github/release-build-constraints.txt'
       - '**/pyproject.toml'
       - 'uv.lock'
@@ -100,6 +101,11 @@ jobs:
           cp "${wheels[0]}" "${sdists[0]}" stray/
           touch stray/notes.zip
           fails .github/scripts/check-release-version.sh "$TAG" stray
+
+      # The quickstart's install and worker, from an empty folder, against the files just built.
+      # release.yml runs the same script against PyPI after the upload.
+      - name: The Python quickstart installs and its worker loads
+        run: .github/scripts/quickstart-smoke.sh "${TAG#v}" dist
 
       # Metadata PyPI refuses, such as a long description that does not render.
       - name: Check the package metadata

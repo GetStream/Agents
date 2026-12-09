@@ -7,9 +7,11 @@ description: How an agent's interactive UI (OpenUI, A2UI) travels from the model
 
 An agent can answer with a card instead of text: a restaurant with its tables, a trip with a map.
 The model writes the card as a program in a fenced block, the router splits it off its words as it
-streams, and the apps render it with their own renderer (`stream-chat-react`'s `AIUIHost`,
-`stream_chat_flutter_ai`, StreamChatAI). The router knows no UI format beyond OpenUI patches; it
-carries the program as text.
+streams, and the apps render it with their own renderer (`AIUIHost` in
+`@stream-io/stream-agents-react`, with its `./openui` and `./a2ui` entries, `AIUIHost` in
+`@stream-io/stream-agents-react-native`, with its `./a2ui` entry, `stream_agents_ui`,
+`StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it carries the program as
+text.
 
 ```
 model tokens
@@ -36,7 +38,7 @@ unless the session was opened with `ui: false`, which a device may send. The rou
 prose; this does not prevent the model from producing UI blocks, which are still split off the
 reply. The session row keeps the choice (`agent_sessions.no_ui`), so a reopened or forked
 conversation is not told them either. Go and JavaScript write
-`ui_instructions`. A renderer's own prompt pasted into `instructions.md` (`stream-chat-react`'s
+`ui_instructions`. A renderer's own prompt pasted into `instructions.md` (`@stream-io/stream-agents-react/openui`'s
 `openUIInstructions` is OpenUI's, 53 KB, and says the entire reply must be openui-lang) can't be
 turned off either and contradicts prose plus one block: use `ui:` instead.
 
@@ -147,8 +149,8 @@ remove one with `name = null` (a `$variable` set to `null` stays). `MergeOpenUIS
   had merged. Swift and JavaScript still merge onto the latest OpenUI card.
 - `LiveUI` lays the socket's UI over the Stream Chat reply while it is written, so the card draws
   at socket speed instead of at Chat's 150ms. JavaScript's `AgentChat` applies it to every
-  message it hands out; in Dart, the app calls `liveUI.observe` and `liveUI.overlay` itself
-  (`flutter_assistant/lib/agent_chat.dart`), and in Swift too (`swift_assistant`'s
+  message it hands out; in Dart, `LiveUI` / `AIChannelSync` does it (`sdks/dart/stream_agents_ui/lib/src/chat`),
+  and in Swift too (`swift_assistant`'s
   `AgentChat.swift`, which publishes each change inside an animation) and Kotlin
   (`android_assistant`'s `AgentTransport.kt`, which redraws the conversation when `observe` says
   what shows changed). Swift's, JavaScript's, Kotlin's and Dart's `TurnUI.content` also hold back

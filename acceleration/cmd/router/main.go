@@ -31,6 +31,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -147,12 +148,18 @@ var idleTimeout = 10 * time.Minute
 // two writes, not the whole answer. An idle SSE stream and an idle WebSocket are never cut, and neither is a client
 // that reads fast enough to free buffer space within the timeout, however long its answer lasts.
 //
-// A client is cut when it frees no space for the whole timeout. That includes a client that stops reading for that
-// long, such as a paused audio player, and a very slow one: on Linux a receive buffer that has grown to 6 MB opens its
-// window again only once 1/16 of it is free, so the server sees progress in steps of about 384-576 KB, and at 60 s a
-// client slower than about 6-10 KB/s is cut. With the default 128 KB buffer a step is about 8 KB. Measured with the
-// timeout at 3 s, a server behind slowclient.Listener and a client in another container on a bridge network: a client
-// reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s.
+// A client is cut when a write attempt that starts on a full send queue gets nothing in for the whole timeout (see
+// slowclient.Listener). That includes a client that stops reading for that long, such as a paused audio player, and it
+// can include a very slow one: Linux wakes a writer blocked on a full send buffer only once about a third of the queue
+// has drained, so a client that frees less than about a third of the server's send buffer per timeout can be cut. The
+// threshold is an estimate that depends on how large the send buffer has grown. On loopback it grows to about 4 MB, and
+// a client reading 3.2 MB/s left writes waiting 450-500 ms (AI-4865), which puts the risk near 25 KB/s at 60 s.
+// Measured with the timeout at 3 s, a server behind slowclient.Listener and a client in another container on the same
+// host's bridge network: a client reading 192 KiB/s was not cut and one reading 128 KiB/s was, after 12 s. A step there
+// was 384-576 KiB, a third of a send buffer of about 1.2-1.7 MB, which puts the risk near 6-10 KB/s at 60 s for that
+// buffer. On a real network the send buffer usually stays at tens to hundreds of KB, which by the same rule puts it
+// around 0.1-5 KB/s (not measured), except for a client that read fast first and slowed down later, which keeps the
+// larger buffer.
 //
 // A test shortens it, and nothing else assigns it.
 var sendTimeout = 60 * time.Second
@@ -620,10 +627,11 @@ func connectorSchemeConfig(settings config.Config, clients oauth2code.ClientLook
 	}
 }
 
-// errAPIKeyNeedsKeyring is the refusal of an api_key start with no keyring: the one
-// loadKeyring gave before newAuthenticator took the keyring from newSecretSealer.
-var errAPIKeyNeedsKeyring = errors.New("auth.mode=" + string(auth.APIKey) + " needs a key encryption " +
-	"keyring to seal the secrets it holds: " + setAKeyring)
+// errAPIKeyNeedsKeyring is returned when auth.mode=api_key starts without a keyring.
+var errAPIKeyNeedsKeyring = fmt.Errorf("auth.mode=%s needs a key encryption keyring to seal the secrets it holds: "+
+	"set %s on a laptop or in CI (once, to any random string such as `openssl rand -hex 32`, kept for good; compose reads it from .env), "+
+	"or %s_V1%s with auth.kms_key (ROUTER_AUTH_KMS_KEY) on a hosted router",
+	auth.APIKey, devKEKEnvVar, authKEKEnvVar, authKEKWrappedSuffix)
 
 // newAuthenticator builds the authenticator the deployment's mode asks for.
 //
@@ -642,15 +650,23 @@ func newAuthenticator(settings config.Config, configs *store.Store, secrets *aut
 	switch mode {
 	case auth.NoAuth:
 		logger.Warn("running without authentication: anyone who can reach this router can "+
-			"read and spend any customer's account, and every one of them is treated as "+
-			"that customer's own backend, so nothing but a laptop should run this way",
+			"read and spend any customer's account, so nothing but a laptop should run this way",
 			"mode", auth.NoAuth, "set", "auth.mode")
-		return auth.New(mode, nil)
+		return auth.New(auth.Options{
+			Mode:        mode,
+			Development: settings.Development,
+		})
 	case auth.Proxy:
-		logger.Warn("authenticating nothing: the caller is whoever the headers in front of "+
-			"this router say, so only a proxy that overwrites them should be able to reach it",
-			"mode", auth.Proxy, "set", "auth.mode", "proxy_declares_kind", settings.Auth.ProxyDeclaresKind)
-		return auth.NewProxy(auth.ProxyOptions{DeclaresKind: settings.Auth.ProxyDeclaresKind}), nil
+		keys, err := auth.ParseKeySet(settings.Auth.SigningKeys)
+		if err != nil {
+			return nil, fmt.Errorf("auth.signing_keys: %w", err)
+		}
+		logger.Info("authenticating via gateway-signed HS256 JWTs",
+			"mode", auth.Proxy, "signing_keys", keys.Len())
+		return auth.New(auth.Options{
+			Mode:        mode,
+			SigningKeys: keys,
+		})
 	case auth.Custom:
 		return nil, fmt.Errorf("auth.mode=%s has no authenticator in this binary: a deployment "+
 			"answering for itself embeds the module and passes api.WithAuthenticator", auth.Custom)
@@ -665,8 +681,10 @@ func newAuthenticator(settings config.Config, configs *store.Store, secrets *aut
 		// the keyring would give, without opening a second KMS client for it.
 		return nil, errAPIKeyNeedsKeyring
 	}
-
-	return auth.New(mode, configs.APIKeys.Lookup(secrets))
+	return auth.New(auth.Options{
+		Mode:   mode,
+		Lookup: configs.APIKeys.Lookup(secrets),
+	})
 }
 
 func run(settings config.Config, logger *slog.Logger) error {
@@ -998,7 +1016,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		defer bucket.Close()
 	}
 
-	// A modality the config says nothing about is simply not served, and its paths 404.
+	// The router does not serve a modality that the config does not name. Its paths answer 400 not_configured.
 	routers := map[routing.Modality]routing.Inspector{}
 	streams := &api.Streams{}
 
@@ -1563,7 +1581,11 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 	if err := twiliosig.CheckAuthToken(settings.Twilio.WebhookAuthToken); err != nil {
 		return err
 	}
-	logger.Info("management API, /v1/manage", "on", settings.Auth.ManageKey != "", "setting", "ROUTER_AUTH_MANAGE_KEY")
+	manageKeys, err := auth.ParseKeySet(settings.Auth.ManageKeys)
+	if err != nil {
+		return fmt.Errorf("auth.manage_keys: %w", err)
+	}
+	logger.Info("management API, /v1/manage", "on", !manageKeys.Empty(), "setting", "ROUTER_AUTH_MANAGE_KEYS")
 
 	documents := api.NewDocumentReader(extract.Options{Logger: logger})
 	defer documents.Close()
@@ -1595,7 +1617,6 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Streams:               streams,
 		AudioFloor:            floor,
 		Stream:                streamClients,
-		ProxyDeclaresKind:     settings.Auth.ProxyDeclaresKind,
 		HookSecret:            settings.Stream.APISecret,
 		TelnyxPublicKey:       telnyxPublicKey,
 		ChatInboundKeys:       chatInboundKeys,
@@ -1605,9 +1626,7 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		Simulations:           simulations,
 		DLC:                   registrations,
 		Gate:                  dlcGate,
-		OpsKey:                settings.Auth.OpsKey,
-		ManageKey:             settings.Auth.ManageKey,
-		ActivityKeys:          []string{settings.Auth.ActivityKey, settings.Auth.ActivityKeyPrevious},
+		ManageKeys:            manageKeys,
 		Dispatch:              workers,
 		Quota:                 limiter,
 		RunsPerApp:            settings.Runs.ConcurrentPerApp,
@@ -1674,6 +1693,9 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 			if conversations, err := sessions.Conversations(); err == nil {
 				conversations.OnFinishedReply(bridge.Reply)
 			}
+			// A session on a WhatsApp thread sends the line's approved templates through the
+			// bridge, so they pass the checks a reply passes.
+			sessions.SetWhatsAppTemplates(bridge)
 		}
 	}
 	// The customer's Slack app (managed) and Stream's own (operator) are written only where
@@ -1913,13 +1935,20 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		logger.Warn("campaigns will not dial: the dialer needs postgres, sessions and an llm",
 			"postgres", pgStore != nil, "sessions", sessions != nil, "llm", streams.LLM != nil)
 	}
-	handler := server.Handler()
+	routeDeps := server.RouteDeps()
+	apiRouter := server.NewRouter()
+	routes.All(apiRouter, routeDeps)
+
+	wrapUnread := func(h http.Handler) http.Handler {
+		return slowclient.UnreadBodies(h, bodyTimeout)
+	}
+
 	public, err := listen(settings.Addr, settings.ListenFD, "listen_fd")
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{Handler: slowclient.UnreadBodies(handler, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
-		IdleTimeout: idleTimeout}
+	httpServer := &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	apiRouter.Bind(httpServer, server.WrapHTTP(apiRouter), wrapUnread)
 	listening := make(chan error, 3)
 	serve := func(httpServer *http.Server, listener net.Listener) {
 		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1939,8 +1968,8 @@ func runProcess(settings config.Config, logger *slog.Logger, workerOnly bool) er
 		if err != nil {
 			return err
 		}
-		peerServer = &http.Server{Handler: slowclient.UnreadBodies(handler, bodyTimeout), ReadHeaderTimeout: readHeaderTimeout,
-			IdleTimeout: idleTimeout}
+		peerServer = &http.Server{ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+		apiRouter.Bind(peerServer, server.WrapHTTP(apiRouter), wrapUnread)
 		logger.Info("listening for peers", "address", peers.Addr().String(), "setting", "node.listen")
 		go serve(peerServer, slowclient.Listener(peers, sendTimeout))
 	}
@@ -2367,11 +2396,21 @@ func buildSessions(
 		logger.Warn("not serving sessions, which need an llm router configured")
 		return nil, nil
 	}
+	edges, err := edgeFor(stream, settings.Phone)
+	if err != nil {
+		return nil, err
+	}
 
 	// Without a mem0 key a session starts every call knowing nothing but its
 	// instructions, which is the behaviour before memory existed.
 	var remembering *metered.Memory
-	if recall, err := mem0.New(mem0.Options{Logger: logger}); err != nil {
+	// A session's deletion waits for the adds mem0 is still extracting, which the routers note
+	// where all of them read: one written after the deletion would be recalled later (AI-4845).
+	var pending mem0.Pending
+	if pgStore != nil {
+		pending = pgStore.MemoryExtractions
+	}
+	if recall, err := mem0.New(mem0.Options{Logger: logger, Pending: pending}); err != nil {
 		logger.Debug("sessions will not remember anything between calls", "error", err)
 	} else {
 		remembering = metered.NewMemory(recall, routing.NewRecorderOn(routing.Memory, usageWriter, prices, logger))
@@ -2404,7 +2443,7 @@ func buildSessions(
 		Live:               liveClient,
 		Writer:             usageWriter,
 		Logger:             logger,
-		Edge:               edgeFor(stream),
+		Edge:               edges,
 		Transcript:         transcriptFor(settings.Agent.ChatTimings),
 		AgentLog:           agentLogPublisher(agentLog),
 		Directory:          directory,

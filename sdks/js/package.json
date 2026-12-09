@@ -59,32 +59,37 @@
   ],
   "scripts": {
     "build": "vite build && tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "dev": "yarn build && (vite build --watch --emptyOutDir false & tsc -p tsconfig.build.json --emitDeclarationOnly --watch --preserveWatchOutput)",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "types": "node scripts/generate.mjs",
     "a2ui": "node scripts/a2ui.mjs",
-    "test": "tsc -p tsconfig.json && node --test --test-timeout 20000 \"build/tests/*.test.js\"",
-    "test:local": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/local.test.js\"",
-    "test:qa": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/hosted.test.js\"",
-    "test:integration": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --test --test-timeout 180000 \"build/tests/live/integration.test.js\"",
-    "example": "npm run build && tsc -p tsconfig.json && node",
+    "test": "tsc -p tsconfig.json && node --import ./build/tests/logs.js --test --test-timeout 20000 \"build/tests/*.test.js\"",
+    "test:local": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --import ./build/tests/logs.js --test --test-timeout 180000 \"build/tests/live/local.test.js\"",
+    "test:qa": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --import ./build/tests/logs.js --test --test-timeout 180000 \"build/tests/live/hosted.test.js\"",
+    "test:integration": "tsc -p tsconfig.json && node --env-file-if-exists=../../.env --import ./build/tests/logs.js --test --test-timeout 180000 \"build/tests/live/integration.test.js\"",
+    "example": "yarn build && tsc -p tsconfig.json && node",
     "prepublishOnly": "npm run build"
   },
+  "dependencies": {
+    "@stream-io/logger": "^2.1.0",
+    "@stream-io/state-store": "^1.4.0"
+  },
   "devDependencies": {
-    "@stream-io/node-sdk": "^0.8.15",
-    "@stream-io/video-client": "^1.61.2",
-    "@types/node": "^22.10.0",
-    "@types/react": "^19.3.0",
+    "@stream-io/node-sdk": "^0.9.8",
+    "@stream-io/video-client": "^1.68.0",
+    "@types/node": "^22.20.7",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
-    "@types/ws": "^8.5.13",
+    "@types/ws": "^8.18.2",
     "happy-dom": "^21.0.4",
     "openapi-typescript": "^7.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "stream-chat": "^9.54.0",
-    "typescript": "^5.7.0",
+    "stream-chat": "^10.5.0",
+    "typescript": "^5.9.3",
     "use-sync-external-store": "^1.7.0",
-    "vite": "^8.3.6",
-    "ws": "^8.18.0",
+    "vite": "^8.4.1",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
@@ -97,17 +102,14 @@
     "@stream-io/video-client": {
       "optional": true
     },
-    "stream-chat": {
+    "react": {
       "optional": true
     },
-    "react": {
+    "stream-chat": {
       "optional": true
     },
     "use-sync-external-store": {
       "optional": true
     }
-  },
-  "dependencies": {
-    "@stream-io/state-store": "^1.4.0"
   }
 }

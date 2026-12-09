@@ -30,14 +30,14 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
 )
 
-// RedisDB is the Redis database the suites mirror to, so their keys never meet a local
-// router's, which reads database 0: USAGE_TEST_REDIS_DB, or 9. Runs side by side each set
-// their own.
+// RedisDB is the Redis database the suites mirror to: USAGE_TEST_REDIS_DB, or 0. Each test
+// isolates its keys by a random organization ID (usage:{<org>}:*), so database 0 works safely
+// beside every other suite and on Redis Cluster.
 var RedisDB = func() int {
 	if db, err := strconv.Atoi(os.Getenv("USAGE_TEST_REDIS_DB")); err == nil {
 		return db
 	}
-	return 9
+	return 0
 }()
 
 // Database is an empty, migrated database of the caller's own, named after name, so a suite
@@ -48,6 +48,8 @@ func Database(t testing.TB, name string) string {
 	own := EmptyDatabase(t, name)
 	opened, err := ledger.Open(ledger.Options{DSN: own})
 	require.NoError(t, err)
+	opened.DB().SetMaxOpenConns(2)
+	opened.DB().SetMaxIdleConns(2)
 	defer opened.Close() //nolint:errcheck // closing a pool the test is done with
 	require.NoError(t, opened.Migrate(t.Context()))
 	return own
@@ -64,6 +66,8 @@ func EmptyDatabase(t testing.TB, name string) string {
 	own := testenv.Database(dsn, name)
 	opened, err := ledger.Open(ledger.Options{DSN: own})
 	require.NoError(t, err)
+	opened.DB().SetMaxOpenConns(2)
+	opened.DB().SetMaxIdleConns(2)
 	defer opened.Close() //nolint:errcheck // closing a pool the test is done with
 	ctx := t.Context()
 	var database string
@@ -287,6 +291,8 @@ func Start(t testing.TB, options Options) *Service {
 	}
 	opened, err := ledger.Open(ledger.Options{DSN: options.DSN, Mirror: service.Mirror, Now: options.Now})
 	require.NoError(t, err)
+	opened.DB().SetMaxOpenConns(4)
+	opened.DB().SetMaxIdleConns(4)
 	service.Ledger = opened
 	t.Cleanup(func() { _ = opened.Close() })
 

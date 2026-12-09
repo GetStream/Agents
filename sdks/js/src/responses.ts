@@ -1,5 +1,6 @@
 import type { RewoundTo } from "./branches.js";
-import { onArrival, onRetry, type Client, type Schemas } from "./client.js";
+import type { Client, Schemas } from "./client.js";
+import { onArrival, onRetry } from "./request-hooks.js";
 import { ConfigurationError, UnnamedTurnError } from "./errors/index.js";
 
 /** How many items are read per request while unwinding. */
@@ -10,9 +11,16 @@ const RESPONSE_PAGE = 100;
 
 /** An image handed to the model alongside the question. */
 export type ImageSource = Schemas["ImageSource"];
+/** A voice note for the model: a web URL or a data URI of the recording. */
+export type AudioSource = Schemas["AudioSource"];
 
 export interface CreateResponseOptions {
   images?: ImageSource[];
+  /**
+   * A voice note to answer, such as a data URI of a recording. The router transcribes it and
+   * answers what was said, after the text when both are sent, so the text may then be empty.
+   */
+  audio?: AudioSource;
   /** Caps this answer, reasoning included, and the replies that finish it after its tools. */
   maxOutputTokens?: number;
   /** How long the model may think first: one of the efforts the session's model accepts. */
@@ -213,7 +221,7 @@ export class Responses {
    * looked up by what was asked, so the handle still names it.
    */
   async create(text: string, options: CreateResponseOptions = {}): Promise<AgentResponse> {
-    const asking = { ...options, requestId: options.requestId || crypto.randomUUID() };
+    const asking = { ...options, requestId: options.requestId || randomUUID() };
     const takeBack = this.asked?.(text, asking);
     let arrived = false;
     try {
@@ -423,7 +431,7 @@ export async function createResponse(
   options: CreateResponseOptions & { replaces?: string } = {},
   sending: { arrived?: () => void; signal?: AbortSignal } = {},
 ): Promise<AgentResponse> {
-  const id = options.requestId || crypto.randomUUID();
+  const id = options.requestId || randomUUID();
   let resent = false;
   const created = await client.post("/v1/agents/sessions/{id}/responses", {
     path: { id: sessionId },
@@ -437,6 +445,7 @@ export async function createResponse(
     body: {
       text,
       ...(options.images?.length ? { images: options.images } : {}),
+      ...(options.audio ? { audio: options.audio } : {}),
       ...(options.maxOutputTokens !== undefined ? { max_output_tokens: options.maxOutputTokens } : {}),
       ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
       ...(options.uiAction && Object.keys(options.uiAction).length ? { ui_action: options.uiAction } : {}),
@@ -483,4 +492,29 @@ async function startedBy(
     return undefined;
   }
   return latest;
+}
+
+/**
+ * A random version 4 UUID, as `crypto.randomUUID`, which React Native's Hermes and a page served
+ * over plain http do not have. Made from `crypto.getRandomValues` where the runtime has that, and
+ * from `Math.random` only where it has neither, since a request id only has to differ from the
+ * others a session sends; an app need not install a polyfill first.
+ */
+export function randomUUID(): string {
+  const crypto: Partial<Crypto> | undefined = globalThis.crypto;
+  if (typeof crypto?.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto?.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    bytes.forEach((_, index) => {
+      bytes[index] = Math.floor(Math.random() * 256);
+    });
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

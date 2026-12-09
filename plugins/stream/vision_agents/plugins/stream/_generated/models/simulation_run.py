@@ -41,6 +41,10 @@ class SimulationRun:
         judge_target (str | Unset):
         mode (SimulationRunMode | Unset):
         scenario (str | Unset):
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example internal_error or unavailable. unavailable means that the router stopped while it
+            ran the simulation. Start the run again. The field is absent when error is absent. An older run can have error
+            and no error_code.
     """
 
     cases: int
@@ -58,6 +62,7 @@ class SimulationRun:
     judge_target: str | Unset = UNSET
     mode: SimulationRunMode | Unset = UNSET
     scenario: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -100,6 +105,8 @@ class SimulationRun:
 
         scenario = self.scenario
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -129,6 +136,8 @@ class SimulationRun:
             field_dict["mode"] = mode
         if scenario is not UNSET:
             field_dict["scenario"] = scenario
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -184,6 +193,8 @@ class SimulationRun:
 
         scenario = d.pop("scenario", UNSET)
 
+        error_code = d.pop("error_code", UNSET)
+
         simulation_run = cls(
             cases=cases,
             failed=failed,
@@ -200,6 +211,7 @@ class SimulationRun:
             judge_target=judge_target,
             mode=mode,
             scenario=scenario,
+            error_code=error_code,
         )
 
         simulation_run.additional_properties = d

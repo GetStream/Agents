@@ -14,7 +14,7 @@ type KnowledgeUrlsSuite struct {
 }
 
 func TestKnowledgeUrlsSuite(t *testing.T) {
-	runSuite(t, new(KnowledgeUrlsSuite))
+	runSuite(t, &KnowledgeUrlsSuite{RouterSuite: RouterSuite{withKnowledgeURLs: true}})
 }
 
 // SetupTest gives every test an app of its own, because a list of pages is everything one

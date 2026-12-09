@@ -1,6 +1,6 @@
 import 'package:flutter_assistant/conversations.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 void main() {
   test('Conversations.dayTitle lists one started earlier today under Today', () {
@@ -61,7 +61,12 @@ void main() {
   });
 
   test("Session.displayTitle is the router's title once it has one", () {
-    final session = Session(id: 'a', createdAt: _now, title: 'Lisbon weekend');
+    final session = Session(
+      id: 'a',
+      createdAt: _now,
+      modality: SessionModality.text,
+      title: 'Lisbon weekend',
+    );
 
     expect(session.displayTitle, 'Lisbon weekend');
   });
@@ -70,4 +75,5 @@ void main() {
 /// The moment the list is seen at in these tests: 27 October 2026, 3pm.
 final _now = DateTime(2026, 10, 27, 15);
 
-Session _session(String id, DateTime createdAt) => Session(id: id, createdAt: createdAt);
+Session _session(String id, DateTime createdAt) =>
+    Session(id: id, createdAt: createdAt, modality: SessionModality.text);

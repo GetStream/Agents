@@ -67,13 +67,40 @@ func (s *PhoneSuite) TestEveryVendorSaysWhichOperationsItSupports() {
 	}
 }
 
-func (s *PhoneSuite) TestSearchingAtAVendorNobodyHasWrittenYetIsNotFound() {
-	status, failure := s.serverClient.failure(http.MethodGet,
+func (s *PhoneSuite) TestSearchingAtAVendorNobodyHasWrittenYetIsNotConfigured() {
+	status, body := s.serverClient.call(http.MethodGet,
 		"/v1/phone/numbers/available?vendor=bics&country=US", nil)
 
-	s.Equal(http.StatusNotFound, status)
-	s.Contains(failure, "not implemented")
-	s.Contains(failure, "bics")
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "not implemented")
+	s.Contains(string(body), "bics")
+}
+
+func (s *PhoneSuite) TestBuyingAtAVendorNobodyHasWrittenYetIsNotConfigured() {
+	status, body := s.serverClient.call(http.MethodPost, "/v1/phone/numbers",
+		BuyNumberRequest{Vendor: "bics", E164: "+15125551234"})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "bics")
+}
+
+func (s *PhoneSuite) TestPressingDigitsAtAVendorNobodyHasWrittenYetIsNotConfigured() {
+	vendorCallID := s.utils.uuid()
+	_, err := s.store.CallLegs.Open(context.Background(), &store.CallLeg{
+		CustomerID: s.customerID(), CallType: "default", CallID: s.utils.uuid(),
+		Vendor: "bics", VendorCallID: vendorCallID, Direction: store.Outbound,
+		LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(),
+	})
+	s.Require().NoError(err)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/phone/calls/"+vendorCallID+"/digits",
+		PressDigitsRequest{Vendor: "bics", Digits: "12"})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "bics")
 }
 
 func (s *PhoneSuite) TestSearchingAtAVendorThatIsNotOneIsRefused() {
@@ -268,11 +295,12 @@ func (s *PhoneSuite) TestTheAnswerPathIsReachedByAVendorThatHasNoCustomerToName(
 	// A telephony vendor fetching a call plan holds no credential of ours, so this path
 	// has to be outside the middleware that requires one. Being unauthorized here would
 	// mean a vendor bridging a live call to nowhere.
-	status, failure := s.unauthenticatedClient.failure(
+	status, body := s.unauthenticatedClient.call(
 		http.MethodGet, "/v1/phone/answer/some-token", nil)
 
-	s.Equal(http.StatusNotFound, status)
-	s.Contains(failure, "not waiting to be answered")
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), `"code":"conflict"`)
+	s.Contains(string(body), "not waiting to be answered")
 }
 
 func (s *PhoneSuite) TestOnlyTheAppsOwnBackendMayBuyNumbers() {
@@ -353,7 +381,8 @@ type CallStatusSuite struct {
 }
 
 func TestCallStatusSuite(t *testing.T) {
-	runSuite(t, new(CallStatusSuite))
+	// A database of its own: one of its tests puts a trigger on call_legs.
+	runSuite(t, &CallStatusSuite{RouterSuite: RouterSuite{database: "call_status"}})
 }
 
 // unreachableVendor is where the suite's vendors are pointed: port 1 on this host refuses
@@ -517,10 +546,11 @@ func (s *CallStatusSuite) TestATelnyxMachineReportReachesTheMachineHookWithoutAC
 	s.Equal([]string{s.customerID() + " " + callID + " greeting_ended"}, told)
 }
 
-func (s *CallStatusSuite) TestAMachineReportForAnUnknownTokenIs404() {
+func (s *CallStatusSuite) TestAMachineReportForATokenNoCallWaitsOnIsAConflict() {
 	status, failure := s.postMachine(s.utils.uuid(), url.Values{"AnsweredBy": {"human"}})
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
+	s.Contains(failure, `"code":"conflict"`)
 	s.Contains(failure, "that call is not waiting for its status")
 }
 
@@ -593,11 +623,38 @@ func (s *CallStatusSuite) TestAPersonPickingUpKeepsTheSession() {
 		"the session was ended for a person")
 }
 
-func (s *CallStatusSuite) TestAnUnknownStatusTokenIs404() {
+func (s *CallStatusSuite) TestAStatusPostForATokenNoCallWaitsOnIsAConflict() {
 	status, failure := s.post(s.utils.uuid(), "application/x-www-form-urlencoded", "CallStatus=busy")
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusConflict, status)
+	s.Contains(failure, `"code":"conflict"`)
 	s.Contains(failure, "that call is not waiting for its status")
+}
+
+func (s *CallStatusSuite) TestAStatusPostOnARouterWithoutTelephonyIsNotConfigured() {
+	token, _ := s.placed("twilio")
+	configured := s.router.phone
+	s.router.phone = nil
+	defer func() { s.router.phone = configured }()
+
+	status, failure := s.post(token, "application/x-www-form-urlencoded", "CallStatus=busy")
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, `"code":"not_configured"`)
+	s.Contains(failure, "telephony is not configured")
+}
+
+func (s *CallStatusSuite) TestAPlanFetchOnARouterWithoutTelephonyIsNotConfigured() {
+	token, _ := s.placed("twilio")
+	configured := s.router.phone
+	s.router.phone = nil
+	defer func() { s.router.phone = configured }()
+
+	status, body := s.unauthenticatedClient.call(http.MethodGet, "/v1/phone/answer/"+token, nil)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
+	s.Contains(string(body), "telephony is not configured")
 }
 
 func (s *CallStatusSuite) TestAStatusThatCannotBeReadIs400() {
@@ -790,7 +847,7 @@ func (s *CallStatusSuite) askedFor(customerID, id string) string {
 // refusesToEnd checks that other answered an ask as no such call, said why, and still holds id.
 func (s *CallStatusSuite) refusesToEnd(answer *node.ForwardResponse, logged *lockedLog, sessions *session.Manager, id string) {
 	s.Equal(int32(http.StatusNotFound), answer.GetStatus(), "body: %s", answer.GetBody())
-	s.Contains(string(answer.GetBody()), `"code":"`+codeCallNotFound+`"`)
+	s.Contains(string(answer.GetBody()), `"code":"not_found"`)
 	s.Contains(logged.String(), "refused a peer's ask to end a session")
 	s.Never(func() bool { return !sessions.Running(s.customerID(), id) }, time.Second, 50*time.Millisecond,
 		"the session was ended")
@@ -1557,6 +1614,7 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 	s.useApp(s.data.createApp())
 	_, _, sessions := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler))
 	ctx := context.Background()
+	s.requireOwnDatabase()
 	_, err := s.store.GlobalDB().ExecContext(ctx, "CREATE OR REPLACE FUNCTION slow_call() RETURNS trigger AS $$ BEGIN IF NEW.customer_id = '"+s.customerID()+
 		"' THEN PERFORM pg_sleep(1); END IF; RETURN NEW; END $$ LANGUAGE plpgsql")
 	s.Require().NoError(err)
@@ -1572,9 +1630,10 @@ func (s *CallStatusSuite) TestASessionOpenedWhileAnotherCustomersCallIsPlacedInt
 		status, _ := s.callInto(id)
 		called <- status
 	}()
+	// Other suites sleep in triggers of their own, so the wait is for a statement that names this customer.
 	s.Require().Eventually(func() bool {
 		var asleep bool
-		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database())").Scan(ctx, &asleep))
+		s.Require().NoError(s.store.GlobalDB().NewSelect().ColumnExpr("EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'PgSleep' AND datname = current_database() AND query LIKE ?)", "%'"+s.customerID()+"'%").Scan(ctx, &asleep))
 		return asleep
 	}, settleFor, 5*time.Millisecond)
 

@@ -75,6 +75,7 @@ TABLE agent_responses
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text NOT NULL DEFAULT ''::text
+    error_code text
     finished_at timestamp with time zone
     id text NOT NULL
     parent_response_id text
@@ -133,6 +134,7 @@ TABLE agent_sessions
     state text NOT NULL
     stream_app_pk bigint
     superseded_at timestamp with time zone
+    tags jsonb
     team text NOT NULL DEFAULT ''::text
     title text NOT NULL DEFAULT ''::text
     tool_timeout_ms integer
@@ -378,6 +380,7 @@ TABLE recordings
     created_at timestamp with time zone NOT NULL DEFAULT now()
     customer_id text NOT NULL
     error text
+    error_code text
     id text NOT NULL
     modality text NOT NULL
     model text

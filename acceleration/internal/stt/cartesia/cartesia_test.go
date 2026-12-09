@@ -235,3 +235,17 @@ func (s *CartesiaSuite) TestAudioBeforeStartIsRefused() {
 
 	s.ErrorContains(err, "not started")
 }
+
+func (s *CartesiaSuite) TestUnannouncedTurnAfterTurnEndAdvancesUtterance() {
+	provider := s.newSTT()
+
+	provider.handleMessage(serverMessage{Type: eventTurnStart})
+	provider.handleMessage(serverMessage{Type: eventTurnEnd, Transcript: "Hello."})
+	// A flush tail arrives without a preceding turn.start; it must get a fresh Utterance ID.
+	provider.handleMessage(serverMessage{Type: eventTurnEnd, Transcript: "Goodbye."})
+
+	heard := s.transcripts(provider)
+	s.Require().Len(heard, 2)
+	s.Equal(int64(1), heard[0].Utterance)
+	s.Equal(int64(2), heard[1].Utterance)
+}

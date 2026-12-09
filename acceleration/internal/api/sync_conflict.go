@@ -83,7 +83,7 @@ func (s *Server) syncConflict(
 		return APIError{}, false, nil
 	}
 
-	writes := auditFieldsOf(auditDiff(agentConfigOf(existing), agentConfigOf(prospective)))
+	writes := toAuditFields(auditDiff(toAgentConfig(existing), toAgentConfig(prospective)))
 	var skills []store.Skill
 	var documents []store.KnowledgeDocument
 	if body.Skills != nil {
@@ -91,7 +91,9 @@ func (s *Server) syncConflict(
 			return APIError{}, false, err
 		}
 	}
-	if body.Knowledge != nil && existing.KnowledgeNamespace != "" {
+	// Whenever there is a base: a sync that sends no knowledge still removes its posted text
+	// and keeps its uploads, so either may be a conflict.
+	if existing.KnowledgeNamespace != "" {
 		// With their text: conflictingDocument asks whether the directory holds what is
 		// stored, which is a question about the text.
 		documents, err = s.store.KnowledgeDocuments.Select(ctx, customerID, store.KnowledgeDocumentFilter{Namespace: existing.KnowledgeNamespace, WithText: true})
@@ -115,7 +117,7 @@ func (s *Server) syncConflict(
 	for _, change := range changes {
 		switch change.ResourceType {
 		case store.AuditAgentConfig:
-			for _, field := range auditFieldsOf(change.Changes) {
+			for _, field := range toAuditFields(change.Changes) {
 				if slices.Contains(writes, field) && !slices.Contains(lost, field) {
 					lost = append(lost, field)
 				}
@@ -144,7 +146,7 @@ func (s *Server) syncConflict(
 // it is stored, or the empty string when the sync leaves it as it is. A skill the directory
 // does not declare is safe: a sync adds and updates the skills it names and takes none away.
 func conflictingSkill(name string, body SyncAgentRequest, stored []store.Skill) string {
-	declared, found := skillNamed(skillsOf(body.Skills), name)
+	declared, found := skillNamed(derefSkills(body.Skills), name)
 	if !found {
 		return ""
 	}
@@ -165,7 +167,23 @@ func sameSkill(a, b store.Skill) bool {
 // take away. The directory is the whole of the agent's knowledge base, so a file somebody
 // added in the dashboard and the directory does not have is one this sync would delete.
 func conflictingDocument(source string, body SyncAgentRequest, stored []store.KnowledgeDocument) string {
-	for _, document := range documentsOf(body.Knowledge) {
+	was, held := documentOf(stored, source)
+	// A file the directory declares is safe when the base holds it with the content the
+	// directory has: uploaded from the directory, or the same file uploaded another way.
+	for _, file := range derefKnowledgeFiles(body.KnowledgeFiles) {
+		if strings.TrimSpace(file.Source) != source {
+			continue
+		}
+		if held && was.Sha256 == file.Sha256 {
+			return ""
+		}
+		return "knowledge " + source
+	}
+	// A directory that does not say which files it holds leaves the uploaded ones alone.
+	if body.KnowledgeFiles == nil && held && uploadedDocument(was) {
+		return ""
+	}
+	for _, document := range derefDocuments(body.Knowledge) {
 		if strings.TrimSpace(document.Source) != source {
 			continue
 		}
@@ -177,6 +195,16 @@ func conflictingDocument(source string, body SyncAgentRequest, stored []store.Kn
 		return "knowledge " + source
 	}
 	return "knowledge " + source + ", which this directory no longer has"
+}
+
+// documentOf is the stored document of a source, if there is one.
+func documentOf(stored []store.KnowledgeDocument, source string) (store.KnowledgeDocument, bool) {
+	for _, document := range stored {
+		if document.Source == source {
+			return document, true
+		}
+	}
+	return store.KnowledgeDocument{}, false
 }
 
 // conflictingKnowledgeURL is what to call a page the directory would write its own settings

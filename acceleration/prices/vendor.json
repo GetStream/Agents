@@ -255,6 +255,7 @@
     {"modality":"memory","provider":"mem0","model":"search","region":"us","rates":{"requests":{"usd":2.49,"per":1000}}},
     {"modality":"memory","provider":"mem0","model":"add","region":"us","rates":{"requests":{"usd":0.249,"per":1000}}},
     {"modality":"memory","provider":"mem0","model":"forget","region":"us","free":true},
+    {"modality":"memory","provider":"mem0","model":"list","region":"us","free":true},
     {"modality":"tts","provider":"elevenlabs","model":"voice_clone","region":"us","free":true},
     {"modality":"tts","provider":"cartesia","model":"voice_clone","region":"us","free":true},
     {"modality":"tts","provider":"fish","model":"voice_clone","region":"us","free":true},

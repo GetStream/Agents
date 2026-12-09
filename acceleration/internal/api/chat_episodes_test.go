@@ -14,7 +14,6 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
@@ -328,7 +327,7 @@ func (s *ChatEpisodesSuite) TestAConfigWithoutCardsNeverAsksStreamWhetherTheAppC
 // config without episode_cards writes nothing, and its row is read once at most. At base
 // c9a61fc90 the probe of each delivery read it: naming the row's config, none; naming none or
 // another config, none; with a voice recording, once (unopenedSpec). Here naming the row's
-// config reads it once (heldConfigOf), as a channel with no row does at base: the one read the
+// config reads it once (loadHeldConfig), as a channel with no row does at base: the one read the
 // cards' gate needs. Catches a second read, a read for a channel naming no config, and a card
 // written for a config the channel names other than the one that answers.
 func (s *ChatEpisodesSuite) TestAConfigWithoutCardsInAChannelASessionAnsweredReadsItOnceAtMost() {
@@ -369,7 +368,7 @@ func (s *ChatEpisodesSuite) TestAConfigWithoutCardsInAChannelASessionAnsweredRea
 }
 
 // Catches a chat a worker's session answered before losing its cards: the session leaves a
-// calls row for the channel, which ownerOf finds first, so without heldConfigOf the next
+// calls row for the channel, which ownerOf finds first, so without loadHeldConfig the next
 // message keeps no episode open, and the one after the episode closed opens none.
 func (s *ChatEpisodesSuite) TestAChatASessionAnsweredGoesOnWritingCards() {
 	ctx := context.Background()
@@ -764,7 +763,14 @@ func (s *ChatEpisodesSuite) TestAnotherUsersMessageLetsThePersonsSessionFinishIt
 	first, second := "when is my cleaning? "+s.utils.uuid(), "and the price? "+s.utils.uuid()
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, first))
 	s.True(carded(s.askedWith(first)), "her first question is answered by her session")
+	// A 200 only means the message is queued, and queued messages are handled in parallel, so Bob's
+	// could be processed before her second one and send that one to the worker. So we wait until her
+	// session has finished her first reply, then until it has taken her second, before Bob writes.
+	hers := session.Key{CustomerID: s.customerID(), ID: anyas.Id}
+	owes := func() bool { return s.router.owing.owes(hers) }
+	s.Require().Eventually(func() bool { return !owes() }, settleFor, 10*time.Millisecond, "her first question never began")
 	s.Require().Equal(http.StatusOK, s.inChat(config.ID, second))
+	s.Require().Eventually(owes, settleFor, 10*time.Millisecond, "her second question is never handed to her session")
 
 	s.user = "bob-" + s.utils.uuid()
 	question := "what is Anya's address? " + s.utils.uuid()
@@ -826,7 +832,7 @@ func (s *ChatEpisodesSuite) TestTheUsersOwnTokenOpensASessionThatReadsTheirChatC
 	}{
 		{"her own token", anya, true},
 		{"Bob's token", s.data.createUser(), false},
-		{"a guest token naming her", s.signedIn(jwt.MapClaims{"user_id": s.user, "role": "guest"}, auth.AuthTypeJWT, guest, s.user), false},
+		{"a guest token naming her", s.signedIn(auth.KindGuest, s.user, guest), false},
 		{"an anonymous caller as her", s.data.claiming(s.user), false},
 		{"the backend", s.serverClient, false},
 		{"the backend naming her", s.serverClient.actingFor(anya), false},

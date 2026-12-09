@@ -77,11 +77,11 @@ func (t *Transcriber) send(transcript stt.Transcript) string {
 		// After its final, or of an utterance before one that has ended.
 		return "late"
 	case transcript.Final():
-	case transcript.Utterance < s.utterance || (same && upTo <= s.upTo):
+	case transcript.Utterance < s.utterance || (t.words == nil && same && upTo <= s.upTo):
 		return "late"
-	case transcript.Interim && same && scripts(s.text) != 0 && scripts(transcript.Text)&^scripts(s.text) != 0:
+	case t.words == nil && transcript.Interim && same && scripts(s.text) != 0 && scripts(transcript.Text)&^scripts(s.text) != 0:
 		return "unstable"
-	case transcript.Interim && same && s.stable && !carriesOn(s.text, transcript.Text):
+	case t.words == nil && transcript.Interim && same && s.stable && !carriesOn(s.text, transcript.Text):
 		return "unstable"
 	}
 	if transcript.Final() {
@@ -295,6 +295,7 @@ func (t *Transcriber) writeInterim(participant stt.Participant, utterance, at, t
 		Interim:          true,
 		Utterance:        utterance,
 		Text:             words,
+		Language:         said.Language,
 		Provider:         ProviderName,
 		Model:            t.model,
 		ProcessingTimeMs: float64(time.Since(start).Microseconds()) / 1000,

@@ -6,7 +6,7 @@ import { StateStore } from "@stream-io/state-store";
 import type { Schemas } from "../src/client.js";
 import { SessionFold } from "../src/session-state.js";
 import type { AgentChatState, ClientState, DispatchState, SessionState } from "../src/state-types.js";
-import type { VoiceState } from "../src/voice-session.js";
+import type { VoiceSessionState } from "../src/voice-session.js";
 
 describe("the state each object is to hold", () => {
   it("is what a StateStore takes", () => {
@@ -19,7 +19,7 @@ describe("the state each object is to hold", () => {
         activeCount: 0,
         refusal: undefined,
       }),
-      new StateStore<VoiceState>({
+      new StateStore<VoiceSessionState>({
         call: undefined,
         client: undefined,
         status: "idle",

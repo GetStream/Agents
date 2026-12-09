@@ -2,6 +2,7 @@ package elevenlabs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 )
@@ -111,4 +113,20 @@ func (s *RecorderSuite) TestAVoiceIdThatIsNotElevenLabsIsRefusedBeforeAnyRequest
 
 	s.Equal("/21m00Tcm4TlvDq8ikWAM",
 		s.record(RecorderOptions{VoiceID: "v1"}, tts.Recording{Voice: "21m00Tcm4TlvDq8ikWAM"}).path)
+}
+
+// Defect: a failed recording job says that the router failed when ElevenLabs refused the text.
+func (s *RecorderSuite) TestARefusalOfElevenLabsIsAFailureOfTheVendor() {
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"detail":"internal"}`))
+	}))
+	defer refusing.Close()
+	recorder, err := NewRecorder(RecorderOptions{APIKey: "k", BaseURL: refusing.URL, VoiceID: "v1"})
+	s.Require().NoError(err)
+
+	_, err = recorder.Record(context.Background(), tts.Recording{Text: "hello"})
+
+	_, vendor := errors.AsType[*providerfailure.Error](err)
+	s.True(vendor, "the error is %v", err)
 }

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 @Suite struct RouterTests {
     @Test func aSearchRunsAsItsConfigAndSendsNoOptions() async throws {

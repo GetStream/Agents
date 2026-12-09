@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -179,13 +180,13 @@ type Code string
 
 const (
 	// UnsupportedOption is a class, setting or overwrite nothing asked could honour.
-	UnsupportedOption Code = "unsupported_option"
+	UnsupportedOption Code = errcode.UnsupportedOption
 	// ProviderFailed is everything else a provider did wrong.
-	ProviderFailed Code = "provider_failed"
+	ProviderFailed Code = errcode.ProviderFailed
 	// Timeout is a detection that ran out of time.
-	Timeout Code = "timeout"
+	Timeout Code = errcode.Timeout
 	// Cancelled is a caller that stopped waiting.
-	Cancelled Code = "cancelled"
+	Cancelled Code = errcode.Cancelled
 )
 
 // Error is a failed detection and why.

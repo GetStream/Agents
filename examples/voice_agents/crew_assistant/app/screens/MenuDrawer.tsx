@@ -89,7 +89,7 @@ export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
   }, [conversationsVersion, isOpen, isReady]);
 
   const onSelect = useStableCallback((session: SessionRow) => {
-    openConversation(session.id, session.conversation_id ?? undefined);
+    openConversation(session.id);
     router.navigate('/');
     navigation.closeDrawer();
   });

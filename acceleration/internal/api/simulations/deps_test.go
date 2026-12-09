@@ -7,12 +7,10 @@ import (
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humachi"
-	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/simulation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -75,8 +73,7 @@ func (s *DepsSuite) TestRunRoutesRefuseRequestsWhenRunnerIsMissing() {
 	}
 }
 
-func (s *DepsSuite) mount(d Deps) chi.Router {
-	router := chi.NewRouter()
+func (s *DepsSuite) mount(d Deps) http.Handler {
 	cfg := huma.Config{
 		OpenAPI: &huma.OpenAPI{
 			OpenAPI: "3.1.0",
@@ -88,11 +85,12 @@ func (s *DepsSuite) mount(d Deps) chi.Router {
 		Formats:       huma.DefaultFormats,
 		DefaultFormat: "application/json",
 	}
-	Register(humabind.New(humachi.New(router, cfg)), d)
-	return router
+	r := routing.New(routing.WithOpenAPI(cfg))
+	Register(r.Prefix("/v1/agents"), d)
+	return r.Handler()
 }
 
-func (s *DepsSuite) send(router chi.Router, method, path, body string) *httptest.ResponseRecorder {
+func (s *DepsSuite) send(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")

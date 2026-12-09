@@ -16,8 +16,9 @@ export class RouterError extends StreamAgentsError {
   /** The kind of failure, or undefined when the body was not the router's. */
   readonly type: RouterErrorType | undefined;
   /**
-   * What went wrong, for a program to branch on: `not_configured`, `validation_failed`,
-   * `session_not_found` and more as the router learns them, so an unknown one is expected.
+   * What went wrong. A program branches on it: `not_configured`, `validation_failed`,
+   * `not_found` and others. The router adds more codes, so expect a code that this SDK does
+   * not know.
    */
   readonly code: string | undefined;
   /** Where the code is explained. */
@@ -80,7 +81,7 @@ export class RouterError extends StreamAgentsError {
 
   /**
    * The router's `server_side_only` refusal: a path, or a field, that only a backend may
-   * send. Not every 403: a suspended account, a tier limit and an app that admits no guests
+   * send. Not every 403: a suspended account and an app that admits no guests
    * are 403s with codes of their own.
    */
   get isServerSideOnly(): boolean {

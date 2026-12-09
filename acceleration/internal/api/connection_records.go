@@ -7,6 +7,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -175,11 +176,9 @@ type deleteUserConnectionsRequest struct {
 // invocation log (T29), the audit (T47), and the user delete that takes a user's connections
 // and their log with it. All three are server-side only: a connection's use is the app's
 // business, and a device never reaches a connection (registerConnections).
-func (s *Server) registerConnectionRecords(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerConnectionRecords(route *apirouting.Router) {
+	route.Get("/agents/connections/{id}/invocations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionInvocations",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connections/{id}/invocations",
 		Summary:     "List a connection's tool calls",
 		Description: "Every tool call sessions ran through the connection, newest first: the " +
 			"binding, the tool, the latency and how it failed. What a call was asked and " +
@@ -190,11 +189,9 @@ func (s *Server) registerConnectionRecords(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of tool calls"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable},
-	}, s.listConnectionInvocations)
-	register(api, huma.Operation{
+	}, s.listConnectionInvocations))
+	route.Get("/agents/connector-audit", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectorAudit",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connector-audit",
 		Summary:     "List the connector audit",
 		Description: "Every grant the app's connections got, renewed or lost, newest first, " +
 			"with the request, session and authorization attempt that caused each. A deleted " +
@@ -203,11 +200,9 @@ func (s *Server) registerConnectionRecords(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of audit rows"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listConnectorAudit)
-	register(api, huma.Operation{
+	}, s.listConnectorAudit))
+	route.Delete("/agents/users/{user_id}/connections", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUserConnections",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/users/{user_id}/connections",
 		Summary:       "Delete every connection of one user",
 		DefaultStatus: http.StatusNoContent,
 		Description: "For offboarding and erasure requests: deletes every connection the user " +
@@ -227,7 +222,7 @@ func (s *Server) registerConnectionRecords(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The user's connections are deleted"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.deleteUserConnections)
+	}, s.deleteUserConnections))
 }
 
 // listConnectionInvocations lists one connection's calls, a page at a time.

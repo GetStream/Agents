@@ -8,17 +8,14 @@ from ...client import AuthenticatedClient, Client
 from ...models.create_scheduled_task_request import CreateScheduledTaskRequest
 from ...models.error_response import ErrorResponse
 from ...models.scheduled_task import ScheduledTask
-from ...types import UNSET, Response, Unset
+from ...types import Response
 
 
 def _get_kwargs(
     *,
     body: CreateScheduledTaskRequest,
-    x_stream_user_id: str | Unset = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
-    if not isinstance(x_stream_user_id, Unset):
-        headers["X-Stream-User-Id"] = x_stream_user_id
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -107,21 +104,19 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
     body: CreateScheduledTaskRequest,
-    x_stream_user_id: str | Unset = UNSET,
 ) -> Response[ErrorResponse | ScheduledTask]:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
-        x_stream_user_id (str | Unset): The user the task is for, named by the backend acting for
-            them. Required: without a named user the create is refused.
         body (CreateScheduledTaskRequest):
 
     Raises:
@@ -134,7 +129,6 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         body=body,
-        x_stream_user_id=x_stream_user_id,
     )
 
     response = client.get_httpx_client().request(
@@ -148,21 +142,19 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
     body: CreateScheduledTaskRequest,
-    x_stream_user_id: str | Unset = UNSET,
 ) -> ErrorResponse | ScheduledTask | None:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
-        x_stream_user_id (str | Unset): The user the task is for, named by the backend acting for
-            them. Required: without a named user the create is refused.
         body (CreateScheduledTaskRequest):
 
     Raises:
@@ -176,7 +168,6 @@ def sync(
     return sync_detailed(
         client=client,
         body=body,
-        x_stream_user_id=x_stream_user_id,
     ).parsed
 
 
@@ -184,21 +175,19 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
     body: CreateScheduledTaskRequest,
-    x_stream_user_id: str | Unset = UNSET,
 ) -> Response[ErrorResponse | ScheduledTask]:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
-        x_stream_user_id (str | Unset): The user the task is for, named by the backend acting for
-            them. Required: without a named user the create is refused.
         body (CreateScheduledTaskRequest):
 
     Raises:
@@ -211,7 +200,6 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         body=body,
-        x_stream_user_id=x_stream_user_id,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -223,21 +211,19 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
     body: CreateScheduledTaskRequest,
-    x_stream_user_id: str | Unset = UNSET,
 ) -> ErrorResponse | ScheduledTask | None:
     """Schedule a task for a user
 
-     Server-side only. The task belongs to the user named with X-Stream-User-Id, and without one there is
-    nobody for it to belong to, so the create is refused. The agent is named by agent or config_id, or
-    taken from session_id's own config, and the follow-up lands in that session's conversation; without
-    a session, the first occurrence opens one. An id the caller chooses may be sent again only to be
-    told it is taken (409), the same answer session create gives. scheduling.enabled on the config is
-    not required: that flag only offers the tools to the model. deliver_to says where an occurrence
-    goes, in order, and quiet_hours holds one that comes due in them until they end.
+     Server-side only. The task belongs to the user named in the backend JWT's user_id claim, and without
+    one there is nobody for it to belong to, so the create is refused. The agent is named by agent or
+    config_id, or taken from session_id's own config, and the follow-up lands in that session's
+    conversation; without a session, the first occurrence opens one. An id the caller chooses may be
+    sent again only to be told it is taken (409), the same answer session create gives.
+    scheduling.enabled on the config is not required: that flag only offers the tools to the model.
+    deliver_to says where an occurrence goes, in order, and quiet_hours holds one that comes due in them
+    until they end.
 
     Args:
-        x_stream_user_id (str | Unset): The user the task is for, named by the backend acting for
-            them. Required: without a named user the create is refused.
         body (CreateScheduledTaskRequest):
 
     Raises:
@@ -252,6 +238,5 @@ async def asyncio(
         await asyncio_detailed(
             client=client,
             body=body,
-            x_stream_user_id=x_stream_user_id,
         )
     ).parsed

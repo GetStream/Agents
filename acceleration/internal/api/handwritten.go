@@ -11,12 +11,20 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-// documentHandWritten declares the routes served by hand rather than by Huma: the four
-// sockets, which an operation cannot express past the upgrade, the logs, exports and imports,
-// which stream, and the consent flow's browser routes, which a browser arrives at. They
-// are in the spec so a reader and a client generator know they exist, and so withServerSide
-// reads their marks the way it reads every other operation's: a route nothing declares is
-// the one place a default that refuses could fail open. Handler registers what serves them.
+// documentHandWritten declares the hand-written routes. Huma does not serve them. They are:
+//   - the four sockets, which an operation cannot express past the upgrade
+//   - the logs, exports and imports, which stream
+//   - the consent flow's browser routes, which a browser arrives at
+//
+// The spec lists them, so a reader and a client generator know they exist.
+//
+// The x-client-accessible mark of these routes decides nothing. A hand-written route is
+// server-side only when routes/api.go mounts it in the auth.ServerOnly group. PostureSuite
+// walks the spec and asks every route that takes an app credential as a device. A route that
+// answers a device differently from its mark fails there. PostureSuite does not ask a route
+// that this file does not declare.
+//
+// Handler registers what serves them.
 func documentHandWritten(api huma.API) {
 	document := api.OpenAPI()
 	registry := document.Components.Schemas
@@ -71,6 +79,10 @@ func documentHandWritten(api huma.API) {
 			"and where all it had been sent is in the reply's message, when any of it had), " +
 			"`overlap_decided`, `conversation_compacted`, " +
 			"`models_changed`, `error` and `left`.\n" +
+			"Every `error` frame contains `error` (the message), `code`, `error_type` and `doc_url`. " +
+			"They have the values of the HTTP answer to the same failure. A failed model is " +
+			"`model_failed`. A failed database or network is `unavailable`. " +
+			"Any other failure of the router is `internal_error`. " +
 			"An `error` frame for a turn the prompt injection screen refused carries `code` " +
 			"`prompt_injection`, and the turn's `responded` has empty text: what streamed before " +
 			"the verdict is not the answer.\n" +
@@ -102,7 +114,8 @@ func documentHandWritten(api huma.API) {
 			"Persistent text sessions also emit `conversation_updated` with conversation_id and a " +
 			"complete message snapshot: id, request_id, question_id, role, text, state, " +
 			"response_started_at, state_started_at, finished_at, duration_ms, saved, " +
-			"persistence_error, refused (true on a reply the prompt injection screen refused) and " +
+			"persistence_error, refused (true on a reply the prompt injection screen refused), " +
+			"blocked (on a reply that is a guardrail's refusal: the guardrail's kind) and " +
 			"attachments. Each tool_calling attachment has tool_call_id, name, " +
 			"title, status, phase, summary, immutable started_at, execution_started_at, finished_at " +
 			"and duration_ms. " +
@@ -309,20 +322,18 @@ func documentHandWritten(api huma.API) {
 			"one up for the records. A `text` session is refused, because the socket carries audio. " +
 			"A field that `createSession` refuses from an end user's device is refused here too: " +
 			"`history`, `instructions`, `call`, `phone`, the models and limits, `greeting` and `tags` are " +
-			"server-side only. A `call` is refused from a backend too, " +
-			"with an `error` frame carrying `code` and `error_type`: the socket carries the audio, " +
+			"server-side only. A `call` is refused from a backend too. The socket sends the audio, " +
 			"so the session joins no Stream call.\n" +
 			"The server answers `session`, with the `Session` and the `sample_rate` in use. Then " +
 			"binary frames are PCM16 mono at that rate in both directions: the caller's audio in, " +
 			"and the agent's speech out at the pace it would be heard on a call. A `cleared` frame " +
 			"says speech already sent was thrown away because the caller cut in. Tool calls and " +
 			"every other event go over the session's events socket, as they do for a call.\n" +
-			"A refused start is an `error` frame with `error`, the message, and the socket closes. " +
-			"An `error` frame for a field refused from a device also carries `code` and " +
-			"`error_type`, the `code` and `type` that `createSession` answers the same field with, " +
-			"and so does a session refused for money: `account_suspended` (`permission`), or " +
-			"`insufficient_credits`, `system_limit_reached` or `spend_limit_reached` " +
-			"(`payment_required`).\n" +
+			"A refused start is an `error` frame, and the socket closes. The frame contains `error` " +
+			"(the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the `code` " +
+			"and `type` that `createSession` answers the same refusal with. A session refused for " +
+			"money is `account_suspended` (`permission`), or `insufficient_credits`, " +
+			"`system_limit_reached` or `spend_limit_reached` (`payment_required`).\n" +
 			"A caller who has spent their daily quota is refused the handshake with 429 and " +
 			"`Retry-After`, and a speech-to-speech conversation that spends it closes.\n" +
 			"The session lasts as long as the socket. Closing the socket, or sending `stop`, ends " +
@@ -408,11 +419,16 @@ func documentHandWritten(api huma.API) {
 			"`tool_result` with `tool_call_id` and `output` or `error`, and `interrupt` with an " +
 			"optional `played_ms` saying how much of the reply the listener heard. What the routed " +
 			"model cannot do is refused with an `error` frame rather than dropped. All four report " +
-			"failures as `error` frames and end with `closed`. A refusal about money also carries " +
-			"`code` and `error_type`, as an HTTP request is refused: `account_suspended` " +
-			"(`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or " +
-			"`spend_limit_reached` (`payment_required`) for a model that costs money, while one that " +
-			"costs nothing is still served; the socket then closes with 1008.\n" +
+			"failures as `error` frames and end with `closed`. Every `error` frame contains `error` " +
+			"(the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A " +
+			"failed model is `model_failed` (`unavailable`). A failed database or network is " +
+			"`unavailable` (`unavailable`). Any other failure of the router is " +
+			"`internal_error` (`internal`). A refusal about money is `account_suspended` " +
+			"(`permission`) for any model. It is `insufficient_credits`, `system_limit_reached` or " +
+			"`spend_limit_reached` (`payment_required`) for a model that costs money. The router " +
+			"still serves a model that costs nothing. After a refusal about money, the socket " +
+			"closes with 1008. A socket that closes on a failure sends the code of the failure as " +
+			"the close reason.\n" +
 			"A server-side caller is told what each unit cost and when its organization's credit " +
 			"runs low; an end user's device is told neither. A settled `transcript`, a " +
 			"`synthesis_complete` and a `complete` carry `cost_micros`, what that turn, utterance " +
@@ -431,9 +447,9 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"101": {Description: "The socket is open"},
+			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
 	document.AddOperation(&huma.Operation{
@@ -475,7 +491,6 @@ func documentHandWritten(api huma.API) {
 			"400": {Ref: "#/components/responses/BadRequest"},
 			"401": {Ref: "#/components/responses/Unauthorized"},
 			"403": {Ref: "#/components/responses/Forbidden"},
-			"404": {Ref: "#/components/responses/NotFound"},
 		},
 	})
 	// The consent flow's browser routes (authorizations.go). Unauthenticated: a browser
@@ -628,9 +643,10 @@ func documentHandWritten(api huma.API) {
 			Summary:     "Call a connection's provider directly (" + method + ")",
 			Description: "Forwards the request to the connector's api_base with path appended, and answers " +
 				"with the provider's answer as it came: status, headers and body. The request goes as it " +
-				"came, but for the router's own credentials and caller headers (Authorization, " +
-				"X-Api-Key, Stream-Auth-Type, X-Stream-*, X-Customer-Id) and query parameters (api_key, " +
-				"token, customer_id, user_id), which never reach the provider; the connection's own " +
+				"came, but for the router's own credentials (Authorization, Sec-WebSocket-Protocol), the " +
+				"headers older routers read to name the caller (X-Api-Key, Stream-Auth-Type, X-Stream-*, " +
+				"X-Customer-Id) and the query parameters (api_key, token, customer_id, user_id), which " +
+				"never reach the provider; the connection's own " +
 				"credential is added instead. On a 401 the credential is renewed and the request sent " +
 				"once more when the scheme can renew it. A provider's 429 and Retry-After come back as " +
 				"they are, and the connection's calls are then refused with a 429 here until that " +
@@ -640,9 +656,9 @@ func documentHandWritten(api huma.API) {
 				"with a dot segment, written or escaped, or with an escaped slash (%2F) or a backslash " +
 				"(%5C), which a provider could resolve to leave api_base, is refused. The body is at " +
 				"most 1 MiB. Point a provider's own SDK at this URL as its base " +
-				"URL, with a server-side token as its token and X-Api-Key and Stream-Auth-Type as extra " +
-				"headers. An app-owned connection is the app's backend's; a user-owned one is reached " +
-				"only by a backend acting for that user (X-Stream-User-Id). Each call that is sent " +
+				"URL, with a server-side JWT in Authorization: Bearer <jwt> and your public key ID in " +
+				"?api_key=<key_id>. An app-owned connection is the app's backend's; a user-owned one is reached " +
+				"only by a backend acting for that user (user_id claim in the JWT). Each call that is sent " +
 				"leaves one proxy_call audit row.\n\n" +
 				"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
 				"user's device.",
@@ -782,16 +798,18 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        telnyxCallHookPath,
 		Summary:     "Receive a Telnyx call",
-		Description: "Where Telnyx asks what to do with a call to a number on this router's TeXML " +
-			"application. Unauthenticated because Telnyx is not a customer: each call is checked " +
-			"against the account's Ed25519 signature, and the answer dials that number's own trunk " +
-			"and no other. A deployment with no Telnyx key answers 404, so the path never hands out " +
-			"trunk credentials unsigned.",
+		Description: "Telnyx sends each call to a number on the TeXML application of this router to " +
+			"this path. The response contains the instructions for the call. The operation has no " +
+			"authentication because Telnyx is not a customer.\n\n" +
+			"The router checks the Ed25519 signature of the account on each call. The router tells " +
+			"Telnyx to dial only the trunk of that number, or to hang up. On a deployment without a " +
+			"Telnyx key, the router answers 400. The router never sends trunk credentials to an " +
+			"unsigned request.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "TeXML dialling the number's trunk, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
+			"400": {Description: "Telnyx calls are not configured"},
 			"401": {Description: "The call is not signed by Telnyx"},
-			"404": {Description: "Telnyx calls are not configured"},
 			"413": {Description: "The call is over 64 KiB"},
 		},
 	})
@@ -800,17 +818,18 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        telnyxEventsHookPath,
 		Summary:     "Receive a Telnyx account event",
-		Description: "Where the Telnyx account's notification channel sends account events, such as a " +
-			"port-out or a number order. Unauthenticated because Telnyx is not a customer: each " +
-			"event is checked against the account's Ed25519 signature, then logged and counted in " +
-			"vendor_account_events_total by its type and level. A deployment with no Telnyx key " +
-			"answers 404, so nobody else can raise the count.",
+		Description: "The notification channel of the Telnyx account sends account events to this " +
+			"path, for example a port-out or a number order. The operation has no authentication " +
+			"because Telnyx is not a customer. The router checks the Ed25519 signature of the account " +
+			"on each event.\n\n" +
+			"The router logs the event. It counts the event in vendor_account_events_total by its type " +
+			"and level. On a deployment without a Telnyx key, the router answers 400. A request " +
+			"without a valid signature cannot increase the count.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The event is counted"},
-			"400": {Description: "The signed body is not a Telnyx event"},
+			"400": {Description: "Telnyx events are not configured, or the signed body is not a Telnyx event"},
 			"401": {Description: "The event is not signed by Telnyx"},
-			"404": {Description: "Telnyx events are not configured"},
 			"413": {Description: "The event is over 64 KiB"},
 		},
 	})
@@ -819,19 +838,19 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        twilioCallHookPath,
 		Summary:     "Receive a Twilio call",
-		Description: "Where Twilio asks what to do with a call to one of this router's Twilio numbers. " +
-			"Unauthenticated because Twilio is not a customer: each call is checked against " +
-			"X-Twilio-Signature, made with the account's Auth Token over ROUTER_PUBLIC_URL and this " +
-			"path, and must name TWILIO_ACCOUNT_SID. The call then passes the checks a Telnyx call " +
-			"passes, and the answer dials that number's own trunk and no other, or rejects or hangs " +
-			"up the call. A deployment with no Twilio webhook token or no public URL answers 404, so " +
-			"the path never hands out trunk credentials unsigned.",
+		Description: "Twilio sends each call to a Twilio number of this router to this path. The " +
+			"operation has no authentication because Twilio is not a customer. The router checks " +
+			"X-Twilio-Signature on each call. Twilio makes this signature with the Auth Token of the " +
+			"account, over ROUTER_PUBLIC_URL and this path. The call must name TWILIO_ACCOUNT_SID.\n\n" +
+			"Then the router does the same checks as for a Telnyx call. The answer contains TwiML. The " +
+			"TwiML dials only the trunk of that number, rejects the call, or hangs up. On a deployment " +
+			"without a Twilio webhook token or a public URL, the router answers 400. The router never " +
+			"sends trunk credentials to an unsigned request.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "TwiML dialling the number's trunk, rejecting the call, or hanging up", Content: map[string]*huma.MediaType{"application/xml": {Schema: &huma.Schema{Type: huma.TypeString}}}},
-			"400": {Description: "The body is not a form"},
+			"400": {Description: "Twilio calls are not configured, or the body is not a form"},
 			"401": {Description: "The call is not signed by Twilio"},
-			"404": {Description: "Twilio calls are not configured"},
 			"413": {Description: "The call is over 64 KiB"},
 		},
 	})
@@ -840,20 +859,22 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        twilioEventsHookPath,
 		Summary:     "Receive a Twilio account event",
-		Description: "Where the Twilio account sends its Monitor alerts (the Debugger webhook) and its " +
-			"usage triggers' callbacks, as form posts. Unauthenticated because Twilio is not a " +
-			"customer: each event is checked against X-Twilio-Signature, made with the account's " +
-			"Auth Token over ROUTER_PUBLIC_URL and this path, then logged and counted in " +
-			"vendor_account_events_total by its error code or usage category and its level. An " +
-			"alert whose Sid was counted in the last hour is answered 204 and not counted again. A " +
-			"deployment with no Twilio webhook token or no public URL answers 404, so nobody else " +
-			"can raise the count.",
+		Description: "The Twilio account sends its Monitor alerts (the Debugger webhook) to this path " +
+			"as form posts. It also sends the callbacks of its usage triggers to this path. The " +
+			"operation has no authentication because Twilio is not a customer. The router checks " +
+			"X-Twilio-Signature on each event. Twilio makes this signature with the Auth Token of the " +
+			"account, over ROUTER_PUBLIC_URL and this path.\n\n" +
+			"The router logs the event. It counts the event in vendor_account_events_total by its " +
+			"error code or usage category and level. The router can get an alert with a Sid that it " +
+			"counted in the last hour. It answers 204 to that alert. It does not count the alert " +
+			"again.\n\n" +
+			"On a deployment without a Twilio webhook token or a public URL, the router answers 400. " +
+			"A request without a valid signature cannot increase the count.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The event is counted, or is an alert already counted in the last hour"},
-			"400": {Description: "The signed form is not a Monitor alert or a usage trigger"},
+			"400": {Description: "Twilio events are not configured, or the signed form is not a Monitor alert or a usage trigger"},
 			"401": {Description: "The event is not signed by Twilio"},
-			"404": {Description: "Twilio events are not configured"},
 			"413": {Description: "The event is over 1 MiB"},
 		},
 	})
@@ -862,23 +883,26 @@ func documentHandWritten(api huma.API) {
 		Method:      http.MethodPost,
 		Path:        chatInboundPath,
 		Summary:     "Receive a message Stream Chat delivers",
-		Description: "Where Stream Chat delivers each message written in an agent channel. The router " +
-			"queues the message and answers 200 once the queue holds it; a worker answers it after " +
-			"that, as the message webhook would, and a message the webhook or an earlier delivery " +
-			"already brought is not queued again. The body is the message.new event with " +
-			"the app_id it was written in. A message.deleted event is not queued: the router " +
-			"deletes the copies it keeps of the message, hidden branches' included, and answers " +
-			"200, or 503 when it could not, for Stream to deliver it again. Unauthenticated because Stream is not a customer: each " +
-			"delivery is signed as Standard Webhooks signs with a public key (webhook-id, " +
-			"webhook-timestamp within 5 minutes, webhook-signature v1a, ed25519 over " +
-			"id.timestamp.body) with a key only Stream holds, so no app's API secret, token or key " +
-			"is enough. A deployment with no delivery key answers 404.",
+		Description: "Stream Chat delivers each message that a person writes in an agent channel to " +
+			"this path. The body is the message.new event with the app_id of the app where the person " +
+			"wrote the message. The router puts the message in a queue. It answers 200 when the " +
+			"message is in the queue. Then a worker answers the message, as for the message webhook. " +
+			"The router does not queue a message again if the webhook or an earlier delivery brought it.\n\n" +
+			"The router does not queue a message.deleted event. It deletes its copies of the message " +
+			"and the copies in hidden branches. Then it answers 200. If it cannot delete them, it " +
+			"answers 503. Then Stream delivers the event again.\n\n" +
+			"The operation has no authentication because Stream is not a customer. Stream signs each " +
+			"delivery with a private key, as the Standard Webhooks specification says. The router " +
+			"checks the signature with the public key. The headers are webhook-id, webhook-timestamp " +
+			"(within 5 minutes) and webhook-signature v1a. The signature is ed25519 over " +
+			"id.timestamp.body. Only Stream has the private key.\n\n" +
+			"The API secret, a token or the key of an app is not sufficient. On a deployment without " +
+			"a delivery key, the router answers 400.",
 		Security: []map[string][]string{},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The message is queued, or was already delivered, or its copies are deleted, or is not one to act on"},
-			"400": {Description: "The signed body is not a message event naming its app, or is a new message without an id"},
+			"400": {Description: "The router refuses the delivery. Deliveries are not configured, this router does not serve the app, or the body is not correct. A correct body is a message event with its app, and a new message has an id"},
 			"401": {Description: "The delivery is not signed by Stream"},
-			"404": {Description: "Deliveries are not configured, or the app is not served here"},
 			"413": {Description: "The delivery is too large"},
 			"503": {Description: "The router does not know its own Stream app yet, or could not queue the message or delete its copies; Stream retries"},
 		},
@@ -897,8 +921,8 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The status is recorded"},
-			"400": {Description: "The status could not be read"},
-			"404": {Description: "No placed call is waiting for its status at this token"},
+			"400": {Description: "Telephony is not configured, or the router could not read the status"},
+			"409": {Description: "No placed call waits for its status at this token"},
 			"413": {Description: "The status is over 64 KiB"},
 		},
 	})
@@ -916,8 +940,8 @@ func documentHandWritten(api huma.API) {
 		},
 		Responses: map[string]*huma.Response{
 			"204": {Description: "The report is taken"},
-			"400": {Description: "The report could not be read"},
-			"404": {Description: "No placed call is waiting at this token"},
+			"400": {Description: "Telephony is not configured, or the router could not read the report"},
+			"409": {Description: "No placed call waits at this token"},
 			"413": {Description: "The report is over 64 KiB"},
 		},
 	})
@@ -1014,7 +1038,7 @@ func documentHandWritten(api huma.API) {
 			"An app runs one export at a time on a router, and an export ends after an hour, or when one line " +
 			"has taken a minute to write: an export with no cursor line is one to run again.\n" +
 			"Server-side only, and refused entirely when the router runs with " +
-			"ROUTER_AUTH_MODE=noauth, where naming a customer is all it takes to be one.",
+			"ROUTER_AUTH_MODE=noauth, where an unsigned token that names an app is all it takes to be its backend.",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The export, streamed", Content: map[string]*huma.MediaType{"text/plain": {Schema: &huma.Schema{Type: huma.TypeString}}}},
 			"400": {Ref: "#/components/responses/BadRequest"},

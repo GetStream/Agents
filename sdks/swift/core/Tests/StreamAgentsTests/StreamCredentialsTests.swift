@@ -3,7 +3,7 @@ import StreamChat
 import Testing
 import os
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 @Suite struct StreamCredentialsTests {
     @Test func theTokenIsAskedForOnceAndAgainOnlyOnARefresh() async throws {

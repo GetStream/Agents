@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -11,11 +12,9 @@ type stopSessionRequest struct {
 	ID string `path:"id" doc:"The session, as returned when it was created."`
 }
 
-func (s *Server) registerSessionStop(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionStop(route *apirouting.Router) {
+	route.Post("/agents/sessions/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "stopSession",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/sessions/{id}/stop",
 		Summary:       "Stop a running session",
 		DefaultStatus: http.StatusNoContent,
 		Description: "The agent leaves the call and the session stops running. Everything it " +
@@ -27,7 +26,7 @@ func (s *Server) registerSessionStop(api huma.API) {
 		Responses:  map[string]*huma.Response{"204": {Description: "The agent has left"}},
 		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.stopSession)
+	}, s.stopSession))
 }
 
 // stopSession ends one of the caller's running sessions, keeping everything it recorded.

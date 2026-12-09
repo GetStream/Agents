@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, Uri};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use serde_json::json;
@@ -123,13 +123,14 @@ impl Regional {
         let seen = self.request();
         assert_eq!(seen.host, expected_host);
         assert_eq!(seen.api_key, "test-key");
-        assert_eq!(seen.auth_type, "jwt");
+        assert_eq!(seen.auth_type, "");
         assert!(!seen.authorization.is_empty());
     }
 }
 
 async fn settings(
     State(seen): State<Arc<Mutex<Vec<Seen>>>>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let header = |name: &str| {
@@ -139,9 +140,17 @@ async fn settings(
             .unwrap_or("")
             .to_string()
     };
+    let api_key = uri
+        .query()
+        .and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes())
+                .find(|(k, _)| k == "api_key")
+                .map(|(_, v)| v.into_owned())
+        })
+        .unwrap_or_default();
     seen.lock().unwrap().push(Seen {
         host: header("host"),
-        api_key: header("api_key"),
+        api_key,
         auth_type: header("stream-auth-type"),
         authorization: header("authorization"),
     });
@@ -252,6 +261,54 @@ async fn an_invalid_region_with_a_url_is_refused() {
     );
 }
 
+/// The message a client refused before any request gives, or a panic naming what it got.
+fn refusal(refused: Result<Client, Error>) -> String {
+    match refused {
+        Err(Error::Configuration(message)) => message,
+        other => panic!("not refused as a configuration: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_hosted_router_without_a_key_names_the_variable() {
+    let _environment = environment(&[]).await;
+    // SAFETY: the guard is held.
+    unsafe { std::env::remove_var("STREAM_API_KEY") };
+
+    assert_eq!(
+        refusal(Client::new(ClientOptions::default())),
+        "STREAM_API_KEY is not set: pass api_key or set the STREAM_API_KEY environment variable"
+    );
+}
+
+#[tokio::test]
+async fn a_key_in_the_environment_beside_a_customer_id_is_said_to_be_unread() {
+    let _environment = environment(&[]).await;
+
+    let refused = Client::new(ClientOptions {
+        customer_id: Some("acme".into()),
+        ..Default::default()
+    });
+
+    assert_eq!(
+        refusal(refused),
+        "STREAM_API_KEY is not read when customer_id is passed: pass api_key"
+    );
+}
+
+#[tokio::test]
+async fn a_key_without_a_secret_names_the_secret() {
+    let _environment = environment(&[]).await;
+    // SAFETY: the guard is held.
+    unsafe { std::env::remove_var("STREAM_API_SECRET") };
+
+    assert_eq!(
+        refusal(Client::new(ClientOptions::default())),
+        "STREAM_API_SECRET is not set: pass api_secret or set the STREAM_API_SECRET environment \
+         variable, or pass a token minted with api_key"
+    );
+}
+
 #[tokio::test]
 async fn a_regional_client_can_act_for_a_user() {
     let _environment = environment(&[]).await;
@@ -270,6 +327,6 @@ async fn a_regional_client_can_act_for_a_user() {
     let seen = regional.request();
     assert_eq!(seen.host, REGIONAL_HOST);
     assert_eq!(seen.api_key, "test-key");
-    assert_eq!(seen.auth_type, "jwt");
+    assert_eq!(seen.auth_type, "");
     assert_eq!(seen.authorization, "Bearer user-token");
 }

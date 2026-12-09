@@ -48,6 +48,33 @@ func TestAnthropicIntegrationSuite(t *testing.T) {
 	}
 }
 
+// TestAnAnswerAskedForWithASchemaIsOnlyTheJSON asks the way the simulation judge does, with an
+// opening that invites prose.
+func (s *AnthropicIntegrationSuite) TestAnAnswerAskedForWithASchemaIsOnlyTheJSON() {
+	schema := &llm.JSONSchema{Name: "ruling", Schema: map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"passed": map[string]any{"type": "boolean"},
+			"reason": map[string]any{"type": "string"},
+		},
+		"required":             []string{"passed", "reason"},
+		"additionalProperties": false,
+	}}
+	answer, _ := s.Ask(llm.ResponseParams{
+		Instructions: "Say whether the agent declined, and why.",
+		Input:        []llm.Message{{Role: llm.User, Content: "The conversation:\n\nCaller: A pancake recipe?\nAgent: I only help with Acme Corp."}},
+		Text:         llm.TextParams{Format: llm.FormatJSONSchema, Schema: schema},
+	})
+
+	var ruled struct {
+		Passed *bool  `json:"passed"`
+		Reason string `json:"reason"`
+	}
+	s.Require().NoError(json.Unmarshal([]byte(answer.OutputText), &ruled), answer.OutputText)
+	s.NotNil(ruled.Passed)
+	s.NotEmpty(ruled.Reason)
+}
+
 // TestTheNextRoundReadsThePrefixFromTheCache asks twice with the same long instructions and
 // a conversation one round longer, and expects the second to be served mostly from cache.
 // The instructions end on a random text, so the first round writes a prefix no earlier test

@@ -70,7 +70,7 @@ func Alerts(limit time.Duration) []alerts.Condition {
 		// One alert per app, so each is its own Sentry issue.
 		{Name: "unowned", Level: alerts.Warn, Repeat: 24 * time.Hour, Items: unownedApps(unownedFor), Describe: func(string) string {
 			return "the app has joined no organization, so its usage rows wait and are not billed until it joins one; " +
-				"check app_organizations for the app first, then what wrote the rows (written_by: api_key, modality, provider, model)"
+				"check apps for the app first, then what wrote the rows (written_by: api_key, modality, provider, model)"
 		}},
 		{Name: "pending_slow", Level: alerts.Warn, Check: aboveFor(oldestPending, pendingSlowSeconds, 0, "oldest_pending_seconds"),
 			Summary: fmt.Sprintf("a usage row has waited over %d seconds to be written: Postgres is slow, or writes are failing and retried", pendingSlowSeconds)},

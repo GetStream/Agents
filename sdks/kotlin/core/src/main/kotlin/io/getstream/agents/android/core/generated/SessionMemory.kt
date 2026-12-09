@@ -34,15 +34,20 @@ import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 
 /**
- * Who the session's memories are about. Without a user id nothing is recalled or stored, which is the case for a call with nobody identified on it.
+ * The memory of a session: whether it is on, and whose memories the session keeps. If you do not send it, the session has no memory.
  *
+ * @param enabled If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory.
  * @param appId Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach.
  * @param filter Your own labels, which narrow recall further. A filter never widens recall, because it is applied together with the user id. A device may set it or leave it out, so it does not keep a user's memories apart. To keep memories apart by group, such as workspaces, name a different user id for each group from your backend.
- * @param userId Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users.
+ * @param userId The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403.
  */
 @Serializable
 
 internal data class SessionMemory (
+
+    /* If true, the session recalls and stores memories for one user: the user in a device's token, or the user_id a backend sends. If false, the session has no memory. */
+    @SerialName(value = "enabled")
+    val enabled: kotlin.Boolean,
 
     /* Tells apart two deployments that share one memory account. A device may set it or leave it out. It only narrows what is recalled: it does not keep the user's other memories out of reach. */
     @SerialName(value = "app_id")
@@ -52,7 +57,7 @@ internal data class SessionMemory (
     @SerialName(value = "filter")
     val filter: kotlin.collections.Map<kotlin.String, kotlin.String>? = null,
 
-    /* Who the memories belong to. Empty means the customer. An end user's device may only name its own user id, and an anonymous caller none; a backend may name any of its users. */
+    /* The ID of the user whose memories the session recalls and stores. A backend must send it when enabled is true. Server-side only: a device that sends it gets a 403. */
     @SerialName(value = "user_id")
     val userId: kotlin.String? = null
 

@@ -593,7 +593,7 @@ func (s *Service) upload(log *slog.Logger, job store.ImageJob) (_ *sandbox.Attac
 	kept, err := json.Marshal(picture)
 	if err == nil {
 		s.write(log, "keep an image job's uploaded picture", func(ctx context.Context) (bool, error) {
-			return s.store.ImageJobs.SavePicture(ctx, job, kept)
+			return s.store.ImageJobs.SetPicture(ctx, job, kept)
 		})
 	}
 	// Posted even when not kept: the drawn picture is still on the row, so a later claim uploads

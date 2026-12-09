@@ -111,3 +111,55 @@ func (s *LevellerSuite) TestTheChunkPassedInIsLeftUntouched() {
 
 	s.Equal(original, quiet)
 }
+
+func (s *LevellerSuite) TestShortTrailingChunksDoNotStepTheGainOrDropOnZeroCrossings() {
+	// Stream quiet speech in unaligned chunks (10 ms + 2 samples) so short trailing
+	// slivers repeatedly land near zero crossings of the 220 Hz tone.
+	quiet := sine(1500, 0.01)
+	leveller := NewLeveller()
+	var out []int16
+	const unaligned = levelRate/100 + 2
+	for start := 0; start < len(quiet); start += unaligned {
+		end := min(start+unaligned, len(quiet))
+		out = append(out, leveller.Level(PcmData{Samples: quiet[start:end], SampleRate: levelRate, Channels: 1}).Samples...)
+	}
+
+	before := rmsDB(quiet[len(quiet)/2:])
+	after := rmsDB(out[len(out)/2:])
+	s.Greater(after-before, 15.0, "short trailing slivers must not keep collapsing the boosted gain")
+
+	// After the gain has settled on the quiet phrase, no sample-to-sample step may spike
+	// from an abrupt gain collapse on a 2-sample tail.
+	settled := out[len(out)/2:]
+	maxPeak := 0.0
+	for _, sample := range settled {
+		maxPeak = max(maxPeak, math.Abs(float64(sample)))
+	}
+	slope := 2 * math.Pi * 220 / levelRate * maxPeak
+	for i := 1; i < len(settled); i++ {
+		s.LessOrEqual(math.Abs(float64(settled[i])-float64(settled[i-1])), slope*1.25)
+	}
+}
+
+func (s *LevellerSuite) TestShortChunksOfSilenceStillDecayBoostedGainBackToUnity() {
+	// Streaming silence in tiny 2 ms chunks (share < 0.5) after a quiet phrase must decay
+	// boosted gain back to 1.0 rather than latching high gain onto background noise forever.
+	quiet := sine(500, 0.01)
+	pause := make([]int16, levelRate)
+	for i := range pause {
+		pause[i] = int16(i%3 - 1)
+	}
+	leveller := NewLeveller()
+	leveller.Level(PcmData{Samples: quiet, SampleRate: levelRate, Channels: 1})
+
+	var out []int16
+	const tiny = levelRate / 500 // 2 ms (48 samples, share = 0.2)
+	for start := 0; start < len(pause); start += tiny {
+		end := min(start+tiny, len(pause))
+		out = append(out, leveller.Level(PcmData{Samples: pause[start:end], SampleRate: levelRate, Channels: 1}).Samples...)
+	}
+
+	// After 200 ms of tiny silence chunks, gain has decayed back to unity.
+	settled := levelRate / 5
+	s.Equal(pause[settled:], out[settled:])
+}

@@ -35,6 +35,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stsrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sttrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
@@ -327,6 +328,8 @@ type stubMemory struct {
 	turns []string
 	// forgot is every session the store was asked to forget.
 	forgot []string
+	// forgetBy is the deadline the last of them was asked within.
+	forgetBy time.Time
 }
 
 func (m *stubMemory) Recall(_ context.Context, query memory.Query) (memory.Recalled, error) {
@@ -359,15 +362,20 @@ func (m *stubMemory) ForgetTurns(_ context.Context, _, _ string, turnIDs []strin
 	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *stubMemory) Truncate(context.Context, string, string) (memory.Billed, error) {
-	return memory.Billed{Requests: 1}, nil
+func (m *stubMemory) Truncate(context.Context, string, string) (memory.Forgot, error) {
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
-func (m *stubMemory) ForgetRun(_ context.Context, _, runID string) (memory.Billed, error) {
+func (m *stubMemory) List(context.Context, string, memory.Of, memory.Page) (memory.Listed, error) {
+	return memory.Listed{Billed: memory.Billed{Requests: 1}}, nil
+}
+
+func (m *stubMemory) ForgetRun(ctx context.Context, _, runID string) (memory.Forgot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.forgot = append(m.forgot, runID)
-	return memory.Billed{Requests: 1}, nil
+	m.forgetBy, _ = ctx.Deadline()
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}}, nil
 }
 
 func (m *stubMemory) MoveUser(context.Context, string, string, string, func(context.Context) error) (memory.Moved, error) {
@@ -496,6 +504,8 @@ type SessionSuite struct {
 	speculates bool
 	// conversations persists text commands, for a test that submits one.
 	conversations *persistent.Service
+	// store is the database the manager reads, when a test wants one (e.g. a closed store for fail-closed tests).
+	store *store.Store
 	// grace is how long a persistent text session outlives its last watcher. Zero is the
 	// manager's default, which no test waits out.
 	grace time.Duration
@@ -520,7 +530,77 @@ type SessionSuite struct {
 }
 
 func TestSessionSuite(t *testing.T) {
-	suite.Run(t, new(SessionSuite))
+	hangup, answered, placed := hangupTimeout, inboundStartTimeout, outboundStartTimeout
+	hangupTimeout = 4 * testTimeout
+	inboundStartTimeout = 6 * testTimeout
+	outboundStartTimeout = 8 * testTimeout
+	t.Cleanup(func() {
+		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
+	})
+	parallel.RunParallelSuite(t, 8, func(int) *SessionSuite { return new(SessionSuite) })
+}
+
+func (s *SessionSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABalanceTheRouterCouldNotReadIsTheRoutersFault":                             true,
+		"TestACallNobodySpokeOnWithNoReportByTheBoundHearsTheMessage":                    true,
+		"TestACreateRefusedForACallersMistakeIsCountedAsARefusedCreate":                  true,
+		"TestACreateThatFailedForTheRoutersReasonsIsStillACreateFailed":                  true,
+		"TestAConnectionUpBeforeTheJoinReturnsIsTimedAtNoWait":                           true,
+		"TestACreateRefusedForAnAppWithNoAgentCallTypeIsOneFailedStartUpAndOneEnd":       true,
+		"TestACreateTurnedAwayIsNoFailedCreate":                                          true,
+		"TestACreateTurnedAwayIsNoStartUpFailure":                                        true,
+		"TestACreateTurnedAwayIsNotCountedSilent":                                        true,
+		"TestAFailedJoinIsAFailureOfTheJoinAndNoLatency":                                 true,
+		"TestAHeldHangUpLeavesTheMessageOnceTheCheckRunsOut":                             true,
+		"TestAPhoneSessionNobodyJoinedEndsAsAFailedStart":                                true,
+		"TestAPhoneSessionTheCallerLeftEndsAsAHangup":                                    true,
+		"TestAPhoneSessionWhoseCallerSentOnlySilenceIsCountedAsSilentInboundAudio":       true,
+		"TestAPhoneSessionsStartUpIsCountedAsPhone":                                      true,
+		"TestAPlacedCallNobodyAnsweredEndsAsUnansweredAndNoFailure":                      true,
+		"TestARefusedSpecIsNoSessionEnd":                                                 true,
+		"TestARestartedAgentThatAnsweredEndsItsSessionAsClosedNotAsTheDropBefore":        true,
+		"TestASandboxIsOnlyOpenedWhenTheDeploymentHasAKeyForIt":                          true,
+		"TestASessionCarriesItsSandboxToTheSubagent":                                     true,
+		"TestASessionClosedByItsCallerIsActiveUntilThenAndEndsOnceAsClosed":              true,
+		"TestASessionInTwoCasesIsJudgedOnce":                                             true,
+		"TestASessionItsAgentHungUpEndsAsTheAgentsHangup":                                true,
+		"TestASessionItsCustomerCannotPayForEndsAsACreateWithNoCredit":                   true,
+		"TestASessionNobodyJoinedIsNotJudged":                                            true,
+		"TestASessionOnAnEdgeItsCallerHandsInHasNoStartUp":                               true,
+		"TestASessionThatLeftAVoicemailEndsAsVoicemail":                                  true,
+		"TestASessionThatLostOneTurnAfterAnsweringEndsAsClosed":                          true,
+		"TestASessionWhoseCallRefusedTheAgentEndsOnceAsAFailedCreate":                    true,
+		"TestASessionWhoseCallRefusedTheAgentForNoVideoEndsAsACreateWithNoVideo":         true,
+		"TestASessionWhoseFlowControllerAnsweredAfterEveryReplyFailedEndsAsAFailedModel": true,
+		"TestASessionWhoseModelRefusedEveryTurnEndsAsAFailedModel":                       true,
+		"TestASessionWhoseModelWouldNotOpenFailsInTheCreate":                             true,
+		"TestASessionWhoseSpeechModelDroppedOutBeforeItTimedOutEndsAsAFailedModel":       true,
+		"TestASessionWhoseSpeechModelDroppedOutEndsAtTheHangupTimeoutAsAFailedModel":     true,
+		"TestASettingTheSpeechModelRefusedEndsAsARefusedCreate":                          true,
+		"TestASpeechModelNoVendorWouldStartEndsAsAVendorFailedCreate":                    true,
+		"TestATextSessionHasNoStartUp":                                                   true,
+		"TestAVoiceSessionsStartUpIsTimedOnceAtEachStage":                                true,
+		"TestAWebSessionACallerJoinedWithoutAudioIsCountedOnceAsNoInboundAudio":          true,
+		"TestAWebSessionWithTheCallerHeardIsNotCountedSilent":                            true,
+		"TestEveryEndReasonDeclaredIsInTheList":                                          true,
+		"TestEveryEndSeriesIsADocumentedReason":                                          true,
+		"TestEveryStartUpSeriesIsADocumentedStageKindAndCause":                           true,
+		"TestEveryVoiceRunOfASessionIsJudgedTogether":                                    true,
+		"TestMovingASessionOntoACallAndOffItEndsNothing":                                 true,
+		"TestRestartingVoiceAfterTheAgentLeftKeepsTheSession":                            true,
+		"TestShutdownEndsEverySessionAsShutdown":                                         true,
+		"TestStoppingVoiceKeepsATimeoutSetOnTheSession":                                  true,
+		"TestTheCreateStageRunsFromCreateBeingCalled":                                    true,
+		"TestTheEndOfASessionByWhoseFaultItsModelFailed":                                 true,
+		"TestTheEndOfASessionTheOtherModelsCannotChange":                                 true,
+		"TestTheEndOfASessionWhoseModelAnsweredNothing":                                  true,
+		"TestTheEndOfASessionWhoseTurnsAlsoAskedOtherModels":                             true,
+		"TestTheGreetingGivesWhoeverJoinedTimeToHearIt":                                  true,
+		"TestTheSessionAnAgentLeftBehindEndsAsClosedAndItsSuccessorIsCounted":            true,
+		"TestWatchAndDetachBehaviourWhileRetiring":                                       true,
+		"TestWhoseFaultAFailureIs":                                                       true,
+	}
 }
 
 func (s *SessionSuite) SetupTest() {
@@ -533,6 +613,7 @@ func (s *SessionSuite) SetupTest() {
 	s.flowGated = nil
 	s.speculates = false
 	s.conversations = nil
+	s.store = nil
 	s.apps = nil
 	s.edgeApps = nil
 	s.directory = nil
@@ -543,7 +624,6 @@ func (s *SessionSuite) SetupTest() {
 	s.speech = nil
 	s.speechGate = nil
 	s.opens = nil
-	s.shortensPhoneTimeouts()
 }
 
 // thinking is what the LLM router routes. A deployment that routes no high-quality model
@@ -640,6 +720,7 @@ func (s *SessionSuite) manages() {
 		Memory:             remembering,
 		Transcript:         storing,
 		Conversations:      s.conversations,
+		Store:              s.store,
 		Stream:             s.apps,
 		DetachedGrace:      s.grace,
 		Directory:          s.directory,
@@ -998,14 +1079,22 @@ func (s *SessionSuite) TestAWrittenAnswerIsStoredInTheConversation() {
 	s.Equal([]string{"Hello."}, s.records.replies())
 }
 
+// closedStore is a store whose database is closed, so every query fails.
+func (s *SessionSuite) closedStore() *store.Store {
+	closed, err := store.Open("postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	s.Require().NoError(err)
+	s.Require().NoError(closed.Close())
+	return closed
+}
+
 // TestACallBarredFromAThreadChannelWritesNoTranscriptThere: a device that named a thread
-// channel's agent id (persistent.BarThread) keeps no transcript in that channel.
+// channel's agent id whose channel_threads row cannot be checked keeps no transcript in that channel.
 func (s *SessionSuite) TestACallBarredFromAThreadChannelWritesNoTranscriptThere() {
 	s.records = &stubTranscript{}
+	s.store = s.closedStore()
 	s.manages()
 	channel := persistent.ThreadChannelPrefix + "0b6a2f3e-7d4c-4e1a-9f58-2c3d4e5f6a7b"
-	s.ctx = persistent.BarThread(s.ctx, "agent:"+channel)
-	created := s.joins(Spec{CallID: "call-1", AgentID: channel})
+	created := s.joins(Spec{CallID: "call-1", AgentID: channel, CallerKind: auth.KindAuthenticated})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -1013,13 +1102,17 @@ func (s *SessionSuite) TestACallBarredFromAThreadChannelWritesNoTranscriptThere(
 	s.Empty(s.records.replies())
 }
 
-// TestACallBarredFromAnotherChannelWritesItsTranscript: the bar is for the one channel it
-// names.
-func (s *SessionSuite) TestACallBarredFromAnotherChannelWritesItsTranscript() {
+// TestABackendsCallOnAnUncheckedThreadChannelWritesItsTranscript: a server-side caller is
+// not barred from writing its transcript when channel_threads cannot be checked.
+func (s *SessionSuite) TestABackendsCallOnAnUncheckedThreadChannelWritesItsTranscript() {
 	s.records = &stubTranscript{}
+	s.store = s.closedStore()
 	s.manages()
-	s.ctx = persistent.BarThread(s.ctx, "agent:"+persistent.ThreadChannelPrefix+"0b6a2f3e-7d4c-4e1a-9f58-2c3d4e5f6a7b")
-	created := s.joins(Spec{CallID: "call-1", AgentID: persistent.ThreadChannelPrefix + "5e8d1c2b-3a4f-4b6c-8d7e-9f0a1b2c3d4e"})
+	created := s.joins(Spec{
+		CallID:     "call-1",
+		AgentID:    persistent.ThreadChannelPrefix + "5e8d1c2b-3a4f-4b6c-8d7e-9f0a1b2c3d4e",
+		CallerKind: auth.KindServer,
+	})
 
 	_, err := created.Ask(s.ctx, "is my invoice reissuable?")
 
@@ -1967,6 +2060,22 @@ func (s *SessionSuite) TestDeletingWithNoStoreStillForgetsTheSession() {
 	s.Require().NoError(s.manager.Delete(s.T().Context(), created.ID(), backend("acme")))
 
 	s.Equal([]string{created.ID()}, s.remembers.forgotten())
+}
+
+// A deletion forwarded to the node running the session has 30 s, so the store forgets it within
+// deleteWithin of the deletion starting, whatever closing the session took.
+func (s *SessionSuite) TestDeletingGivesTheStoreADeadlineWithinAForwardedRequest() {
+	s.remembers = &stubMemory{}
+	s.manages()
+	created := s.joins(Spec{})
+
+	started := time.Now()
+	s.Require().NoError(s.manager.Delete(s.T().Context(), created.ID(), backend("acme")))
+
+	s.remembers.mu.Lock()
+	defer s.remembers.mu.Unlock()
+	s.False(s.remembers.forgetBy.IsZero(), "forgetting has a deadline")
+	s.WithinDuration(started.Add(deleteWithin), s.remembers.forgetBy, time.Second)
 }
 
 func (s *SessionSuite) TestARecordedSessionWritesToMemory() {

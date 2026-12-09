@@ -29,6 +29,8 @@ final readonly class KnowledgeUrl
         public ?int $refreshHours = null,
         // What the page is called: the title it was subscribed with, or what it called itself when it was last read.
         public ?string $title = null,
+        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        public ?string $errorCode = null,
     ) {
     }
 
@@ -50,6 +52,7 @@ final readonly class KnowledgeUrl
             lastIndexedAt: array_key_exists('last_indexed_at', $data) && $data['last_indexed_at'] !== null ? Json::date($data, 'last_indexed_at') : null,
             refreshHours: array_key_exists('refresh_hours', $data) && $data['refresh_hours'] !== null ? Json::int($data, 'refresh_hours') : null,
             title: array_key_exists('title', $data) && $data['title'] !== null ? Json::string($data, 'title') : null,
+            errorCode: array_key_exists('error_code', $data) && $data['error_code'] !== null ? Json::string($data, 'error_code') : null,
         );
     }
 
@@ -82,6 +85,9 @@ final readonly class KnowledgeUrl
         }
         if ($this->title !== null) {
             $out['title'] = $this->title;
+        }
+        if ($this->errorCode !== null) {
+            $out['error_code'] = $this->errorCode;
         }
         return $out;
     }
