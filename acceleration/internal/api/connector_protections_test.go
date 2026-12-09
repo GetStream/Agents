@@ -151,13 +151,13 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionOfACustomConnectorWithoutRe
 // it drops, before the connector's definitions and OAuth client go with it, and then deletes them.
 func (s *AuthorizationsSuite) TestAForcedDeleteOfACustomConnectorWithRevokeOnDeleteEndsItsGrants() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
-	ids := s.connectedAppConnections(connector, 1)
+	ids := s.connectedAppConnections(connector, 2)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
 
-	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
-	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token", "refresh_token"}, s.provider.Revoked()[revoked:])
 	s.assertConnectorDeleted(connector, ids)
 	for _, id := range ids {
 		s.Empty(s.logged.lines(revokeFailed, id))
