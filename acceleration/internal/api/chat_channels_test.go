@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"testing"
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
@@ -16,6 +18,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -398,4 +402,87 @@ func (s *ChatInboundQueueSuite) ofType(channelType string) string {
 	body := strings.Replace(s.message(suiteStreamApp, "", ""), `"channel_type": "agent"`, fmt.Sprintf(`"channel_type": %q`, channelType), 1)
 	s.Require().Contains(body, channelType)
 	return body
+}
+
+// ChatGuestSuite is AppHooksSuite with sessions that offer search, so a guest's session in a
+// channel type shows what it loses.
+type ChatGuestSuite struct{ AppHooksSuite }
+
+func TestChatGuestSuite(t *testing.T) { runSuite(t, new(ChatGuestSuite)) }
+
+func (s *ChatGuestSuite) SetupSuite() {
+	s.sessionSearch = true
+	s.daytona = daytonatest.Start(s.T())
+	s.AppHooksSuite.SetupSuite()
+}
+
+// BeforeTest runs this suite's own tests alone: the rest are AppHooksSuite's, run there.
+func (s *ChatGuestSuite) BeforeTest(suiteName, testName string) {
+	if !strings.HasPrefix(testName, "TestAChatGuest") && !strings.HasPrefix(testName, "TestASignedInChatUser") {
+		s.T().Skip("an AppHooksSuite test, run there")
+	}
+	s.AppHooksSuite.BeforeTest(suiteName, testName)
+}
+
+// A guest that Chat made (POST /guest) has the role guest. The router opens the session for it, so
+// nobody waits for a 403: the guest is answered, and the model is offered no search, no sandbox and
+// none of the config's connectors.
+func (s *ChatGuestSuite) TestAChatGuestThatWritesInAChannelLosesWhatAGuestMayNotUse() {
+	offered := s.toolsOfferedTo(map[string]any{"id": "guest-" + s.utils.uuid(), "role": "guest"})
+
+	s.NotContains(offered, "search")
+	s.NotContains(offered, "run_code")
+	s.NotContains(offered, "crm__echo")
+}
+
+// The control: a check that took the features from every writer would take them from a signed-in user too.
+func (s *ChatGuestSuite) TestASignedInChatUserKeepsTheConfigsFeatures() {
+	offered := s.toolsOfferedTo(map[string]any{"id": "anya-" + s.utils.uuid(), "role": "user"})
+
+	s.Contains(offered, "search")
+	s.Contains(offered, "run_code")
+	s.Contains(offered, "crm__echo")
+}
+
+// toolsOfferedTo is the tools the model was offered to answer writer's message in a channel of a
+// type whose config binds a connector, runs code in a sandbox and searches.
+func (s *ChatGuestSuite) toolsOfferedTo(writer map[string]any) []string {
+	s.holdsType("callouts", memberWrites)
+	connector := s.customConnector(s.provider)
+	connection, echo := s.bearerConnection(s.token, nil, connector)
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "rota-" + s.utils.uuid(), "mode": "text", "llm": "noted/noted-model", "sandbox": "daytona",
+		"chat_channels": []map[string]any{{"type": "callouts"}},
+		"connectors": []map[string]any{{"name": "crm", "connector_id": connector,
+			"connection": map[string]any{"type": "fixed", "connection_id": connection}, "tools": []map[string]any{echo}}},
+	}, nil))
+	s.chat.PutUser(writer)
+	id := writer["id"].(string)
+	channel := s.teamChannel("callouts", id)
+	asked := "can you cover my 6pm? " + s.utils.uuid()
+
+	s.says("callouts", channel, id, asked, "")
+
+	s.Require().NotNil(s.replyIn("callouts:"+channel), "the writer was not answered")
+	return s.notedTools(asked)
+}
+
+// notedTools is the names of the tools a "noted" model was offered with the request that said text.
+func (s *RouterSuite) notedTools(text string) []string {
+	s.notedMu.Lock()
+	defer s.notedMu.Unlock()
+	for _, model := range s.noted {
+		for _, request := range model.requests() {
+			if !slices.ContainsFunc(request.Input, func(m llm.Message) bool { return strings.Contains(m.Content, text) }) {
+				continue
+			}
+			names := make([]string, 0, len(request.Tools))
+			for _, tool := range request.Tools {
+				names = append(names, tool.Name)
+			}
+			return names
+		}
+	}
+	s.Failf("no request", "no noted model was asked %q", text)
+	return nil
 }

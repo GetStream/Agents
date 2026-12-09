@@ -3120,7 +3120,9 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
 	spec.checkedSkills = nil
-	caller, run := spec.Caller, spec.runForDevice()
+	// A scheduled run for a device's task and the router's own session for a person act for that
+	// person, so they lose what the person may not use and are never refused: no device waits.
+	caller, run := spec.Caller, spec.runForDevice() || spec.routerForPerson()
 	if run {
 		caller.ServerSide = false
 	}
@@ -3166,6 +3168,12 @@ func endUserKind(spec Spec) bool {
 // runForDevice reports whether a scheduled run opened this session for a device's task.
 func (s Spec) runForDevice() bool {
 	return s.Origin == OriginScheduledRun && DeviceKind(s.CallerKind)
+}
+
+// routerForPerson reports whether the router opened this session for a person whose caller kind it
+// knows, such as a guest that writes in a Chat channel.
+func (s Spec) routerForPerson() bool {
+	return s.Origin == OriginRouter && DeviceKind(s.CallerKind)
 }
 
 // OriginOf is the origin of a session that a request's caller opens or carries on: a device, the

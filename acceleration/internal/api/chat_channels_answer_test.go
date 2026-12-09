@@ -222,14 +222,18 @@ func (s *AppHooksSuite) delivers(channelType, channel, id, user, text, mentioned
 	if mentioned != "" {
 		listed = `, "mentioned_users": ` + mentioned
 	}
-	name := user
-	if held, ok := s.chat.User(user); ok && held["name"] != nil {
+	name, role := user, ""
+	held, ok := s.chat.User(user)
+	if ok && held["name"] != nil {
 		name = fmt.Sprint(held["name"])
+	}
+	if ok && held["role"] != nil {
+		role = fmt.Sprintf(`, "role": %q`, held["role"])
 	}
 	s.Require().Equal(http.StatusOK, s.fromApp(s.appPath("/v1/chat/hooks/stream"), fmt.Sprintf(`{
   "type": "message.new", "cid": "%s:%s", "channel_id": %q, "channel_type": %q, "created_at": %q, "channel_custom": {},
-  "message": {"id": %q, "text": %q, "user": {"id": %q, "name": %q}%s}
-}`, channelType, channel, channel, channelType, time.Now().UTC().Format(time.RFC3339Nano), id, text, user, name, listed)))
+  "message": {"id": %q, "text": %q, "user": {"id": %q, "name": %q%s}%s}
+}`, channelType, channel, channel, channelType, time.Now().UTC().Format(time.RFC3339Nano), id, text, user, name, role, listed)))
 }
 
 // notedInputs is every message any "noted" model opened so far was handed, as one string.

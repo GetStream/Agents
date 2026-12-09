@@ -12,6 +12,7 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -204,6 +205,23 @@ func (s *Server) answerChatChannelTurn(ctx context.Context, origin hookOrigin, c
 		})
 }
 
+// chatGuestRole is the role Chat gives a guest it made.
+const chatGuestRole = "guest"
+
+// chatWriterKind is the caller kind of the person whose message the router answers in a channel:
+// a guest when Chat made them one (role guest) or this router minted them. Anyone else has none, so
+// the session stays the app's choice and is not checked.
+func (s *Server) chatWriterKind(ctx context.Context, customerID string, event messageEvent) (auth.Kind, error) {
+	if event.Message.User.Role == chatGuestRole {
+		return auth.KindGuest, nil
+	}
+	minted, err := s.guestUser(ctx, customerID, event.Message.User.ID, auth.KindAuthenticated)
+	if err != nil || !minted {
+		return "", err
+	}
+	return auth.KindGuest, nil
+}
+
 // chatChannelSession opens the Router's own session on the channel cid, under the config that
 // answers in its type. It writes as the Stream user whose id is the config's, named after it,
 // made when the app has none: one user per agent, whichever channel of the type it is in.
@@ -220,6 +238,9 @@ func (s *Server) chatChannelSession(ctx context.Context, origin hookOrigin, conf
 	spec.ConversationID, spec.Dispatched = cid, true
 	spec.AgentID = config.ID
 	spec.Attribution = chatHookAttribution(event)
+	if spec.CallerKind, err = s.chatWriterKind(ctx, config.CustomerID, event); err != nil {
+		return nil, err
+	}
 	opening := conversation.RouterOpensDispatched(ctx, cid)
 	if config.AnswersOnlyMentionsIn(event.ChannelType) {
 		// What was written since the last reply without mentioning the agent was never answered:
