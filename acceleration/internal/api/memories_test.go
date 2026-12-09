@@ -6,7 +6,13 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 )
 
 // MemoriesSuite covers taking back what an agent remembers: by user, by session, and what
@@ -19,8 +25,33 @@ func TestMemoriesSuite(t *testing.T) {
 	runSuite(t, new(MemoriesSuite))
 }
 
+// ShadowMemoriesSuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of MemoriesSuite in
+// which enforce refuses a guest or an anonymous device first.
+type ShadowMemoriesSuite struct{ MemoriesSuite }
+
+func TestShadowMemoriesSuite(t *testing.T) {
+	shadow := new(ShadowMemoriesSuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowMemoriesSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestADeviceListsNoOtherUsersMemories", "TestACallerNamingTheWildcardListsNoneOfItsSessionsMemories",
+		"TestAUserListsTheirOwnMemories", "TestAUserListsOnlyTheirOwnMemoriesOfTheirSession", "TestAGuestsListsAreOnlyCounted")
+	s.MemoriesSuite.BeforeTest(suiteName, testName)
+}
+
 func (s *MemoriesSuite) SetupTest() {
 	s.useFixture("standard")
+}
+
+// answerToADeviceThatMayNotRead is what a guest or an anonymous device is told: the 403 of
+// enforce, which comes before the check of whose memories it names, and in shadow that check's 400.
+func (s *MemoriesSuite) answerToADeviceThatMayNotRead() int {
+	if s.enforced() {
+		return http.StatusForbidden
+	}
+	return http.StatusBadRequest
 }
 
 func (s *MemoriesSuite) TestTruncatingAUserForgetsOnlyThatUsersMemories() {
@@ -160,11 +191,15 @@ func (s *MemoriesSuite) TestADeviceListsNoOtherUsersMemories() {
 	// Memories are kept by user id alone, so a guest going by a user's id would read the
 	// user's: a guest's own are read by its backend.
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		want := http.StatusBadRequest
+		if device.onTheGuestLine() {
+			want = s.answerToADeviceThatMayNotRead()
+		}
 		other := s.remembered(s.utils.uuid())
-		s.Equal(http.StatusBadRequest, device.do(http.MethodGet, "/v1/agents/users/"+other.UserID+"/memories", nil, nil),
+		s.Equal(want, device.do(http.MethodGet, "/v1/agents/users/"+other.UserID+"/memories", nil, nil),
 			"%s naming another user", device.kind)
 	}
-	s.Equal(http.StatusBadRequest, s.guestClient.do(http.MethodGet, "/v1/agents/users/"+s.guestClient.userID+"/memories", nil, nil),
+	s.Equal(s.answerToADeviceThatMayNotRead(), s.guestClient.do(http.MethodGet, "/v1/agents/users/"+s.guestClient.userID+"/memories", nil, nil),
 		"a guest naming its own id")
 }
 
@@ -226,7 +261,39 @@ func (s *MemoriesSuite) TestACallerNamingTheWildcardListsNoneOfItsSessionsMemori
 	opened := wild.createSession(textSession(nil))
 	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.utils.uuid(), RunID: opened.Id})
 
-	s.Equal(http.StatusBadRequest, wild.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
+	s.Equal(s.answerToADeviceThatMayNotRead(), wild.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
+}
+
+// A guest has no session.memory, so in enforce it lists neither its own memories nor a session's.
+// A router that gave the lists no row would refuse a signed-in user too.
+func (s *MemoriesSuite) TestAGuestAndAnAnonymousDeviceAreRefusedBothLists() {
+	if !s.enforced() {
+		s.T().Skip("enforce only")
+	}
+	for _, device := range []*testClient{s.guestClient, s.anonymousClient} {
+		opened := device.createSession(textSession(nil))
+		for _, path := range []string{"/v1/agents/users/" + device.userID + "/memories", "/v1/agents/sessions/" + opened.Id + "/memories"} {
+			status, code, message := s.refusedWith(device, http.MethodGet, path, nil)
+
+			s.Equal(http.StatusForbidden, status, "%s %s", device.kind, path)
+			s.Equal(errcode.PermissionDenied, code, "%s %s", device.kind, path)
+			s.Contains(message, `"session.memory"`, "%s %s", device.kind, path)
+		}
+	}
+}
+
+// Shadow counts the refusal that enforce would make and answers as before.
+func (s *ShadowMemoriesSuite) TestAGuestsListsAreOnlyCounted() {
+	byUser := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), "listUserMemories")
+	bySession := permission.WouldRefuse.WithLabelValues(permission.CheckOperation, string(auth.KindGuest), "listSessionMemories")
+	users, sessions := testutil.ToFloat64(byUser), testutil.ToFloat64(bySession)
+	opened := s.guestClient.createSession(textSession(nil))
+
+	s.Equal(http.StatusOK, s.guestClient.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
+	s.Equal(http.StatusBadRequest, s.guestClient.do(http.MethodGet, "/v1/agents/users/"+s.utils.uuid()+"/memories", nil, nil))
+
+	s.Equal(1.0, testutil.ToFloat64(byUser)-users)
+	s.Equal(1.0, testutil.ToFloat64(bySession)-sessions)
 }
 
 func (s *MemoriesSuite) TestACursorTheListDidNotHandOutIsRefused() {

@@ -1060,6 +1060,20 @@ func (s *ShadowPermissionsSuite) TestTheSessionLineNamesTheAppOnce() {
 	s.Contains(line, " app_id="+s.customerID()+" ")
 }
 
+// Off is the switch for an incident, so it refuses nothing, not even in an app on the enforce list.
+// Off lists no operation, so a router that read that as "not open to devices" would refuse every request.
+func (s *ShadowPermissionsSuite) TestOffRefusesNothingInAnAppListedForEnforce() {
+	shadow := s.router.permissions
+	s.router.permissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsOff,
+		EnforceApps: []string{s.customerID()}}, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(func() { s.router.permissions = shadow })
+
+	s.Equal(http.StatusOK, s.guestClient.do(http.MethodPost, "/v1/search", SearchRequest{Query: "anything"}, nil))
+	events := s.guestClient.opens("/v1/agents/sessions/" + s.guestClient.createSession(CreateSessionRequest{}).Id + "/events")
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": "call-1", "allowed": true}))
+	s.Equal("call-1", s.await(events, "tool_approval_ignored")["tool_call_id"])
+}
+
 // ShadowCountsSuite is a router in shadow that routes no search. It runs before the parallel
 // suites, since other suites in shadow count a guest's tools and search in the same metric.
 type ShadowCountsSuite struct {
