@@ -65,6 +65,8 @@ export const StreamingMessageView = forwardRef<StreamingMessageViewRef, Streamin
     useEffect(() => {
       reportWriting(isWriting);
     }, [isWriting, reportWriting]);
+    // A view that goes while it types, as the reply's UI takes the place of its text, is done.
+    useEffect(() => () => reportWriting(false), [reportWriting]);
 
     const onLink = useReplyLinkHandler(onLinkParam);
 

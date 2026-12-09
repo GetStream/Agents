@@ -50,8 +50,9 @@ export const AssistantMessageItem = ({
   const takesOverThinking = (part: MessagePart) =>
     part.type === "reasoning" && !!turn && turn.firstStepId === part.id && turn.clock.start(turn.key) !== undefined;
   let lastText: MessagePart | undefined;
+  // The last text that shows, as an empty one draws nothing.
   for (const part of parts) {
-    if (part.type === "text") lastText = part;
+    if (part.type === "text" && part.text !== "") lastText = part;
   }
   // Once the reply has words, its calls that are over have done their part: only those still under
   // way, a sign-in to retry, and a failure, which stays in the history to say what went wrong, keep

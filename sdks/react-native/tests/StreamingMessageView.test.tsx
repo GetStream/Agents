@@ -30,6 +30,18 @@ describe("StreamingMessageView", () => {
     expect(screen.getByText("Hi there, friend")).toBeTruthy();
   });
 
+  it("reports it stopped typing when it goes while it types", () => {
+    const writing: boolean[] = [];
+    const onWritingChange = (isWriting: boolean) => void writing.push(isWriting);
+    const { rerender, unmount } = render(
+      <StreamingMessageView letterInterval={10} onWritingChange={onWritingChange} text="Hi" />,
+    );
+    rerender(<StreamingMessageView letterInterval={10} onWritingChange={onWritingChange} text="Hi there, friend" />);
+    unmount();
+
+    expect(writing).toEqual([false, true, false]);
+  });
+
   it("shows the whole text at once when its ref skips the animation", () => {
     const ref = createRef<StreamingMessageViewRef>();
     const { rerender } = render(<StreamingMessageView ref={ref} letterInterval={1000} text="Hi" />);
