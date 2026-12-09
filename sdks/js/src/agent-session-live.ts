@@ -8,7 +8,7 @@ import {
   type AgentTransportActivity,
   type AgentTransportRequest,
 } from "./agent-chat-transport.js";
-import { PENDING_MESSAGE_ID, activeToolCalls, aiMessageOf, isFinished, signInPageOf, waitsForPerson } from "./agent-messages.js";
+import { PENDING_MESSAGE_ID, activeToolCalls, aiMessageOf, isAnswering, isFinished, signInPageOf, waitsForPerson } from "./agent-messages.js";
 import type {
   AIMessage,
   AIToolCall,
@@ -25,7 +25,7 @@ import type {
 import { ConfigurationError, RouterError } from "./errors/index.js";
 import { publishChanged, sameItems } from "./publish.js";
 import { followNetwork } from "./reconnect.js";
-import type { AudioSource, ImageSource } from "./responses.js";
+import { type AudioSource, type ImageSource, randomUUID } from "./responses.js";
 import type { Session } from "./session.js";
 import { isLive } from "./session-state.js";
 import { text } from "./socket.js";
@@ -264,7 +264,7 @@ export class LiveDriver implements Driver {
     };
     this.start({
       kind: "message",
-      messageId: newId(),
+      messageId: randomUUID(),
       text: question,
       attachments: options.images ?? [],
       ...effortOf(options.reasoningEffort),
@@ -442,7 +442,7 @@ export class LiveDriver implements Driver {
     this.start({
       kind: "regenerate",
       message: this.received[index],
-      messageId: newId(),
+      messageId: randomUUID(),
       text: prompt?.text ?? "",
       attachments: [],
       ...effortOf(options.reasoningEffort),
@@ -457,7 +457,7 @@ export class LiveDriver implements Driver {
     this.start({
       kind: "edit",
       message: source,
-      messageId: newId(),
+      messageId: randomUUID(),
       text: question,
       attachments: [],
       ...effortOf(options.reasoningEffort),
@@ -786,9 +786,9 @@ export class LiveDriver implements Driver {
         .slice(0, index)
         .reverse()
         .find((message) => message.role === "user");
-      return { kind: "regenerate", message: last, messageId: newId(), text: prompt?.text ?? "", attachments: [] };
+      return { kind: "regenerate", message: last, messageId: randomUUID(), text: prompt?.text ?? "", attachments: [] };
     }
-    return { kind: "regenerate", messageId: newId(), text: last.text, attachments: [] };
+    return { kind: "regenerate", messageId: randomUUID(), text: last.text, attachments: [] };
   }
 
   private waitForReply(id: number): void {
@@ -1159,9 +1159,9 @@ class Exchange {
     if (this.request.kind === "message" && this.hasMessageArrived(conversation)) {
       // The transport asks it with what the question went out with: its photos, its voice note,
       // what the person did in a reply's UI and the effort.
-      return { kind: "regenerate", messageId: newId(), text: this.request.text, attachments: [] };
+      return { kind: "regenerate", messageId: randomUUID(), text: this.request.text, attachments: [] };
     }
-    return { ...this.request, messageId: newId() };
+    return { ...this.request, messageId: randomUUID() };
   }
 
   private targetIndexIn(conversation: readonly AIMessage[]): number {
@@ -1240,11 +1240,6 @@ function failed({ message, cause }: Failure, canRetry: boolean): ThinkingStatus 
   return Object.freeze({ kind: "error", message, cause, canRetry });
 }
 
-/** Whether the agent is on the latest question: thinking about it, or writing its reply. */
-function isAnswering(status: ThinkingStatus): boolean {
-  return status.kind === "thinking" || status.kind === "streaming";
-}
-
 function sameStatus(a: ThinkingStatus, b: ThinkingStatus): boolean {
   if (a.kind !== b.kind) {
     return false;
@@ -1270,13 +1265,4 @@ function reachedNothing(error: unknown): boolean {
 
 function isAbortError(error: unknown): boolean {
   return (error as { name?: unknown } | undefined)?.name === "AbortError";
-}
-
-/** An id for the person's question, which asking it again after it could not be sent keeps. */
-function newId(): string {
-  const crypto = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  // Pages served over plain HTTP have no `randomUUID`.
-  return typeof crypto?.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
