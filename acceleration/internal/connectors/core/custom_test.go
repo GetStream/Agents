@@ -429,8 +429,8 @@ func (s *ProtectionsSuite) TestOwnerEmailAndIdentityNeedOAuth2CodeAndOpenID() {
 // An http connector says read_only on each tool, so neither connector-wide flag is for it.
 func (s *ProtectionsSuite) TestReadOnlyAndReadOnlyToolsAreOnlyForAnMCPEndpoint() {
 	for name, change := range map[string]func(c *CustomConnector){
-		"read_only":       func(c *CustomConnector) { c.ReadOnly = true },
-		"read_only_tools": func(c *CustomConnector) { c.ReadOnlyTools = []string{"get_forecast"} },
+		CustomFieldReadOnly:      func(c *CustomConnector) { c.ReadOnly = true },
+		CustomFieldReadOnlyTools: func(c *CustomConnector) { c.ReadOnlyTools = []string{"get_forecast"} },
 	} {
 		custom := httpCustom()
 		change(&custom)
@@ -475,8 +475,8 @@ func (s *ProtectionsSuite) TestEveryRefusedProtectionIsNamed() {
 		fields = append(fields, refused.Field)
 	}
 
-	s.Equal([]string{"owner_email", "identity", "read_only", "read_only_tools", "read_only_tools", "revoke_on_delete",
-		"refresh_ttl_seconds"}, fields)
+	s.Equal([]string{CustomFieldOwnerEmail, CustomFieldIdentity, CustomFieldReadOnly, CustomFieldReadOnlyTools,
+		CustomFieldReadOnlyTools, CustomFieldRevokeOnDelete, CustomFieldRefreshTTL}, fields)
 	s.Empty(protected().ProtectionErrors())
 }
 

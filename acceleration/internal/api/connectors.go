@@ -285,12 +285,12 @@ func (*CustomConnectorRequest) TransformSchema(_ huma.Registry, schema *huma.Sch
 	properties["scopes"].Items.Pattern, properties["scopes"].Items.PatternDescription = core.ScopeTokenPattern, core.ScopeTokenDescription
 	properties["sync_hash"].MaxLength = new(store.SyncHashMaxLength)
 	properties["sync_hash"].Pattern, properties["sync_hash"].PatternDescription = store.SyncHashPattern, store.SyncHashDescription
-	identity, readOnlyTools := properties["identity"], properties["read_only_tools"]
+	identity, readOnlyTools := properties[core.CustomFieldIdentity], properties[core.CustomFieldReadOnlyTools]
 	identity.MaxItems = new(core.CustomIdentityMaxItems)
 	identity.Items.Pattern, identity.Items.PatternDescription = core.CustomClaimPattern, core.CustomClaimPatternDescription
 	readOnlyTools.MaxItems = new(core.CustomReadOnlyToolsMaxItems)
 	readOnlyTools.Items.MinLength, readOnlyTools.Items.MaxLength = new(1), new(core.CustomToolNameMaxLength)
-	properties["refresh_ttl_seconds"].Maximum = new(float64(core.CustomRefreshTTLMax / core.Duration(time.Second)))
+	properties[core.CustomFieldRefreshTTL].Maximum = new(float64(core.CustomRefreshTTLMax / core.Duration(time.Second)))
 	return schema
 }
 

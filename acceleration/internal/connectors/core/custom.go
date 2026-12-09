@@ -102,6 +102,17 @@ const (
 	CustomRefreshTTLMax           = Duration(10 * 365 * 24 * time.Hour)
 )
 
+// The names the API's request gives the protections of a custom connector, for the errors that
+// refuse one and the request's schema.
+const (
+	CustomFieldOwnerEmail     = "owner_email"
+	CustomFieldIdentity       = "identity"
+	CustomFieldReadOnly       = "read_only"
+	CustomFieldReadOnlyTools  = "read_only_tools"
+	CustomFieldRevokeOnDelete = "revoke_on_delete"
+	CustomFieldRefreshTTL     = "refresh_ttl_seconds"
+)
+
 // The scheme and the scope a custom connector's owner_email and identity need: only an
 // oauth2_code consent that asks for openid gets an id_token (OpenID Connect Core 1.0 section 3.1.2.1).
 const (
@@ -145,24 +156,24 @@ func (c CustomConnector) checkLimits() error {
 		}
 	}
 	if len(c.Identity) > CustomIdentityMaxItems {
-		return stack.Wrap(fmt.Errorf("identity holds more than %d", CustomIdentityMaxItems))
+		return stack.Wrap(fmt.Errorf("%s holds more than %d", CustomFieldIdentity, CustomIdentityMaxItems))
 	}
 	for i, claim := range c.Identity {
 		if !customClaim.MatchString(claim) {
-			return stack.Wrap(fmt.Errorf("identity[%d] is not %s", i, CustomClaimPatternDescription))
+			return stack.Wrap(fmt.Errorf("%s[%d] is not %s", CustomFieldIdentity, i, CustomClaimPatternDescription))
 		}
 	}
 	if len(c.ReadOnlyTools) > CustomReadOnlyToolsMaxItems {
-		return stack.Wrap(fmt.Errorf("read_only_tools holds more than %d", CustomReadOnlyToolsMaxItems))
+		return stack.Wrap(fmt.Errorf("%s holds more than %d", CustomFieldReadOnlyTools, CustomReadOnlyToolsMaxItems))
 	}
 	for i, tool := range c.ReadOnlyTools {
 		if utf8.RuneCountInString(tool) > CustomToolNameMaxLength {
-			return stack.Wrap(fmt.Errorf("read_only_tools[%d] is longer than %d characters", i, CustomToolNameMaxLength))
+			return stack.Wrap(fmt.Errorf("%s[%d] is longer than %d characters", CustomFieldReadOnlyTools, i, CustomToolNameMaxLength))
 		}
 	}
 	// The API takes it in whole seconds, so a manifest with a fraction could not be read back as sent.
 	if c.RefreshTTL > CustomRefreshTTLMax || c.RefreshTTL%Duration(time.Second) != 0 {
-		return stack.Wrap(fmt.Errorf("refresh_ttl_seconds is not a whole number of seconds up to %d", CustomRefreshTTLMax/Duration(time.Second)))
+		return stack.Wrap(fmt.Errorf("%s is not a whole number of seconds up to %d", CustomFieldRefreshTTL, CustomRefreshTTLMax/Duration(time.Second)))
 	}
 	return nil
 }
@@ -182,27 +193,27 @@ func (c CustomConnector) ProtectionErrors() []CustomFieldError {
 	var errs []CustomFieldError
 	idToken := slices.Contains(c.Schemes, customOAuthScheme) && slices.Contains(c.Scopes, customOpenIDScope)
 	if c.OwnerEmail && !idToken {
-		errs = append(errs, CustomFieldError{"owner_email", "needs oauth2_code in schemes and openid in scopes, since it reads the email from the id_token"})
+		errs = append(errs, CustomFieldError{CustomFieldOwnerEmail, "needs oauth2_code in schemes and openid in scopes, since it reads the email from the id_token"})
 	}
 	if len(c.Identity) > 0 && !idToken {
-		errs = append(errs, CustomFieldError{"identity", "needs oauth2_code in schemes and openid in scopes, since it reads the claims of the id_token"})
+		errs = append(errs, CustomFieldError{CustomFieldIdentity, "needs oauth2_code in schemes and openid in scopes, since it reads the claims of the id_token"})
 	}
 	mcp := c.BaseURL == "" && len(c.Tools) == 0
 	const onlyMCP = "can be sent only with endpoint: for http, set read_only on each tool instead"
 	if c.ReadOnly && !mcp {
-		errs = append(errs, CustomFieldError{"read_only", onlyMCP})
+		errs = append(errs, CustomFieldError{CustomFieldReadOnly, onlyMCP})
 	}
 	if len(c.ReadOnlyTools) > 0 && !mcp {
-		errs = append(errs, CustomFieldError{"read_only_tools", onlyMCP})
+		errs = append(errs, CustomFieldError{CustomFieldReadOnlyTools, onlyMCP})
 	}
 	if c.ReadOnly && len(c.ReadOnlyTools) > 0 {
-		errs = append(errs, CustomFieldError{"read_only_tools", "cannot be sent with read_only, since read_only already says every tool only reads: send one of them"})
+		errs = append(errs, CustomFieldError{CustomFieldReadOnlyTools, "cannot be sent with read_only, since read_only already says every tool only reads: send one of them"})
 	}
 	if c.RevokeOnDelete && !slices.Contains(c.Schemes, customOAuthScheme) {
-		errs = append(errs, CustomFieldError{"revoke_on_delete", "needs oauth2_code in schemes, since only an OAuth grant can be revoked"})
+		errs = append(errs, CustomFieldError{CustomFieldRevokeOnDelete, "needs oauth2_code in schemes, since only an OAuth grant can be revoked"})
 	}
 	if c.RefreshTTL != 0 && !slices.Contains(c.Schemes, customOAuthScheme) {
-		errs = append(errs, CustomFieldError{"refresh_ttl_seconds", "needs oauth2_code in schemes, since only an OAuth grant has a refresh token"})
+		errs = append(errs, CustomFieldError{CustomFieldRefreshTTL, "needs oauth2_code in schemes, since only an OAuth grant has a refresh token"})
 	}
 	return errs
 }
