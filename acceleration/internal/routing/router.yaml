@@ -1187,6 +1187,78 @@ stt:
         trains_on_data: "no"
         retention: none
 
+    # EU regional STT instances (Deepgram EU, ElevenLabs EU).
+    - provider: deepgram
+      model: flux-general-en
+      region: eu
+      endpoint: https://api.eu.deepgram.com
+      description: "Deepgram's live transcriber with built-in turn detection, the one the others are measured against. English only."
+      benchmark: { word_error_rate: 0.074, latency_ms: 21 }
+      languages: [en]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
+    - provider: deepgram
+      model: flux-general-multi
+      region: eu
+      endpoint: https://api.eu.deepgram.com
+      description: "The multilingual Flux: the same turn detection in 12 languages."
+      languages: [en, es, fr, de, hi, it, ja, ko, nl, pt, ru, zh]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
+    - provider: elevenlabs
+      model: scribe_v2_realtime
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' live Scribe, built for the 150 ms a live call needs."
+      benchmark: { word_error_rate: 0.036, latency_ms: 141 }
+      languages: [az, be, bg, bn, bs, ca, cs, da, de, el, en, es, et, fa, fi, fil, fr, gl, gu, hi, hr, hu, hy, id, is, it, ja, ka, kk, kn, lt, lv, mk, ml, mr, ms, mt, ne, nl, no, or, pl, pt, ro, ru, sk, sl, sr, sv, sw, ta, te, tr, uk, vi, yue, zh]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: scribe_v3_live
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' Scribe v3 Live: v2 Realtime's successor, more accurate and faster to the final word."
+      benchmark: { word_error_rate: 0.029, latency_ms: 81 }
+      languages: [az, be, bg, bn, bs, ca, cs, da, de, el, en, es, et, fa, fi, fil, fr, gl, gu, hi, hr, hu, hy, id, is, it, ja, ka, kk, kn, lt, lv, mk, ml, mr, ms, mt, ne, nl, no, or, pl, pt, ro, ru, sk, sl, sr, sv, sw, ta, te, tr, uk, vi, yue, zh]
+      realtime: true
+      tier: low-latency
+      supports: [keyterms, endpointing]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: deepgram
+      model: nova-3
+      region: eu
+      endpoint: https://api.eu.deepgram.com/v1/listen
+      description: "Deepgram's batch model for recordings. Cheaper and more accurate, but not for live calls."
+      benchmark: { word_error_rate: 0.066, latency_ms: 66 }
+      languages: [de, en, es, fr, hi, it, ja, nl, pt, ru]
+      realtime: false
+      tier: high-quality
+      supports: [detect_language, diarize, words, format, redact, summary, entities, keyterms, channels, profanity_filter]
+      data_policy:
+        trains_on_data: "no"
+        retention: none
+
   aliases:
     # The two groups Vision Agents maintains so that a config does not have to, and the
     # only ones offered as a choice. A customer who wants the models we would pick for a
@@ -2426,6 +2498,96 @@ tts:
       data_policy:
         trains_on_data: "no"
         retention: none
+
+    # EU regional TTS instances (ElevenLabs EU).
+    - provider: elevenlabs
+      model: eleven_flash_v2_5
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' low-latency voice, streamed as it is generated."
+      benchmark: { elo: 1074, characters_per_second: 518 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: low-latency
+      supports: [speed, stability, similarity]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v4_turbo
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs v4 tuned for real time. Performs audio tags such as [laughs]."
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: low-latency
+      supports: [stability]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_multilingual_v2
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' quality voice. Better prosody, slower to first audio."
+      benchmark: { elo: 1093, characters_per_second: 96 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: high-quality
+      supports: [speed, stability, similarity]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v3_conversational
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "Performs audio tags such as [laughs] instead of reading them out. Slower to first audio."
+      benchmark: { elo: 1196, characters_per_second: 65 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: high-quality
+      supports: [stability]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v4
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs' best voice. Performs audio tags such as [laughs]."
+      benchmark: { elo: 1319 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: true
+      tier: high-quality
+      supports: [stability]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
+
+    - provider: elevenlabs
+      model: eleven_v3
+      region: eu
+      endpoint: https://api.eu.residency.elevenlabs.io/v1/text-to-speech
+      api_key_env: ELEVENLABS_EU_API_KEY
+      description: "ElevenLabs v3 as a whole file, for recordings rather than live calls."
+      benchmark: { elo: 1169, characters_per_second: 44 }
+      languages: [ar, bg, cs, da, de, el, en, es, fi, fil, fr, hi, hr, hu, id, it, ja, ko, ms, nl, no, pl, pt, ro, ru, sk, sv, ta, tr, uk, vi, zh]
+      realtime: false
+      tier: high-quality
+      supports: [stability, similarity, format]
+      data_policy:
+        trains_on_data: "yes"
+        retention: unspecified
 
   aliases:
     # Fast: the whole live tier, with Sonic pinned because it is the quickest of them to
@@ -3874,6 +4036,335 @@ llm:
       data_policy:
         trains_on_data: "no"
         retention: none
+
+    # EU regional LLM instances (OpenAI EU, Vertex AI europe-west4 for Gemini & Claude, xAI EU, Mistral EU).
+    - provider: openai
+      model: gpt-5.6-luna
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's small, fast model. Reads images, and costs little."
+      benchmark: { intelligence_index: 16, output_tokens_per_second: 120 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+
+    - provider: openai
+      model: gpt-6-luna
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's most efficient model, and what Vision prefers. Reads images, and the cheapest OpenAI model here."
+      benchmark: { intelligence_index: 18, output_tokens_per_second: 124 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: gemini
+      model: gemini-3.8-flash
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Quick and strong, and what llm-fast prefers. Reads images. The dearest of the fast tier."
+      benchmark: { intelligence_index: 33, output_tokens_per_second: 330 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: openai
+      model: gpt-5.6-terra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous middle tier. GPT-6.1 Terra is stronger and half the price."
+      benchmark: { intelligence_index: 21, output_tokens_per_second: 85 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+
+    - provider: openai
+      model: gpt-6.1-terra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's middle tier, for visual reasoning and writing. Reads images, and can answer without thinking first."
+      benchmark: { intelligence_index: 33, output_tokens_per_second: 91 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-5.6-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous frontier model, and still what llm-smart prefers. GPT-6 Sol is stronger and cheaper."
+      benchmark: { intelligence_index: 28, output_tokens_per_second: 69 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+
+    - provider: anthropic
+      model: claude-opus-5-5
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Anthropic's Opus 5.5, top of the Artificial Analysis Intelligence Index. Reads images, and costs less than Sol."
+      benchmark: { intelligence_index: 51, output_tokens_per_second: 80 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: anthropic
+      model: claude-fable-5-2
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Anthropic's Fable 5.2, top of the Artificial Analysis Intelligence Index. Reads images. Twice Opus 5.5's price, and slow to start."
+      benchmark: { intelligence_index: 62, output_tokens_per_second: 108 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: anthropic
+      model: claude-sonnet-5-5
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Anthropic's Sonnet 5.5, faster than Opus 5.5 at half the price. Reads images."
+      benchmark: { intelligence_index: 47, output_tokens_per_second: 107 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: anthropic
+      model: claude-haiku-5-5
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Anthropic's Haiku 5.5, their fastest and cheapest model. Reads images, and thinks before it answers."
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: xai
+      model: grok-4.7
+      region: eu
+      endpoint: https://eu-west-1.api.x.ai/v1
+      description: "xAI's Grok 4.7, with a 500k context. Reads images, and always thinks first."
+      benchmark: { output_tokens_per_second: 58 }
+      context_window: 500000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous model for coding and agentic work. Reads images, and can answer without thinking first."
+      benchmark: { intelligence_index: 28, output_tokens_per_second: 86 }
+      context_window: 872000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.1-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous model for coding and agentic work. Reads images, and always thinks first."
+      benchmark: { intelligence_index: 42, output_tokens_per_second: 60 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.2-sol
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's model for coding and agentic work, and what llm-thinking prefers. Reads images, and always thinks first."
+      benchmark: { output_tokens_per_second: 75 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6-astra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's previous most capable model, for the hardest reasoning. Always thinks first. The dearest here."
+      benchmark: { intelligence_index: 46, output_tokens_per_second: 53 }
+      context_window: 1000000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: openai
+      model: gpt-6.2-astra
+      region: eu
+      endpoint: https://eu.api.openai.com/v1
+      api_key_env: OPENAI_EU_API_KEY
+      description: "OpenAI's most capable model, for the hardest reasoning. Always thinks first."
+      benchmark: { output_tokens_per_second: 50 }
+      context_window: 1050000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: gemini
+      model: gemini-4-argon
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's flagship reasoning model. Reads images, and thinks hard before it answers."
+      benchmark: { intelligence_index: 53 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: gemini
+      model: gemini-4-hydrogen
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's cheaper Gemini 4, quick at agent and tool work. Reads images, and can be asked to think from low to xhigh."
+      benchmark: { intelligence_index: 51 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: gemini
+      model: gemini-4-neon
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's stronger Gemini 4 for hard work, above Hydrogen and dearer. Reads images, and can be asked to think from low to xhigh."
+      benchmark: { intelligence_index: 60 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: gemini
+      model: gemini-4-carbon
+      region: eu
+      endpoint: https://europe-west4-aiplatform.googleapis.com
+      description: "Google's strongest Gemini 4, for the hardest reasoning. Reads images, thinks longest and is slow to answer."
+      benchmark: { intelligence_index: 60 }
+      context_window: 1048576
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: unspecified
+
+    - provider: mistral
+      model: mistral-large-latest
+      region: eu
+      endpoint: https://api.mistral.ai/v1
+      description: "Mistral's flagship EU-hosted model. Reads images, and keeps inference in the EU."
+      context_window: 128000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: high-quality
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
+
+    - provider: mistral
+      model: mistral-small-latest
+      region: eu
+      endpoint: https://api.mistral.ai/v1
+      description: "Mistral's fast EU-hosted model for low-latency turns. Reads images."
+      context_window: 128000
+      languages: [ar, de, en, es, fr, hi, id, it, ja, ko, nl, pl, pt, ru, th, tr, vi, zh]
+      realtime: true
+      tier: low-latency
+      input_modalities: [image]
+      data_policy:
+        trains_on_data: "no"
+        retention: 30d
 
   # A title offers a shortcut to someone picking a model, in the order written here, so
   # the one a conversation gets by default comes first.

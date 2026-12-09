@@ -266,6 +266,34 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 	return onTheConfigAsItIs(func() (*syncAgentResponse, error) { return s.trySyncAgent(ctx, request) })
 }
 
+// saveOwner writes the organization and the app as the proxy named them when they are new or
+// their names (or the app's organization) changed. An organization keeps its tier.
+func (s *Server) saveOwner(ctx context.Context, caller owner) error {
+	org, app := caller.organization, caller.app
+	if org.ID == "" || org.Name == "" {
+		return nil
+	}
+	stored, err := s.store.Organizations.Get(ctx, org.ID)
+	switch {
+	case errors.Is(err, store.ErrNoOrganization):
+		err = s.store.Organizations.Upsert(ctx, &org)
+	case err == nil && stored.Name != org.Name:
+		stored.Name = org.Name
+		err = s.store.Organizations.Upsert(ctx, &stored)
+	}
+	if err != nil || app.ID == "" || app.Name == "" {
+		return err
+	}
+	known, err := s.store.Apps.Get(ctx, app.ID)
+	switch {
+	case errors.Is(err, store.ErrNoApp):
+		return s.store.Apps.Upsert(ctx, &app)
+	case err == nil && (known.Name != app.Name || known.OrganizationID != app.OrganizationID):
+		return s.store.Apps.Upsert(ctx, &app)
+	}
+	return err
+}
+
 // trySyncAgent is one try of syncAgent, on the config as it reads it.
 func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*syncAgentResponse, error) {
 	customerID, ok := CustomerFrom(ctx)
@@ -279,6 +307,10 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 
 	if s.store == nil {
 		return nil, errNoConfigs
+	}
+	// For the operator's Slack notices; a sync is not refused for them.
+	if err := s.saveOwner(ctx, ownerFrom(ctx)); err != nil {
+		s.logger.Warn("could not record the organization's and the app's names", "app", customerID, "error", err)
 	}
 
 	existing, err := s.store.AgentConfigs.GetByName(ctx, customerID, name)

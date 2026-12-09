@@ -1473,6 +1473,10 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = context.WithValue(ctx, ownerContextKey{}, owner{
+				organization: store.Organization{ID: principal.OrganizationID, Name: principal.OrganizationName},
+				app:          store.App{ID: principal.AppID, OrganizationID: principal.OrganizationID, Name: principal.AppName},
+			})
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
@@ -1705,6 +1709,22 @@ func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFr
 
 // OrganizationFrom returns the organization the request's customer belongs to.
 func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
+
+// ownerContextKey holds the organization and the app a request was made for.
+type ownerContextKey struct{}
+
+// owner is the organization and the app a request was made for.
+type owner struct {
+	organization store.Organization
+	app          store.App
+}
+
+// ownerFrom returns the organization and the app the request was made for. Their names are
+// empty outside proxy mode or when the proxy named none.
+func ownerFrom(ctx context.Context) owner {
+	held, _ := ctx.Value(ownerContextKey{}).(owner)
+	return held
+}
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.

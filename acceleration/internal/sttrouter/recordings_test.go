@@ -38,7 +38,7 @@ func (s *RecordingsSuite) SetupSuite() {
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	s.recordings, err = NewRecordings(Options{Config: s.config, Transcribers: transcribers})
 	s.Require().NoError(err)
 }
@@ -101,7 +101,7 @@ func (s *RecordingsSuite) TestTheHintsOfARecordingDecideWhichRecordedShortcutSer
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	recordings, err := NewRecordings(Options{Config: config, Transcribers: transcribers})
 	s.Require().NoError(err)
 
@@ -166,7 +166,7 @@ func (s *RecordingsSuite) TestALiveSessionOnTheEnglishShortcutStillStreamsAtFlux
 	registry := NewRegistry()
 	registry.Register("deepgram", func(routing.Spec) (stt.STT, error) {
 		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	router, err := New(Options{Config: s.config, Registry: registry})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -182,7 +182,7 @@ func (s *RecordingsSuite) TestMicrosoftMAITranscribe25ServesBatchRecordingsAndNo
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{provider: "deepgram", model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	transcribers.Register("microsoft", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{provider: "microsoft", model: spec.Model}, nil
 	})
