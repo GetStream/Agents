@@ -40,6 +40,41 @@ func (s *AgentSuite) TestAToolAskedForInASpokenTurnIsForWhoeverSpokeIt() {
 	}
 }
 
+// senderTool records who sent the typed turn of each call it runs, nil for a call of a turn
+// nobody typed.
+func senderTool(seen chan *routing.Caller) *stubToolRunner {
+	return &stubToolRunner{run: func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
+		var sent *routing.Caller
+		if sender, ok := SenderFrom(ctx); ok {
+			sent = &sender
+		}
+		seen <- sent
+		return llm.TextParts("order 12 ships tomorrow"), nil
+	}}
+}
+
+// A spoken turn has no sender. A zero sender on its call would read as an anonymous caller, who
+// may not answer approvals, so a signed-in user's spoken call would be refused at once.
+func (s *AgentSuite) TestAToolAskedForInASpokenTurnHasNoSender() {
+	s.ownsTools("")
+	s.join(true)
+	seen := make(chan *routing.Caller, 1)
+	s.agent.options.ToolRunner = senderTool(seen)
+	s.model.reply = []string{"Let me check the order."}
+	s.asksFor("lookup_order", `{"order":"12"}`)
+	jean := stt.Participant{ID: "jean-phone", UserID: "jean", Name: "Jean"}
+
+	s.speak(jean)
+	s.says(jean, "where is my order")
+
+	select {
+	case sender := <-seen:
+		s.Nil(sender, "a spoken turn's call carried a sender")
+	case <-time.After(settleFor):
+		s.Fail("the tool never ran")
+	}
+}
+
 // AI-3464: in a channel of a type an agent config answers in, a tool call is for the person who
 // wrote the message its turn answers (WithWriter), turn by turn: Anya's turn is hers, Ben's next
 // one his, a turn nobody wrote there is nobody's, and a writer goes before the caller who relayed
