@@ -1297,12 +1297,15 @@ func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfNoConfigGetsThe
 
 // When the config of a guest's session was deleted, a backend can still continue the session that
 // ended here. There is no config to give back the features from, so it keeps the guest's features
-// and the router logs why, once a minute.
+// and the router logs why, once a minute. The guest's own continue reads no config, so it logs nothing.
 func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigKeepsTheGuestsFeatures() {
 	configID := s.schedulingConfig()
 	backend := s.serverClient.actingFor(s.guestClient)
 	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusOK, s.guestClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+	s.Empty(s.unreadConfigLines(), "the guest's continue")
 
 	for range 2 {
 		s.endHere(opened.Id)
@@ -1312,14 +1315,20 @@ func (s *PermissionsSuite) TestABackendContinuingAGuestsSessionOfADeletedConfigK
 		s.NotContains(s.heldSession(opened.Id).Tools(), "search")
 		s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
 	}
+	logged := s.unreadConfigLines()
+	s.Require().Len(logged, 1)
+	s.Contains(logged[0], "session="+opened.Id)
+}
+
+// unreadConfigLines are the lines logged when a backend's session could not read its config.
+func (s *PermissionsSuite) unreadConfigLines() []string {
 	var logged []string
 	for line := range strings.Lines(s.logged.String()) {
 		if strings.Contains(line, "could not read a session's config, so its backend gets the features a device had") {
 			logged = append(logged, line)
 		}
 	}
-	s.Require().Len(logged, 1)
-	s.Contains(logged[0], "session="+opened.Id)
+	return logged
 }
 
 // The control: a device's carry-on is checked again in full, so it needs no config to give anything
