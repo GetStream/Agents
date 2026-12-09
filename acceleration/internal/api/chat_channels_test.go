@@ -14,11 +14,15 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -409,6 +413,33 @@ func (s *ChatInboundQueueSuite) ofType(channelType string) string {
 type ChatGuestSuite struct{ AppHooksSuite }
 
 func TestChatGuestSuite(t *testing.T) { runSuite(t, new(ChatGuestSuite)) }
+
+// ShadowChatGuestSuite reruns the Chat guest setup with ROUTER_PERMISSIONS_MODE=shadow, the mode production runs in.
+type ShadowChatGuestSuite struct{ ChatGuestSuite }
+
+func TestShadowChatGuestSuite(t *testing.T) {
+	shadow := new(ShadowChatGuestSuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSerialSuite(t, shadow)
+}
+
+func (s *ShadowChatGuestSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAChatGuestKeepsEveryFeatureInShadowAndIsOnlyCounted")
+	s.ChatGuestSuite.BeforeTest(suiteName, testName)
+}
+
+// In shadow a Chat guest keeps what enforce takes out of their session, and each feature taken out is counted.
+func (s *ShadowChatGuestSuite) TestAChatGuestKeepsEveryFeatureInShadowAndIsOnlyCounted() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.SessionConnectors))
+	before := testutil.ToFloat64(counted)
+
+	offered, _ := s.answered(s.rota(), map[string]any{"id": "guest-" + s.utils.uuid(), "role": "guest"}, "guest")
+
+	s.Contains(offered, "search")
+	s.Contains(offered, "run_code")
+	s.Contains(offered, "crm__echo")
+	s.Equal(1.0, testutil.ToFloat64(counted)-before)
+}
 
 func (s *ChatGuestSuite) SetupSuite() {
 	s.sessionSearch = true
