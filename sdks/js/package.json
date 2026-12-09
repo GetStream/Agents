@@ -50,6 +50,10 @@
     "./react/a2ui": {
       "types": "./dist/react/a2ui.d.ts",
       "default": "./dist/react/a2ui.js"
+    },
+    "./react/a2ui-engine": {
+      "types": "./dist/react/a2ui-engine.d.ts",
+      "default": "./dist/react/a2ui-engine.js"
     }
   },
   "files": [

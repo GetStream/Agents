@@ -1,6 +1,7 @@
 // The catalogs a reply's surfaces are made with: the basic catalog, the app's components and its
 // tools, with each platform's views of the components.
 import {
+  A2uiExpressionError,
   Catalog,
   type ComponentApi,
   createFunctionImplementation,
@@ -28,6 +29,11 @@ export type A2UICatalogsOptions = {
   onComponentError: (component: AIUIComponent, error: unknown) => void;
   /** Opens a link the agent's `openUrl` asks for, the way the host allows. */
   openUrl: (url: string) => void;
+  /**
+   * The only schemes `openUrl` passes to `openUrl`, refusing others as the A2UI core does, such as
+   * the specification's `http`, `https`, `mailto` and `tel`. Every link reaches `openUrl` without.
+   */
+  openUrlSchemes?: readonly string[] | undefined;
   /**
    * One of the app's components as the platform draws it, from its definition in the catalog.
    * The definition itself, for a platform that draws it as it walks the surface, by default.
@@ -77,6 +83,62 @@ const withTimeout = (name: string, running: Promise<unknown>) =>
     );
   });
 
+type Alternatives = { anyOf?: unknown; oneOf?: unknown };
+
+// A schema of only keywords such as `required`, as an alternative often is, typed as the object
+// it describes: the A2UI core reads one without a type or properties as a map of the arguments'
+// own schemas.
+const asObjectSchemas = (node: unknown): unknown => {
+  if (Array.isArray(node)) return node.map(asObjectSchemas);
+  if (typeof node !== "object" || node === null) return node;
+  const schema = Object.fromEntries(Object.entries(node).map(([key, value]) => [key, asObjectSchemas(value)]));
+  return Array.isArray(schema.required) && schema.type === undefined && schema.properties === undefined
+    ? { ...schema, type: "object" }
+    : schema;
+};
+
+/**
+ * What is wrong with a tool's resolved arguments for the alternatives at the top of its input
+ * schema, which the A2UI core lets through: they match exactly one of its `oneOf` and at least
+ * one of its `anyOf`. Each alternative is checked with the rest of the schema, as the A2UI core
+ * checks the schema itself. Nothing when the schema has neither.
+ */
+const alternativesCheckOf = (
+  catalogId: string,
+  tool: AIUIClientToolDefinition,
+): ((args: Record<string, unknown>) => string | undefined) | undefined => {
+  const document = asObjectSchemas(
+    a2uiAppCatalogDocument(catalogId, [], { bindings: false, tools: [tool] }),
+  ) as ReturnType<typeof a2uiAppCatalogDocument>;
+  const call = document.functions?.[tool.name] as { properties: { args: Record<string, unknown> } } | undefined;
+  if (!call) return undefined;
+  const { anyOf, oneOf, ...rest } = call.properties.args as Record<string, unknown> & Alternatives;
+  const checksOf = (alternatives: unknown) =>
+    Array.isArray(alternatives)
+      ? alternatives.map((alternative) => {
+          const args = { allOf: [rest, alternative] };
+          const api = Catalog.fromJson(
+            { ...document, functions: { [tool.name]: { ...call, properties: { ...call.properties, args } } } } as never,
+            A2UI_VERSION,
+          ).functions.get(tool.name);
+          return (value: Record<string, unknown>) => api?.schema.safeParse(value).success ?? true;
+        })
+      : undefined;
+  const exactlyOne = checksOf(oneOf);
+  const atLeastOne = checksOf(anyOf);
+  if (!exactlyOne && !atLeastOne) return undefined;
+  return (args) => {
+    const matched = exactlyOne?.filter((matches) => matches(args)).length;
+    if (matched !== undefined && matched !== 1) {
+      return `${tool.name}'s arguments match ${matched} of its oneOf alternatives rather than one`;
+    }
+    if (atLeastOne && !atLeastOne.some((matches) => matches(args))) {
+      return `${tool.name}'s arguments match none of its anyOf alternatives`;
+    }
+    return undefined;
+  };
+};
+
 // The app's tools as functions of the catalog, each running the tool with none of what the person
 // typed into an obscured field. One named like a function of the basic catalog is left out: the
 // basic catalog's own come first.
@@ -101,18 +163,22 @@ const toolFunctionsOf = (
         A2UI_VERSION,
       ).functions.get(tool.name);
       if (!api) return [];
+      const alternativesProblem = alternativesCheckOf(catalogId, tool);
       return [
         createFunctionImplementation(
           api as never,
-          (args: Record<string, unknown>, context?: DataContext) =>
-            withTimeout(
+          (args: Record<string, unknown>, context?: DataContext) => {
+            const problem = alternativesProblem?.(args ?? {});
+            if (problem) throw new A2uiExpressionError(problem, tool.name);
+            return withTimeout(
               tool.name,
               runTool(
                 tool.name,
                 withoutSecretValues(args ?? {}, secretValuesOf(context?.surface)),
                 { userInitiated: context?.isUserActivated ?? false },
               ),
-            ),
+            );
+          },
         ) as FunctionImplementation,
       ];
     } catch (error) {
@@ -138,6 +204,7 @@ export const a2uiCatalogsOf = ({
   onComponentError,
   onToolError,
   openUrl,
+  openUrlSchemes,
   remove = [],
   runTool,
   tools,
@@ -149,7 +216,7 @@ export const a2uiCatalogsOf = ({
       string,
       FunctionApi
     >,
-    { locale, openUrl },
+    { locale, openUrl, openUrlSchemes },
   );
   functions.push(
     ...toolFunctionsOf(catalogId, new Set(definitions.functions.keys()), {

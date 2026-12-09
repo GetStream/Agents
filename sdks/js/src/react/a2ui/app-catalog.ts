@@ -38,39 +38,40 @@ const dynamic = (schema: AIUIJSONSchema) => ({
   ],
 });
 
-// A reference to a definition of the schema it is in, such as `#/$defs/Address`.
-const LOCAL_DEFINITION = /^#\/(?:\$defs|definitions)\//;
+// A reference within the schema it is in, such as `#/$defs/Address` or `#/properties/origin`.
+const LOCAL_REFERENCE = /^#(?:\/|$)/;
+
+// A tool's name as one step of a JSON pointer.
+const pointerStep = (name: string) => name.replace(/~/g, "~0").replace(/\//g, "~1");
 
 /**
- * A tool's input schema as it can sit in the catalog document: its definitions (`$defs`, or the
- * older `definitions`) move to the document's own `$defs`, under the tool's name, so they don't
- * meet another tool's, and its references to them name them there. Every other keyword it has,
- * such as `oneOf`, stays as the app wrote it.
+ * A tool's input schema as it can sit in the catalog document, where its references would
+ * otherwise resolve against the document rather than the schema: a schema with references keeps
+ * its whole self in the document's `$defs`, under the tool's name, and each reference, such as
+ * `#/$defs/Address` or `#/properties/origin`, names the same place there. The schema the
+ * arguments are checked against is the same, without its definitions, which stay in that copy.
+ * Every other keyword it has, such as `oneOf`, stays as the app wrote it.
  */
 const toolSchemaOf = (tool: AIUIClientToolDefinition) => {
-  const { $defs, definitions, ...schema } = (tool.inputSchema ?? { additionalProperties: true }) as Record<
-    string,
-    unknown
-  >;
-  const renamed = (node: unknown): unknown => {
-    if (Array.isArray(node)) return node.map(renamed);
+  const original = (tool.inputSchema ?? { additionalProperties: true }) as Record<string, unknown>;
+  let refers = false;
+  const root = `#/$defs/${pointerStep(tool.name)}`;
+  const rebased = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(rebased);
     if (typeof node !== "object" || node === null) return node;
     return Object.fromEntries(
-      Object.entries(node).map(([key, value]) => [
-        key,
-        key === "$ref" && typeof value === "string" && LOCAL_DEFINITION.test(value)
-          ? value.replace(LOCAL_DEFINITION, `#/$defs/${tool.name}.`)
-          : renamed(value),
-      ]),
+      Object.entries(node).map(([key, value]) => {
+        if (key === "$ref" && typeof value === "string" && LOCAL_REFERENCE.test(value)) {
+          refers = true;
+          return [key, root + value.slice(1)];
+        }
+        return [key, rebased(value)];
+      }),
     );
   };
-  const own = { ...(definitions as object | undefined), ...($defs as object | undefined) };
-  return {
-    definitions: Object.fromEntries(
-      Object.entries(own).map(([name, definition]) => [`${tool.name}.${name}`, renamed(definition)]),
-    ),
-    schema: renamed(schema) as Record<string, unknown>,
-  };
+  const whole = rebased(original) as Record<string, unknown>;
+  const { $defs: _defs, definitions: _definitions, ...schema } = whole;
+  return { definitions: refers ? { [tool.name]: whole } : {}, schema };
 };
 
 /**

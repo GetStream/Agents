@@ -363,7 +363,11 @@ export class LiveDriver implements Driver {
     this.loadingOlder = this.transport
       .loadOlderMessages()
       .then(
-        () => true,
+        () => {
+          // A load that worked, as one asked again after a failure, ends that failure.
+          this.failedLoad = undefined;
+          return true;
+        },
         (error: unknown) => {
           if (!this.closed) {
             this.failedLoad = failureOf(error);

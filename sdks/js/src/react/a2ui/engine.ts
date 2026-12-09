@@ -32,6 +32,12 @@ export type A2UIEngineOptions = {
   onError?: ((error: A2UIError, messageId?: string) => void) | undefined;
   /** The basic catalog's components and functions the renderer leaves out. */
   remove?: string[] | undefined;
+  /**
+   * The only schemes the agent's `openUrl` may open, as `A2UI_OPEN_URL_SCHEMES` lists the
+   * specification's. Without, every link goes to the host, which opens web and email links by
+   * default and leaves the rest, such as the app's deep links, to the app's own `open`.
+   */
+  openUrlSchemes?: readonly string[] | undefined;
 };
 
 /**
@@ -83,6 +89,7 @@ export abstract class A2UIEngine implements AIUIEngine {
           message: `The tool ${tool.name} can't join the catalog: ${error instanceof Error ? error.message : String(error)}`,
         }),
       openUrl: (url) => this.host.open(url),
+      openUrlSchemes: this.engineOptions.openUrlSchemes,
       remove: this.engineOptions.remove,
       runTool: (name, args, options) => this.host.runTool(name, args, options),
       tools: this.host.toolDefinitions,
@@ -134,6 +141,9 @@ export abstract class A2UIEngine implements AIUIEngine {
     return {};
   }
 }
+
+/** The links the A2UI specification's `openUrl` opens: web, email and phone links. */
+export const A2UI_OPEN_URL_SCHEMES: readonly string[] = ["http", "https", "mailto", "tel"];
 
 /** What every platform's A2UI renderer is made with. */
 export type A2UIRendererCoreOptions = A2UIEngineOptions & {

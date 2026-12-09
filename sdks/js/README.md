@@ -1212,7 +1212,8 @@ reasoning, tool calls and sign-ins, the composer's state and send (`MessageCompo
 `useComposerSend`), the generated UI's host (`AIUIHost`) and the default strings
 (`coreAgentStrings`). A view of your own, on the web or on React Native, can take the same and
 draw it its own way. `/react/a2ui` is the A2UI runtime both packages draw with, over the optional
-peer `@a2ui/web_core`.
+peer `@a2ui/web_core`, and `/react/a2ui-engine` its engine and renderer core without it, for a
+view that loads `@a2ui/web_core` only once a reply shows A2UI.
 
 ## A reply as it is heard
 

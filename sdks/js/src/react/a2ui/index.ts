@@ -12,6 +12,7 @@ export {
 export { A2UI_TOOL_TIMEOUT_MS, type A2UICatalogsOptions, a2uiCatalogsOf } from "./catalogs.js";
 export { A2UIEngineContext, A2UIReplyContext } from "./contexts.js";
 export {
+  A2UI_OPEN_URL_SCHEMES,
   A2UIEngine,
   type A2UIEngineOptions,
   type A2UIRendererCoreOptions,

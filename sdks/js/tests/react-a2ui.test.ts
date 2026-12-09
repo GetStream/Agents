@@ -859,6 +859,76 @@ describe("a2uiCatalogsOf", () => {
     assert.equal(route.schema.safeParse({ from: "Ohrid" }).success, true);
   });
 
+  it("runs a tool only with arguments matching exactly one of its oneOf, and one of its anyOf", async () => {
+    const ran: unknown[] = [];
+    const { catalogs, errors } = catalogsWith({
+      runTool: async (name, args) => {
+        ran.push({ args, name });
+        return "Found";
+      },
+      tools: [
+        {
+          inputSchema: {
+            oneOf: [{ required: ["id"] }, { required: ["name"] }],
+            properties: { id: { type: "string" }, name: { type: "string" } },
+            type: "object",
+          },
+          name: "find",
+        },
+        {
+          inputSchema: {
+            anyOf: [{ required: ["city"] }, { $ref: "#/$defs/Near" }],
+            $defs: { Near: { required: ["lat", "lng"] } },
+            properties: { city: { type: "string" }, lat: { type: "number" }, lng: { type: "number" } },
+            type: "object",
+          },
+          name: "weather",
+        },
+      ],
+    });
+    assert.deepEqual(errors, []);
+    const context = { isUserActivated: true, surface: undefined } as unknown as DataContext;
+    const find = catalogs[0]!.functions.get("find") as FunctionImplementation;
+    await assert.rejects(async () => find.execute({}, context), /match 0 of its oneOf/);
+    await assert.rejects(async () => find.execute({ id: "23", name: "Ohrid" }, context), /match 2 of its oneOf/);
+    assert.equal(await find.execute({ name: "Ohrid" }, context), "Found");
+    const weather = catalogs[0]!.functions.get("weather") as FunctionImplementation;
+    await assert.rejects(async () => weather.execute({ lat: 41.1 }, context), /none of its anyOf/);
+    assert.equal(await weather.execute({ lat: 41.1, lng: 20.8 }, context), "Found");
+    assert.equal(await weather.execute({ city: "Ohrid", lat: 41.1, lng: 20.8 }, context), "Found");
+    assert.deepEqual(ran, [
+      { args: { name: "Ohrid" }, name: "find" },
+      { args: { lat: 41.1, lng: 20.8 }, name: "weather" },
+      { args: { city: "Ohrid", lat: 41.1, lng: 20.8 }, name: "weather" },
+    ]);
+  });
+
+  it("resolves a tool's reference to its own property, as within its schema", () => {
+    const { catalogs, errors } = catalogsWith({
+      runTool: async () => "Routed",
+      tools: [
+        {
+          inputSchema: {
+            properties: {
+              destination: { $ref: "#/properties/origin" },
+              origin: { properties: { city: { type: "string" } }, required: ["city"], type: "object" },
+            },
+            required: ["origin", "destination"],
+            type: "object",
+          },
+          name: "route",
+        },
+      ],
+    });
+    assert.deepEqual(errors, []);
+    const route = catalogs[0]!.functions.get("route") as FunctionImplementation;
+    assert.equal(
+      route.schema.safeParse({ destination: { city: "Struga" }, origin: { city: "Ohrid" } }).success,
+      true,
+    );
+    assert.equal(route.schema.safeParse({ destination: { town: "Struga" }, origin: { city: "Ohrid" } }).success, false);
+  });
+
   it("tells the agent a tool's whole input schema, with its definitions and its alternatives", () => {
     const document = a2uiAppCatalogDocument("app", [], {
       bindings: false,
@@ -876,8 +946,8 @@ describe("a2uiCatalogsOf", () => {
     }) as { $defs?: unknown; functions?: Record<string, { properties: { args: Record<string, unknown> } }> };
     const args = document.functions!.find!.properties.args;
     assert.deepEqual(args.oneOf, [{ required: ["id"] }, { required: ["name"] }]);
-    assert.deepEqual(args.properties, { id: { $ref: "#/$defs/find.Id" }, name: { type: "string" } });
-    assert.deepEqual(document.$defs, { "find.Id": { type: "string" } });
+    assert.deepEqual(args.properties, { id: { $ref: "#/$defs/find/$defs/Id" }, name: { type: "string" } });
+    assert.deepEqual(Object.keys(document.$defs as object), ["find"]);
   });
 
   it("gives up on a tool that doesn't answer in time", async () => {

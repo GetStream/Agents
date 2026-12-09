@@ -404,8 +404,17 @@ type Execute = (args: Args, context: DataContext) => unknown;
  */
 export const basicFunctionsOf = (
   apis: Map<string, FunctionApi>,
-  { locale, openUrl }: { openUrl: (url: string) => void; locale?: string | undefined },
+  {
+    locale,
+    openUrl,
+    openUrlSchemes,
+  }: {
+    openUrl: (url: string) => void;
+    locale?: string | undefined;
+    openUrlSchemes?: readonly string[] | undefined;
+  },
 ): FunctionImplementation[] => {
+  const schemes = openUrlSchemes && new Set(openUrlSchemes.map((scheme) => scheme.toLowerCase()));
   const resolved = resolveLocale(locale);
   const number = (value: unknown) => Number(value);
   const optionalNumber = (value: unknown) => (value === undefined ? undefined : Number(value));
@@ -435,9 +444,17 @@ export const basicFunctionsOf = (
     numeric: ({ max, min, value }) =>
       validateNumeric(value, optionalNumber(min), optionalNumber(max)),
     // The host decides which links open: by default web and email links, and with the app's own
-    // `open`, whatever the app opens, such as its own deep links.
+    // `open`, whatever the app opens, such as its own deep links. A platform that names
+    // `openUrlSchemes` refuses the rest first, as the A2UI core's own openUrl reports them.
     openUrl: ({ url }) => {
-      if (typeof url === "string") openUrl(url);
+      if (typeof url !== "string") return;
+      if (schemes) {
+        const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url.trim())?.[1]?.toLowerCase();
+        if (!scheme || !schemes.has(scheme)) {
+          throw new A2uiExpressionError(`Unsupported URL scheme: ${scheme ?? url}`, "openUrl");
+        }
+      }
+      openUrl(url);
     },
     or: ({ values }) => atLeastTwo(values, "or").some(isTruthyOrValid),
     pluralize: (args) => pluralize(number(args.value), args, resolved),

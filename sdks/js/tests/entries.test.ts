@@ -49,7 +49,7 @@ function loaded(entry: string): Set<string> {
   return seen;
 }
 
-const REACT_ENTRIES = ["react.ts", "react/a2ui.ts"];
+const REACT_ENTRIES = ["react.ts", "react/a2ui.ts", "react/a2ui-engine.ts"];
 
 describe("the modules each entry reaches", () => {
   it("never reach the optional @stream-io/video-client, which only the /video entry needs", () => {
@@ -79,10 +79,10 @@ describe("the modules each entry reaches", () => {
     }
   });
 
-  it("let a view load the A2UI core late: the engine and the instructions reach it only by a dynamic import or a type", () => {
-    // What a web renderer imports before a reply shows A2UI. The core comes with `./kit.js` and
-    // `./instructions-text.js`, which the view loads later.
-    for (const entry of ["react/a2ui/engine.ts", "react/a2ui/instructions.ts", "react/a2ui/errors.ts"]) {
+  it("let a view load the A2UI core late: the /react/a2ui-engine entry never reaches it", () => {
+    // What a web renderer imports before a reply shows A2UI. The core comes with `/react/a2ui`,
+    // which the view loads later.
+    for (const entry of ["react/a2ui-engine.ts"]) {
       const offending = [...loaded(entry)].filter((file) => VALUE_IMPORT("@a2ui/web_core").test(read(file)));
       assert.deepEqual(offending, [], `${entry} loads it through ${offending.join(", ")}`);
     }
