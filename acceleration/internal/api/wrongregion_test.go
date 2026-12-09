@@ -387,7 +387,7 @@ func (s *WrongRegionPeerSuite) TestANodeWithNoStoreServesARequestThroughAnEUGate
 	s.Equal(own.StatusCode, answer.StatusCode, "a gateway changed the answer of a node with no store")
 	var failed ErrorResponse
 	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&failed))
-	s.Equal("not_configured", failed.Error.Code)
+	s.Equal(codeNotConfigured, failed.Error.Code)
 }
 
 // WrongRegionWithoutAddressSuite is a node whose region has no address of its own.
