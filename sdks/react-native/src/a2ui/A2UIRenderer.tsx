@@ -15,6 +15,7 @@ import {
   A2UIEngine,
   A2UIEngineContext,
   a2uiEngineKit,
+  type A2UIEngineKit,
   type A2UIError,
   a2uiInstructions,
   A2UIReplyContext,
@@ -129,7 +130,7 @@ export class NativeA2UIEngine extends A2UIEngine {
   }
 
   // React Native loads the A2UI core with the renderer.
-  protected override engineKit() {
+  protected override engineKit(): A2UIEngineKit {
     return a2uiEngineKit;
   }
 

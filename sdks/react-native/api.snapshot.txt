@@ -242,7 +242,12 @@ class AIUICascade: typeof AIUICascade
     static step: 0.1
     delay: (now?: number) => number
     next: any
-type AIUIClientTool = AIUIClientToolDefinition & { run: (args: Record<string, unknown>) => unknown; }
+type AIUIClientTool = {…}
+    description?: string
+    inputSchema?: Record<string, unknown>
+    name: string
+    readOnly?: boolean
+    run: (args: Record<string, unknown>) => unknown
 type AIUIClientToolDefinition = {…}
     description?: string
     inputSchema?: Record<string, unknown>

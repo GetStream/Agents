@@ -1,4 +1,3 @@
-import type { ReasoningPart } from "@stream-io/stream-agents/chat";
 import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   I18nManager,
@@ -21,6 +20,7 @@ import Animated, {
 } from "react-native-reanimated";
 import {
   headingsAsBold,
+  type ReasoningStateProps,
   splitReasoningParagraphs,
   useAIThinkingTurn,
   useReasoningState,
@@ -78,33 +78,16 @@ const ReasoningPanel = ({ isLive, maxHeight, text }: { isLive: boolean; maxHeigh
   );
 };
 
-export type StreamingReasoningViewProps = {
-  /** A round of the model's thinking, whose text, summary and duration it shows. */
-  readonly part?: ReasoningPart | undefined;
-  /** The thinking so far, in place of `part.text`. Blank lines separate paragraphs, and Markdown is rendered. */
-  readonly text?: string | undefined;
-  /** Whether the model is still thinking. `part.isStreaming` by default. */
-  readonly isThinking?: boolean | undefined;
-  /** How long the model thought, in seconds, in place of `part.durationMs`. */
-  readonly duration?: number | undefined;
-  /** A one-line summary beside the header once done, in place of `part.summary`. */
-  readonly summary?: string | undefined;
-  /** When the thinking began (`Date.now()`), for a header that counts from before it showed. */
-  readonly since?: number | undefined;
-  /** Whether the reasoning is open once the model is done. False by default. */
-  readonly initiallyExpanded?: boolean | undefined;
-  /** Whether the reasoning is open while the model thinks. True by default. */
-  readonly showsLiveReasoning?: boolean | undefined;
+/**
+ * A round of the model's thinking, as `ReasoningStateProps` takes it: blank lines in its text
+ * separate paragraphs, and Markdown is rendered. `MessageList` passes the message's id with
+ * `stepKey`, since `part.id` is only unique within a message.
+ */
+export type StreamingReasoningViewProps = ReasoningStateProps & {
   /** How tall the reasoning grows, in points, before it scrolls. 260 by default. */
   readonly maxExpandedHeight?: number | undefined;
   /** A note under the open reasoning, such as how long it is kept. */
   readonly footnote?: ReactNode | undefined;
-  /**
-   * Which round this is, across a conversation: when it changes, the view starts afresh, as for
-   * another reply's round when a list reuses it. `part.id` by default, which is only unique within
-   * a message: `MessageList` passes the message's id with it.
-   */
-  readonly stepKey?: string | undefined;
 };
 
 // A spring with a response of 0.45 and a damping fraction of 0.95: a stiffness of
