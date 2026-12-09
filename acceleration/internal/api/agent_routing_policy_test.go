@@ -417,3 +417,18 @@ func (s *ConfigsSuite) TestASyncOfTheSameHashStoresARoutingPolicyTheStoredConfig
 	s.False(synced.Unchanged)
 	s.storedPolicy(config.ID, "us_only")
 }
+
+// Catches a sync that leaves routing_policy out being read as an empty policy: the stored policy
+// then differs from it, and the config is rewritten on every sync instead of answering unchanged.
+func (s *ConfigsSuite) TestASyncOfTheSameHashWithoutAPolicyLeavesTheStoredPolicyAlone() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "resident-" + s.utils.uuid(), Mode: store.AgentModeVoice,
+		SyncHash: "v1", RoutingPolicy: "us_only"}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+
+	var synced SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": config.Name, "hash": "v1"}, &synced))
+
+	s.True(synced.Unchanged)
+	s.storedPolicy(config.ID, "us_only")
+}
