@@ -21,6 +21,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+// markFailed is the line markRevoked logs when it could not mark a revoked connection.
+const markFailed = "could not mark a revoked connection as needing a reconnect"
+
 // customAtFake stores a custom connector of the test's app made by core.CustomManifest, the
 // manifest createConnector stores, with its MCP endpoint at the fake and the fake's client as the
 // app's own, changed by edit. The API refuses a loopback endpoint, so the test stores what the API
@@ -165,6 +168,7 @@ func (s *AuthorizationsSuite) TestAForcedDeleteOfACustomConnectorWithRevokeOnDel
 	s.assertConnectorDeleted(connector, ids)
 	for _, id := range ids {
 		s.Empty(s.logged.lines(revokeFailed, id))
+		s.Empty(s.logged.lines(markFailed, id))
 	}
 }
 
