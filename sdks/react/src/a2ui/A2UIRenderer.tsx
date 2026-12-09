@@ -4,7 +4,7 @@ import {
   A2UIEngine,
   type A2UIError,
   createA2UIRendererCore,
-} from "@stream-io/stream-agents/react/a2ui";
+} from "@stream-io/stream-agents/react/a2ui-engine";
 
 import type { AIUIHost } from "../generative-ui/AIUIHost.js";
 import {
