@@ -1373,6 +1373,7 @@ func (s *Session) Report(err error, context string) {
 // gave it. Other watchers may be waiting for their own reply, so they must not see it. It is not
 // numbered, so a watcher that resumes is not sent it again, and the agent log does not keep it.
 func (s *Session) ReportTo(watching <-chan Event, err error, context string) {
+	s.logger.Warn("a failure reported to the session's watchers", "session", s.id, "context", context, "error", err)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, attached := range s.watchers {
