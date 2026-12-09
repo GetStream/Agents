@@ -1,6 +1,10 @@
 // The views of a conversation with an agent in React Native, on `AgentSessionState` from
 // `@stream-io/stream-agents/chat`: the counterpart of iOS's StreamAgentsUI.
 
+// Reads the device's network from `@react-native-community/netinfo` when the app has it, so a
+// conversation shows the device offline: React Native has no browser to say so.
+import "./internal/network";
+
 export { AgentSessionView, type AgentSessionViewProps } from "./session/AgentSessionView";
 export {
   type AgentSessionComponentFactory,
@@ -102,3 +106,4 @@ export * from "./shared/message";
 export * from "./shared/tools";
 export * from "./shared/generative-ui";
 export * from "./shared/composer";
+export { type NetworkSource, setNetworkSource } from "@stream-io/stream-agents";
