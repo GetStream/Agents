@@ -343,6 +343,140 @@ describe("loadFolder", () => {
     }
   });
 
+  it("reads a group's definitions written as YAML is usually written, with the schema's numbers and booleans typed", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "name: crew",
+          "tools:",
+          "  - name: device",
+          "    tools: [get_location, list_events, add_reminder]",
+          "    definitions:",
+          "      # Each function the app runs, as the model is told about it.",
+          "      - name: get_location",
+          "        description: Where the person is, as a city.",
+          "        display_title: Checking your location",
+          "        parameters:",
+          "          type: object",
+          "          properties:",
+          "            purpose:",
+          "              type: string",
+          "              description: 'Why the location is needed: one line.'",
+          "",
+          "            accuracy: {type: integer, minimum: 1}",
+          "            label: {type: string, default: \"10\"}",
+          "          required: [purpose]",
+          "          additionalProperties: false",
+          "        approval:",
+          "          title: Share your location?",
+          "          reason_argument: purpose",
+          "      - name: list_events",
+          "        description: |",
+          "          The person's events for a day.",
+          "          # Not a comment: this line is text.",
+          "        parameters:",
+          "          type: object",
+          "          properties:",
+          "            day:",
+          "              type: string",
+          "              enum:",
+          "                - today",
+          "                - tomorrow",
+          "      - {name: add_reminder, description: Adds a reminder., approval: {title: Add it?}}",
+          "  - {name: search, tools: [find_place], definitions: [{name: find_place, description: Finds a place., parameters: {type: object, maxProperties: 2}}]}",
+          "llm: openai/gpt-5.6",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.deepEqual(folder.settings?.tools, [
+      {
+        name: "device",
+        tools: ["get_location", "list_events", "add_reminder"],
+        definitions: [
+          {
+            name: "get_location",
+            description: "Where the person is, as a city.",
+            display_title: "Checking your location",
+            parameters: {
+              type: "object",
+              properties: {
+                purpose: { type: "string", description: "Why the location is needed: one line." },
+                accuracy: { type: "integer", minimum: 1 },
+                label: { type: "string", default: "10" },
+              },
+              required: ["purpose"],
+              additionalProperties: false,
+            },
+            approval: { title: "Share your location?", reason_argument: "purpose" },
+          },
+          {
+            name: "list_events",
+            description: "The person's events for a day.\n# Not a comment: this line is text.\n",
+            parameters: { type: "object", properties: { day: { type: "string", enum: ["today", "tomorrow"] } } },
+          },
+          { name: "add_reminder", description: "Adds a reminder.", approval: { title: "Add it?" } },
+        ],
+      },
+      {
+        name: "search",
+        tools: ["find_place"],
+        definitions: [{ name: "find_place", description: "Finds a place.", parameters: { type: "object", maxProperties: 2 } }],
+      },
+    ]);
+    assert.equal(folder.settings?.llm, "openai/gpt-5.6", "the key after the groups is still read");
+  });
+
+  it("reads a block with blank lines in it, and leaves an indented comment after a blank line out of the key above", async () => {
+    const folder = await loadFolder(
+      await agentDir({
+        "agent.yaml": [
+          "name: jean",
+          "",
+          "  # a note about the name",
+          "tools:",
+          "  - name: booking",
+          "    tools: [lookup_booking]",
+          "",
+          "  - name: refunds",
+          "    tools: [refund_booking]",
+          "",
+          "llm: openai/gpt-5.6",
+          "",
+        ].join("\n"),
+      }),
+    );
+
+    assert.equal(folder.settings?.name, "jean");
+    assert.deepEqual(folder.settings?.tools, [
+      { name: "booking", tools: ["lookup_booking"] },
+      { name: "refunds", tools: ["refund_booking"] },
+    ]);
+    assert.equal(folder.settings?.llm, "openai/gpt-5.6");
+  });
+
+  it("refuses a tool definition it would otherwise have to guess at, as Go does", async () => {
+    const group = "tools:\n  - name: device\n    tools: [get_location]\n    definitions:\n";
+    for (const [declaration, reason] of [
+      [group + "      - {description: Where the person is.}\n", /a tool definition needs a name/],
+      [group + "      - {name: get_location, summary: Where.}\n", /"summary" is not something a tool definition says/],
+      [group + "      - {name: get_location, parameters: object}\n", /parameters must be a JSON Schema object/],
+      [group + "      - {name: get_location, approval: Share it}\n", /approval must be a mapping/],
+      [group + "      - {name: get_location, approval: {title: Share it, button: Yes}}\n", /"button" is not something an approval says/],
+      [group + "      - get_location\n", /a tool definition is a mapping/],
+      ["tools:\n  - name: device\n    tools: [get_location]\n    definitions: get_location\n", /definitions must be a list/],
+      [group + "      - name: get_location\n        parameters:\n          type: object\n            extra: 1\n", /cannot be read/],
+      [group + "      - name: get_location\n        name: again\n", /"name" is written twice/],
+    ] as const) {
+      await assert.rejects(
+        async () => loadFolder(await agentDir({ "agent.yaml": declaration })),
+        reason,
+        declaration,
+      );
+    }
+  });
+
   it("reads every agent.yaml in this repository's examples", async () => {
     const repo = join(import.meta.dirname, "..", "..", "..", "..");
     for (const dir of [
