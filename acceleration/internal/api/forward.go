@@ -50,7 +50,7 @@ const unreachableNode = "the node running this session could not be reached"
 // node cannot read the body, this node refuses the request and logs it.
 func (s *Server) onOwningNode(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.inPolicyShard(w, r) {
+		if s.refusedAtForeignEdge(w, r) || s.inPolicyShard(w, r) {
 			return
 		}
 		address, elsewhere, failure := s.owningNode(r)

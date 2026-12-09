@@ -1999,6 +1999,7 @@ before its app moved. The router answers it at once:
 | New work whose `routing_policy` keeps it in a geography outside this shard | 503 `shard_unavailable` |
 | A request about a session, a call or a conversation that another shard holds or runs, or a read of another shard's logs or invocations | 503 `shard_unavailable`: send it to the routers of that region |
 | A vendor's callback about a call another shard placed | 503 `shard_unavailable`, so the vendor sends it again |
+| A request of an app whose `routing_policy` keeps it in a geography (`us_only`, `eu_only`, `canada_only`), sent through a gateway outside that geography to a router inside it. The gateway names its own region in `X-Stream-Edge-Region`. | 403 `wrong_region`. The `Stream-Region-URL` header holds this region's `region_public_url`: send the request there. If the router cannot read the app's policy, it answers 503 `unavailable`. A hook or a vendor's callback is answered as usual |
 | A message in a conversation that a session in another shard answers in | Not answered here, so the conversation never has two agents writing in it |
 | A call for a dispatch worker connected in another shard | The call goes to a worker connected in this shard. With none connected here, the call is refused, because a router dials the node it hands a call to and cannot reach a node of another shard |
 | A message for a dispatch worker connected in another shard | The message goes to a worker connected in this shard, or else to one in another shard over the shared Redis, which answers it. With no worker connected anywhere, the message is left unanswered, as when no worker is connected at all |
@@ -2030,6 +2031,11 @@ URL, run `router phone move-twilio --apply --app <id>` in that app's region. The
 `public_url`: the app's Stream call hook (one for every region, so each event arrives once),
 connector OAuth and the registrar's reports. The router does not start with `region_public_url`
 and no `public_url`. When `region_public_url` is not set, vendors get `public_url`, as before.
+
+`region_public_url` also turns on the `wrong_region` refusal in the table above, on a router with
+`shard_routing`. A router without it serves a request that came through a foreign gateway, as
+before. Unsetting `region_public_url` is the only way to turn the refusal off, and it also moves
+the vendors' callbacks back to `public_url`.
 
 Before you roll a region back to a build that does not read `region_public_url`, move its numbers
 back to `public_url`: run `router phone move-twilio --apply` with `region_public_url` unset. The
