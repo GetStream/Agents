@@ -608,14 +608,15 @@ func (s *AuthorizationsSuite) beforeQueryOnce(value string, run func()) {
 }
 
 // grantReads runs act on the context of each read of a custom connector's granted connections,
-// while it is set, so a test holds that read or fails it.
+// while it is set, so a test holds that read or fails it. It matches the revoke_on_delete filter
+// only that read has, so the store delete's own queries are not touched.
 type grantReads struct {
 	act atomic.Pointer[func(context.Context) context.Context]
 }
 
 func (g *grantReads) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	act := g.act.Load()
-	if act == nil || !strings.Contains(event.Query, `cc.credentials_sealed <> ''::bytea`) {
+	if act == nil || !strings.Contains(event.Query, `cd.manifest->'revoke_on_delete' = 'true'::jsonb`) {
 		return ctx
 	}
 	return (*act)(ctx)
@@ -861,8 +862,9 @@ func (s *AuthorizationsSuite) TestAForcedDeleteWithoutRevokeOnDeleteReadsNoRevis
 }
 
 // A forced delete reads which grants to revoke before it deletes anything, even for a connector
-// without revoke_on_delete, so a failure of that read is a 500 that changes nothing. Before
-// revoke_on_delete the same delete answered 204.
+// without revoke_on_delete, so a failure of that read is a 500 that changes nothing. On the base,
+// where nothing is read first, a failure of only that read does not stop the delete, which
+// answers 204.
 func (s *AuthorizationsSuite) TestAForcedDeleteWithoutRevokeOnDeleteWhoseGrantReadFailsChangesNothing() {
 	connector := s.customAtFake(func(*core.CustomConnector) {})
 	ids := s.connectedAppConnections(connector, 2)
