@@ -109,6 +109,26 @@ const useVoiceAudioLevel = (voice: VoiceState, isActive: boolean): SharedValue<n
 };
 
 /**
+ * Plays `voice`'s next call on the speaker, and hands the audio back once that call is over, even
+ * when the view has gone by then, such as to a minimized call.
+ */
+const routeCallAudio = (voice: VoiceState) => {
+  startCallAudio();
+  let joined = false;
+  const unsubscribe = voice.state.subscribeWithSelector(
+    ({ isActive }) => ({ isActive }),
+    ({ isActive }) => {
+      if (isActive) {
+        joined = true;
+      } else if (joined) {
+        unsubscribe();
+        stopCallAudio();
+      }
+    },
+  );
+};
+
+/**
  * A spoken conversation with an agent: its glow or wave, moving with whoever talks, what it is
  * doing, the tools it calls, the captions, a tool's question, and the buttons to start, mute and
  * hang up. It asks for the microphone before the call, and plays the call on the speaker. The
@@ -144,34 +164,18 @@ export const VoiceView = ({
   const audioLevel = useVoiceAudioLevel(voice, isActive);
   const [microphoneRefused, setMicrophoneRefused] = useState(false);
 
-  // Whether this view routed the call's audio, which it hands back once the call is over.
-  const routed = useRef(false);
   const start = useCallback(async () => {
     setMicrophoneRefused(false);
     if (!(await requestMicrophone())) {
       setMicrophoneRefused(true);
       return;
     }
-    startCallAudio();
-    routed.current = true;
+    const { canStart: startable, isActive: active } = voice.state.getLatestValue();
+    if (startable && !active) {
+      routeCallAudio(voice);
+    }
     voice.start();
   }, [voice]);
-
-  useEffect(() => {
-    if (!isActive && routed.current) {
-      routed.current = false;
-      stopCallAudio();
-    }
-  }, [isActive]);
-  useEffect(
-    () => () => {
-      if (routed.current) {
-        routed.current = false;
-        stopCallAudio();
-      }
-    },
-    [],
-  );
 
   const started = useRef(false);
   useEffect(() => {

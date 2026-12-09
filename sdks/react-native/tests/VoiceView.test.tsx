@@ -103,12 +103,23 @@ describe("VoiceView", () => {
     expect(screen.getByLabelText("Hang up")).toBeTruthy();
   });
 
-  it("hands the audio back when it goes while the call is up", async () => {
+  it("keeps the call's audio when it goes while the call is up, and hands it back once the call is over", async () => {
     const voice = VoiceState.preview({ phase: { kind: "idle" } });
     const { unmount } = render(<VoiceView voice={voice} />);
     fireEvent.press(screen.getByLabelText("Start voice call"));
     await waitFor(() => expect(mockCallManager.start).toHaveBeenCalled());
     act(() => unmount());
+    expect(mockCallManager.stop).not.toHaveBeenCalled();
+
+    act(() => voice.hangUp());
     expect(mockCallManager.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not route the audio again for a call that is already up", async () => {
+    const voice = VoiceState.preview({ phase: { kind: "idle" } });
+    act(() => voice.start());
+    render(<VoiceView autoStart voice={voice} />);
+    await waitFor(() => expect(screen.getByText("Listening")).toBeTruthy());
+    expect(mockCallManager.start).not.toHaveBeenCalled();
   });
 });
