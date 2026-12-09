@@ -523,9 +523,10 @@ func refuseUnreadable(connection *websocket.Conn) {
 
 // applyCommand carries out one command of a watcher and reports whether the socket keeps reading. Only closing the
 // session ends it.
-// A relayed frame from another node reaches the same switch, so a watcher on either node can do the same things.
-// seat is the socket's caller, watching its events channel and sender the caller whose day a sent turn counts on.
-// closing is set before the close is applied, so the socket knows that the client's own close ended the session.
+// A frame relayed from another node reaches the same switch, so a watcher on either node can do the same things.
+// seat is the socket's caller and what it runs. watching is its events channel. sender is the caller whose day a sent
+// turn counts on. What a command starts outlives the socket that sent it.
+// closing is set before the close is applied, so the socket knows the client's own close ended the session.
 func (s *Server) applyCommand(
 	ctx context.Context, found *session.Session, seat session.Seat, watching <-chan session.Event, sender routing.Caller,
 	command watcherCommand, closing *atomic.Bool,

@@ -93,8 +93,8 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 
 // mayApprove reports whether the person behind call may answer approvals. If not, the call is answered at once, since
 // nobody could answer it before approvalWait ran out. In shadow it counts the refusal and returns true.
-// checkedAtOpen is true when the binding needed approval at session open, which already counted it, so counting again
-// would overstate what enforce takes out.
+// checkedAtOpen is true when session open already counted this binding as needing approval for the session's caller.
+// Counting it again would overstate what enforce takes out. A turn that another sender typed is checked for that sender.
 func (a *approvals) mayApprove(ctx context.Context, spec Spec, checkedAtOpen bool) bool {
 	if a.permissions == nil {
 		return true

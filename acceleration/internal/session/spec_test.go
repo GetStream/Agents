@@ -573,9 +573,9 @@ func (s *SpecSuite) TestDropTakesOutEveryFeaturePermissionCanTakeOut() {
 	s.Empty(checker.Session(s.T().Context(), nothing, asked, configured, nil, "", "").Drop())
 }
 
-// A fork's video, memory and chosen connections are its parent's. The backend chose them when it opened the parent, and
-// a device chose them when it did. A device's fork is refused what its kind may not have. Counting them as the backend's
-// choice would drop them instead. Incognito always comes from the fork's request.
+// A fork copies its parent's video, memory and chosen connections. Whoever opened the parent chose them: the backend or
+// a device. A device's fork is refused what its kind may not have. If the fork counted them as the backend's choice, it
+// would drop them without a refusal. Incognito always comes from the fork's request.
 func (s *SpecSuite) TestAForkCountsWhatItCopiedAsTheBackendsOnlyWhenTheBackendOpenedItsParent() {
 	parent := Spec{
 		Text: true, SearchTarget: noSearch, Incognito: true, VideoSource: "screen", Memory: MemorySpec{UserID: "u"},

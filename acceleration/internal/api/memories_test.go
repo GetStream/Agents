@@ -45,8 +45,8 @@ func (s *MemoriesSuite) SetupTest() {
 	s.useFixture("standard")
 }
 
-// answerToADeviceThatMayNotRead is what a guest or an anonymous device is told: the 403 of
-// enforce, which comes before the check of whose memories it names, and in shadow that check's 400.
+// answerToADeviceThatMayNotRead returns the status a guest or an anonymous device gets. In enforce it is 403, before
+// the router checks whose memories the request names. In shadow it is the 400 from that check.
 func (s *MemoriesSuite) answerToADeviceThatMayNotRead() int {
 	if s.enforced() {
 		return http.StatusForbidden

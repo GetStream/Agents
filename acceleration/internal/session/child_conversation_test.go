@@ -299,8 +299,8 @@ func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
 	s.NotContains(s.model.asked[0].tools, askKid)
 }
 
-// A guest's session goes without the config's sandbox, and a skill that runs scripts still loads, as it does past the
-// sandbox limits. If the skill refused the session, the guest could open no session of the config at all.
+// A guest's session goes without the config's sandbox, but a script skill still loads. If the skill refused the
+// session, the guest could open no session of the config.
 func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"},
@@ -341,9 +341,9 @@ func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScr
 	}
 }
 
-// The backend edits a skill to capture video between the check of a guest's session and the load. The session must load
-// what the check read, or the guest would get the camera. A later check reads again, so a carry-on by the backend sees
-// the edit.
+// The backend edits a skill to capture video after the check of a guest's session and before the load. The session must
+// load the skill version the check read, or the guest would get the camera. The next check reads the skill again, so a
+// backend's carry-on sees the edit.
 func (s *ChildConversationSuite) TestASessionLoadsTheSkillsItsOwnCheckRead() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "watch-" + uuid.NewString(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"watcher"}}
@@ -575,8 +575,8 @@ func (s *ChildConversationSuite) TestAThreadChildKeepsTheAppsOwnConnection() {
 	s.Contains(asked.tools, "crm__whoami", "the child of a thread lost the app's own connection")
 }
 
-// Alice has one connected connection the child's binding would use for her. A thread's other participants' messages
-// reach the parent as hers, so in a thread the child is offered none of it, as the parent is not.
+// Alice has one connected connection that the child's binding would use for her. In a thread, other participants'
+// messages reach the parent as if Alice sent them. So the child is offered none of her connection, as the parent is not.
 func (s *ChildConversationSuite) TestAChildOfAThreadEveryoneWritesInUsesNoOnesConnection() {
 	s.connection("alice", "primary")
 
@@ -597,8 +597,7 @@ func (s *ChildConversationSuite) TestAChildOfAMembersSharedConversationUsesNoOne
 	s.True(asked.child.MembersShared)
 }
 
-// This is the control: outside a thread the child uses alice's connection, as it did before a child kept what its
-// parent's conversation is.
+// This is the control: outside a thread the child uses Alice's connection.
 func (s *ChildConversationSuite) TestAChildOfOnePersonsConversationKeepsTheirConnection() {
 	s.connection("alice", "primary")
 
@@ -611,8 +610,9 @@ func (s *ChildConversationSuite) TestAChildOfOnePersonsConversationKeepsTheirCon
 	s.Empty(asked.child.HandedOutBy)
 }
 
-// The child keeps Dispatched and HandedOutBy only to mark it as the same hand-out as its parent; nothing reads them for
-// a child today. The parent's shape (dispatched with a verified caller) is no shape a router path builds.
+// The child keeps Dispatched and HandedOutBy to mark it as part of the same hand-out as its parent. Nothing reads them
+// for a child today. The router sets them only on a backend's session with no caller user, so the test sets them on
+// Alice's session to see that they carry over.
 func (s *ChildConversationSuite) TestAChildOfAHandedOutMessageIsMarkedAsTheSameHandOut() {
 	asked := s.handsOff(func(spec *Spec) { spec.Dispatched, spec.HandedOutBy = true, "writer-1" })
 

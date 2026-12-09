@@ -80,7 +80,8 @@ func (s *PostureSuite) TestEveryOperationTheSpecDoesNotOpenIsRefusedToEveryDevic
 func (s *PostureSuite) TestEveryOperationTheSpecOpensAnswersEachDeviceAsItsPermissionsSay() {
 	// A default that refused everything would pass the test above and leave nobody able to hold a conversation,
 	// so this test checks the other half: a device is refused only what permission.Operations does not give it,
-	// and then with permission_denied. A signed-in user is refused no open operation.
+	// and then with permission_denied. Any other 401 or 403 is a route that answers a device against its mark.
+	// A signed-in user is refused no open operation.
 	kinds := map[string]auth.Kind{"a guest": auth.KindGuest, "an anonymous caller": auth.KindAnonymous}
 	opened, deniedSomewhere := 0, 0
 	for _, operation := range s.operations() {

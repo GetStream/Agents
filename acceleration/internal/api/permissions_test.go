@@ -460,9 +460,9 @@ func (s *PermissionsSuite) TestAGuestIsRefusedMemory() {
 	s.Contains(message, `"session.memory"`)
 }
 
-// A fork is opened by the device's request, as createSession is. Without the check, a guest could get an incognito
-// session by forking its own. The parent is stopped, so the fork is built from the parent's row and not from a spec that
-// was already checked.
+// A fork is a session the device opens, as createSession is, so it is checked. Without the check, a guest could get an
+// incognito session by forking its own. The parent is stopped, so the router builds the fork from the parent's stored
+// row. A live parent's spec was already checked when the parent opened.
 func (s *PermissionsSuite) TestAGuestsForkIsChecked() {
 	opened := s.guestClient.createSession(CreateSessionRequest{})
 	s.guestClient.stopSession(opened.Id)
@@ -527,9 +527,9 @@ func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsLetIn() {
 	s.guestClient.forkSession(opened.Id, ForkSessionRequest{})
 }
 
-// A guest's own session that shadow let keep memory is still the guest's, so its fork is refused the memory and not
-// stripped of it. Enforce opens no such session for a guest. The test builds one as a guest's carry-on of a backend's
-// session, where the permissions the session already used are not checked again.
+// A guest session that keeps memory can exist only in shadow. A fork of it is refused the memory, not stripped of it,
+// because the session is the guest's. Enforce never opens such a session for a guest, so the test makes one: the guest
+// carries on a backend's session, and the router does not check permissions that session already used.
 func (s *PermissionsSuite) TestAGuestsForkOfItsOwnSessionIsRefusedWhatItKept() {
 	guest := s.data.createGuest()
 	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
@@ -1200,10 +1200,10 @@ func (s *RouterSuite) applyAsAReader(id string, command watcherCommand) <-chan s
 }
 
 // refusedOnlyToTheSender opens a session that the backend runs for the guest, with one socket for the backend and one
-// for the guest. The guest sends a tool_approval frame, which its kind may not send, and the backend then sends a
-// respond. The backend's socket, a second socket of the same guest and a guest that reconnects from before the refusal
-// must read the reply with no error before it. The test chooses the node that holds the guest's socket through the guest
-// client it passes in.
+// for the guest. The guest sends a tool_approval frame, which its kind may not send. Then the backend sends a respond.
+// Three readers must get the reply with no error before it: the backend's socket, a second socket of the same guest,
+// and a guest that reconnects from before the refusal. The guest client passed in picks the node that holds the
+// guest's socket.
 func (s *RouterSuite) refusedOnlyToTheSender(guest *testClient) {
 	opened := s.serverClient.actingFor(s.guestClient).createSession(offTheRecord())
 	backend := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")

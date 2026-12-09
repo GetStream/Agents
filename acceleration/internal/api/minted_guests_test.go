@@ -197,9 +197,8 @@ func (s *ScheduledTasksSuite) TestARunOpensTheSessionOfAMintedGuestsTaskWithoutS
 	s.True(scheduling(s.data.createUser()))
 }
 
-// The check reads only the kind that opened the session. A guest's resume of the session a run opened for it is
-// therefore checked the same way when the session ended in this process and when it is loaded from its row after a
-// restart.
+// The check reads only the kind of caller that opened the session. A guest resumes a session that a run opened for it,
+// and the check gives the same result whether the session ended in this process or loads from its row after a restart.
 func (s *ScheduledTasksSuite) TestAGuestsCarryOnOfARunsSessionIsCheckedTheSameHereAndFromItsRow() {
 	config, guest := s.agentWithScheduling(nil), s.mintedGuest()
 	task := s.guestsTask(guest, config)
@@ -705,9 +704,9 @@ func (s *RouterOpenedConnectorsSuite) TestAMintedGuestAnImportBroughtUsesNoConne
 	s.usesNoConnectionOfTheirOwn(guest)
 }
 
-// usesNoConnectionOfTheirOwn checks that a minted guest's session uses no connection of its own. In shadow the guest is
-// told caller_unverified, or refused a required connection. In enforce the guest opens no session of a connector's
-// config at all.
+// usesNoConnectionOfTheirOwn checks that a minted guest's session uses no connection of its own. In shadow the guest
+// gets caller_unverified for an optional connection and a 400 for a required one. In enforce the guest's session opens
+// without the config's bindings, optional or required.
 func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClient) {
 	connector := s.connector()
 	grant := s.grant(s.userConnection(connector, guest.userID))
@@ -725,8 +724,8 @@ func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClie
 	optional, required := config(false), config(true)
 
 	if s.enforced() {
-		// A minted guest has the guest permissions, which lack session.connectors, so its session of a config that binds
-		// a connector, required or not, opens without the config's bindings.
+		// A minted guest has the guest permissions, which lack session.connectors. Its session of a config with connector
+		// bindings, required or not, opens without those bindings.
 		for _, configID := range []string{optional, required} {
 			opened := guest.createSession(CreateSessionRequest{ConfigId: &configID})
 			s.Empty(s.heldSession(opened.Id).Spec().ConnectorBindings)
