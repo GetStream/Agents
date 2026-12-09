@@ -26,8 +26,12 @@ import {
   type A2UICatalogsOptions,
   a2uiEmit,
   A2UIEngineContext,
+  a2uiEngineKit,
   A2UIReplyContext,
 } from "@stream-io/stream-agents/react/a2ui";
+
+// The A2UI core the engine makes catalogs and replies' states with, loaded with this runtime.
+export { a2uiEngineKit };
 
 import { A2UIPlaceholder } from "./A2UIPlaceholder.js";
 import type { WebA2UIEngine } from "./A2UIRenderer.js";
@@ -177,5 +181,6 @@ export const A2UIReplyContent = ({
 /** What the renderer's entry reaches once the runtime loads. */
 export type A2UIRuntime = {
   A2UIReplyContent: typeof A2UIReplyContent;
+  a2uiEngineKit: typeof a2uiEngineKit;
   catalogViews: typeof catalogViews;
 };

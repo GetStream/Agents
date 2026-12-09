@@ -15,6 +15,7 @@ import {
   AIUIRuntimeLoader,
   AIUIRuntimeView,
 } from "../generative-ui/AIUIRuntimeLoader.js";
+import { a2uiInstructions } from "./A2UIInstructions.js";
 import { A2UIPlaceholder } from "./A2UIPlaceholder.js";
 // Types only: the runtime, with `@a2ui/react`, loads in the browser when a reply first shows
 // A2UI.
@@ -142,6 +143,14 @@ export class WebA2UIEngine extends A2UIEngine {
     );
   }
 
+  // The A2UI core, which loads with the runtime: the catalogs and a reply's surfaces are made
+  // only once it has, as a reply's surfaces first show.
+  protected override engineKit() {
+    const runtime = this.loader.runtime;
+    if (!runtime) throw new Error("A reply's A2UI was made before the A2UI runtime loaded");
+    return runtime.a2uiEngineKit;
+  }
+
   // The basic catalog's components and the app's as `@a2ui/react` draws them: the catalogs are
   // made once the runtime has loaded, as a reply's surfaces first show.
   protected override catalogViews() {
@@ -170,4 +179,5 @@ export const createA2UIRenderer = (options: A2UIRendererOptions = {}): AIUIRende
       remove: removedOf(options),
     },
     (host) => new WebA2UIEngine(host as AIUIHost, options),
+    a2uiInstructions,
   );

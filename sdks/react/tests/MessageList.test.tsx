@@ -87,10 +87,10 @@ describe("MessageList", () => {
     const state = AgentSessionState.preview({ messages: [question("q1", "Hi"), reply("a1", "Hello.")], reply: null });
     act(() => state.state.partialNext({ hasOlderMessages: true }));
     const loads: string[] = [];
+    // As `AgentSessionState` settles a load: `false` when it failed, never a rejection.
     vi.spyOn(state, "loadOlderMessages").mockImplementation(() => {
       loads.push(loads.length === 0 ? "failed" : "loaded");
-      // Typed as returning nothing: a load that fails rejects.
-      return (loads.length === 1 ? Promise.reject(new Error("offline")) : Promise.resolve()) as unknown as void;
+      return Promise.resolve(loads.length > 1);
     });
     render(<MessageList state={state} />);
 

@@ -184,6 +184,9 @@ type AIUIActionJSON = {…}
     v: 1
 const aiUIActionProblem: (action: AIUIAction) => string | undefined
 class AIUICascade: typeof AIUICascade
+    new(): AIUICascade
+    static longestWait: 0.4
+    static step: 0.1
     delay: (now?: number) => number
     next: any
 type AIUIClientTool = AIUIClientToolDefinition & { run: (args: Record<string, unknown>) => unknown; }
@@ -231,6 +234,7 @@ const AIUIEntranceStage: ({ children, className, isStreaming, }: { children: Rea
 type AIUIFormat = 'a2ui' | 'openui' | (string & {})
 const AIUIGenerated: ({ children, isStreaming, onError, }: { children: ReactNode; isStreaming: boolean; onError: (error: unknown) => void; }) => JSX.Element
 class AIUIHost: typeof AIUIHost
+    new({ open, ...options }: AIUIHostOptions): AIUIHost
     canShow: (document: AIUIDocument) => boolean
     capabilities: () => Promise<{ v: number; tools?: { inputSchema: Record<string, unknown>; name: string; description?: string; annotations: { readOnlyHint: boolean; }; }[]; components: { description: string; events: { parameters?: AIUIJSONSchema; description: string; name: string; }[]; name: string; parameters: AIUIJSONSchema; }[]; renderers: { format: AIUIFormat; }[]; }>
     component: (name: string) => AIUIComponent | undefined
@@ -244,7 +248,7 @@ class AIUIHost: typeof AIUIHost
     hasFailed: (messageId: string) => boolean
     lastSend: any
     listeners: any
-    open: (url: URL | string) => void
+    open: (link: string | { readonly href: string; }) => void
     options: any
     receive: (messages: readonly AIMessage[]) => void
     received: any
@@ -296,6 +300,7 @@ type AIUIRenderer = {…}
     format: AIUIFormat
     supports?: (version: string | undefined) => boolean
 class AIUIRuntimeLoader: typeof AIUIRuntimeLoader
+    new<Runtime>(host: AIUIHost, importRuntime: () => Promise<Runtime>, onFailure: (error: unknown) => void): AIUIRuntimeLoader<Runtime>
     failed: any
     host: any
     importRuntime: any
@@ -310,6 +315,7 @@ type AIUIRuntimeViewProps<Runtime> = {…}
     placeholder: ReactNode
     render: (runtime: Runtime) => ReactNode
 class AIUIToolError: typeof AIUIToolError
+    new(toolName: string, message: string, options?: { cause?: unknown; }): AIUIToolError
     cause?: unknown
     message: string
     name: string
@@ -387,6 +393,7 @@ type ConnectionFailedParams = {…}
     onRetry: () => void
 const CONNECTOR_SIGN_IN_CHANNEL: 'stream-agents-connector-sign-in'
 class ConnectorSignInError: typeof ConnectorSignInError
+    new(reason: ConnectorSignInError['reason'], message?: string): ConnectorSignInError
     cause?: unknown
     message: string
     name: string
@@ -1066,6 +1073,7 @@ type MessageComposerProps = {…}
     placeholder?: string | undefined
     state: AgentSessionState
 class MessageComposerState: typeof MessageComposerState
+    new(initial?: Partial<Pick<MessageComposerStateValue<ComposerAttachment>, 'chatOptions' | 'text' | 'selectedChatOption'>> | undefined): MessageComposerState
     addAttachments: (attachments: Iterable<Omit<ComposerAttachment, 'id'>>) => void
     addFiles: (files: Iterable<File>) => void
     cancelEditing: () => void
@@ -1332,8 +1340,8 @@ type A2UIBasicComponentName = 'AudioPlayer' | 'Button' | 'Card' | 'CheckBox' | '
 type A2UIError = {…}
     code: string
     message: string
-    path?: string
-    surfaceId?: string
+    path?: string | undefined
+    surfaceId?: string | undefined
 const a2uiInstructions: (config?: A2UIInstructionsConfig) => Promise<string>
 type A2UIInstructionsConfig = {…}
     catalogId?: string | undefined
@@ -1348,6 +1356,7 @@ type A2UIInstructionsConfig = {…}
     rules?: Array<string> | undefined
     tools?: Array<AIUIClientToolDefinition> | undefined
 class A2UIInstructionsError: typeof A2UIInstructionsError
+    new(problems: string[]): A2UIInstructionsError
     cause?: unknown
     message: string
     name: string

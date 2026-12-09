@@ -7,6 +7,7 @@ export {
   type A2UIError,
   type A2UIInstructionsConfig,
   A2UIInstructionsError,
-  a2uiInstructions,
-  a2uiProblems,
 } from "@stream-io/stream-agents/react/a2ui";
+
+// Written on the A2UI core, which loads the first time they are asked for.
+export { a2uiInstructions, a2uiProblems } from "../a2ui/A2UIInstructions.js";

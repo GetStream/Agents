@@ -45,9 +45,4 @@ export class AIUIHost extends SharedAIUIHost {
   constructor({ open, ...options }: AIUIHostOptions) {
     super(open ? { ...options, open: openingURLs(open) } : options, openInBrowser);
   }
-
-  /** Opens a link from a reply's UI, as the host's `open` allows. */
-  override open(url: URL | string) {
-    super.open(typeof url === "string" ? url : url.href);
-  }
 }

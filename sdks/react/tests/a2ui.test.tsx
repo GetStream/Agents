@@ -256,6 +256,29 @@ describe("a reply written in A2UI", () => {
     await waitFor(() => expect(opened).toEqual([new URL("https://en.wikipedia.org/wiki/Ohrid")]));
   });
 
+  it("hands the app's own open a deep link from openUrl, which the app decides about", async () => {
+    const { opened, ui } = setup();
+    show(ui, [
+      line({ createSurface: { surfaceId: "s" } }),
+      line({
+        updateComponents: {
+          components: [
+            {
+              action: { functionCall: { "@call": "openUrl", args: { url: "myapp://orders/23" } } },
+              child: "label",
+              component: "Button",
+              id: "root",
+            },
+            { component: "Text", id: "label", text: "Open the order" },
+          ],
+          surfaceId: "s",
+        },
+      }),
+    ]);
+    click(await waitFor(() => byRole("button", "Open the order")));
+    await waitFor(() => expect(opened).toEqual([new URL("myapp://orders/23")]));
+  });
+
   it("opens the links of its Markdown the way the host allows, not wherever they point", async () => {
     const { opened, ui } = setup();
     show(ui, [
