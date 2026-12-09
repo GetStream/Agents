@@ -19,9 +19,9 @@ final readonly class ToolDefinition
         // The name of the function, as the group's tools names it.
         public string $name,
         public ?SessionToolApproval $approval = null,
-        // What a call is doing, in words for the people in the conversation, such as "Checking your location".
+        // The title people in the conversation see while a call runs, such as "Checking your location".
         public ?string $displayTitle = null,
-        // A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes n...
+        // A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels dee...
         /** @var array<string, mixed>|null */
         public ?array $parameters = null,
     ) {

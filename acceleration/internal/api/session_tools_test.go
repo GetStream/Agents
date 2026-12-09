@@ -521,8 +521,8 @@ func (s *SessionToolsSuite) TestAnotherAppCannotGiveASessionTools() {
 	})
 }
 
-// configDefiningLookupOrder is the id of an agent config whose group names lookup_order and
-// defines it in words, a schema, a title and a question of its own.
+// configDefiningLookupOrder is the id of an agent config whose group defines lookup_order with
+// its own description, schema, title and approval question.
 func (s *SessionToolsSuite) configDefiningLookupOrder() *string {
 	var config AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
@@ -555,8 +555,8 @@ func (s *SessionToolsSuite) assertOfferedAsDeclared(sessionID string) {
 	}}, held.Spec().Tools)
 }
 
-// The router does not read a group's definitions yet: a session is offered a function as its
-// caller declared it, whatever the config defines.
+// The router does not read a group's definitions yet. A session offers a function as its caller
+// declared it, whatever the config defines.
 func (s *SessionToolsSuite) TestADevicesSessionUnderAConfigThatDefinesAFunctionHoldsTheDevicesDefinition() {
 	request := textSession(nil)
 	request.ConfigId = s.configDefiningLookupOrder()

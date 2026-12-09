@@ -189,6 +189,61 @@ func (s *SyncSuite) TestSyncingADefinitionOfAFunctionTheGroupDoesNotNameIsRefuse
 	s.Empty(s.configsNamed("concierge"))
 }
 
+func (s *SyncSuite) TestSyncingAGroupWithoutDefinitionsTakesTheStoredOnesAway() {
+	s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location"}, "definitions": []any{map[string]any{"name": "get_location", "description": "Where."}}}}})
+
+	again := s.sync(map[string]any{"name": "concierge", "hash": "v2", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}}}})
+
+	s.Nil((*again.Config.Tools)[0].Definitions)
+}
+
+func (s *SyncSuite) TestSyncingAnEmptyParametersObjectStoresIt() {
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location"}, "definitions": []any{map[string]any{"name": "get_location", "description": "Where.",
+			"parameters": map[string]any{}}}}}})
+
+	definitions := value((*result.Config.Tools)[0].Definitions)
+	s.Require().Len(definitions, 1)
+	s.Equal(&map[string]any{}, definitions[0].Parameters)
+}
+
+func (s *SyncSuite) TestTheSameSyncWritesTheDefinitionsADroppedStoredGroupLacks() {
+	declaration := map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location", "list_events"}, "definitions": []any{
+			map[string]any{"name": "get_location", "description": "Where."}}}}}
+	first := s.sync(declaration)
+	s.Require().False(first.Unchanged)
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
+	s.Require().NoError(err)
+	stored.ToolGroups[0].Definitions = nil
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &stored))
+
+	again := s.sync(declaration)
+
+	s.False(again.Unchanged, "a router that dropped the definitions stored the hash all the same")
+	s.Require().Len(value((*again.Config.Tools)[0].Definitions), 1)
+	read, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
+	s.Require().NoError(err)
+	s.Len(read.ToolGroups[0].Definitions, 1)
+
+	third := s.sync(declaration)
+	s.True(third.Unchanged, "with the definitions back, the same sync changes nothing")
+}
+
+func (s *SyncSuite) TestSyncingParametersThatNestTooDeepIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "get_location", "description": "Where.",
+				"parameters": map[string]any{"a": nested(32, false)}}}}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.0.definitions.0.parameters": "must nest at most 32 levels"}, failure.ExceptionFields)
+	s.Empty(s.configsNamed("concierge"))
+}
+
 func (s *SyncSuite) TestSyncingTheToolSettingsOfBeforeGroupsIsRefused() {
 	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
 		map[string]any{"name": "concierge", "hash": "v1", "tools": map[string]any{"progressive": true}})

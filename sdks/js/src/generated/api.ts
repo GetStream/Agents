@@ -11520,11 +11520,11 @@ export type components = {
             readonly approval?: components["schemas"]["SessionToolApproval"];
             /** @description What the model is told the function does. The model uses it to decide when to call the function. */
             readonly description: string;
-            /** @description What a call is doing, in words for the people in the conversation, such as "Checking your location". */
+            /** @description The title people in the conversation see while a call runs, such as "Checking your location". */
             readonly display_title?: string;
             /** @description The name of the function, as the group's tools names it. */
             readonly name: string;
-            /** @description A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments. */
+            /** @description A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments. */
             readonly parameters?: {
                 readonly [key: string]: unknown;
             };

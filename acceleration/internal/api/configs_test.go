@@ -566,7 +566,7 @@ func locationDefinition() map[string]any {
 	}
 }
 
-// readToolGroups is a config's tool groups as GET answers them.
+// readToolGroups returns a config's tool groups as GET answers them.
 func (s *ConfigsSuite) readToolGroups(id string) string {
 	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/configs/"+id, nil)
 	s.Require().Equal(http.StatusOK, status)
@@ -592,7 +592,7 @@ func (s *ConfigsSuite) TestAToolGroupKeepsTheDefinitionsOfItsFunctionsAsTheyWere
 	s.JSONEq(string(written), s.readToolGroups(created.Id), "an update that leaves tools out keeps the definitions")
 }
 
-// A group of names alone reads back as it did before groups had definitions.
+// A group with names only comes back without a definitions key.
 func (s *ConfigsSuite) TestAToolGroupOfNamesAloneReadsBackWithoutDefinitions() {
 	created := s.createConfig(map[string]any{"name": "support", "tools": []any{
 		map[string]any{"name": "booking", "tools": []any{"lookup_booking"}},
@@ -614,7 +614,8 @@ func (s *ConfigsSuite) TestAPatchReplacesTheDefinitionsOfAToolGroup() {
 		`"definitions":[{"name":"get_location","description":"Where the person is."}]}]`, s.readToolGroups(created.Id))
 }
 
-// definitionRefusal is the refusal of a config whose one group defines what definitions say.
+// definitionRefusal sends a config whose one group has these definitions, and returns the status
+// and error the router answers.
 func (s *ConfigsSuite) definitionRefusal(method, path string, definitions ...any) (int, ErrorDetail) {
 	body := map[string]any{"name": "assistant-" + s.utils.uuid(), "tools": []any{
 		map[string]any{"name": "device", "tools": []any{"get_location", "list_events"}, "definitions": definitions},
@@ -684,6 +685,106 @@ func (s *ConfigsSuite) TestADefinitionWithADisplayTitleLongerThan80CharactersIsR
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("validation_failed", failure.Code)
 	s.Contains(failure.ExceptionFields, "tools.0.definitions.0.display_title")
+}
+
+func (s *ConfigsSuite) TestADefinitionOfAFunctionOnlyAnotherGroupNamesIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "assistant", "tools": []any{
+			map[string]any{"name": "device", "tools": []any{"get_location"}},
+			map[string]any{"name": "calendar", "tools": []any{"list_events"},
+				"definitions": []any{map[string]any{"name": "get_location", "description": "Where the person is."}}},
+		}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.1.definitions.0.name": "must be one of the names in the group's tools"},
+		failure.ExceptionFields)
+}
+
+func (s *ConfigsSuite) TestAGroupSentWithoutDefinitionsHasNoneAfterAnUpdateOrAPatch() {
+	names := []any{map[string]any{"name": "device", "tools": []any{"get_location"}}}
+	for _, method := range []string{http.MethodPut, http.MethodPatch} {
+		created := s.createConfig(map[string]any{"name": "assistant-" + s.utils.uuid(), "tools": []any{
+			map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{locationDefinition()}},
+		}})
+		s.Require().Equal(http.StatusOK, s.serverClient.do(method, "/v1/agents/configs/"+created.Id,
+			map[string]any{"name": created.Name, "tools": names}, nil))
+
+		s.JSONEq(`[{"name":"device","loading":"full","tools":["get_location"]}]`, s.readToolGroups(created.Id), method)
+	}
+}
+
+func (s *ConfigsSuite) TestAnEmptyParametersObjectComesBackAsAnEmptyObject() {
+	created := s.createConfig(map[string]any{"name": "assistant", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location", "list_events"}, "definitions": []any{
+			map[string]any{"name": "get_location", "description": "Where the person is.", "parameters": map[string]any{}},
+			map[string]any{"name": "list_events", "description": "The person's events."},
+		}},
+	}})
+
+	s.JSONEq(`[{"name":"device","loading":"full","tools":["get_location","list_events"],"definitions":[`+
+		`{"name":"get_location","description":"Where the person is.","parameters":{}},`+
+		`{"name":"list_events","description":"The person's events."}]}]`, s.readToolGroups(created.Id))
+}
+
+// nested is a JSON value of the given depth: objects (key "a") or arrays inside each other.
+func nested(depth int, arrays bool) any {
+	if depth == 1 {
+		return map[string]any{}
+	}
+	if arrays {
+		return []any{nested(depth-1, arrays)}
+	}
+	return map[string]any{"a": nested(depth-1, arrays)}
+}
+
+func (s *ConfigsSuite) TestADefinitionHoldsADescriptionOf4096CharactersAndNoMore() {
+	for description, accepted := range map[string]bool{
+		strings.Repeat("a", 4096): true,
+		strings.Repeat("é", 4096): true,
+		strings.Repeat("a", 4097): false,
+	} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "get_location", "description": description})
+
+		if accepted {
+			s.Equal(http.StatusCreated, status)
+			continue
+		}
+		s.Equal(http.StatusBadRequest, status)
+		s.Contains(failure.ExceptionFields, "tools.0.definitions.0.description")
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionHoldsParametersOf64KiBAndNoMore() {
+	// {"a":"<x>"} is 8 bytes plus the text.
+	for size, accepted := range map[int]bool{65528: true, 65529: false} {
+		status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", map[string]any{
+			"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"a": strings.Repeat("x", size)}})
+
+		if accepted {
+			s.Equal(http.StatusCreated, status, size)
+			continue
+		}
+		s.Equal(http.StatusBadRequest, status, size)
+		s.Equal("must be at most 65536 bytes as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
+	}
+}
+
+func (s *ConfigsSuite) TestADefinitionHoldsParametersNested32LevelsAndNoMore() {
+	for _, arrays := range []bool{false, true} {
+		for depth, accepted := range map[int]bool{32: true, 33: false} {
+			status, failure := s.definitionRefusal(http.MethodPost, "/v1/agents/configs", map[string]any{
+				"name": "get_location", "description": "Where the person is.", "parameters": map[string]any{"a": nested(depth-1, arrays)}})
+
+			if accepted {
+				s.Equal(http.StatusCreated, status, "%d arrays %v", depth, arrays)
+				continue
+			}
+			s.Equal(http.StatusBadRequest, status, "%d arrays %v", depth, arrays)
+			s.Equal("must nest at most 32 levels", failure.ExceptionFields["tools.0.definitions.0.parameters"], "%d arrays %v", depth, arrays)
+		}
+	}
 }
 
 func (s *ConfigsSuite) TestAToolInTwoGroupsIsRefused() {

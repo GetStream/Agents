@@ -12,8 +12,8 @@ T = TypeVar("T", bound="ToolDefinitionParameters")
 
 @_attrs_define
 class ToolDefinitionParameters:
-    """A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no
-    arguments.
+    """A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave
+    it out for a function that takes no arguments.
 
     """
 

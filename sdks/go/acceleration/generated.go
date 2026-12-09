@@ -11417,13 +11417,13 @@ type ToolDefinition struct {
 	// Description What the model is told the function does. The model uses it to decide when to call the function.
 	Description string `json:"description"`
 
-	// DisplayTitle What a call is doing, in words for the people in the conversation, such as "Checking your location".
+	// DisplayTitle The title people in the conversation see while a call runs, such as "Checking your location".
 	DisplayTitle *string `json:"display_title,omitempty"`
 
 	// Name The name of the function, as the group's tools names it.
 	Name string `json:"name"`
 
-	// Parameters A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments.
+	// Parameters A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
 	Parameters *map[string]interface{} `json:"parameters,omitempty"`
 }
 

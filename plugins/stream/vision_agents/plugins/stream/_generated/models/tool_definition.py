@@ -36,10 +36,10 @@ class ToolDefinition:
             written; a speech-to-speech model is told to ask it in those words. Only a yes within 15 seconds of the question
             finishing sends the call, under its own id and with approved true, and the tool's timeout starts then. A no, or
             silence, declines it, and the call is never sent.
-        display_title (str | Unset): What a call is doing, in words for the people in the conversation, such as
-            "Checking your location".
+        display_title (str | Unset): The title people in the conversation see while a call runs, such as "Checking your
+            location".
         parameters (ToolDefinitionParameters | Unset): A JSON Schema object that describes the arguments of the
-            function. Leave it out for a function that takes no arguments.
+            function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
     """
 
     description: str

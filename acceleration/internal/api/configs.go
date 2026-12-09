@@ -2211,9 +2211,9 @@ func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 // ToolDefinition is what the model is told about one function of a tool group.
 type ToolDefinition struct {
 	Name         string               `json:"name" doc:"The name of the function, as the group's tools names it."`
-	Description  string               `json:"description" validate:"notblank" doc:"What the model is told the function does. The model uses it to decide when to call the function."`
-	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments."`
-	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"What a call is doing, in words for the people in the conversation, such as \"Checking your location\"."`
+	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"What the model is told the function does. The model uses it to decide when to call the function."`
+	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments."`
+	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"The title people in the conversation see while a call runs, such as \"Checking your location\"."`
 	Approval     *SessionToolApproval `json:"approval,omitempty"`
 }
 
@@ -2222,24 +2222,62 @@ func (*ToolDefinition) TransformSchema(_ huma.Registry, schema *huma.Schema) *hu
 	return schema
 }
 
-// toolDefinitionErrors refuses a definition of a function that its group does not name, and a
-// second definition of one function.
+const (
+	// maxToolParametersBytes and maxToolParametersDepth bound the JSON Schema of one definition.
+	maxToolParametersBytes = 64 << 10
+	maxToolParametersDepth = 32
+)
+
+// toolDefinitionErrors refuses a definition of a function that its group does not name, a second
+// definition of one function, and parameters that are too large or nest too deep.
 func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
 	var errs field.Errors
 	for i, group := range value(groups) {
 		defined := map[string]bool{}
 		for j, definition := range value(group.Definitions) {
-			at := fmt.Sprintf("tools[%d].definitions[%d].name", i, j)
+			at := fmt.Sprintf("tools[%d].definitions[%d]", i, j)
 			switch {
 			case !slices.Contains(group.Tools, definition.Name):
-				errs = append(errs, *field.Invalid(at, "must be one of the names in the group's tools", definition.Name))
+				errs = append(errs, *field.Invalid(at+".name", "must be one of the names in the group's tools", definition.Name))
 			case defined[definition.Name]:
-				errs = append(errs, *field.Invalid(at, "is defined twice in the group: keep one definition", definition.Name))
+				errs = append(errs, *field.Invalid(at+".name", "is defined twice in the group: keep one definition", definition.Name))
 			}
 			defined[definition.Name] = true
+			if definition.Parameters != nil {
+				errs = append(errs, parametersErrors(at+".parameters", *definition.Parameters)...)
+			}
 		}
 	}
 	return errs
+}
+
+func parametersErrors(at string, parameters map[string]any) field.Errors {
+	var errs field.Errors
+	if encoded, err := json.Marshal(parameters); err == nil && len(encoded) > maxToolParametersBytes {
+		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be at most %d bytes as JSON", maxToolParametersBytes), nil))
+	}
+	if jsonDepth(parameters) > maxToolParametersDepth {
+		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must nest at most %d levels", maxToolParametersDepth), nil))
+	}
+	return errs
+}
+
+// jsonDepth is how many objects and arrays nest in v, the outermost one counting as 1.
+func jsonDepth(v any) int {
+	deepest := 0
+	switch v := v.(type) {
+	case map[string]any:
+		for _, child := range v {
+			deepest = max(deepest, jsonDepth(child))
+		}
+		return deepest + 1
+	case []any:
+		for _, child := range v {
+			deepest = max(deepest, jsonDepth(child))
+		}
+		return deepest + 1
+	}
+	return 0
 }
 
 // toStoreToolGroups turns the groups a caller sent into what a config stores.
@@ -2266,7 +2304,7 @@ func toStoreToolDefinitions(definitions []ToolDefinition) []store.ToolGroupDefin
 		kept := store.ToolGroupDefinition{
 			Name:         definition.Name,
 			Description:  definition.Description,
-			Parameters:   value(definition.Parameters),
+			Parameters:   definition.Parameters,
 			DisplayTitle: value(definition.DisplayTitle),
 		}
 		if approval := definition.Approval; approval != nil {
@@ -2299,8 +2337,8 @@ func renderedToolGroups(groups []store.ToolGroup) *[]ToolGroup {
 	return &rendered
 }
 
-// renderedToolDefinitions is nil for a group without definitions, so it reads as it did before
-// groups had them.
+// renderedToolDefinitions returns nil for a group without definitions, so the response has no
+// definitions key for it.
 func renderedToolDefinitions(definitions []store.ToolGroupDefinition) *[]ToolDefinition {
 	if len(definitions) == 0 {
 		return nil
@@ -2310,10 +2348,8 @@ func renderedToolDefinitions(definitions []store.ToolGroupDefinition) *[]ToolDef
 		shown := ToolDefinition{
 			Name:         definition.Name,
 			Description:  definition.Description,
+			Parameters:   definition.Parameters,
 			DisplayTitle: optional(definition.DisplayTitle),
-		}
-		if definition.Parameters != nil {
-			shown.Parameters = &definition.Parameters
 		}
 		if approval := definition.Approval; approval != nil {
 			shown.Approval = &SessionToolApproval{

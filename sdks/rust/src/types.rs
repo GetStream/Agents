@@ -14802,12 +14802,12 @@ pub struct ToolDefinition {
     pub approval: ::std::option::Option<SessionToolApproval>,
     ///What the model is told the function does. The model uses it to decide when to call the function.
     pub description: ::std::string::String,
-    ///What a call is doing, in words for the people in the conversation, such as "Checking your location".
+    ///The title people in the conversation see while a call runs, such as "Checking your location".
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub display_title: ::std::option::Option<::std::string::String>,
     ///The name of the function, as the group's tools names it.
     pub name: ::std::string::String,
-    ///A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments.
+    ///A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
     #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
     pub parameters: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
 }

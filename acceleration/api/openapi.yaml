@@ -11918,11 +11918,12 @@ components:
           $ref: '#/components/schemas/SessionToolApproval'
         description:
           description: What the model is told the function does. The model uses it to decide when to call the function.
+          maxLength: 4096
           pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
           patternDescription: not blank
           type: string
         display_title:
-          description: What a call is doing, in words for the people in the conversation, such as "Checking your location".
+          description: The title people in the conversation see while a call runs, such as "Checking your location".
           maxLength: 80
           type: string
         name:
@@ -11930,7 +11931,7 @@ components:
           type: string
         parameters:
           additionalProperties: {}
-          description: A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments.
+          description: A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
           type: object
       required:
         - name

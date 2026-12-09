@@ -17523,7 +17523,7 @@ namespace GetStream.VisionAgents.Models
         public string Description { get; set; } = default!;
 
         /// <summary>
-        /// What a call is doing, in words for the people in the conversation, such as "Checking your location".
+        /// The title people in the conversation see while a call runs, such as "Checking your location".
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("display_title")]
         public string? DisplayTitle { get; set; } = default!;
@@ -17535,7 +17535,7 @@ namespace GetStream.VisionAgents.Models
         public string Name { get; set; } = default!;
 
         /// <summary>
-        /// A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments.
+        /// A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("parameters")]
         public System.Collections.Generic.Dictionary<string, object>? Parameters { get; set; } = default!;
