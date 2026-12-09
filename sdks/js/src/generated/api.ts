@@ -11515,8 +11515,24 @@ export type components = {
          * @enum {string}
          */
         readonly ToolCallStatus: "in_progress" | "waiting" | "success" | "failed" | "cancelled";
+        /** @description The description, arguments and approval of one function in a tool group. */
+        readonly ToolDefinition: {
+            readonly approval?: components["schemas"]["SessionToolApproval"];
+            /** @description What the model is told the function does. The model uses it to decide when to call the function. */
+            readonly description: string;
+            /** @description What a call is doing, in words for the people in the conversation, such as "Checking your location". */
+            readonly display_title?: string;
+            /** @description The name of the function, as the group's tools names it. */
+            readonly name: string;
+            /** @description A JSON Schema object that describes the arguments of the function. Leave it out for a function that takes no arguments. */
+            readonly parameters?: {
+                readonly [key: string]: unknown;
+            };
+        };
         /** @description A named set of functions an SDK provides that the agent may offer, how they are loaded and how long what they were given and gave back is kept. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it. */
         readonly ToolGroup: {
+            /** @description The definitions of the functions in tools, at most one for each name. If you do not send it, the group has no definitions. */
+            readonly definitions?: readonly components["schemas"]["ToolDefinition"][];
             readonly loading?: components["schemas"]["ToolLoading"];
             /** @description What the group is called, unique within the config. */
             readonly name: string;
