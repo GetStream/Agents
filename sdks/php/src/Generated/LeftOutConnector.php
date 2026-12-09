@@ -21,6 +21,8 @@ final readonly class LeftOutConnector
         public string $connectorId,
         // The alias agent.yaml gave the connector.
         public string $name,
+        // Why the client left the connector out, as it sent it. Absent when it sent none.
+        public LeftOutReason|string|null $reason = null,
     ) {
     }
 
@@ -33,6 +35,7 @@ final readonly class LeftOutConnector
             connection: Json::string($data, 'connection'),
             connectorId: Json::string($data, 'connector_id'),
             name: Json::string($data, 'name'),
+            reason: array_key_exists('reason', $data) && $data['reason'] !== null ? Json::enum($data, 'reason', LeftOutReason::class) : null,
         );
     }
 
@@ -47,6 +50,9 @@ final readonly class LeftOutConnector
         $out['connection'] = $this->connection;
         $out['connector_id'] = $this->connectorId;
         $out['name'] = $this->name;
+        if ($this->reason !== null) {
+            $out['reason'] = Json::enumValue($this->reason);
+        }
         return $out;
     }
 }

@@ -1027,6 +1027,43 @@ func (s *ConnectorsSuite) TestAForcedDeleteDeletesTheConnectionsAndLeavesTheBind
 	s.Equal(id, value(read.Connectors)[0].ConnectorId)
 }
 
+// TestAGetNamesTheConfigsThatBindTheConnector: a forced delete leaves the bindings in place, so a
+// get names them first, for a client to say what the delete leaves bound. The list does not.
+func (s *ConnectorsSuite) TestAGetNamesTheConfigsThatBindTheConnector() {
+	id := s.create(s.customConnector(s.customID())).ID
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+
+	read := s.get(id)
+
+	s.Equal([]ConnectorBindingUse{{ConfigId: config.Id, ConfigName: config.Name, Name: "crm"}}, value(read.BoundBy))
+	listed := s.list(id)
+	s.Require().Len(listed.Items, 1)
+	s.Nil(listed.Items[0].BoundBy)
+}
+
+// TestAGetOfAConnectorNoConfigBindsHasNoBoundBy: the key is left out, and an unbound connector
+// is shown as before.
+func (s *ConnectorsSuite) TestAGetOfAConnectorNoConfigBindsHasNoBoundBy() {
+	id := s.create(s.customConnector(s.customID())).ID
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config.Id, nil, nil))
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
+
+	s.Require().Equal(http.StatusOK, status)
+	var shown map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(body, &shown))
+	s.NotContains(shown, "bound_by")
+}
+
 // TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAsUnknown: the create read the connector
 // before the delete committed and stores the connection after, so the store finds it gone.
 func (s *ConnectorsSuite) TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAsUnknown() {

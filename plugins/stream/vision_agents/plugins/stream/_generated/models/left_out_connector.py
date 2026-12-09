@@ -7,6 +7,9 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..models.left_out_reason import LeftOutReason
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="LeftOutConnector")
 
 
@@ -18,11 +21,15 @@ class LeftOutConnector:
         connection (str): The connection id or label agent.yaml named, which no connection of the app has.
         connector_id (str): The connector agent.yaml named, or the alias when it named none.
         name (str): The alias agent.yaml gave the connector.
+        reason (LeftOutReason | Unset): connector_not_found: the app has no connector by the id agent.yaml names, such
+            as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the
+            id or label agent.yaml names.
     """
 
     connection: str
     connector_id: str
     name: str
+    reason: LeftOutReason | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -31,6 +38,10 @@ class LeftOutConnector:
         connector_id = self.connector_id
 
         name = self.name
+
+        reason: str | Unset = UNSET
+        if not isinstance(self.reason, Unset):
+            reason = self.reason.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -41,6 +52,8 @@ class LeftOutConnector:
                 "name": name,
             }
         )
+        if reason is not UNSET:
+            field_dict["reason"] = reason
 
         return field_dict
 
@@ -53,10 +66,18 @@ class LeftOutConnector:
 
         name = d.pop("name")
 
+        _reason = d.pop("reason", UNSET)
+        reason: LeftOutReason | Unset
+        if isinstance(_reason, Unset):
+            reason = UNSET
+        else:
+            reason = LeftOutReason._decode(_reason)
+
         left_out_connector = cls(
             connection=connection,
             connector_id=connector_id,
             name=name,
+            reason=reason,
         )
 
         left_out_connector.additional_properties = d

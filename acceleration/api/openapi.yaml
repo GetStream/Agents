@@ -3570,6 +3570,13 @@ components:
     Connector:
       description: 'A connector: an account elsewhere an agent may reach, built in or the app''s own. Only what a caller chooses between is shown. Endpoints, how an account is recognised, refresh and rate limits stay with the router.'
       properties:
+        bound_by:
+          description: The bindings of the app's agent configs that name this connector, by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config binds it.
+          items:
+            $ref: '#/components/schemas/ConnectorBindingUse'
+          maxItems: 100
+          readOnly: true
+          type: array
         category:
           type: string
         channel:
@@ -3807,6 +3814,23 @@ components:
           description: What the agent says while one of the binding's tools runs, such as "Let me pull up your calendar.", in place of the phrase it picks itself when the model reached for the tool without a word. A voice session with a separate voice says it; every session reports it on tool_started.
           minLength: 1
           type: string
+      type: object
+    ConnectorBindingUse:
+      description: A binding of an agent config that names a connector.
+      properties:
+        config_id:
+          description: The agent config's id.
+          type: string
+        config_name:
+          description: The agent config's name.
+          type: string
+        name:
+          description: The alias the config binds the connector under.
+          type: string
+      required:
+        - config_id
+        - config_name
+        - name
       type: object
     ConnectorClient:
       additionalProperties: false
@@ -6286,11 +6310,20 @@ components:
           maxLength: 63
           minLength: 1
           type: string
+        reason:
+          $ref: '#/components/schemas/LeftOutReason'
+          description: Why the client left the connector out, as it sent it. Absent when it sent none.
       required:
         - name
         - connector_id
         - connection
       type: object
+    LeftOutReason:
+      description: 'connector_not_found: the app has no connector by the id agent.yaml names, such as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the id or label agent.yaml names.'
+      enum:
+        - connector_not_found
+        - connection_not_found
+      type: string
     LibraryVoice:
       description: One voice a provider offers. Everything past the name is what that vendor chose to say about it, in its own words, so a field being absent means the vendor did not label it rather than that the voice lacks it.
       properties:
@@ -16786,7 +16819,7 @@ paths:
   /v1/agents/connectors/{id}:
     delete:
       description: |-
-        Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+        Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
 
         Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
       operationId: deleteConnector

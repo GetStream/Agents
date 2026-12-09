@@ -55,6 +55,9 @@ final readonly class Connector
         public ?ConnectorSetup $setup = null,
         // The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connect...
         public ?string $syncHash = null,
+        // The bindings of the app's agent configs that name this connector, by config name and then alias, at most 10...
+        /** @var list<ConnectorBindingUse>|null */
+        public ?array $boundBy = null,
     ) {
     }
 
@@ -83,6 +86,7 @@ final readonly class Connector
             sandbox: array_key_exists('sandbox', $data) && $data['sandbox'] !== null ? ConnectorSandbox::fromArray(Json::object($data, 'sandbox')) : null,
             setup: array_key_exists('setup', $data) && $data['setup'] !== null ? ConnectorSetup::fromArray(Json::object($data, 'setup')) : null,
             syncHash: array_key_exists('sync_hash', $data) && $data['sync_hash'] !== null ? Json::string($data, 'sync_hash') : null,
+            boundBy: array_key_exists('bound_by', $data) && $data['bound_by'] !== null ? array_map(ConnectorBindingUse::fromArray(...), Json::objects($data, 'bound_by')) : null,
         );
     }
 
@@ -128,6 +132,9 @@ final readonly class Connector
         }
         if ($this->syncHash !== null) {
             $out['sync_hash'] = $this->syncHash;
+        }
+        if ($this->boundBy !== null) {
+            $out['bound_by'] = array_map(static fn (ConnectorBindingUse $each): array => $each->toArray(), $this->boundBy);
         }
         return $out;
     }

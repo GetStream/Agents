@@ -11,6 +11,7 @@ from typing_extensions import Self
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.connector_binding_use import ConnectorBindingUse
     from ..models.connector_client import ConnectorClient
     from ..models.connector_input import ConnectorInput
     from ..models.connector_provider_app_fields import ConnectorProviderAppFields
@@ -61,6 +62,10 @@ class Connector:
             setup (ConnectorSetup | Unset): What a person does at the provider before the first consent.
             sync_hash (str | Unset): The fingerprint of the file the CLI last synced onto this connector. Absent on a built-
                 in, and on a connector that was never synced or was written since by anything that is not a sync.
+            bound_by (list[ConnectorBindingUse] | Unset): The bindings of the app's agent configs that name this connector,
+                by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no
+                longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config
+                binds it.
     """
 
     channel: bool
@@ -82,6 +87,7 @@ class Connector:
     sandbox: ConnectorSandbox | Unset = UNSET
     setup: ConnectorSetup | Unset = UNSET
     sync_hash: str | Unset = UNSET
+    bound_by: list[ConnectorBindingUse] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -155,6 +161,13 @@ class Connector:
 
         sync_hash = self.sync_hash
 
+        bound_by: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.bound_by, Unset):
+            bound_by = []
+            for bound_by_item_data in self.bound_by:
+                bound_by_item = bound_by_item_data.to_dict()
+                bound_by.append(bound_by_item)
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -188,11 +201,14 @@ class Connector:
             field_dict["setup"] = setup
         if sync_hash is not UNSET:
             field_dict["sync_hash"] = sync_hash
+        if bound_by is not UNSET:
+            field_dict["bound_by"] = bound_by
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.connector_binding_use import ConnectorBindingUse
         from ..models.connector_client import ConnectorClient
         from ..models.connector_input import ConnectorInput
         from ..models.connector_provider_app_fields import ConnectorProviderAppFields
@@ -312,6 +328,15 @@ class Connector:
 
         sync_hash = d.pop("sync_hash", UNSET)
 
+        _bound_by = d.pop("bound_by", UNSET)
+        bound_by: list[ConnectorBindingUse] | Unset = UNSET
+        if _bound_by is not UNSET:
+            bound_by = []
+            for bound_by_item_data in _bound_by:
+                bound_by_item = ConnectorBindingUse.from_dict(bound_by_item_data)
+
+                bound_by.append(bound_by_item)
+
         connector = cls(
             channel=channel,
             client=client,
@@ -332,6 +357,7 @@ class Connector:
             sandbox=sandbox,
             setup=setup,
             sync_hash=sync_hash,
+            bound_by=bound_by,
         )
 
         connector.additional_properties = d

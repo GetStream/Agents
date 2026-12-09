@@ -1810,9 +1810,12 @@ func toAgentConfig(config store.AgentConfig) AgentConfig {
 	if len(config.LeftOutConnectors) > 0 {
 		leftOut := make([]LeftOutConnector, 0, len(config.LeftOutConnectors))
 		for _, connector := range config.LeftOutConnectors {
-			leftOut = append(leftOut, LeftOutConnector{
-				Name: connector.Name, ConnectorId: connector.ConnectorID, Connection: connector.Connection,
-			})
+			shown := LeftOutConnector{Name: connector.Name, ConnectorId: connector.ConnectorID, Connection: connector.Connection}
+			if connector.Reason != "" {
+				reason := LeftOutReason(connector.Reason)
+				shown.Reason = &reason
+			}
+			leftOut = append(leftOut, shown)
 		}
 		rendered.LeftOutConnectors = &leftOut
 	}

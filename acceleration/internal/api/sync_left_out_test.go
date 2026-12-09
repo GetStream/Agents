@@ -177,3 +177,38 @@ func (s *SyncSuite) TestASyncLeavingNothingOutAnswersAsBefore() {
 	s.Equal("calls connectors created_at dispatch duration episode_cards harness id mode name region sts sync_hash tools updated_at video",
 		strings.Join(slices.Sorted(maps.Keys(got)), " "))
 }
+
+// The client says why it left a connector out, and the reason is served as sent.
+func (s *SyncSuite) TestASyncStoresWhyItLeftAConnectorOut() {
+	gone := leftOut("issues", "company")
+	gone["connector_id"], gone["reason"] = "custom_gone", "connector_not_found"
+	missing := leftOut("tracker", "work")
+	missing["reason"] = "connection_not_found"
+
+	synced := s.sync(map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{},
+		"left_out_connectors": []map[string]any{gone, missing}})
+
+	notFound, noConnection := LeftOutConnectorNotFound, LeftOutConnectionNotFound
+	want := []LeftOutConnector{
+		{Name: "issues", ConnectorId: "custom_gone", Connection: "company", Reason: &notFound},
+		{Name: "tracker", ConnectorId: "linear", Connection: "work", Reason: &noConnection},
+	}
+	s.Equal(want, value(synced.Config.LeftOutConnectors))
+	s.Equal(want, value(s.configsNamed("support")[0].LeftOutConnectors))
+}
+
+func (s *SyncSuite) TestASyncLeavingOutAConnectorForAnUnknownReasonIsRefused() {
+	unknown := leftOut("issues", "company")
+	unknown["reason"] = "gone"
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{},
+			"left_out_connectors": []map[string]any{unknown}})
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", answered.Error.Code)
+	s.Contains(answered.Error.Message, "left_out_connectors[0].reason")
+	s.Empty(s.configsNamed("support"))
+}

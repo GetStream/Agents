@@ -214,6 +214,8 @@ type LeftOutConnector struct {
 	ConnectorID string `json:"connector_id"`
 	// Connection is the id or label agent.yaml named, which no app connection has.
 	Connection string `json:"connection"`
+	// Reason is why the client left it out, as it sent it; empty when it sent none.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ConnectionBinding selects the connection a binding's tools are called through: "fixed",

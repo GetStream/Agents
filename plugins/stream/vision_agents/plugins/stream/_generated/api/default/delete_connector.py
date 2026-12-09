@@ -109,7 +109,8 @@ def sync_detailed(
     built-in cannot be deleted and is not found. A connector a live connection was made from, or an
     agent config binds, is refused with a 409 naming them, unless force is set: then its connections are
     deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are
-    left in place. The same id may be created again, from revision 1.
+    left in place: a get of the connector names them in bound_by. The same id may be created again, from
+    revision 1.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -151,7 +152,8 @@ def sync(
     built-in cannot be deleted and is not found. A connector a live connection was made from, or an
     agent config binds, is refused with a 409 naming them, unless force is set: then its connections are
     deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are
-    left in place. The same id may be created again, from revision 1.
+    left in place: a get of the connector names them in bound_by. The same id may be created again, from
+    revision 1.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -188,7 +190,8 @@ async def asyncio_detailed(
     built-in cannot be deleted and is not found. A connector a live connection was made from, or an
     agent config binds, is refused with a 409 naming them, unless force is set: then its connections are
     deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are
-    left in place. The same id may be created again, from revision 1.
+    left in place: a get of the connector names them in bound_by. The same id may be created again, from
+    revision 1.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -228,7 +231,8 @@ async def asyncio(
     built-in cannot be deleted and is not found. A connector a live connection was made from, or an
     agent config binds, is refused with a 409 naming them, unless force is set: then its connections are
     deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are
-    left in place. The same id may be created again, from revision 1.
+    left in place: a get of the connector names them in bound_by. The same id may be created again, from
+    revision 1.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 

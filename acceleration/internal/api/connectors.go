@@ -61,7 +61,23 @@ type Connector struct {
 	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are."`
 	SyncHash    string                      `json:"sync_hash,omitempty" readOnly:"true" doc:"The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connector that was never synced or was written since by anything that is not a sync."`
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"When this revision was stored."`
+	BoundBy     *[]ConnectorBindingUse      `json:"bound_by,omitempty" readOnly:"true" maxItems:"100" doc:"The bindings of the app's agent configs that name this connector, by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config binds it."`
 }
+
+// ConnectorBindingUse is one binding of an agent config that names a connector.
+type ConnectorBindingUse struct {
+	ConfigId   string `json:"config_id" doc:"The agent config's id."`
+	ConfigName string `json:"config_name" doc:"The agent config's name."`
+	Name       string `json:"name" doc:"The alias the config binds the connector under."`
+}
+
+func (*ConnectorBindingUse) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "A binding of an agent config that names a connector."
+	return schema
+}
+
+// boundByLimit is the most bindings a connector's get shows (Connector.BoundBy).
+const boundByLimit = 100
 
 // ConnectorSource is one source of a connector's tools, as the catalog shows it.
 type ConnectorSource struct {
@@ -383,7 +399,8 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"connector a live connection was made from, or an agent config binds, is refused " +
 			"with a 409 naming them, unless force is set: then its connections are deleted as a " +
 			"forced connection delete deletes one, credentials dropped at once, and the " +
-			"bindings are left in place. The same id may be created again, from revision 1.\n\n" +
+			"bindings are left in place: a get of the connector names them in bound_by. The same " +
+			"id may be created again, from revision 1.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The connector is deleted"}},
@@ -446,7 +463,19 @@ func (s *Server) getConnector(ctx context.Context, request *getConnectorRequest)
 	if err != nil {
 		return nil, err
 	}
-	return &connectorResponse{Body: toConnector(definition, s.publicURL)}, nil
+	uses, err := s.store.ConnectorDefinitions.BindingUses(ctx, customerID, request.ID, boundByLimit)
+	if err != nil {
+		return nil, err
+	}
+	shown := toConnector(definition, s.publicURL)
+	if len(uses) > 0 {
+		boundBy := make([]ConnectorBindingUse, 0, len(uses))
+		for _, use := range uses {
+			boundBy = append(boundBy, ConnectorBindingUse{ConfigId: use.ConfigID, ConfigName: use.ConfigName, Name: use.Binding})
+		}
+		shown.BoundBy = &boundBy
+	}
+	return &connectorResponse{Body: shown}, nil
 }
 
 // createConnector stores a custom MCP or http definition as the caller's own.

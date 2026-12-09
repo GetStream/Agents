@@ -86,15 +86,33 @@ func (*SyncAgentRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 // (custom_ and 57 more, internal/api/connectors.go) and 120 the longest connection label
 // (ConnectionRequest). A built-in connector id is shorter than a custom one.
 type LeftOutConnector struct {
-	Name        string `json:"name" minLength:"1" maxLength:"63" doc:"The alias agent.yaml gave the connector."`
-	ConnectorId string `json:"connector_id" minLength:"1" maxLength:"64" doc:"The connector agent.yaml named, or the alias when it named none."`
-	Connection  string `json:"connection" minLength:"1" maxLength:"120" doc:"The connection id or label agent.yaml named, which no connection of the app has."`
+	Name        string         `json:"name" minLength:"1" maxLength:"63" doc:"The alias agent.yaml gave the connector."`
+	ConnectorId string         `json:"connector_id" minLength:"1" maxLength:"64" doc:"The connector agent.yaml named, or the alias when it named none."`
+	Connection  string         `json:"connection" minLength:"1" maxLength:"120" doc:"The connection id or label agent.yaml named, which no connection of the app has."`
+	Reason      *LeftOutReason `json:"reason,omitempty" doc:"Why the client left the connector out, as it sent it. Absent when it sent none."`
 }
 
 func (*LeftOutConnector) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "A connector agent.yaml names that a sync left out, because the app " +
 		"has no connection by the id or label it names."
 	return schema
+}
+
+// LeftOutReason is why a client left a connector out of a sync.
+type LeftOutReason string
+
+// The reasons a LeftOutConnector may give.
+const (
+	LeftOutConnectorNotFound  LeftOutReason = "connector_not_found"
+	LeftOutConnectionNotFound LeftOutReason = "connection_not_found"
+)
+
+func (LeftOutReason) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "LeftOutReason",
+		"connector_not_found: the app has no connector by the id agent.yaml names, such as one that "+
+			"was deleted. connection_not_found: the connector exists, and the app has no connection "+
+			"of it by the id or label agent.yaml names.",
+		string(LeftOutConnectorNotFound), string(LeftOutConnectionNotFound))
 }
 
 // toStoreLeftOutConnectors turns the left-out connectors a sync sent into what a config stores.
@@ -104,9 +122,11 @@ func toStoreLeftOutConnectors(sent *[]LeftOutConnector) []store.LeftOutConnector
 	}
 	stored := make([]store.LeftOutConnector, 0, len(*sent))
 	for _, connector := range *sent {
-		stored = append(stored, store.LeftOutConnector{
-			Name: connector.Name, ConnectorID: connector.ConnectorId, Connection: connector.Connection,
-		})
+		left := store.LeftOutConnector{Name: connector.Name, ConnectorID: connector.ConnectorId, Connection: connector.Connection}
+		if connector.Reason != nil {
+			left.Reason = string(*connector.Reason)
+		}
+		stored = append(stored, left)
 	}
 	return stored
 }

@@ -1166,7 +1166,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Delete a custom connector
-         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -6653,6 +6653,8 @@ export type components = {
         readonly ConnectionValidationStatus: "connected" | "pending" | "needs_reauthorization" | "needs_scopes" | "needs_reapproval" | "failed";
         /** @description A connector: an account elsewhere an agent may reach, built in or the app's own. Only what a caller chooses between is shown. Endpoints, how an account is recognised, refresh and rate limits stay with the router. */
         readonly Connector: {
+            /** @description The bindings of the app's agent configs that name this connector, by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config binds it. */
+            readonly bound_by?: readonly components["schemas"]["ConnectorBindingUse"][];
             readonly category?: string;
             /** @description The connector is an inbound channel: its manifest reads messages a provider delivers to the router, which agents answer. A block that reads only signals, such as Slack with a user token, is not one. A dashboard warns on it before a delete that would end those replies. */
             readonly channel: boolean;
@@ -6793,6 +6795,15 @@ export type components = {
             readonly on_interrupt?: components["schemas"]["ConnectorOnInterrupt"];
             /** @description What the agent says while one of the binding's tools runs, such as "Let me pull up your calendar.", in place of the phrase it picks itself when the model reached for the tool without a word. A voice session with a separate voice says it; every session reports it on tool_started. */
             readonly pre_speech?: string;
+        };
+        /** @description A binding of an agent config that names a connector. */
+        readonly ConnectorBindingUse: {
+            /** @description The agent config's id. */
+            readonly config_id: string;
+            /** @description The agent config's name. */
+            readonly config_name: string;
+            /** @description The alias the config binds the connector under. */
+            readonly name: string;
         };
         /** @description How the OAuth client a connection uses is registered, and how the client authenticates at the token endpoint. */
         readonly ConnectorClient: {
@@ -8275,7 +8286,14 @@ export type components = {
             readonly connector_id: string;
             /** @description The alias agent.yaml gave the connector. */
             readonly name: string;
+            /** @description Why the client left the connector out, as it sent it. Absent when it sent none. */
+            readonly reason?: components["schemas"]["LeftOutReason"];
         };
+        /**
+         * @description connector_not_found: the app has no connector by the id agent.yaml names, such as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the id or label agent.yaml names.
+         * @enum {string}
+         */
+        readonly LeftOutReason: "connector_not_found" | "connection_not_found";
         /** @description One voice a provider offers. Everything past the name is what that vendor chose to say about it, in its own words, so a field being absent means the vendor did not label it rather than that the voice lacks it. */
         readonly LibraryVoice: {
             readonly accent?: string;

@@ -1807,6 +1807,24 @@ func (e KnowledgeUrlState) Valid() bool {
 	}
 }
 
+// Defines values for LeftOutReason.
+const (
+	ConnectionNotFound LeftOutReason = "connection_not_found"
+	ConnectorNotFound  LeftOutReason = "connector_not_found"
+)
+
+// Valid indicates whether the value is a known member of the LeftOutReason enum.
+func (e LeftOutReason) Valid() bool {
+	switch e {
+	case ConnectionNotFound:
+		return true
+	case ConnectorNotFound:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for LimitGrantState.
 const (
 	LimitGrantStateExpired LimitGrantState = "expired"
@@ -5965,7 +5983,9 @@ type ConnectionValidationStatus string
 
 // Connector A connector: an account elsewhere an agent may reach, built in or the app's own. Only what a caller chooses between is shown. Endpoints, how an account is recognised, refresh and rate limits stay with the router.
 type Connector struct {
-	Category *string `json:"category,omitempty"`
+	// BoundBy The bindings of the app's agent configs that name this connector, by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config binds it.
+	BoundBy  *[]ConnectorBindingUse `json:"bound_by,omitempty"`
+	Category *string                `json:"category,omitempty"`
 
 	// Channel The connector is an inbound channel: its manifest reads messages a provider delivers to the router, which agents answer. A block that reads only signals, such as Slack with a user token, is not one. A dashboard warns on it before a delete that would end those replies.
 	Channel *bool `json:"channel,omitempty"`
@@ -6122,6 +6142,18 @@ type ConnectorBindingPolicy struct {
 
 	// PreSpeech What the agent says while one of the binding's tools runs, such as "Let me pull up your calendar.", in place of the phrase it picks itself when the model reached for the tool without a word. A voice session with a separate voice says it; every session reports it on tool_started.
 	PreSpeech *string `json:"pre_speech,omitempty"`
+}
+
+// ConnectorBindingUse A binding of an agent config that names a connector.
+type ConnectorBindingUse struct {
+	// ConfigId The agent config's id.
+	ConfigId string `json:"config_id"`
+
+	// ConfigName The agent config's name.
+	ConfigName string `json:"config_name"`
+
+	// Name The alias the config binds the connector under.
+	Name string `json:"name"`
 }
 
 // ConnectorClient How the OAuth client a connection uses is registered, and how the client authenticates at the token endpoint.
@@ -7761,7 +7793,13 @@ type LeftOutConnector struct {
 
 	// Name The alias agent.yaml gave the connector.
 	Name string `json:"name"`
+
+	// Reason connector_not_found: the app has no connector by the id agent.yaml names, such as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the id or label agent.yaml names.
+	Reason *LeftOutReason `json:"reason,omitempty"`
 }
+
+// LeftOutReason connector_not_found: the app has no connector by the id agent.yaml names, such as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the id or label agent.yaml names.
+type LeftOutReason string
 
 // LibraryVoice One voice a provider offers. Everything past the name is what that vendor chose to say about it, in its own words, so a field being absent means the vendor did not label it rather than that the voice lacks it.
 type LibraryVoice struct {
@@ -14640,7 +14678,7 @@ type ClientInterface interface {
 
 	// DeleteConnector Delete a custom connector
 	//
-	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -18945,7 +18983,7 @@ func (c *Client) HandOffConnectorLaunch(ctx context.Context, id string, reqEdito
 
 // DeleteConnector Delete a custom connector
 //
-// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -38236,7 +38274,7 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteConnectorWithResponse Delete a custom connector
 	//
-	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+	// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -70303,7 +70341,7 @@ func (c *ClientWithResponses) HandOffConnectorLaunchWithResponse(ctx context.Con
 
 // DeleteConnectorWithResponse Delete a custom connector
 //
-// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+// Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. The same id may be created again, from revision 1.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //

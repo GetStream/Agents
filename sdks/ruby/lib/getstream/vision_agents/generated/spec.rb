@@ -2320,7 +2320,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "Connector" => {
-          properties: %w[category channel client created_at custom description id inputs name provider_app redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
+          properties: %w[bound_by category channel client created_at custom description id inputs name provider_app redirect_uri revision sandbox schemes scopes setup sources sync_hash tool_sources].freeze,
           required: %w[id revision name custom schemes inputs scopes sources client channel created_at].freeze, open: false
         }.freeze,
         "ConnectorAuditCredential" => {
@@ -2342,6 +2342,10 @@ module GetStream
         "ConnectorBindingPolicy" => {
           properties: %w[cancellable on_interrupt pre_speech].freeze,
           required: [].freeze, open: false
+        }.freeze,
+        "ConnectorBindingUse" => {
+          properties: %w[config_id config_name name].freeze,
+          required: %w[config_id config_name name].freeze, open: false
         }.freeze,
         "ConnectorClient" => {
           properties: %w[alg auth_method registration].freeze,
@@ -2676,7 +2680,7 @@ module GetStream
           required: %w[consent].freeze, open: false
         }.freeze,
         "LeftOutConnector" => {
-          properties: %w[connection connector_id name].freeze,
+          properties: %w[connection connector_id name reason].freeze,
           required: %w[name connector_id connection].freeze, open: false
         }.freeze,
         "LibraryVoice" => {
