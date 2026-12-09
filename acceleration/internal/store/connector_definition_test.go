@@ -1678,6 +1678,38 @@ func (s *StoreSuite) TestAClientsGrantedConnectionsAreTheLiveOnesItIssuedAGrantT
 	s.Equal([]string{first.ID, second.ID}, connectionIDs(found))
 }
 
+// TestACustomConnectorsGrantedConnectionsAreItsLiveOnesWithAGrant: what a forced delete of a
+// custom connector revokes first is its live connections with a grant, in one query. A pending
+// one, a deleted one, another customer's and a built-in's are not among them.
+func (s *StoreSuite) TestACustomConnectorsGrantedConnectionsAreItsLiveOnesWithAGrant() {
+	connector := s.crm("acme-app")
+	first := s.crmConnection("acme-app")
+	s.granted(first)
+	second := s.crmConnection("acme-app")
+	s.granted(second)
+	s.crmConnection("acme-app")
+	gone := s.crmConnection("acme-app")
+	s.granted(gone)
+	s.deletedKeepingCredentials(gone)
+	s.crm("other-app")
+	s.granted(s.crmConnection("other-app"))
+	builtin := s.connection("acme-app", nil)
+	s.granted(builtin)
+
+	var found []ConnectorConnection
+	queries := s.countQueries(func() {
+		var err error
+		found, err = s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", connector)
+		s.Require().NoError(err)
+	})
+
+	s.Equal(1, queries)
+	s.Equal([]string{first.ID, second.ID}, connectionIDs(found))
+	ofBuiltin, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", builtin.ConnectorID)
+	s.Require().NoError(err)
+	s.Empty(ofBuiltin, "a built-in's connection is never revoked by a connector delete, which refuses its id")
+}
+
 func (s *StoreSuite) TestConnectorDefinitionQueryBudgets() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS))
 	for i := range 30 {

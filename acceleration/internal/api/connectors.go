@@ -653,6 +653,15 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	if s.store == nil {
 		return nil, errNoConnectors
 	}
+	// A forced delete also removes the definitions and the OAuth client that a revoke reads,
+	// so the grants it drops are revoked before it.
+	if request.Force {
+		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(ctx, customerID, request.ID)
+		if err != nil {
+			return nil, err
+		}
+		s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "connector_delete")
+	}
 	deleted, err := s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, request.Force)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil, errNoCustomConnector

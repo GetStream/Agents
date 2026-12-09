@@ -116,6 +116,44 @@ func (s *AuthorizationsSuite) TestDeletingAConnectionOfACustomConnectorWithoutRe
 	s.NoError(s.renew(stored, manifest))
 }
 
+// A forced delete of a custom connector with revoke_on_delete revokes the grant of each connection
+// it drops, before the connector's definitions and OAuth client go with it.
+func (s *AuthorizationsSuite) TestAForcedDeleteOfACustomConnectorWithRevokeOnDeleteEndsItsGrants() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	id := s.appConnection(connector)
+	s.connect(id)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.Empty(s.logged.lines(revokeFailed, id))
+}
+
+// The control: a forced delete of a custom connector without revoke_on_delete sends no revoke.
+func (s *AuthorizationsSuite) TestAForcedDeleteOfACustomConnectorWithoutRevokeOnDeleteLeavesItsGrants() {
+	connector := s.customAtFake(func(*core.CustomConnector) {})
+	s.connect(s.appConnection(connector))
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Len(s.provider.Revoked(), revoked)
+}
+
+// A delete that is not forced is refused while the connector has a connection, and revokes nothing.
+func (s *AuthorizationsSuite) TestAnUnforcedDeleteOfACustomConnectorWithRevokeOnDeleteRevokesNothing() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
+	s.connect(s.appConnection(connector))
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.Require().Equal(http.StatusConflict, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector, nil, nil))
+
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+}
+
 // A consent at a custom connector with refresh_ttl_seconds records when its refresh token expires.
 func (s *AuthorizationsSuite) TestAConsentAtACustomConnectorWithARefreshTTLKnowsWhenItsRefreshTokenExpires() {
 	expiring := s.appConnection(s.customAtFake(func(c *core.CustomConnector) { c.RefreshTTL = core.Duration(720 * time.Hour) }))
