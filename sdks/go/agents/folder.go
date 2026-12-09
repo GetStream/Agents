@@ -429,9 +429,8 @@ func (c *ConnectorSettings) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// keyLine is the line of a mapping's key, or the mapping's own line when it has none.
-// checkToolDefinitions refuses a definition with a key it does not know, or without a name, so a
-// misspelled key fails here and not after the sync.
+// checkToolDefinitions refuses an unknown key or a missing name, so a typo fails here and not
+// after the sync.
 func checkToolDefinitions(node *yaml.Node) error {
 	if node.Kind != yaml.SequenceNode {
 		return fmt.Errorf("line %d: definitions must be a list, one mapping for each function", node.Line)
@@ -461,6 +460,7 @@ func checkToolDefinitions(node *yaml.Node) error {
 	return nil
 }
 
+// knownKeys refuses a key of the mapping that is not in keys; what says what the mapping is.
 func knownKeys(node *yaml.Node, keys []string, what string) error {
 	for index := 0; index < len(node.Content); index += 2 {
 		if key := node.Content[index]; !slices.Contains(keys, key.Value) {
@@ -481,6 +481,7 @@ func keyValue(node *yaml.Node, name string) *yaml.Node {
 	return nil
 }
 
+// keyLine is the line of a mapping's key, or the mapping's own line when it has none.
 func keyLine(node *yaml.Node, name string) int {
 	for index := 0; index+1 < len(node.Content); index += 2 {
 		if node.Content[index].Value == name {

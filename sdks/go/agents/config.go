@@ -880,7 +880,7 @@ func channelLine(line *ChannelSettings) *acceleration.ChannelLineRequest {
 	return &acceleration.ChannelLineRequest{Number: line.Number}
 }
 
-// toolDefinitions are a group's definitions as the router takes them.
+// toolDefinitions turns a group's definitions into the shape the router API takes.
 func toolDefinitions(declared []ToolDefinitionSettings) []acceleration.ToolDefinition {
 	sent := make([]acceleration.ToolDefinition, 0, len(declared))
 	for _, definition := range declared {
