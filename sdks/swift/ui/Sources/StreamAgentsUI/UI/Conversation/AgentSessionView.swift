@@ -75,19 +75,43 @@ public struct AgentSessionView<Factory: AgentSessionComponentFactory>: View {
                     }
                 }
 
-                if !suggestions.isEmpty, !state.hasMessages {
-                    componentFactory.makeSuggestionsView(
-                        options: .init(suggestions: suggestions) { suggestion in
-                            state.createResponse(suggestion)
-                        }
-                    )
-                }
-
-                componentFactory.makeMessageComposer(options: .init(state: state))
+                SessionComposer(state: state, suggestions: suggestions, componentFactory: componentFactory)
             }
         }
         .background(bg.ignoresSafeArea())
         .environment(\.showToolCalls, showToolCalls)
+    }
+}
+
+/// The suggestions and the composer, which share the person's draft. The draft is kept here
+/// rather than in ``AgentSessionView``, so typing doesn't redraw the message list.
+@available(iOS 15.0, macOS 12.0, *)
+private struct SessionComposer<Factory: AgentSessionComponentFactory>: View {
+    @ObservedObject var state: AgentSessionState
+    let suggestions: [String]
+    let componentFactory: Factory
+
+    @StateObject private var draft = MessageComposerState()
+
+    var body: some View {
+        if draft.showsSuggestions(suggestions, hasMessages: state.hasMessages) {
+            componentFactory.makeSuggestionsView(
+                options: .init(suggestions: suggestions) { suggestion in
+                    state.createResponse(suggestion)
+                }
+            )
+        }
+
+        componentFactory.makeMessageComposer(options: .init(state: state, composerState: draft))
+    }
+}
+
+@available(iOS 15.0, macOS 12.0, *)
+extension MessageComposerState {
+    /// Whether the suggestions over the composer show: while the conversation is empty and
+    /// nothing is written or attached.
+    func showsSuggestions(_ suggestions: [String], hasMessages: Bool) -> Bool {
+        !suggestions.isEmpty && !hasMessages && text.isEmpty && attachments.isEmpty
     }
 }
 

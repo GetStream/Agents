@@ -103,7 +103,7 @@ public extension AgentSessionComponentFactory {
     }
 
     func makeMessageComposer(options: MessageComposerOptions) -> some View {
-        MessageComposer(state: options.state)
+        MessageComposer(state: options.state, composerState: options.composerState)
     }
 
     func makeUserMessage(options: UserMessageOptions) -> some View {

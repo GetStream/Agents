@@ -48,6 +48,7 @@ extension AIAppearance {
 
         public lazy var suggestionBackground: UIColor = colors.backgroundCoreSurfaceDefault
         public lazy var suggestionText: UIColor = colors.textPrimary
+        public lazy var suggestionIcon: UIColor = colors.textSecondary
 
         // MARK: - Code
 

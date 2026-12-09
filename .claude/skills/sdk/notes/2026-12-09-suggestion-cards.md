@@ -1,0 +1,5 @@
+The suggestions over the composer of an empty conversation hide while the composer holds text or attachments, and show again once both are cleared while the conversation is still empty. Before, they stayed over a draft with photos and left a big gap above the composer. Each card also starts with a small icon (one default icon from the appearance, the same for every suggestion), and its padding is even: the text is aligned to the card's leading padding, with as much padding above as below, instead of centred in the card's width.
+
+Swift does this in `AgentSessionView`, which keeps the composer's `MessageComposerState` and hands it to the composer through `MessageComposerOptions.composerState` (the rule is `MessageComposerState.showsSuggestions`), and in `SuggestionsView` (`AIAppearance.Images.suggestion`, `Colors.suggestionIcon`).
+
+Other SDKs need to update their session view and suggestion cards the same way: Kotlin, Dart, React and React Native. React and React Native already keep the composer's state in `AgentSessionView`, so they only need to read its text and attachments.

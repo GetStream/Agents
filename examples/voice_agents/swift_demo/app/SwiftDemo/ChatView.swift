@@ -69,6 +69,6 @@ private final class DemoSessionComponentFactory: AgentSessionComponentFactory {
     }
 
     func makeMessageComposer(options: MessageComposerOptions) -> some View {
-        MessageComposer(state: options.state, enableAttachments: false)
+        MessageComposer(state: options.state, enableAttachments: false, composerState: options.composerState)
     }
 }

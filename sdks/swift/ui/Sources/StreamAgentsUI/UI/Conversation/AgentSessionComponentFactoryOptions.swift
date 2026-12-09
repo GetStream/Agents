@@ -98,9 +98,13 @@ public final class MessageListOptions<Renderers: AIUIRendererList> {
 @available(iOS 15.0, macOS 12.0, *)
 public final class MessageComposerOptions {
     public let state: AgentSessionState
+    /// The draft ``AgentSessionView`` keeps, which hides the suggestions while it holds text or
+    /// attachments. Give it to the composer you build, or `nil` for one of its own.
+    public let composerState: MessageComposerState?
 
-    public init(state: AgentSessionState) {
+    public init(state: AgentSessionState, composerState: MessageComposerState? = nil) {
         self.state = state
+        self.composerState = composerState
     }
 }
 

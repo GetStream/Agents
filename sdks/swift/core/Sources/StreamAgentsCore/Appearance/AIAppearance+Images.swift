@@ -20,6 +20,8 @@ extension AIAppearance {
         public var composerStartDictation = Image(systemName: "mic")
         public var composerStopDictation = Image(systemName: "stop.circle")
         public var composerRemove = Image(systemName: "xmark")
+        /// Beside each suggestion over the composer.
+        public var suggestion = Image(systemName: "text.bubble")
 
         // MARK: - Attachment Picker
 
