@@ -949,6 +949,105 @@ func (s *ConfigSuite) TestNoUsageServiceIsTheDefault() {
 	s.Empty(config.Usage.URL)
 }
 
+func (s *ConfigSuite) TestPermissionsModeMustBeKnown() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode, "a deployment that says nothing runs in shadow")
+
+	for _, mode := range []PermissionsMode{PermissionsEnforce, PermissionsShadow, PermissionsOff} {
+		s.T().Setenv("ROUTER_PERMISSIONS_MODE", string(mode))
+		config, _, err := Load("")
+		s.Require().NoError(err, mode)
+		s.Equal(mode, config.Permissions.Mode)
+		s.Equal(string(mode), os.Getenv("ROUTER_PERMISSIONS_MODE"), "exported")
+	}
+
+	for _, mode := range []string{"Enforce", "strict", "true"} {
+		s.T().Setenv("ROUTER_PERMISSIONS_MODE", mode)
+		_, _, err := Load("")
+		s.Require().ErrorContains(err, "permissions.mode (ROUTER_PERMISSIONS_MODE)", mode)
+		s.ErrorContains(err, "enforce, shadow or off")
+	}
+}
+
+// A deployment manifest can set the variable to an empty value. The router then runs in shadow, as when the variable is
+// not set. It does not refuse to start.
+func (s *ConfigSuite) TestAnEmptyPermissionsModeRunsInShadow() {
+	s.T().Setenv("ROUTER_PERMISSIONS_MODE", "")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode)
+}
+
+func (s *ConfigSuite) TestTheAppsInEnforceAreACommaSeparatedListAndExported() {
+	s.T().Setenv("ROUTER_PERMISSIONS_ENFORCE_APPS", " app-1, app-2,,")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
+	s.Equal("app-1,app-2", os.Getenv("ROUTER_PERMISSIONS_ENFORCE_APPS"))
+}
+
+// A file is not split like a variable, so an id with spaces or an empty one would never match an app.
+func (s *ConfigSuite) TestAnAppInEnforceWithSpacesOrNoIDIsRefused() {
+	for _, apps := range []string{`[" app-1"]`, `["app-1", ""]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS)", apps)
+	}
+}
+
+// A file is not split at commas either, so "a1,b2", "a1 b2" or "a1;b2" would be one id that matches no app.
+func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
+	for _, apps := range []string{`"app-1,app-2"`, `["app-1,app-2"]`, `["a1 b2"]`, `["a1;b2"]`, `["a1\tb2"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps holds one app id per item", apps)
+	}
+}
+
+// Catches an id rule that refuses a real app id: real Stream ids are digits, and the rule also allows letters, '.', '_', '~' and '-'.
+func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOrLettersAndDotsDashes() {
+	for _, apps := range []string{`["123456"]`, `["App_1.x~y-z"]`, `[1234, "654321"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().NoError(err, apps)
+	}
+}
+
+// Catches an empty item in enforce_apps passing as an id, or getting the message for a bad character.
+func (s *ConfigSuite) TestAnEmptyAppInEnforceIsRefused() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, \"\"]\n"), 0o600))
+
+	_, _, err := Load(path)
+
+	s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: remove the empty item")
+}
+
+// Catches the comma rule refusing a YAML list of two ids.
+func (s *ConfigSuite) TestTheAppsInEnforceAreAYAMLList() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, app-2]\n"), 0o600))
+
+	config, _, err := Load(path)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
+}
+
 func (s *ConfigSuite) TestLimitsModeMustBeKnown() {
 	config, _, err := Load("")
 	s.Require().NoError(err)

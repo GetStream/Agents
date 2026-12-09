@@ -205,10 +205,11 @@ func (s *SearchSuite) TestARouterWithNoSearchModelIsNotConfigured() {
 	s.Contains(string(body), `"code":"not_configured"`)
 }
 
-func (s *SearchSuite) TestAnybodyHoldingTheAppsKeyMayAskAQuestion() {
+func (s *SearchSuite) TestASignedInUserOrTheBackendMayAskAQuestion() {
 	// Search is reachable from a device, unlike the other modalities: a question carries
-	// no conversation and answering one is what an agent's own tools do anyway.
-	s.assertPosture(anyAppCaller, func(as *testClient) int {
+	// no conversation and answering one is what an agent's own tools do anyway. A guest or an
+	// anonymous caller has no search.run, since each question costs the app money.
+	s.assertPosture(signedInOnly, func(as *testClient) int {
 		status, _ := as.call(http.MethodPost, "/v1/search", SearchRequest{Query: "what is the time"})
 		return status
 	})

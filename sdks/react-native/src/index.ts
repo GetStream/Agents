@@ -1,6 +1,12 @@
 // The views of a conversation with an agent in React Native, on `AgentSessionState` from
 // `@stream-io/stream-agents/chat`: the counterpart of iOS's StreamAgentsUI.
 
+import { registerCameraFrames } from "./native/cameraFrames";
+
+// The agent can look through the call's camera wherever this package is loaded, with nothing for
+// the app to set up.
+registerCameraFrames();
+
 export { AgentSessionView, type AgentSessionViewProps } from "./session/AgentSessionView";
 export { useAgentSessionState } from "./session/useAgentSessionState";
 export {

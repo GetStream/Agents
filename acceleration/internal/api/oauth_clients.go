@@ -44,7 +44,8 @@ const noStoredOAuthClient = "the router keeps no OAuth client or provider app fo
 // errClientIDRequired is what Huma answered for a put without client_id while the schema required
 // it. Without connectors no provider app exists, so the put keeps answering it.
 var errClientIDRequired = APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-	Message: "validation failed: expected required property client_id to be present (body)"}
+	Message: "validation failed: expected required property client_id to be present (body)"}.
+	WithExceptionFields(map[string]string{"client_id": "Enter a value."})
 
 // errProviderAppTaken is the answer to a record naming a provider app another customer's
 // record of the connector already names (store.ErrProviderAppTaken). 409: the request
@@ -231,7 +232,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil {
-		return nil, notConfigured("OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
+		return nil, notConfigured("connectors", "OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, request.ID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
@@ -376,19 +377,36 @@ func (s *Server) revokeClientGrants(ctx context.Context, customerID, connectorID
 	if err != nil {
 		return err
 	}
-	revoked := s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete")
+	// No held: a grant a consent got during the revokes came from the client that goes now, so
+	// it ends too.
+	s.markRevoked(ctx, s.revokeGrants(ctx, granted, s.revocableGrants(ctx, granted), "client_delete"), nil)
+	return nil
+}
+
+// markRevoked marks each of connections, whose grant the provider just revoked, as needing a
+// reconnect, as a refused refresh would mark it later. Its export and its use then answer the
+// reconnect error, not the access token the provider revoked. With held, the grants read
+// before the revokes, a connection connected again since then keeps its newer grant; without
+// it, every one is marked.
+func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorConnection, held map[string]core.CredentialState) {
 	if s.connectorResolver == nil {
-		return nil
+		return
 	}
 	// Detached as the revoke is: the grant is gone at the provider whatever the caller does.
 	ctx = context.WithoutCancel(ctx)
-	for _, connection := range revoked {
+	for _, connection := range connections {
 		ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
-		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, time.Time{}); err != nil {
+		// A consent may have connected it again since its grant was read, and the revoke did not
+		// end that newer grant. Revoke keeps a connection connected more than a second after
+		// endedAt, so a second is taken off to keep every grant newer than the one read.
+		var endedAt time.Time
+		if held != nil {
+			endedAt = held[connection.ID].ConnectedAt.Add(-time.Second)
+		}
+		if err := s.connectorResolver.Revoke(ctx, ref, core.SignalRevoked, endedAt); err != nil {
 			s.logger.Error("could not mark a revoked connection as needing a reconnect", "connection", connection.ID, "error", err)
 		}
 	}
-	return nil
 }
 
 // checkOAuthClient is why the connector cannot use the client sent, or nil. The method checked

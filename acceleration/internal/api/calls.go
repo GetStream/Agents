@@ -26,10 +26,10 @@ import (
 // answer them: a call is only remembered if there is somewhere to remember it, and what
 // was said lives in Stream Chat rather than here.
 var (
-	errNoCalls       = notConfigured("calls are not available: no database configured")
-	errNoTranscripts = notConfigured("transcripts are not available: no chat credentials configured")
+	errNoCalls       = notConfigured("calls", "calls are not available: no database configured")
+	errNoTranscripts = notConfigured("transcripts", "transcripts are not available: no chat credentials configured")
 	errUnknownCall   = notFound("no such call")
-	errNoStreamKeys  = notConfigured("joining is not available: no stream credentials configured")
+	errNoStreamKeys  = notConfigured("stream_keys", "joining is not available: no stream credentials configured")
 )
 
 // errUserInSharedApp refuses a token for a user a customer cannot vouch for: in a Stream app

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
@@ -82,7 +85,7 @@ func TestADeviceStillLabelsAndShapesItsOwnSession(t *testing.T) {
 // through register.
 func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 	router := chi.NewRouter()
-	(&Server{}).newAPI(router)
+	(&Server{permissions: testPermissions}).newAPI(router)
 
 	for body, refusal := range map[string]struct {
 		status int
@@ -96,7 +99,8 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 		request := httptest.NewRequest(http.MethodPost, "/v1/agents/sessions", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		recorded := httptest.NewRecorder()
-		router.ServeHTTP(recorded, request.WithContext(reqctx.WithCustomer(request.Context(), "acme")))
+		router.ServeHTTP(recorded, request.WithContext(reqctx.WithCustomer(
+			reqctx.WithKind(request.Context(), auth.KindAuthenticated), "acme")))
 
 		require.Equal(t, refusal.status, recorded.Code, body)
 		require.Contains(t, recorded.Body.String(), `"code":"`+refusal.code+`"`, body)
@@ -108,7 +112,7 @@ func TestCreateSessionRefusesItsRequestOverHTTP(t *testing.T) {
 func sessionCreatedAs(t *testing.T, ctx context.Context, body string) (int, ErrorResponse) {
 	t.Helper()
 	router := chi.NewRouter()
-	(&Server{}).newAPI(router)
+	(&Server{permissions: testPermissions}).newAPI(router)
 	request := httptest.NewRequestWithContext(reqctx.WithCustomer(ctx, "acme"), http.MethodPost, "/v1/agents/sessions",
 		strings.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
@@ -191,7 +195,7 @@ func TestADeviceNamingACallIsRefusedTheFieldItMayNotSend(t *testing.T) {
 		`{"call":{"type":"default","id":"c1"}}`,
 		`{"call":{"type":"default","id":"c1"},"start_voice":true,"phone":{"number":"+15550100"}}`,
 	} {
-		status, answered := sessionCreatedAs(t, t.Context(), body)
+		status, answered := sessionCreatedAs(t, deviceAsking(auth.KindAuthenticated, "alice"), body)
 
 		require.Equal(t, http.StatusForbidden, status, body)
 		require.Equal(t, codeServerSideOnly, answered.Error.Code, body)
@@ -244,7 +248,7 @@ func TestADeviceSendingAnInvalidServerSideFieldIsRefusedServerSideOnly(t *testin
 		"malformed team":  `{"team":"fin:ance"}`,
 		"reserved call":   `{"call":{"type":"default","id":"!anon"},"start_voice":true}`,
 	} {
-		status, answered := sessionCreatedAs(t, t.Context(), body)
+		status, answered := sessionCreatedAs(t, deviceAsking(auth.KindAuthenticated, "alice"), body)
 
 		require.Equal(t, http.StatusForbidden, status, name)
 		require.Equal(t, codeServerSideOnly, answered.Error.Code, name)
@@ -303,11 +307,21 @@ func TestCreateSessionValidatesFloorControlAndEndOfTurnBeforeHandle(t *testing.T
 		require.Contains(t, answered.Error.Message, wants, body)
 	}
 
-	status, answered := sessionCreatedAs(t, t.Context(), `{"floor_control":{"max_wait_ms":1100}}`)
+	status, answered := sessionCreatedAs(t, deviceAsking(auth.KindAuthenticated, "alice"), `{"floor_control":{"max_wait_ms":1100}}`)
 	require.Equal(t, http.StatusForbidden, status)
 	require.Equal(t, codeServerSideOnly, answered.Error.Code)
 
 	status, answered = sessionCreatedAs(t, backend, `{"floor_control":{"model":"stream/chorus-asr","max_wait_ms":1100}}`)
 	require.Equal(t, apierr.ErrNoSessions.GetStatus(), status, "valid floor_control reaches deployment checks")
 	require.Equal(t, apierr.ErrNoSessions.Code, answered.Error.Code)
+}
+
+// testPermissions is the Checker of a Server or Manager a test builds, in enforce as the tests run.
+var testPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
+
+// Without a Checker the first request of a device would panic, so the router refuses to start.
+func TestAServerNeedsAPermissionChecker(t *testing.T) {
+	_, err := NewServer(Options{})
+
+	require.ErrorContains(t, err, "api: a permission checker is required")
 }

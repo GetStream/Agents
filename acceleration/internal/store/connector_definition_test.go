@@ -1013,7 +1013,12 @@ func (s *StoreSuite) crm(customerID string) string {
 
 // crmConnection is an app-owned connection of the customer's to custom_crm.
 func (s *StoreSuite) crmConnection(customerID string) ConnectorConnection {
-	connection := &ConnectorConnection{CustomerID: customerID, ConnectorID: "custom_crm", DefinitionRevision: 1,
+	return s.crmConnectionAt(customerID, 1)
+}
+
+// crmConnectionAt is crmConnection made from revision.
+func (s *StoreSuite) crmConnectionAt(customerID string, revision int) ConnectorConnection {
+	connection := &ConnectorConnection{CustomerID: customerID, ConnectorID: "custom_crm", DefinitionRevision: revision,
 		OwnerType: OwnerApp, AuthScheme: "test_key"}
 	s.Require().NoError(s.store.ConnectorConnections.Insert(s.ctx, testSchemes, connection))
 	return *connection
@@ -1676,6 +1681,67 @@ func (s *StoreSuite) TestAClientsGrantedConnectionsAreTheLiveOnesItIssuedAGrantT
 
 	s.Require().NoError(err)
 	s.Equal([]string{first.ID, second.ID}, connectionIDs(found))
+}
+
+// TestACustomConnectorsGrantedConnectionsAreItsLiveOnesWithAGrantToRevoke: what a forced delete
+// of a custom connector revokes first is its live connections with a grant, made from a revision
+// that sets revoke_on_delete, in one query. A pending one, a deleted one, one made from a revision
+// that does not opt in, another customer's and a built-in's are not among them. The other
+// customer's revision 1 opts in where this customer's does not, so the revision read is this
+// customer's own.
+func (s *StoreSuite) TestACustomConnectorsGrantedConnectionsAreItsLiveOnesWithAGrantToRevoke() {
+	connector := s.crm("acme-app")
+	notOptedIn := s.crmConnection("acme-app")
+	s.granted(notOptedIn)
+	s.revokingCRM("acme-app")
+	first := s.crmConnectionAt("acme-app", 2)
+	s.granted(first)
+	second := s.crmConnectionAt("acme-app", 2)
+	s.granted(second)
+	s.crmConnectionAt("acme-app", 2)
+	gone := s.crmConnectionAt("acme-app", 2)
+	s.granted(gone)
+	s.deletedKeepingCredentials(gone)
+	s.revokingCRM("other-app")
+	s.granted(s.crmConnection("other-app"))
+	builtin := s.connection("acme-app", nil)
+	s.granted(builtin)
+
+	var found []ConnectorConnection
+	queries := s.countQueries(func() {
+		var err error
+		found, err = s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", connector)
+		s.Require().NoError(err)
+	})
+
+	s.Equal(1, queries)
+	s.Equal([]string{first.ID, second.ID}, connectionIDs(found))
+	ofBuiltin, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", builtin.ConnectorID)
+	s.Require().NoError(err)
+	s.Empty(ofBuiltin, "a built-in's connection is never revoked by a connector delete, which refuses its id")
+}
+
+// A custom connector none of whose revisions sets revoke_on_delete has no grant for a forced
+// delete to revoke, however many connections hold one.
+func (s *StoreSuite) TestACustomConnectorThatNeverOptedInHasNoGrantToRevoke() {
+	connector := s.crm("acme-app")
+	s.granted(s.crmConnection("acme-app"))
+	s.granted(s.crmConnection("acme-app"))
+	// Another connector of the customer opts in at the same revision number, so only the connector id in the select keeps custom_crm's grant out.
+	_, err := s.store.ConnectorDefinitions.Revise(s.ctx, "acme-app",
+		parsed(s.T(), strings.Replace(customCRM, "id: custom_crm", "id: custom_ticketing", 1)+"revoke_on_delete: true\n"))
+	s.Require().NoError(err)
+
+	found, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(s.ctx, "acme-app", connector)
+
+	s.Require().NoError(err)
+	s.Empty(found)
+}
+
+// revokingCRM stores custom_crm with revoke_on_delete as the customer's next revision of it.
+func (s *StoreSuite) revokingCRM(customerID string) {
+	_, err := s.store.ConnectorDefinitions.Revise(s.ctx, customerID, parsed(s.T(), customCRM+"revoke_on_delete: true\n"))
+	s.Require().NoError(err)
 }
 
 func (s *StoreSuite) TestConnectorDefinitionQueryBudgets() {

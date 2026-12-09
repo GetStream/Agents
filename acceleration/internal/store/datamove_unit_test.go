@@ -171,3 +171,32 @@ func TestAClientCredentialsDefinitionWithAnIDOrRevisionTheAPIRefusesIsNotNamed(t
 	require.Equal(t, `connector_definitions:{"id":"`+longest+`","revision":1}`,
 		SkippedRow("connector_definitions", definitionRow(`, "id": "`+longest+`", "revision": 1`, `"schemes": ["oauth2_client_credentials"]`)))
 }
+
+// importedProtected is the manifest the API stores for a custom MCP connector with every protection it takes.
+const importedProtected = `{"id": "custom_crm", "revision": 1, "name": "CRM", "sensitive": true,
+	"endpoints": {"mcp": "https://mcp.crm.example/mcp"}, "schemes": ["oauth2_code"],
+	"client": {"registration": ["customer"], "auth_method": "client_secret_basic"}, "scopes": {"list": ["mcp", "openid"]},
+	"identity": ["sub"], "capture": [{"name": "sub", "from": "id_token", "path": "$.sub"},
+	{"name": "email", "from": "id_token", "path": "$.email"},
+	{"name": "email_verified", "from": "id_token", "path": "$.email_verified", "optional": true}],
+	"refresh": {"refresh_ttl": "24h0m0s"}, "rate_limit": {"per": "user"},
+	"sources": [{"kind": "mcp", "endpoint": "mcp", "outbound": false}], "owner_email": true, "revoke_on_delete": true}`
+
+// An app's export of a connector with protections imports as it was, and one whose identity reads the token response,
+// which the API never stores, is refused.
+func (s *ImportableDefinitionSuite) TestAConnectorWithProtectionsIsKeptAndOneTheAPICannotMakeIsRefused() {
+	row, err := importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+importedProtected+`}`))
+
+	s.Require().NoError(err)
+	var kept map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(row, &kept))
+	s.JSONEq(importedProtected, string(kept["manifest"]))
+
+	fromTokens := strings.Replace(importedProtected, `{"name": "sub", "from": "id_token"`, `{"name": "sub", "from": "token_response"`, 1)
+	_, err = importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+fromTokens+`}`))
+	s.ErrorIs(err, ErrNotACustomConnector)
+	withoutOpenID := strings.Replace(importedProtected, `["mcp", "openid"]`, `["mcp"]`, 1)
+	_, err = importableDefinition(context.Background(), json.RawMessage(`{"id": "custom_crm", "manifest": `+withoutOpenID+`}`))
+	s.ErrorIs(err, ErrNotACustomConnector)
+	s.ErrorContains(err, "owner_email needs oauth2_code in schemes and openid in scopes")
+}

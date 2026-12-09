@@ -400,6 +400,31 @@ func (s *LimitsSuite) TestACategoryNamingATeamIsRefused() {
 	s.Equal(codeUseTeam, failure.Code)
 }
 
+func (s *LimitsSuite) TestACategoryThatIsATeamIsRefusedAtCategory() {
+	_, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits",
+		map[string]any{"subject": "category", "category": "team:finance", "interval": "daily", "limit_micros": 1})
+
+	s.Equal(map[string]string{"category": failure.Message}, failure.ExceptionFields)
+}
+
+func (s *LimitsSuite) TestAUsageReadWithATeamCategoryIsRefusedAtItsItemOfTheQueryCategory() {
+	status, failure := s.refusal(s.serverClient, http.MethodGet, "/v1/spend/limits/usage?subject=category&category=llm&category=team:x", nil)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeUseTeam, failure.Code)
+	s.Equal(map[string]string{"query.category.1": failure.Message}, failure.ExceptionFields)
+}
+
+func (s *LimitsSuite) TestAnAppLimitAboveItsOrganizationsIsRefusedAtLimitMicros() {
+	s.create(map[string]any{"subject": "organization", "interval": "daily", "limit_micros": 10_000_000})
+
+	_, failure := s.refusal(s.serverClient, http.MethodPost, "/v1/spend/limits",
+		map[string]any{"subject": "app", "app_id": s.customerID(), "interval": "daily", "limit_micros": 11_000_000})
+
+	s.Equal(codeLimitAboveParent, failure.Code)
+	s.Equal(map[string]string{"limit_micros": failure.Message}, failure.ExceptionFields)
+}
+
 func (s *LimitsSuite) TestATeamWithinAnAppIsBoundByTheTeam() {
 	team := s.create(map[string]any{"subject": "team", "team": "finance", "interval": "weekly", "limit_micros": 100_000_000})
 

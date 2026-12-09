@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	errNoLimits           = notConfigured("spend limits are not available: no database configured")
+	errNoLimits           = notConfigured("spend_limits", "spend limits are not available: no database configured")
 	errNoSuchLimit        = notFound("there is no such limit in the organization")
 	errManageOrganization = invalidRequest("a management call on limits names its organization in organization_id")
 	// errNoSuchApp answers another organization's app as it answers an app that does not
@@ -635,12 +635,14 @@ func actorName(audit store.LimitAudit) string {
 
 // target is the subject, the level and the ids a write names, as the table keeps them. A team
 // is kept as the category team:<name>. A refusal names the key by keyField: api_key in a body,
-// api_key_id in a usage read's query.
-func target(sent LimitTarget, level LimitLevel, organization, keyField string) (usage.SubjectRef, store.LimitLevel, error) {
+// api_key_id in a usage read's query. It reports the category at categoryField: category in a
+// body, query.category.<index> in the query of a usage read.
+func target(sent LimitTarget, level LimitLevel, organization, keyField, categoryField string) (usage.SubjectRef, store.LimitLevel, error) {
 	ref := usage.SubjectRef{OrganizationID: organization, AppID: strings.TrimSpace(sent.AppId), APIKey: sent.ApiKey, UserID: sent.UserId}
 	if _, team := usage.TeamOf(sent.Category); team {
-		return ref, "", APIError{Type: ErrorTypeInvalidRequest, Code: codeUseTeam,
-			Message: fmt.Sprintf("category %q names a team: send subject team or app_team with team", sent.Category)}
+		message := fmt.Sprintf("category %q names a team: send subject team or app_team with team", sent.Category)
+		return ref, "", APIError{Type: ErrorTypeInvalidRequest, Code: codeUseTeam, Message: message}.
+			WithExceptionFields(map[string]string{categoryField: message})
 	}
 	switch sent.Subject {
 	case LimitSubjectTeam, LimitSubjectAppTeam:
@@ -747,9 +749,11 @@ func aboveParent(limits []store.Limit, row store.Limit) error {
 		if !ok || row.LimitMicros <= found.LimitMicros {
 			continue
 		}
-		return APIError{Type: ErrorTypeInvalidRequest, Code: codeLimitAboveParent, Message: fmt.Sprintf(
+		message := fmt.Sprintf(
 			"limit_micros %d is above the %s limit of %d on %s (limit %d): a subject never gets more than one that contains it",
-			row.LimitMicros, row.Interval, found.LimitMicros, describedParent(parent), found.ID)}
+			row.LimitMicros, row.Interval, found.LimitMicros, describedParent(parent), found.ID)
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeLimitAboveParent, Message: message}.
+			WithExceptionFields(map[string]string{"limit_micros": message})
 	}
 	return nil
 }
@@ -848,7 +852,7 @@ func (s *Server) listLimits(ctx context.Context, organization string, request *L
 }
 
 func (s *Server) createLimit(ctx context.Context, organization string, billed bool, sent LimitInput, audit store.LimitAudit) (*createdLimitResponse, error) {
-	ref, level, err := target(sent.LimitTarget, sent.Level, organization, "api_key")
+	ref, level, err := target(sent.LimitTarget, sent.Level, organization, "api_key", "category")
 	if err != nil {
 		return nil, err
 	}
@@ -962,7 +966,7 @@ func (s *Server) deleteLimit(ctx context.Context, organization string, id int64,
 
 // usageTarget is the subject a read or a reset names, whose ids are exactly the subject's own:
 // a usage read is of one subject, never a default.
-func usageTarget(sent LimitTarget, organization, keyField string) (usage.SubjectRef, error) {
+func usageTarget(sent LimitTarget, organization, keyField, categoryField string) (usage.SubjectRef, error) {
 	level := store.LevelOrganization
 	switch sent.Subject {
 	case LimitSubjectApp, LimitSubjectAppCategory, LimitSubjectAppTeam:
@@ -972,7 +976,7 @@ func usageTarget(sent LimitTarget, organization, keyField string) (usage.Subject
 	case LimitSubjectUser:
 		level = store.LevelUser
 	}
-	ref, _, err := target(sent, LimitLevel(level), organization, keyField)
+	ref, _, err := target(sent, LimitLevel(level), organization, keyField, categoryField)
 	return ref, err
 }
 
@@ -983,7 +987,7 @@ func (s *Server) limitUsage(ctx context.Context, organization string, billed boo
 	}
 	refs := make([]usage.SubjectRef, len(targets))
 	for i, sent := range targets {
-		if refs[i], err = usageTarget(sent, organization, "api_key_id"); err != nil {
+		if refs[i], err = usageTarget(sent, organization, "api_key_id", fmt.Sprintf("query.category.%d", i)); err != nil {
 			return nil, err
 		}
 	}
@@ -1105,7 +1109,7 @@ func hardLimitUsage(limits usage.Limits, windows usage.SpendWindows, held policy
 }
 
 func (s *Server) resetLimitUsage(ctx context.Context, organization string, billed bool, sent LimitResetInput, audit store.LimitAudit) (*subjectUsageResponse, error) {
-	ref, err := usageTarget(sent.LimitTarget, organization, "api_key")
+	ref, err := usageTarget(sent.LimitTarget, organization, "api_key", "category")
 	if err != nil {
 		return nil, err
 	}

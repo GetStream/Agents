@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -175,6 +176,29 @@ func (s *SessionConnectorsSuite) TestTheUsersBackendMayAllowTheCall() {
 		"request_id": held.request, "allowed": true}))
 
 	s.Equal(connectorEchoText, s.await(held.events, "tool_ran")["result"])
+}
+
+// A guest has no tool.approve, so its answer leaves the call waiting, and the backend that opened
+// the session still settles it. If the check ran after the answer was applied, the call would run.
+func (s *SessionConnectorsSuite) TestAGuestsAnswerLeavesTheCallWaitingForTheBackend() {
+	guest := s.data.createGuest()
+	backend := s.serverClient.actingFor(guest)
+	held := s.heldCallOpenedBy(backend, guest, nil)
+	step := s.awaitingApprovalOn(held.events)
+
+	s.Require().NoError(held.events.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": step["id"],
+		"request_id": held.request, "allowed": true}))
+	refused := s.await(held.events, "error")
+	answering := backend.opens("/v1/agents/sessions/" + held.id + "/events")
+	s.Require().NoError(answering.WriteJSON(map[string]any{"type": "tool_approval", "tool_call_id": step["id"],
+		"request_id": held.request, "allowed": false, "summary": "Not now"}))
+	ran, settled := s.settledOn(held.events, step["id"].(string))
+
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Contains(ran["result"], "The user declined crm__echo, so it was not run.")
+	approval, _ := settled["approval"].(map[string]any)
+	s.Equal("declined", approval["decision"])
+	s.Equal(held.before, s.provider.Hits(fakeprovider.PathMCP), "nothing reached the provider")
 }
 
 // Another user cannot reach the session's socket to answer, and the call goes on waiting for
@@ -399,11 +423,18 @@ func (s *SessionConnectorsSuite) heldCall(user *testClient, beside ...map[string
 
 // heldCallOn is heldCall on a config with tags.
 func (s *SessionConnectorsSuite) heldCallOn(user *testClient, tags map[string]string, beside ...map[string]any) heldConnectorCall {
+	return s.heldCallOpenedBy(user, user, tags, beside...)
+}
+
+// heldCallOpenedBy is heldCallOn in a session that opener opened for user.
+func (s *SessionConnectorsSuite) heldCallOpenedBy(
+	opener, user *testClient, tags map[string]string, beside ...map[string]any,
+) heldConnectorCall {
 	connector := s.connector()
 	mine, echo := s.connection(user, connector)
 	binding := s.binding("crm", connector, "session", "", echo)
 	binding["require_approval"] = []string{"echo"}
-	opened := user.createSession(s.session(s.configTagged(tags, append([]map[string]any{binding}, beside...)...),
+	opened := opener.createSession(s.session(s.configTagged(tags, append([]map[string]any{binding}, beside...)...),
 		map[string]string{"crm": mine}))
 	held := heldConnectorCall{id: opened.Id, events: user.opens("/v1/agents/sessions/" + opened.Id + "/events"),
 		request: s.utils.uuid(), before: s.provider.Hits(fakeprovider.PathMCP)}

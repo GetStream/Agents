@@ -17,7 +17,7 @@ import (
 
 // errNoEventForwarding is every destination operation on a deployment that forwards nothing:
 // without connectors there is no key to seal a destination's secret with.
-var errNoEventForwarding = notConfigured("event destinations are not available: connectors are not enabled on this deployment")
+var errNoEventForwarding = notConfigured("connectors", "event destinations are not available: connectors are not enabled on this deployment")
 
 const noEventDestination = "the connector has no such event destination"
 

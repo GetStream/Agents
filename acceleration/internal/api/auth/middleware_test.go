@@ -22,11 +22,10 @@ func TestManagementWithNoAuthWiredAnswersTheSharedNotConfiguredError(t *testing.
 
 	require.False(t, reached)
 	require.Equal(t, http.StatusBadRequest, recorder.Code)
-	var answered struct {
-		Error apierr.APIError `json:"error"`
-	}
+	var answered apierr.ErrorResponse
 	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &answered))
-	require.Equal(t, apierr.ErrNoManagement, answered.Error)
+	require.Equal(t, apierr.ErrNoManagement.Message, answered.Error.Message)
 	require.Equal(t, "not_configured", answered.Error.Code)
+	require.Equal(t, &apierr.ErrorContext{Feature: "management"}, answered.Error.Context)
 	require.NotContains(t, recorder.Body.String(), "ROUTER_")
 }

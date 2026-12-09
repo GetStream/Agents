@@ -84,6 +84,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/siptrunk"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -315,6 +316,10 @@ type RouterSuite struct {
 	// limitsMode is the suite's ROUTER_LIMITS_MODE, for a suite to set before it starts the
 	// harness. Empty is enforce.
 	limitsMode config.LimitsMode
+	// permissionsMode is the suite's ROUTER_PERMISSIONS_MODE, for a suite to set before it starts
+	// the harness. Empty is enforce, as the spec has tests run.
+	permissionsMode config.PermissionsMode
+	permissions     *permission.Checker
 	// privateModels lets the suite's custom models sit on a private address, as a self-hosted
 	// router's models.private_endpoints does; a suite sets it before it starts the harness.
 	privateModels bool
@@ -587,7 +592,10 @@ type RouterSuite struct {
 	sttInstances []routing.ProviderConfig
 	// speechToSpeech gives the sessions the suite's speech-to-speech stub, for a suite to set
 	// before it starts the harness. Off, a session naming one is refused.
-	speechToSpeech   bool
+	speechToSpeech bool
+	// sessionSearch gives the sessions the suite's search router, so a session offers the search
+	// tool, for a suite to set before it starts the harness. Off, no session offers it.
+	sessionSearch    bool
 	llmFactories     func(*llmrouter.Registry)
 	knowledgeRegions map[string]knowledge.Backend
 	sandboxTargets   map[string]string
@@ -826,6 +834,7 @@ func (s *RouterSuite) SetupSuite() {
 	// Every text, call and number asks the same admission as a model, as in cmd/router.
 	s.gate = dlc.NewGate(pgStore, liveClient.Redis(), s.sandbox, logger).Charging(policies).Limiting(s.limitsMode)
 	s.phoneRecorder = s.telephonyRecorder(logger)
+	s.permissions = permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions := s.sessionManager(streams, directory, session.Connectors{Registry: s.connectors, Transports: transports,
 		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, dataKeys, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
 	s.inbound = s.channels(sessions, logger)
@@ -929,6 +938,7 @@ func (s *RouterSuite) SetupSuite() {
 		Live:            liveClient,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		Permissions:     s.permissions,
 		ShardRouting:    s.shardRouting,
 		Shards:          s.shards,
 		Phone:           s.telephony(logger),
@@ -1435,6 +1445,13 @@ func (s *RouterSuite) routers(limiter *quota.Limiter, gate routing.Gate, logger 
 	s.vision = &scriptedLLM{reply: "Two roses.", sees: true}
 	reasoning.Register("vision", func(routing.Spec) (llmrouter.Provider, error) { return s.vision, nil })
 	reasoning.Register("echo", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{echoes: true}, nil })
+	reasoning.Register("streamed", func(routing.Spec) (llmrouter.Provider, error) {
+		chunks := make([]string, 100)
+		for i := range chunks {
+			chunks[i] = fmt.Sprintf("[%03d]", i)
+		}
+		return &scriptedLLM{chunks: chunks}, nil
+	})
 	reasoning.Register("recites", func(routing.Spec) (llmrouter.Provider, error) { return &scriptedLLM{recites: true}, nil })
 	s.holding = &scriptedLLM{reply: "Held."}
 	reasoning.Register("holding", func(routing.Spec) (llmrouter.Provider, error) { return s.holding, nil })
@@ -1774,8 +1791,13 @@ func (s *RouterSuite) sessionManager(
 	if s.speechToSpeech {
 		speechToSpeech = streams.STS
 	}
+	var finding *searchrouter.Router
+	if s.sessionSearch {
+		finding = streams.Search
+	}
 	sessions, err := session.NewManager(session.ManagerOptions{
 		STS:           speechToSpeech,
+		Search:        finding,
 		Phone:         telephony,
 		Sandboxes:     sandboxes,
 		LLM:           streams.LLM,
@@ -1805,6 +1827,7 @@ func (s *RouterSuite) sessionManager(
 			s.speechMu.Unlock()
 			return edge, nil
 		},
+		Permissions: s.permissions,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
@@ -2166,6 +2189,7 @@ func (s *RouterSuite) otherRouterSealedBy(workers *dispatch.Pool, keyring *auth.
 func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sealer, logger *slog.Logger, adjust ...func(*Options)) (*httptest.Server, *Server, *session.Manager) {
 	other := s.unstartedNode()
 	directory := s.nodeDirectory(other, s.otherShard, logger)
+	permissions := permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions, err := session.NewManager(session.ManagerOptions{
 		LLM:           s.streams.LLM,
 		STT:           s.streams.STT,
@@ -2182,6 +2206,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return &silentEdge{inbound: make(chan agent.InboundAudio, 4)}, nil
 		},
+		Permissions: permissions,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
@@ -2204,6 +2229,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Live:            s.live,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		Permissions:     permissions,
 		Stream:          s.stream,
 		HookSecret:      suiteStreamSecret,
 		ChatInboundKeys: s.chatInboundKeys,
@@ -2315,40 +2341,17 @@ func (s *RouterSuite) unstartedNode() *httptest.Server {
 	return listener
 }
 
-// newNode is NewServer for one of the suite's nodes, on shard's relay. A node whose options carry
-// no UserTeams gets a resolver on a clock the suite moves (teamClocks).
-//
-// The node subscribes to its relay as it is made, each subscription on a Redis connection of
-// its own that rueidis gives 5 s to open, which a loaded machine can overrun. The node is then
-// made again until redisready's minute is up, each attempt with a Redis client of its own for
-// the relay, closed when the attempt fails. The node is closed when the test that made it ends,
-// as cmd/router closes it, which ends its subscriptions: they would otherwise hold the node,
-// and everything it was made with, to the end of the package.
-func (s *RouterSuite) newNode(shard string, logger *slog.Logger, options Options) *Server {
+// newNode is NewServer for one of the suite's nodes. A node whose options carry no
+// UserTeams gets a resolver on a clock the suite moves (teamClocks). The node is closed
+// when the test that made it ends, as cmd/router closes it.
+func (s *RouterSuite) newNode(_ string, logger *slog.Logger, options Options) *Server {
 	var clock *teamClock
 	if options.UserTeams == nil {
 		clock = &teamClock{}
 		options.UserTeams = userteams.NewResolver(options.Store, options.Stream, logger, userteams.WithClock(clock.now))
 	}
-	server, err := redisready.Retry(s.shardRedisAddr, func() (*Server, error) {
-		redis, err := redisready.NewClient(rueidis.ClientOption{InitAddress: []string{s.shardRedisAddr}, DisableCache: true})
-		if err != nil {
-			return nil, err
-		}
-		if options.Relay, err = relay.New(relay.Options{Redis: redis, Prefix: s.relayPrefix + shard, Logger: logger}); err != nil {
-			redis.Close()
-			return nil, err
-		}
-		server, err := NewServer(options)
-		if err != nil {
-			redis.Close()
-			return nil, err
-		}
-		s.T().Cleanup(redis.Close)
-		return server, nil
-	})
+	server, err := NewServer(options)
 	s.Require().NoError(err)
-	// After redis.Close's cleanup, so it runs first: the subscriptions end on the cancel.
 	s.T().Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -2388,7 +2391,7 @@ func (s *RouterSuite) workBus(logger *slog.Logger) *relay.Bus {
 		redis = s.workRedis
 	}
 	bus, err := relay.New(relay.Options{
-		Redis: redis, Prefix: s.relayPrefix, Logger: logger,
+		Redis: redis, Logger: logger,
 	})
 	s.Require().NoError(err)
 	return bus
@@ -2846,6 +2849,14 @@ func (c *testClient) failure(method, path string, body any) (int, string) {
 	return status, answered.Error.Message
 }
 
+// failureDetail is the status and the error envelope of a request that fails.
+func (c *testClient) failureDetail(method, path string, body any) (int, ErrorDetail) {
+	status, payload := c.call(method, path, body)
+	var answered ErrorResponse
+	c.suite.Require().NoError(json.Unmarshal(payload, &answered), "the error envelope: %s", payload)
+	return status, answered.Error
+}
+
 // watch opens a socket, with the client's credentials in the query string as well as in
 // the headers: a browser cannot set headers on one and an SDK can, and a backend has to,
 // since nothing in a query string may say a caller is one.
@@ -2859,6 +2870,36 @@ func (c *testClient) watch(path string) (*websocket.Conn, int) {
 	}
 	c.suite.T().Cleanup(func() { _ = connection.Close() })
 	return connection, response.StatusCode
+}
+
+// onTheGuestLine says whether the client's token kind, guest or anonymous, gets the guest permissions. They lack
+// session.voice, session.incognito, session.tools and session.memory. A minted guest's token is of kind authenticated,
+// so it does not count here.
+func (c *testClient) onTheGuestLine() bool {
+	return c.kind == guest || c.kind == anonymous
+}
+
+// enforced says whether the suite's router refuses a device what the permission map does not
+// give it. Production runs shadow by default, where a guest or an anonymous caller still reaches
+// it, so a shadow suite reruns the tests whose guest or anonymous checks enforce hides.
+func (s *RouterSuite) enforced() bool {
+	return cmp.Or(s.permissionsMode, config.PermissionsEnforce) == config.PermissionsEnforce
+}
+
+// runsOnly skips the test named test unless it is one of tests: a shadow suite reruns only the
+// tests of the suite it embeds whose answers the permission mode changes.
+func runsOnly(t *testing.T, test string, tests ...string) {
+	if !slices.Contains(tests, test) {
+		t.Skip("does not depend on the permission mode, run by the suite this one embeds")
+	}
+}
+
+// assertRefusedTheVoiceSocket checks that the session socket refuses device, which has no
+// session.voice, before the upgrade.
+func (s *RouterSuite) assertRefusedTheVoiceSocket(device *testClient) {
+	status, message := device.refusal("/v1/agents/socket")
+	s.Equal(http.StatusForbidden, status, string(device.kind))
+	s.Contains(message, `"session.voice"`, string(device.kind))
 }
 
 // refusal is what the router said when it refused to open a socket, for a test asserting
@@ -2958,6 +2999,15 @@ func (c *testClient) createSession(request CreateSessionRequest) Session {
 	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
 	c.suite.Require().NoError(json.Unmarshal(payload, &created))
 	return created
+}
+
+// forkSession forks session id, which the router must accept.
+func (c *testClient) forkSession(id string, request ForkSessionRequest) Session {
+	var forked Session
+	status, payload := c.call(http.MethodPost, "/v1/agents/sessions/"+id+"/fork", request)
+	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
+	c.suite.Require().NoError(json.Unmarshal(payload, &forked))
+	return forked
 }
 
 // getSession reads one back.

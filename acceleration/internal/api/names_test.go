@@ -40,6 +40,7 @@ func (s *NamesSuite) taken(status int, failure ErrorDetail, message string) {
 	s.Equal(ErrorTypeConflict, failure.Type)
 	s.Equal(codeNameTaken, failure.Code)
 	s.Equal(message, failure.Message)
+	s.Equal(map[string]string{"name": message}, failure.ExceptionFields)
 }
 
 func (s *NamesSuite) agent(name string) AgentConfig {
@@ -55,6 +56,14 @@ func (s *NamesSuite) TestAnAgentCannotBeCreatedUnderANameAnotherHas() {
 	status, failure := s.refused(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "support"})
 
 	s.taken(status, failure, "an agent with this name already exists")
+}
+
+func (s *NamesSuite) TestASecondAgentWithTheSameNameIsRefusedAtName() {
+	s.agent("support")
+
+	_, failure := s.refused(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "support"})
+
+	s.Equal(map[string]string{"name": "an agent with this name already exists"}, failure.ExceptionFields)
 }
 
 func (s *NamesSuite) TestAnAgentCannotBeRenamedToANameAnotherHas() {

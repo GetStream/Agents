@@ -29,7 +29,8 @@ Auth is built from config in `cmd/router/main.go`, loaded into `deps`, and attac
 
 | Helper on `*routes.Deps` | Concrete type | Enforces |
 | --- | --- | --- |
-| `d.RequireApp()` | `apiauth.RequireApp` | Verified caller (`401` if absent); on Huma ops also `403 server_side_only` unless `endpoint.AccessClientAccessible` |
+| `d.RequireApp()` | `apiauth.RequireApp` | Verified caller (`401` if absent); on Huma ops also `403 server_side_only` unless `endpoint.AccessClientAccessible`, and `403 permission_denied` for an end-user device that lacks the operation's permissions |
+| `d.Permitted(operation)` | `apiauth.Permitted` | `403 permission_denied` for an end-user device that lacks the permissions of `operation`, on a route served by hand (the two sockets) |
 | `d.AllowAnonymous()` | `apiauth.AllowAnonymous` | Verifies credentials if sent; otherwise allows anonymous (`POST /v1/agents/guests`) |
 | `d.ServerOnly()` | `apiauth.ServerOnly` | `403 server_side_only` for non-`server` callers on raw `routing.HTTP` routes |
 | `d.RequireManage(scopes...)` | `apiauth.RequireManage` | Valid manage JWT with one of `scopes` (`auth.ScopeManage`, `auth.ScopeActivityRead`) |
@@ -70,9 +71,12 @@ if err != nil {
 | `401` | `unauthenticated` | `/v1/manage/*` only: missing/invalid/expired JWT, unknown `kid`, missing `actor_id`, TTL > 15m |
 | `403` | `forbidden` | App refuses `anonymous`/`guest` level, or manage JWT lacks required `scope` |
 | `403` | `server_side_only` | Non-`server` caller on a server-only route or `serverside:"true"` field |
+| `403` | `permission_denied` | End-user device without a permission that the operation, or a feature of its session, needs (`internal/permission`) |
 
 ## Rules
 
 - Do not read or re-introduce legacy headers (`Stream-Auth-Type`, `X-Stream-User-Id`, `X-Customer-Id`, `X-Api-Key`, `X-Stream-Server-Token*`, `X-Stream-User-Email`).
 - Keep `ROUTER_AUTH_SIGNING_KEYS` and `ROUTER_AUTH_MANAGE_KEYS` disjoint (startup refuses overlap or secrets < 32 bytes).
 - Never fall back to anonymous when a caller sent invalid credentials — return `401`.
+- A new client-accessible operation gets a row in `permission.Operations`. An end-user device is refused every operation that has no row.
+- `ROUTER_PERMISSIONS_MODE` says what a missing permission does: `shadow` (the default) only counts and logs it, `enforce` refuses, `off` checks nothing. `ROUTER_PERMISSIONS_ENFORCE_APPS` lists apps that run in `enforce` when the mode is `shadow`. `off` wins over the list. The router reads both at start, so a change needs a restart.

@@ -570,7 +570,9 @@ begins, or once every one of its calls was stopped (cancelled without `rejected_
 call is answered by the model). It also ends when the model fails writing it (an `error` in
 `llm`), since nothing more of it comes. `left` still ends the conversation: the router sends
 only the `left` of the agent the session is on, never that of one a switch of voice moved off
-(`session.go`, `consume`). Whether the agent is on the call is `isOnCall`. It starts from
+(`session.go`, `consume`). A `joined` with `on_call` false ends every owed reply with no call
+running or waiting: on a call each `responded` is owed while it is spoken, and nothing carries it
+on once the call ends. Whether the agent is on the call is `isOnCall`. It starts from
 the session's `callID` and then follows `joined`'s `on_call`, sent each time voice starts or
 stops on any device, which an answer to a request sent before that `joined` does not undo.
 `session.callID` is only what this device last heard, and the socket's own decisions (a

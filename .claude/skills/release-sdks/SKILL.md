@@ -44,14 +44,18 @@ or one whose commit is not on `main` starts no SDK; the run's summary says which
 
 What the version does not move:
 
-- **JS** takes its version from commits scoped `sdk-js` since the last `sdk-js-v*` tag, and
-  releases nothing when there are none (the `sdk-js` skill).
-- **React** and **React Native** do the same with commits scoped `sdk-react` and
-  `sdk-react-native` (`sdks/react/release.config.mjs`, `sdks/react-native/release.config.mjs`, on
-  the JS rules). A core commit scoped `sdk-js` never releases them: a change that should ship in
-  the views too gets a commit with their scope. Their `@stream-io/stream-agents` peer range is
-  one core minor (`~0.9.0`), because a breaking core change moves only the minor: move it in a
-  `sdk-react` or `sdk-react-native` commit when the views take a new core minor.
+- **JS** takes its version from the commits since the last `sdk-js-v*` tag that changed what it
+  ships or are scoped `sdk-js` (`sdks/js/release-commits.mjs`, with the paths in
+  `sdks/js/release.config.mjs`), and releases nothing when none of them is a `feat`, `fix`, `perf`
+  or breaking change (the `sdk-js` skill). A merged pull request counts once, by its title, and a
+  title that is not a conventional commit (`AI-1234: …`) is a patch, listed under Other Changes.
+- **React** and **React Native** do the same with the commits that changed what they ship, or are
+  scoped `sdk-react` or `sdk-react-native` (`sdks/react/release.config.mjs`,
+  `sdks/react-native/release.config.mjs`, on the JS rules). A commit that changes only the core
+  never releases them: a change that should ship in the views without touching them gets a commit
+  with their scope. Their `@stream-io/stream-agents` peer range is one core minor (`~0.9.0`),
+  because a breaking core change moves only the minor: move it in a `sdk-react` or
+  `sdk-react-native` commit when the views take a new core minor.
 - **Dart** releases the version committed in `sdks/dart/stream_agents_core/pubspec.yaml`,
   `sdks/dart/stream_agents_ui/pubspec.yaml`, and `sdks/dart/stream_agents_voice/pubspec.yaml`, if
   it has no `sdk-dart-v*` tag yet. To have a release of the repo include Dart, its CHANGELOG pull

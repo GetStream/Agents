@@ -18,10 +18,10 @@ import (
 
 var (
 	// errNoVoiceNotes is a voice note sent to a deployment that transcribes nothing.
-	errNoVoiceNotes = notConfigured("this deployment does not transcribe voice notes")
+	errNoVoiceNotes = notConfigured("voice_notes", "this deployment does not transcribe voice notes")
 	// errNoVoiceNotesInRegion is a voice note sent to an agent in a region where the deployment
 	// runs no batch transcriber: a note is never heard in another region.
-	errNoVoiceNotesInRegion = notConfigured("this deployment does not transcribe voice notes in the agent's region")
+	errNoVoiceNotesInRegion = notConfigured("voice_notes", "this deployment does not transcribe voice notes in the agent's region")
 	// errNothingHeard is a voice note with no words in it: answering it would answer nothing.
 	errNothingHeard = invalidRequest("no words were heard in the voice note")
 )

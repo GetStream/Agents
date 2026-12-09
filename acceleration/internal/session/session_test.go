@@ -713,6 +713,7 @@ func (s *SessionSuite) manages() {
 	}
 
 	manager, err := NewManager(ManagerOptions{
+		Permissions:        shadowPermissions,
 		LLM:                reasoner,
 		STT:                transcriber,
 		TTS:                speaker,
@@ -1286,7 +1287,7 @@ func (s *SessionSuite) TestATextSessionOpensNoEdgeBecauseThereIsNoCall() {
 
 func (s *SessionSuite) TestAnLLMOnlyManagerAnswersTextAndRefusesVoice() {
 	s.manages()
-	manager, err := NewManager(ManagerOptions{LLM: s.manager.options.LLM, Edge: s.manager.options.Edge})
+	manager, err := NewManager(ManagerOptions{Permissions: testPermissions, LLM: s.manager.options.LLM, Edge: s.manager.options.Edge})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	s.manager = manager
@@ -1311,7 +1312,7 @@ func (s *SessionSuite) TestAManagerWithNoStoreHasNoRowsToWaitFor() {
 
 func (s *SessionSuite) TestVoiceWithoutATTSRouterIsRefusedBeforeOpeningACall() {
 	s.manages()
-	manager, err := NewManager(ManagerOptions{LLM: s.manager.options.LLM, STT: s.manager.options.STT, Edge: s.manager.options.Edge})
+	manager, err := NewManager(ManagerOptions{Permissions: testPermissions, LLM: s.manager.options.LLM, STT: s.manager.options.STT, Edge: s.manager.options.Edge})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	_, err = manager.Create(s.ctx, Spec{CallID: "voice", CustomerID: "acme"})

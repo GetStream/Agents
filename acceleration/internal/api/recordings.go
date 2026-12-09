@@ -29,11 +29,11 @@ import (
 
 // errNoRecordings is what the recording paths say on a deployment that does not run them.
 // They are jobs, so they need somewhere to keep one as well as something to route it to.
-var errNoRecordings = notConfigured("this deployment does not run recordings")
+var errNoRecordings = notConfigured("recordings", "this deployment does not run recordings")
 
 // errNoRecordingStore is what they say without a database. A job whose result nobody could
 // come back for is worse than a refusal.
-var errNoRecordingStore = notConfigured("recordings are not available: no database configured")
+var errNoRecordingStore = notConfigured("recordings", "recordings are not available: no database configured")
 
 // Resolve refuses what a transcription request may not hold, before it is queued.
 func (r *TranscriptionRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {

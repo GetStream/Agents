@@ -35,7 +35,7 @@ func agentRegionComplaint(region *string) (string, bool) {
 // stored before the check stays editable, as liveSTTComplaint leaves it. A target this
 // deployment does not route at all is left to the session to refuse, as before regions. A read
 // that fails is the error, and the caller tries again.
-func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (string, bool, error) {
+func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (APIError, bool, error) {
 	region := cmp.Or(config.Region, pricing.DefaultRegion)
 	moved := was == nil || cmp.Or(was.Region, pricing.DefaultRegion) != region
 	if was == nil {
@@ -44,7 +44,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 
 	keyed, err := s.keyedIn(ctx, config.CustomerID, region)
 	if err != nil {
-		return "", false, err
+		return APIError{}, false, err
 	}
 	var unmet []string
 	// billed is the work in the region the agent's save asks about, each named by its setting,
@@ -90,7 +90,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 			continue
 		case err != nil:
 			// Whether the target routes could not be told, which is no fault of the save's.
-			return "", false, err
+			return APIError{}, false, err
 		}
 		if !served {
 			unmet = append(unmet, fmt.Sprintf("%s: no instance of %s in region %s", model.setting, model.target, region))
@@ -103,7 +103,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	if s.knowledge != nil && namespace != "" && (moved || namespace != strings.TrimSpace(was.KnowledgeNamespace)) {
 		place, kept, err := s.knowledge.Place(ctx, config.CustomerID, namespace)
 		if err != nil {
-			return "", false, err
+			return APIError{}, false, err
 		}
 		switch {
 		case kept && place.Region != region:
@@ -135,9 +135,11 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	}
 
 	if len(unmet) == 0 {
-		return "", true, nil
+		return APIError{}, true, nil
 	}
-	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
+	parts := strings.Join(unmet, "; ")
+	return invalidRequest(fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, parts)).
+		WithExceptionFields(map[string]string{"region": parts}), false, nil
 }
 
 // settingItem is a piece of work an agent's setting asks for.

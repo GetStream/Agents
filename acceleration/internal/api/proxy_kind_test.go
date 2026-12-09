@@ -41,10 +41,11 @@ func (s *ProxyKindSuite) router() *httptest.Server {
 	})
 	s.Require().NoError(err)
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Auth:     authenticator,
-		AuthMode: auth.Proxy,
-		Logger:   slog.New(slog.DiscardHandler),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Auth:        authenticator,
+		AuthMode:    auth.Proxy,
+		Logger:      slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
 	running := httptest.NewServer(server.Handler())

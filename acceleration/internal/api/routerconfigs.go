@@ -17,7 +17,7 @@ import (
 )
 
 // errNoRouterConfigs is what the router config paths say on a deployment without a database.
-var errNoRouterConfigs = notConfigured("router configs are not available: no database configured")
+var errNoRouterConfigs = notConfigured("router_configs", "router configs are not available: no database configured")
 
 // errUnknownRouterConfig is what a caller is told about a config that is not theirs, which is
 // the same thing they are told about one that never existed.
@@ -28,7 +28,7 @@ var errUnknownRouterConfig = notFound("no such router config")
 var errRouterNameTaken = APIError{
 	Type: ErrorTypeConflict, Code: codeNameTaken,
 	Message: "a router with this name already exists",
-}
+}.WithExceptionFields(map[string]string{"name": "a router with this name already exists"})
 
 // listRouterConfigs returns the calling customer's router configs, newest first.
 func (s *Server) listRouterConfigs(ctx context.Context, _ *listRouterConfigsRequest) (*listRouterConfigsResponse, error) {

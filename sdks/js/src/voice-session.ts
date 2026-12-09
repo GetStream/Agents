@@ -2,7 +2,7 @@ import { StateStore } from "@stream-io/state-store";
 import type { Call, StreamVideoClient, StreamVideoParticipant } from "@stream-io/video-client";
 
 import { ConfigurationError, callFailure, type StreamAgentsError } from "./errors/index.js";
-import { CameraFrames } from "./frames.js";
+import { CameraFrames, type CameraTrackSampler, cameraTrackSampler } from "./frames.js";
 import type { Client } from "./client.js";
 import type { AgentHandle } from "./handle.js";
 import { publishChanged } from "./publish.js";
@@ -136,7 +136,7 @@ export class VoiceSession {
   /** Set while an utterance has started and the call has not heard it yet. */
   private starting: ReturnType<typeof setTimeout> | undefined;
   private readonly stops: (() => void)[] = [];
-  private sampler: FrameSampler | undefined;
+  private sampler: { stop(): void } | undefined;
 
   private constructor(session: Session, holding: "owned" | "handed" | "watching") {
     this.session = session;
@@ -580,7 +580,7 @@ export class VoiceSession {
   /** Samples the call's camera for the agent, and lets `session` answer with what it showed. */
   private look(call: Call): void {
     this.sampler?.stop();
-    this.sampler = FrameSampler.start(call, this.frames);
+    this.sampler = startSampling(call, this.frames);
     this.stopShowing ??= this.session.provideCameraFrames(this.frames);
   }
 
@@ -658,9 +658,55 @@ function ended({ connection }: Pick<SessionState, "connection">): ConfigurationE
 }
 
 /**
+ * Samples the call's own camera into `frames`: drawn in the page where there is a DOM, else
+ * through the sampler the React Native package registered. Undefined where there is neither.
+ */
+function startSampling(call: Call, frames: CameraFrames): { stop(): void } | undefined {
+  if (typeof document !== "undefined") {
+    return new FrameSampler(call, frames);
+  }
+  const sample = cameraTrackSampler();
+  return sample ? new TrackSampler(call, frames, sample) : undefined;
+}
+
+/**
+ * Hands each video track the camera publishes to a registered sampler, and keeps what it
+ * samples until stopped. A new track, as when the camera comes back on, is sampled in place of
+ * the last.
+ */
+class TrackSampler {
+  private readonly stream: { unsubscribe(): void };
+  private stopTrack: (() => void) | undefined;
+  private stopped = false;
+
+  constructor(call: Call, frames: CameraFrames, sample: CameraTrackSampler) {
+    this.stream = call.camera.state.mediaStream$.subscribe((stream) => {
+      this.stopTrack?.();
+      this.stopTrack = undefined;
+      const track = stream?.getVideoTracks()[0];
+      if (track && !this.stopped) {
+        this.stopTrack = sample(track, (capturedAt, jpeg) => {
+          // A camera turned off as this frame arrived showed nothing the agent should see.
+          if (!this.stopped) {
+            frames.record(jpeg, capturedAt);
+          }
+        });
+      }
+    });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.stream.unsubscribe();
+    this.stopTrack?.();
+    this.stopTrack = undefined;
+  }
+}
+
+/**
  * Keeps a frame of the call's own camera twice a second, scaled down and encoded as JPEG,
  * for the agent to look at. Draws the camera's stream into a video element nobody sees, and
- * that onto a canvas. Does nothing where there is no DOM to draw with.
+ * that onto a canvas.
  */
 class FrameSampler {
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -670,7 +716,7 @@ class FrameSampler {
   private busy = false;
   private stopped = false;
 
-  private constructor(call: Call, private readonly frames: CameraFrames) {
+  constructor(call: Call, private readonly frames: CameraFrames) {
     this.video = document.createElement("video");
     this.video.muted = true;
     this.video.playsInline = true;
@@ -682,10 +728,6 @@ class FrameSampler {
       }
     });
     this.timer = setInterval(() => void this.capture(), CameraFrames.every);
-  }
-
-  static start(call: Call, frames: CameraFrames): FrameSampler | undefined {
-    return typeof document === "undefined" ? undefined : new FrameSampler(call, frames);
   }
 
   stop(): void {

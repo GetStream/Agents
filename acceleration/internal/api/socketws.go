@@ -12,6 +12,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/socketedge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -176,6 +177,8 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		ServerSide:     ServerSideFrom(ctx),
 	}
 	spec := controller.NewSessionSpec(sessionReq, identity, config, controller.WithAudioEdge(edge))
+	// The route checked session.voice before the upgrade, so it is not counted twice in shadow mode.
+	spec.CheckedBefore(permission.Operations[permission.OpenSocketSession])
 
 	created, err := s.sessions.Create(ctx, spec)
 	if answer, refused := moneyError(err); refused {

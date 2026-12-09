@@ -44,6 +44,7 @@
     "app.plugin.js",
     "react-native.config.js",
     "stream-agents-react-native.podspec",
+    "Package.swift",
     "README.md",
     "LICENSE",
     "!src/**/__tests__"
@@ -148,9 +149,13 @@
     },
     "ios": {
       "modulesProvider": {
-        "StreamAgentsAgent": "StreamAgentsAgent"
+        "StreamAgentsAgent": "StreamAgentsAgent",
+        "StreamAgentsCameraFrames": "StreamAgentsCameraFrames"
       }
     }
+  },
+  "swiftpmConfig": {
+    "name": "StreamAgentsReactNative"
   },
   "installConfig": {
     "hoistingLimits": "workspaces"
