@@ -57,9 +57,11 @@ What the version does not move:
   it has no `sdk-dart-v*` tag yet. To have a release of the repo include Dart, its CHANGELOG pull
   request also sets `version` in all three `pubspec.yaml` files (plus matching inter-package
   constraints) and `sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`
-  and adds the packages' `CHANGELOG.md` entries. pub.dev takes a package only from a run on a tag,
-  so the run from `main` tags the commit and starts a second run of `release-sdk-dart.yml` on that
-  tag, which publishes all three in dependency order. If that run fails, run the workflow again
+  and adds the packages' `CHANGELOG.md` entries, and is merged before the tag: the release asks
+  the Dart run for `X.Y.Z`, and a pubspec that names another version fails it. A dry run of
+  "Release all SDKs" with `version` set does the same check. pub.dev takes a package only from a
+  run on a tag, so the run from `main` tags the commit and starts a second run of
+  `release-sdk-dart.yml` on that tag, which publishes all three in dependency order. If that run fails, run the workflow again
   from the tag.
 - **Go** is tagged by hand, with `Version` in `stream/backend.go` set first (the `sdk-go` skill).
 
@@ -157,7 +159,8 @@ this. Where a registry asks, the repository is `GetStream/Agents` and the enviro
   (a token that may push to that repository).
 - **pub.dev**: on each package's admin page (`stream_agents_core`, `stream_agents_ui`,
   `stream_agents_voice`), enable publishing from GitHub Actions: tag pattern
-  `sdk-dart-v{{version}}`, `workflow_dispatch` events allowed.
+  `sdk-dart-v{{version}}`, `workflow_dispatch` events allowed, push events off, environment
+  `registry-publish` required.
 
 ## When a publish fails
 
@@ -170,5 +173,8 @@ this. Where a registry asks, the repository is `GetStream/Agents` and the enviro
   `sdk-<sdk>-v<version>` by hand, or the next run tries the same version and the registry
   refuses it.
 - **Dart is "already released"**: the pubspec version has a tag. Raise it in a pull request.
+- **Dart's version "is not the release's"**: the release's CHANGELOG pull request did not raise
+  the pubspecs, or was merged after the tag. Raise them in a pull request, then run
+  `release-sdk-dart.yml` from `main` by hand with `dry_run` off.
 - **A GitHub release started no SDK**: the run's summary says why (a pre-release, not
   `vX.Y.Z`, or the tag is not on `main`).
