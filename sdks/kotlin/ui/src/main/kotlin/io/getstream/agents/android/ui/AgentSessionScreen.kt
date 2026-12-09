@@ -239,32 +239,18 @@ internal fun DefaultConversationFooter(
 @Composable
 private fun PendingThinkingToolCalls(state: AgentSessionState) {
     val activeToolCalls by state.activeToolCalls.collectAsStateWithLifecycle()
-    if (activeToolCalls.isEmpty()) return
+    val latestCarriesToolSteps by state.latestCarriesToolSteps.collectAsStateWithLifecycle()
+    if (activeToolCalls.isEmpty() || latestCarriesToolSteps) return
 
     val latestRenderedToolIdsFlow = remember(state) {
         state.messages
-            .map { messages ->
-                val parts = messages.lastOrNull()?.parts
-                if (parts.isNullOrEmpty()) {
-                    emptySet()
-                } else {
-                    val ids = HashSet<String>(parts.size)
-                    for (part in parts) {
-                        (part as? MessagePart.Tool)?.call?.id?.let { ids += it }
-                    }
-                    ids
-                }
-            }
+            .map(::latestReplyToolIds)
             .distinctUntilChanged()
     }
     val latestRenderedToolIds by latestRenderedToolIdsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
 
-    val pendingThinkingToolCalls = remember(activeToolCalls, latestRenderedToolIds) {
-        if (latestRenderedToolIds.isEmpty()) {
-            activeToolCalls
-        } else {
-            activeToolCalls.filter { it.id !in latestRenderedToolIds }
-        }
+    val pendingThinkingToolCalls = remember(activeToolCalls, latestRenderedToolIds, latestCarriesToolSteps) {
+        footerToolCalls(activeToolCalls, latestRenderedToolIds, latestCarriesToolSteps)
     }
 
     if (pendingThinkingToolCalls.isNotEmpty()) {

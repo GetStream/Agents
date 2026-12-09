@@ -84,6 +84,8 @@ public class AgentSessionState internal constructor(
     private val closeAction: () -> Unit,
     /** Whether a page of older messages is on its way. */
     internal val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow(),
+    /** Whether the latest stored message carries its reply's tool steps ([carriesToolSteps]). */
+    internal val latestCarriesToolSteps: StateFlow<Boolean> = MutableStateFlow(false),
 ) {
     /**
      * Creates an agent response for [text] and optional local [attachments] (photos and/or audio).
@@ -286,6 +288,7 @@ private class LiveSessionController(
     private val sessionFlow = MutableStateFlow<AgentSession?>(null)
     private val isOfflineFlow = MutableStateFlow(false)
     private val activeToolCallsFlow = MutableStateFlow<List<ToolCall>>(emptyList())
+    private val latestCarriesToolStepsFlow = MutableStateFlow(false)
     private val observedToolStarts = HashMap<String, Long>()
 
     private val messagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
@@ -377,6 +380,7 @@ private class LiveSessionController(
                 }
                 childScope.launch {
                     engine.isLoadingOlderMessages.collect { loadingOlderFlow.value = it }
+                    engine.latestCarriesToolSteps.collect { latestCarriesToolStepsFlow.value = it }
                 }
                 toolCallsJob?.cancel()
                 toolCallsJob = scope.launch {
@@ -618,5 +622,6 @@ private class LiveSessionController(
         declineToolAuthAction = ::declineToolAuthorization,
         closeAction = ::close,
         isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
+        latestCarriesToolSteps = latestCarriesToolStepsFlow.asStateFlow(),
     )
 }

@@ -91,6 +91,8 @@ internal class ChatEngine(
     val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false),
     /** Whether a question was sent and no reply to it has started or failed yet. */
     val isSending: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Whether the latest stored message carries its reply's tool steps ([carriesToolSteps]). */
+    val latestCarriesToolSteps: StateFlow<Boolean> = MutableStateFlow(false),
 )
 
 internal data class PendingAttempt(
@@ -143,6 +145,7 @@ internal suspend fun connectChatEngine(
     val suppressedStopFlow = MutableStateFlow(false)
     val stoppedMessageIdFlow = MutableStateFlow<String?>(null)
     val pendingDecisionsFlow = MutableStateFlow<Map<String, ToolDecisionState>>(emptyMap())
+    val latestCarriesToolStepsFlow = MutableStateFlow(false)
 
     var pendingAnchor: String? = null
     var lastAttempt: PendingAttempt? = null
@@ -234,6 +237,15 @@ internal suspend fun connectChatEngine(
             channel.flatMapLatest { it?.endOfOlderMessages?.map { end -> !end } ?: flowOf(false) }
                 .distinctUntilChanged()
                 .collect { hasOlderMessagesFlow.value = it }
+        }
+
+        scope.launch {
+            channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
+                .map { list ->
+                    list.lastOrNull { it.deletedAt == null }?.let { carriesToolSteps(it.extraData) } == true
+                }
+                .distinctUntilChanged()
+                .collect { latestCarriesToolStepsFlow.value = it }
         }
 
         scope.launch {
@@ -587,6 +599,7 @@ internal suspend fun connectChatEngine(
         unsent = { lastAttempt?.takeIf { sendErrorFlow.value != null } },
         isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
         isSending = inFlightFlow.asStateFlow(),
+        latestCarriesToolSteps = latestCarriesToolStepsFlow.asStateFlow(),
     )
 }
 

@@ -39,6 +39,10 @@
 
 ## New Features
 
+### React Native: a voice call with the agent
+
+`VoiceView` from `@stream-io/stream-agents-react-native/voice` talks with the agent over Stream Video, as on Swift, Kotlin, Flutter and React: the glow or the wave, captions, the tools the agent calls and a tool's question, with mute and hang-up. It asks for the microphone on Android and plays the call on the speaker. `@stream-io/video-react-native-sdk` is an optional peer, needed only for voice (#3224).
+
 ### Router: a guardrail's refusal says it is one
 
 A reply that is a guardrail's refusal carries `blocked: {kind}`, how the guardrail that refused the turn checked it (`decision_model`, `llm` or `webhook`), in the persistent text conversation's messages (`conversation_updated` and `GET /v1/agents/conversations/{cid}/messages`) and as `custom.blocked` on its Stream Chat message. It completes as an answer does, so without it a client showed the refusal as the agent's answer. The session socket's `blocked` frame and the `blocked` response item (`GET /v1/agents/sessions/{id}/responses/items`) carry `kind` too. A turn typed into a call that keeps a transcript is marked as well; a spoken refusal on a voice call is not (AI-4821).
@@ -89,6 +93,10 @@ A worker hosting tools says which ones it runs as it starts (`running tool dispa
 - **`dispatch.state.refusal`** is the router's last word that it dropped a frame the worker sent, such as one over 5 MiB (`payload_too_large`), where it was ignored before. Go logs the same frame as a warning.
 
 ## Bug Fixes
+
+### JavaScript: a reply the agent spoke on a call keeps its UI
+
+A reply the agent spoke on a call, with a card or a form, shows it in the conversation after the call too. The router writes a spoken reply as the user the agent joined the call as, and its UI was dropped. On React Native, where there is no Web Audio, the voice level comes from the call's audio levels (#3224).
 
 ### Router: the router's own checks are named for what they did, not by their model
 

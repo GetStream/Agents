@@ -268,8 +268,20 @@ export class SessionFold {
         // Sent each time voice starts or stops, `on_call` saying which, and the one frame that
         // says so of a change made elsewhere. `left` says nothing: switching, the agent taking
         // over joins before the one it took over from leaves. An older router sends no `on_call`.
-        if (typeof frame["on_call"] === "boolean" && frame["on_call"] !== this.current.isOnCall) {
+        const wasOnCall = this.current.isOnCall;
+        if (typeof frame["on_call"] === "boolean" && frame["on_call"] !== wasOnCall) {
           this.change({ isOnCall: frame["on_call"] });
+        }
+        // A call that ended carries on none of its replies still owed their work, but those
+        // with a call still running or waiting, which settles as usual: on a call every reply
+        // is owed while the agent speaks it, and nothing would carry it on after. Only the
+        // change from on a call to off one ends a call: each text agent's `joined` says off.
+        if (frame["on_call"] === false && wasOnCall) {
+          for (const owed of [...this.owed]) {
+            if (!this.calling(owed)) {
+              this.close(owed, now);
+            }
+          }
         }
         return;
       case "speech_started": {
