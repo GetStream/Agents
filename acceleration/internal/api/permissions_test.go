@@ -1170,6 +1170,20 @@ func (s *PermissionsSuite) TestABackendCarryingOnAGuestsSessionOfADeletedConfigI
 	s.Equal(rowStatus, memoryStatus, string(memoryPayload))
 }
 
+// The control: a device's carry-on is checked again in full, so it needs no config to give anything
+// back and is answered as before when the config is gone.
+func (s *PermissionsSuite) TestAGuestCarryingOnItsSessionOfADeletedConfigIsLetIn() {
+	configID := s.schedulingConfig()
+	opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &configID})
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+
+	status, payload := s.guestClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+
+	s.Equal(http.StatusOK, status, string(payload))
+	s.NotContains(s.heldSession(opened.Id).Tools(), "search")
+}
+
 // The control: nothing was taken out of a backend's own session, so its carry-on reads no config and
 // is answered as before when the config is gone.
 func (s *PermissionsSuite) TestABackendCarryingOnItsOwnSessionOfADeletedConfigIsLetIn() {
