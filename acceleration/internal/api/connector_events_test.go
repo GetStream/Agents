@@ -264,6 +264,60 @@ func (s *ConnectorEventsSuite) TestAnUnsignedURLVerificationIsNotAnswered() {
 	s.NotContains(answer, "synthetic-challenge-value")
 }
 
+// AI-4959: a revocation from the app's own Slack app, signed with the secret the app put,
+// moves the connection of the user it names. Another app's connection of the same user stays,
+// since that app's grant is not one this Slack app issued.
+func (s *ConnectorEventsSuite) TestARevocationFromTheAppsOwnSlackAppMovesOnlyThatAppsConnection() {
+	team := s.team()
+	app, secret := s.ownSlackApp()
+	alice := s.connected("slack", team, "UALICE")
+	bob := s.connected("slack", team, "UBOB")
+	s.useApp(s.data.createApp())
+	elsewhere := s.connected("slack", team, "UALICE")
+
+	status, _ := s.deliverToApp(app, s.signedWith(revocation(team, "UALICE"), time.Now(), secret))
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(store.ConnectionNeedsReauthorization, s.status(alice))
+	s.Equal(store.ConnectionConnected, s.status(bob), "only the user Slack named")
+	s.Equal(store.ConnectionConnected, s.status(elsewhere), "another app's connection of the same user")
+}
+
+// Slack checks a Request URL with a url_verification signed with the app's own secret before
+// it delivers anything there.
+func (s *ConnectorEventsSuite) TestTheAppsOwnSlackAppHasItsURLVerificationAnswered() {
+	app, secret := s.ownSlackApp()
+	body := []byte(`{"token":"synthetic","challenge":"synthetic-challenge-value","type":"url_verification"}`)
+
+	status, answer := s.deliverToApp(app, s.signedWith(body, time.Now(), secret))
+
+	s.Equal(http.StatusOK, status)
+	s.Equal("synthetic-challenge-value", answer)
+}
+
+func (s *ConnectorEventsSuite) TestAnEventOnTheAppsOwnRouteSignedWithStreamsSecretIsRefused() {
+	team := s.team()
+	app, _ := s.ownSlackApp()
+	alice := s.connected("slack", team, "UALICE")
+
+	status, _ := s.deliverToApp(app, s.signed(revocation(team, "UALICE"), time.Now()))
+
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(store.ConnectionConnected, s.status(alice))
+}
+
+// Stream's route still takes only Stream's secret once an app has put its own Slack app.
+func (s *ConnectorEventsSuite) TestAnEventSignedWithTheAppsOwnSecretIsRefusedOnStreamsRoute() {
+	team := s.team()
+	_, secret := s.ownSlackApp()
+	alice := s.connected("slack", team, "UALICE")
+
+	status, _, _ := s.deliver("slack", s.signedWith(revocation(team, "UALICE"), time.Now(), secret))
+
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(store.ConnectionConnected, s.status(alice))
+}
+
 // The bridge registers in the server's options; the handler hands it what the verifier read.
 func (s *ConnectorEventsSuite) TestASignedMessageIsHandedToTheBridge() {
 	team := s.team()
@@ -375,7 +429,29 @@ func (s *ConnectorEventsSuite) status(ref core.ConnectionRef) string {
 
 // deliver sends request to connector's events route, with no API credential, as Slack does.
 func (s *ConnectorEventsSuite) deliver(connector string, request *http.Request) (int, string, http.Header) {
-	target, err := http.NewRequest(http.MethodPost, s.server.URL+connectorEventsPath+connector, request.Body)
+	return s.post(connectorEventsPath+connector, request)
+}
+
+// deliverToApp sends request to the events route of the slack app appID, as Slack does for an
+// app's own Slack app.
+func (s *ConnectorEventsSuite) deliverToApp(appID string, request *http.Request) (int, string) {
+	status, answer, _ := s.post(providerAppEventsPath+"slack/"+appID, request)
+	return status, answer
+}
+
+// ownSlackApp is the test app's own Slack app for slack, put as its backend puts it: a client,
+// the app's id and the secret Slack signs the app's events with.
+func (s *ConnectorEventsSuite) ownSlackApp() (appID, signingSecret string) {
+	appID = "A" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
+	signingSecret = "synthetic-own-app-signing-" + s.utils.uuid()
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("slack"), ConnectorOAuthClientRequest{
+		ClientID: "the-apps-client", ClientSecret: "client-secret", ProviderAppID: appID, SigningSecret: signingSecret,
+	}, nil))
+	return appID, signingSecret
+}
+
+func (s *ConnectorEventsSuite) post(path string, request *http.Request) (int, string, http.Header) {
+	target, err := http.NewRequest(http.MethodPost, s.server.URL+path, request.Body)
 	s.Require().NoError(err)
 	target.Header = request.Header
 	response, err := http.DefaultClient.Do(target)

@@ -1190,7 +1190,7 @@ func missingOAuthClient(err error, manifest core.ResolvedManifest, connectorID, 
 	var ways []string
 	if slices.Contains(manifest.Client.Registration, core.ClientCustomer) {
 		// What checkOAuthClient asks of a client for this connector: a signing secret and
-		// the app it signs for only where the channel is verified with the app's own secret.
+		// the app it signs for only where the channel reads the app's own events.
 		takes := "its client_id and client_secret"
 		if manifest.Client.AuthMethod == core.AuthNone {
 			// A public client has no secret, and PUT oauth-client refuses one (checkOAuthClient).

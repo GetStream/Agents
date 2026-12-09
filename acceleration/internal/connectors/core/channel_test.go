@@ -342,6 +342,42 @@ func hubQuery(mode, token, challenge string) url.Values {
 }
 
 // AI-879: the challenge is echoed only for subscribe, the URL's own verify token, and digits.
+func (s *ChannelSuite) TestAChannelVerifiedWithTheProviderAppsSecretReadsItsEvents() {
+	s.True(s.load("slack_bot").ReadsProviderAppEvents())
+}
+
+// The WhatsApp fixture is verified with the operator's secret and lists only the operator's
+// client, so no customer's app has events for it.
+func (s *ChannelSuite) TestAChannelOnTheOperatorsSecretReadsNoProviderAppsEvents() {
+	s.False(s.load("whatsapp").ReadsProviderAppEvents())
+}
+
+func (s *ChannelSuite) TestAChannelOnTheOperatorsSecretReadsAProviderAppsEventsWhenACustomerMayRegisterItsClient() {
+	m := s.load("whatsapp")
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientCustomer}
+
+	s.True(m.ReadsProviderAppEvents())
+	s.True(ResolvedManifest{Channel: m.Channel, Client: m.Client}.ReadsProviderAppEvents(), "a resolved manifest reads as the one it came from")
+}
+
+// An app the router creates (managed) needs a channel on the provider app's secret, which
+// whyNotManaged in internal/api asks for, so managed alone adds nothing here.
+func (s *ChannelSuite) TestAChannelOnTheOperatorsSecretReadsNoProviderAppsEventsForAManagedClientAlone() {
+	m := s.load("whatsapp")
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientManaged}
+
+	s.False(m.ReadsProviderAppEvents())
+}
+
+func (s *ChannelSuite) TestAManifestWithoutAChannelReadsNoProviderAppsEvents() {
+	m := s.load("github")
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientCustomer}
+
+	s.Nil(m.Channel)
+	s.False(m.ReadsProviderAppEvents())
+	s.False(ResolvedManifest{Client: m.Client}.ReadsProviderAppEvents())
+}
+
 func (s *ChannelSuite) TestAHubChallengeIsEchoedOnlyWhenItsQueryAgrees() {
 	block := ChannelRule{Handshake: HandshakeHubChallenge}
 
