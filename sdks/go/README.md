@@ -779,7 +779,9 @@ retracted in `go.mod` and followed by the next patch, never replaced.
 
 ## Generated types
 
-`acceleration/` is generated from the router's OpenAPI spec. Its types are this SDK's models:
+`acceleration/` is generated from the router's OpenAPI spec. Import it as
+`github.com/GetStream/Vision-Agents/sdks/go/acceleration`; it ships in this module, so
+`go get` needs nothing more. Its types are this SDK's models:
 `Session`, `AgentConfig`, `SttOptions` and the rest appear in signatures, and you build and read
 them like any struct. Its operation methods (`CreateSessionWithResponse` and the rest) are not
 the SDK's API. They are regenerated as the router changes and carry no compatibility promise.
