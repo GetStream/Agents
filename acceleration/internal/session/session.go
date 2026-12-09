@@ -31,6 +31,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -2842,16 +2843,49 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 		}
 		return harness.Skills{Skills: available}, nil
 	}
-	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
-	if err != nil {
-		return harness.Skills{}, err
+	var named harness.Skills
+	if spec.checkedSkills != nil {
+		named = *spec.checkedSkills
+	} else {
+		read, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
+		if err != nil {
+			return harness.Skills{}, err
+		}
+		named = read
 	}
+	// The skills stay, so vision still looks at the images a caller sends, but none turns the camera on.
+	if spec.dropped(permission.SessionVideo) {
+		for i := range named.Skills {
+			named.Skills[i].CaptureVideo = false
+		}
+	}
+	// A session that lost its sandbox still loads a skill that runs scripts. A session past its
+	// organization's sandbox limits does the same (see Manager.box).
+	sandboxed := spec.Sandbox != "" || spec.dropped(permission.SandboxRun)
 	for _, skill := range named.Skills {
-		if err := harness.NeedsSandbox(skill.Name, skill.Files, spec.Sandbox != ""); err != nil {
+		if err := harness.NeedsSandbox(skill.Name, skill.Files, sandboxed); err != nil {
 			return harness.Skills{}, stack.Wrap(invalid(fmt.Errorf("session: %w", err)))
 		}
 	}
 	return named, nil
+}
+
+// capturing reports whether a skill the config names captures video, and returns the skills it read.
+// A config that names no skills gets the built-in skills, and Manager.skills leaves out the ones that
+// capture video.
+//
+// A failed read does not refuse the session, because a voice session with no subagent never loads its
+// skills. Manager.skills reads them again when the session loads them, and returns the error then. Until
+// then the skills count as capturing, so a device that may not use the camera still loses it.
+func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, *harness.Skills) {
+	if len(spec.SkillNames) == 0 {
+		return false, nil
+	}
+	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
+	if err != nil {
+		return true, nil
+	}
+	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo }), &named
 }
 
 // namedSkills looks up skills by name, against the config's own and the built-in set.

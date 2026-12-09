@@ -66,6 +66,11 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = ErrorResponse.from_dict(response.json())
+
+        return response_403
+
     if response.status_code == 404:
         response_404 = ErrorResponse.from_dict(response.json())
 
@@ -226,31 +231,36 @@ def sync_detailed(
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
     (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
     an end user's device the socket answers with an `error` (`context` `command`), says nothing and
-    stays open. A session's instructions are its agent config's, so there is no command to change them.
-    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
-    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
-    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
-    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
-    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
-    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
-    session's tools when it is on the side that created the session: a backend for a session a backend
-    created, the same person for one a device created. A tool a backend declared runs only on a backend,
-    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
-    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
-    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
-    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
-    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
-    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
-    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
-    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
-    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
-    times out may be taken and lost without either. A result from a watcher that does not run a call
-    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
-    call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    stays open. From an end user's device, `respond` and `interrupt` need the permissions of
+    `createResponse`, `close` those of `stopSession`, and `tool_approval` those of
+    `answerConversationToolApproval`. A frame whose permissions the user lacks is answered with an
+    `error` with the code `permission_denied`, and the socket stays open. A user who may not read the
+    session is refused the handshake with 403 and the code `permission_denied`. A session's instructions
+    are its agent config's, so there is no command to change them. A `tool_call` is the only frame that
+    must be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
+    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
+    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
+    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
+    tool answers, and a result from any other is dropped while the call waits. A watcher says which
+    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
+    the side that created the session: a backend for a session a backend created, the same person for
+    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
+    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
+    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
+    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
+    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
+    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
+    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
+    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
+    timed out, naming another call, or a call of a durable command without its `request_id` and
+    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
+    was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id`
+    the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket
+    stays open. Every watcher is sent both. A result sent in the moment its call times out may be taken
+    and lost without either. A result from a watcher that does not run a call still waiting for it is
+    dropped without a word, since the watcher that runs it answers. Once the call waits no longer, a
+    result from any watcher, running it or not, is answered with `tool_result_ignored` like any other.
+    An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -493,31 +503,36 @@ def sync(
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
     (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
     an end user's device the socket answers with an `error` (`context` `command`), says nothing and
-    stays open. A session's instructions are its agent config's, so there is no command to change them.
-    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
-    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
-    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
-    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
-    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
-    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
-    session's tools when it is on the side that created the session: a backend for a session a backend
-    created, the same person for one a device created. A tool a backend declared runs only on a backend,
-    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
-    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
-    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
-    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
-    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
-    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
-    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
-    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
-    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
-    times out may be taken and lost without either. A result from a watcher that does not run a call
-    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
-    call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    stays open. From an end user's device, `respond` and `interrupt` need the permissions of
+    `createResponse`, `close` those of `stopSession`, and `tool_approval` those of
+    `answerConversationToolApproval`. A frame whose permissions the user lacks is answered with an
+    `error` with the code `permission_denied`, and the socket stays open. A user who may not read the
+    session is refused the handshake with 403 and the code `permission_denied`. A session's instructions
+    are its agent config's, so there is no command to change them. A `tool_call` is the only frame that
+    must be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
+    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
+    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
+    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
+    tool answers, and a result from any other is dropped while the call waits. A watcher says which
+    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
+    the side that created the session: a backend for a session a backend created, the same person for
+    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
+    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
+    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
+    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
+    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
+    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
+    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
+    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
+    timed out, naming another call, or a call of a durable command without its `request_id` and
+    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
+    was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id`
+    the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket
+    stays open. Every watcher is sent both. A result sent in the moment its call times out may be taken
+    and lost without either. A result from a watcher that does not run a call still waiting for it is
+    dropped without a word, since the watcher that runs it answers. Once the call waits no longer, a
+    result from any watcher, running it or not, is answered with `tool_result_ignored` like any other.
+    An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -755,31 +770,36 @@ async def asyncio_detailed(
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
     (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
     an end user's device the socket answers with an `error` (`context` `command`), says nothing and
-    stays open. A session's instructions are its agent config's, so there is no command to change them.
-    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
-    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
-    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
-    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
-    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
-    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
-    session's tools when it is on the side that created the session: a backend for a session a backend
-    created, the same person for one a device created. A tool a backend declared runs only on a backend,
-    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
-    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
-    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
-    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
-    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
-    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
-    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
-    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
-    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
-    times out may be taken and lost without either. A result from a watcher that does not run a call
-    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
-    call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    stays open. From an end user's device, `respond` and `interrupt` need the permissions of
+    `createResponse`, `close` those of `stopSession`, and `tool_approval` those of
+    `answerConversationToolApproval`. A frame whose permissions the user lacks is answered with an
+    `error` with the code `permission_denied`, and the socket stays open. A user who may not read the
+    session is refused the handshake with 403 and the code `permission_denied`. A session's instructions
+    are its agent config's, so there is no command to change them. A `tool_call` is the only frame that
+    must be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
+    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
+    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
+    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
+    tool answers, and a result from any other is dropped while the call waits. A watcher says which
+    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
+    the side that created the session: a backend for a session a backend created, the same person for
+    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
+    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
+    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
+    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
+    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
+    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
+    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
+    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
+    timed out, naming another call, or a call of a durable command without its `request_id` and
+    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
+    was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id`
+    the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket
+    stays open. Every watcher is sent both. A result sent in the moment its call times out may be taken
+    and lost without either. A result from a watcher that does not run a call still waiting for it is
+    dropped without a word, since the watcher that runs it answers. Once the call waits no longer, a
+    result from any watcher, running it or not, is answered with `tool_result_ignored` like any other.
+    An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`
@@ -1020,31 +1040,36 @@ async def asyncio(
     The client sends `tool_result` to answer a `tool_call`, and `say`, `respond`, `interrupt`
     (optionally naming a `request_id`) or `close` to act on the session. `say` is server-side only. From
     an end user's device the socket answers with an `error` (`context` `command`), says nothing and
-    stays open. A session's instructions are its agent config's, so there is no command to change them.
-    A `tool_call` is the only frame that must be answered: everything else is a report. It carries `id`,
-    `name`, `arguments`, `turn_id`, `session_id`, `user` (`id` and `name` of the person whose turn asked
-    for it, when the router knows) and `conversation` (`cid` when the conversation is kept, and the
-    session's `custom`). Every watcher sees every `tool_call`, and `run` says whether this one is to run
-    it: only a watcher that runs the tool answers, and a result from any other is dropped while the call
-    waits. A watcher says which tools it runs with `tools` when it attaches. Without it, it runs the
-    session's tools when it is on the side that created the session: a backend for a session a backend
-    created, the same person for one a device created. A tool a backend declared runs only on a backend,
-    whatever a device says it holds. A call that no watcher attached runs fails at once. `tool_cancel`
-    (`id`, `turn_id`) says a call is no longer wanted: its timeout passed, or the caller interrupted a
-    call to an `interruptible` tool. Tool calls made by durable personal commands carry `request_id` and
-    `turn_id`; their result must repeat both values so a result cannot be adopted by another command or
-    turn. A `tool_result`, `tool_hold`, `tool_update` or `tool_approval` names its call with
-    `tool_call_id`, or with `id` as the `tool_call` did; `tool_call_id` wins when both are sent. A
-    `tool_result` naming no call is answered with an `error` (`context` `tool`). One no call waits for
-    (answered already, cancelled, timed out, naming another call, or a call of a durable command without
-    its `request_id` and `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`,
-    `request_id` and `turn_id` it was sent with, each left out when it was and each cut to its first 128
-    bytes but a `tool_call_id` the session still waits on, which is sent whole, and `reason`, a sentence
-    saying why; the socket stays open. Every watcher is sent both. A result sent in the moment its call
-    times out may be taken and lost without either. A result from a watcher that does not run a call
-    still waiting for it is dropped without a word, since the watcher that runs it answers. Once the
-    call waits no longer, a result from any watcher, running it or not, is answered with
-    `tool_result_ignored` like any other. An `id` that is not a string names no call.
+    stays open. From an end user's device, `respond` and `interrupt` need the permissions of
+    `createResponse`, `close` those of `stopSession`, and `tool_approval` those of
+    `answerConversationToolApproval`. A frame whose permissions the user lacks is answered with an
+    `error` with the code `permission_denied`, and the socket stays open. A user who may not read the
+    session is refused the handshake with 403 and the code `permission_denied`. A session's instructions
+    are its agent config's, so there is no command to change them. A `tool_call` is the only frame that
+    must be answered: everything else is a report. It carries `id`, `name`, `arguments`, `turn_id`,
+    `session_id`, `user` (`id` and `name` of the person whose turn asked for it, when the router knows)
+    and `conversation` (`cid` when the conversation is kept, and the session's `custom`). Every watcher
+    sees every `tool_call`, and `run` says whether this one is to run it: only a watcher that runs the
+    tool answers, and a result from any other is dropped while the call waits. A watcher says which
+    tools it runs with `tools` when it attaches. Without it, it runs the session's tools when it is on
+    the side that created the session: a backend for a session a backend created, the same person for
+    one a device created. A tool a backend declared runs only on a backend, whatever a device says it
+    holds. A call that no watcher attached runs fails at once. `tool_cancel` (`id`, `turn_id`) says a
+    call is no longer wanted: its timeout passed, or the caller interrupted a call to an `interruptible`
+    tool. Tool calls made by durable personal commands carry `request_id` and `turn_id`; their result
+    must repeat both values so a result cannot be adopted by another command or turn. A `tool_result`,
+    `tool_hold`, `tool_update` or `tool_approval` names its call with `tool_call_id`, or with `id` as
+    the `tool_call` did; `tool_call_id` wins when both are sent. A `tool_result` naming no call is
+    answered with an `error` (`context` `tool`). One no call waits for (answered already, cancelled,
+    timed out, naming another call, or a call of a durable command without its `request_id` and
+    `turn_id`) is answered with `tool_result_ignored`: the `tool_call_id`, `request_id` and `turn_id` it
+    was sent with, each left out when it was and each cut to its first 128 bytes but a `tool_call_id`
+    the session still waits on, which is sent whole, and `reason`, a sentence saying why; the socket
+    stays open. Every watcher is sent both. A result sent in the moment its call times out may be taken
+    and lost without either. A result from a watcher that does not run a call still waiting for it is
+    dropped without a word, since the watcher that runs it answers. Once the call waits no longer, a
+    result from any watcher, running it or not, is answered with `tool_result_ignored` like any other.
+    An `id` that is not a string names no call.
     While it runs a call, the watcher running it may send `tool_hold` (`tool_call_id`) to keep the call
     going when the caller talks over the agent, which would otherwise cancel a call to an
     `interruptible` tool. Every watcher is sent `tool_held` (`id`) when it was held, or `tool_cancel`

@@ -22,6 +22,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -230,16 +231,18 @@ func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfi
 }
 
 // TestAnEndUsersChildLosesEveryFeatureItsConfigTurnedOn: whichever kind of device the parent
-// belongs to, the child's connector, scheduling, search and video go, as they would from the
-// device's own session.
+// belongs to, the child's connector, scheduling, search, video, camera and sandbox go, as they would
+// from the device's own session.
 func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTurnedOn() {
 	parents := map[string]func(*Spec){
 		"guest": asGuest,
 		"anonymous device": func(spec *Spec) {
 			spec.Caller, spec.CallerKind = routing.Caller{UserID: "anon-1"}, auth.KindAnonymous
+			keepsChildren(spec)
 		},
 		"minted guest": func(spec *Spec) {
 			spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", Guest: true}, auth.KindAuthenticated
+			keepsChildren(spec)
 		},
 	}
 	for name, shape := range parents {
@@ -249,6 +252,8 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 				Connectors: []store.ConnectorBinding{s.fixed("crm", s.connection("", "primary"), "whoami")},
 				Scheduling: store.AgentScheduling{Enabled: true},
 				Video:      store.AgentVideo{Source: "camera"},
+				Skills:     []string{"vision"},
+				Sandbox:    store.AgentSandbox{Provider: daytonaProvider},
 			}
 			s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &s.child))
 			s.model.childID = s.child.ID
@@ -264,8 +269,110 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 			s.False(asked.child.Scheduling.Enabled, "scheduling")
 			s.Equal(noSearch, asked.child.SearchTarget, "search")
 			s.Empty(asked.child.VideoSource, "video")
+			s.True(asked.child.dropped(permission.SessionVideo), "the vision skill's camera")
+			s.Empty(asked.child.Sandbox, "sandbox")
 		})
 	}
+}
+
+// TestAGuestsOwnSessionOffersNoChildAgent: a guest has no agent.delegate, so its session goes without
+// the child agents of its config. A child would otherwise run work for the guest that the guest may
+// not ask for itself.
+func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
+	s.useAppBoundChild()
+	spec := Spec{
+		CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency",
+		Caller: routing.Caller{UserID: "guest-1"}, CallerKind: auth.KindGuest,
+		Agents: []store.ChildAgent{{Config: s.child.Name, Tool: askKid}},
+	}
+	parent, err := s.manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = parent.Close() })
+
+	_, err = parent.Respond(s.ctx, "Ask the kid.", nil, options.LLM{})
+	s.Require().NoError(err)
+
+	s.Require().Eventually(func() bool {
+		s.model.mu.Lock()
+		defer s.model.mu.Unlock()
+		return len(s.model.asked) > 0
+	}, 10*time.Second, 10*time.Millisecond, "the parent's model was never asked")
+	s.model.mu.Lock()
+	defer s.model.mu.Unlock()
+	s.NotContains(s.model.asked[0].tools, askKid)
+}
+
+// TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox: a guest's session goes without the config's
+// sandbox, and a skill that runs scripts still loads, as it does past the sandbox limits. If the skill
+// refused the session, the guest could open no session of the config at all.
+func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox() {
+	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"},
+		Sandbox: store.AgentSandbox{Provider: daytonaProvider}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+	s.Require().NoError(s.store.Skills.Insert(s.ctx, &store.Skill{CustomerID: s.customerID, ConfigID: config.ID, Name: "pdf",
+		Description: "fills in PDF forms", Instructions: "Run the script.", Files: map[string]string{"scripts/fill.py": "print(1)"}}))
+	spec := FromConfig(config)
+	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
+
+	opened, err := s.manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = opened.Close() })
+
+	s.Empty(opened.Spec().Sandbox)
+	_, offered := opened.skills.Lookup("pdf")
+	s.True(offered)
+}
+
+// TestASessionNobodyTookTheSandboxFromRefusesAScriptSkillWithoutOne is the control for the guest
+// above: the backend and a signed-in user keep the rule that a skill which runs scripts needs a sandbox.
+func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScriptSkillWithoutOne() {
+	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+	s.Require().NoError(s.store.Skills.Insert(s.ctx, &store.Skill{CustomerID: s.customerID, ConfigID: config.ID, Name: "pdf",
+		Description: "fills in PDF forms", Instructions: "Run the script.", Files: map[string]string{"scripts/fill.py": "print(1)"}}))
+	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
+		spec := FromConfig(config)
+		spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "u-1", ServerSide: kind == auth.KindServer}, kind
+
+		opened, err := s.manager.Create(s.ctx, spec)
+		if err == nil {
+			_ = opened.Close()
+		}
+
+		s.ErrorContains(err, "needs a sandbox", kind)
+	}
+}
+
+// TestASessionLoadsTheSkillsItsOwnCheckRead: the backend edits a skill to capture video between the
+// check of a guest's session and the load. The session must load what the check read, or the guest
+// would get the camera. A later check reads again, so a carry-on by the backend sees the edit.
+func (s *ChildConversationSuite) TestASessionLoadsTheSkillsItsOwnCheckRead() {
+	config := store.AgentConfig{CustomerID: s.customerID, Name: "watch-" + uuid.NewString(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"watcher"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+	skill := store.Skill{CustomerID: s.customerID, ConfigID: config.ID, Name: "watcher",
+		Description: "watches the room", Instructions: "Look."}
+	s.Require().NoError(s.store.Skills.Insert(s.ctx, &skill))
+	spec := FromConfig(config)
+	spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "guest-1"}, auth.KindGuest
+	s.Require().NoError(s.manager.checkPermissions(s.ctx, &spec))
+
+	skill.CaptureVideo = true
+	s.Require().NoError(s.store.Skills.Update(s.ctx, &skill))
+
+	s.False(s.capturesOnLoad(spec), "the guest's session loaded the edited skill")
+	spec.CarriedOn(routing.Caller{UserID: "u", ServerSide: true}, auth.KindServer)
+	s.Require().NoError(s.manager.checkPermissions(s.ctx, &spec))
+	s.True(s.capturesOnLoad(spec), "the backend's carry-on loaded the skills the guest's check read")
+}
+
+// capturesOnLoad reports whether a skill the session loads turns the camera on.
+func (s *ChildConversationSuite) capturesOnLoad(spec Spec) bool {
+	skills, err := s.manager.skills(s.ctx, spec)
+	s.Require().NoError(err)
+	return slices.ContainsFunc(skills.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo })
 }
 
 // TestASignedInUsersChildKeepsTheConnectorItsConfigBinds is the control: a signed-in user has every
@@ -322,7 +429,7 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLos
 		asGuest(spec)
 		s.reopens(spec)
 		spec.inheritedPermissions = []permission.Name{
-			permission.SessionConnectors, permission.SearchRun, permission.TaskManage,
+			permission.SessionConnectors, permission.SearchRun, permission.TaskManage, permission.AgentDelegate,
 		}
 	})
 
@@ -349,7 +456,10 @@ func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensAGuest
 func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunLosesItsConnector() {
 	s.useAppBoundChild()
 
-	asked := s.handsOff(asGuestsRun)
+	asked := s.handsOff(func(spec *Spec) {
+		asGuestsRun(spec)
+		keepsChildren(spec)
+	})
 
 	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")
 	s.Empty(asked.child.ConnectorBindings)
@@ -362,6 +472,7 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFo
 
 	asked := s.handsOff(func(spec *Spec) {
 		asGuestsRun(spec)
+		keepsChildren(spec)
 		spec.Navigating = true
 	})
 
@@ -534,4 +645,11 @@ func (s *ChildConversationSuite) useAppBoundChild() {
 // asGuest makes the parent's session one that a guest's device opened.
 func asGuest(spec *Spec) {
 	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1"}, auth.KindGuest
+	keepsChildren(spec)
+}
+
+// keepsChildren lets a device's session keep its child agents, as a carry-on of a session the backend
+// opened does. A device's own session has none.
+func keepsChildren(spec *Spec) {
+	spec.inheritedPermissions = append(spec.inheritedPermissions, permission.AgentDelegate)
 }

@@ -136,7 +136,7 @@ func (s *PermissionSuite) TestEachOperationNeedsTheDesignsPermissions() {
 	for id, want := range design {
 		s.ElementsMatch(want, Operations[id], id)
 	}
-	s.Equal(map[string][]Name{ReplaceResponse: {TurnRewrite}}, Variants)
+	s.Equal(map[string][]Name{ReplaceResponse: {TurnRewrite}, ResponseVideos: {SessionVideo}}, Variants)
 }
 
 func (s *PermissionSuite) contains(names []Name, name Name) bool {

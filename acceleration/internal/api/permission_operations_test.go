@@ -1,12 +1,18 @@
 package api
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/require"
 
@@ -79,4 +85,72 @@ func TestAnOperationWithNoRowIsRefusedToASignedInUser(t *testing.T) {
 
 	require.True(t, refused)
 	require.Equal(t, errNoPermissionsListed, refusal)
+}
+
+// A device that an operation refuses gets a 403. A client generated from a spec that lists no 403
+// for the operation has no type for that answer.
+func TestEveryOperationThatCanRefuseADeviceListsA403(t *testing.T) {
+	var checked []string
+	for _, item := range (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Paths {
+		for _, operation := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
+			if operation == nil || len(permission.Operations[operation.OperationID]) == 0 {
+				continue
+			}
+			checked = append(checked, operation.OperationID)
+			require.Contains(t, operation.Responses, strconv.Itoa(http.StatusForbidden), operation.OperationID)
+		}
+	}
+	require.Contains(t, checked, permission.WatchSession, "the hand-written sockets are checked too")
+}
+
+// A frame type that applyCommand takes with no row in frameChecks is answered as unknown, and a row
+// for a type it does not take checks a frame that does nothing.
+func TestEveryFrameTypeHasAPermissionCheck(t *testing.T) {
+	require.ElementsMatch(t, frameTypesApplied(t), slices.Collect(maps.Keys(frameChecks)))
+}
+
+// A frame checked against an operation that permission.Operations does not list is refused to every
+// device, and a refusal needs the context its error frame is sent with.
+func TestEveryFrameCheckNamesAListedOperation(t *testing.T) {
+	for frameType, check := range frameChecks {
+		require.Contains(t, permission.Operations, check.operation, frameType)
+		if check.operation != permission.WatchSession {
+			require.NotEmpty(t, check.context, frameType)
+		}
+	}
+}
+
+// frameTypesApplied is the frame types in the cases of the switch on command.Type in applyCommand.
+func frameTypesApplied(t *testing.T) []string {
+	file, err := parser.ParseFile(token.NewFileSet(), "sessionws.go", nil, parser.SkipObjectResolution)
+	require.NoError(t, err)
+	var types []string
+	ast.Inspect(file, func(node ast.Node) bool {
+		function, ok := node.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "applyCommand" {
+			return true
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			switched, ok := node.(*ast.SwitchStmt)
+			if !ok {
+				return true
+			}
+			if tag, ok := switched.Tag.(*ast.SelectorExpr); !ok || tag.Sel.Name != "Type" {
+				return true
+			}
+			for _, statement := range switched.Body.List {
+				for _, value := range statement.(*ast.CaseClause).List {
+					literal, ok := value.(*ast.BasicLit)
+					require.True(t, ok, "a case of the frame switch is not a string literal")
+					frameType, err := strconv.Unquote(literal.Value)
+					require.NoError(t, err)
+					types = append(types, frameType)
+				}
+			}
+			return false
+		})
+		return false
+	})
+	require.NotEmpty(t, types, "applyCommand has no switch on command.Type")
+	return types
 }

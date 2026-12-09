@@ -16,6 +16,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -30,6 +31,21 @@ type UsageIdentitySuite struct {
 
 func TestUsageIdentitySuite(t *testing.T) {
 	runSuite(t, new(UsageIdentitySuite))
+}
+
+// ShadowUsageIdentitySuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of
+// UsageIdentitySuite in which enforce refuses an anonymous caller its search.
+type ShadowUsageIdentitySuite struct{ UsageIdentitySuite }
+
+func TestShadowUsageIdentitySuite(t *testing.T) {
+	shadow := new(ShadowUsageIdentitySuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowUsageIdentitySuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAnAnonymousCallerRecordsNoUser")
+	s.UsageIdentitySuite.BeforeTest(suiteName, testName)
 }
 
 func (s *UsageIdentitySuite) SetupTest() {
@@ -66,12 +82,17 @@ func (s *UsageIdentitySuite) TestABackendActingForAUserRecordsTheUser() {
 	s.Equal(routing.CallerServer, row.Attributes[routing.CallerAttribute])
 }
 
-// An anonymous caller has no search.run, so the work it is recorded for is a reply in its own session.
+// In enforce an anonymous caller has no search.run, so the work it is recorded for is a reply in its
+// own session. In shadow it still searches.
 func (s *UsageIdentitySuite) TestAnAnonymousCallerRecordsNoUser() {
-	opened := s.anonymousClient.createSession(textSession(nil))
-	s.respond(s.anonymousClient, opened.Id, "hello")
-
-	row := newest(s.sessionRows(opened.Id, 1))
+	var row store.Request
+	if s.enforced() {
+		opened := s.anonymousClient.createSession(textSession(nil))
+		s.respond(s.anonymousClient, opened.Id, "hello")
+		row = newest(s.sessionRows(opened.Id, 1))
+	} else {
+		row = s.searched(s.anonymousClient)
+	}
 
 	s.Empty(row.UserID, "a name nobody checked is not recorded")
 	s.Equal(routing.CallerAnonymous, row.Attributes[routing.CallerAttribute])

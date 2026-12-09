@@ -109,6 +109,11 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		}
 		return s.branchResponse(ctx, request.Id, request.Body)
 	}
+	if len(value(request.Body.Videos)) > 0 {
+		if refusal, refused := s.requestRefusal(ctx, permission.ResponseVideos); refused {
+			return nil, refusal
+		}
+	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
 	if failure != nil {
 		return nil, failure
@@ -446,7 +451,7 @@ func (s *Server) registerResponses(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.listResponses))
 	route.Post("/agents/sessions/{id}/responses", apirouting.LegacyHumaController(huma.Operation{
-		OperationID:     "createResponse",
+		OperationID:     permission.CreateResponse,
 		MaxBodyBytes:    maxInlineAudioBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Ask the agent something and get a handle on the answer",

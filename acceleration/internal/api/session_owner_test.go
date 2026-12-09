@@ -17,6 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -30,6 +31,21 @@ type SessionOwnershipSuite struct {
 
 func TestSessionOwnershipSuite(t *testing.T) {
 	runSuite(t, new(SessionOwnershipSuite))
+}
+
+// ShadowSessionOwnershipSuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of
+// SessionOwnershipSuite in which enforce refuses an anonymous device first.
+type ShadowSessionOwnershipSuite struct{ SessionOwnershipSuite }
+
+func TestShadowSessionOwnershipSuite(t *testing.T) {
+	shadow := new(ShadowSessionOwnershipSuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowSessionOwnershipSuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAnotherAnonymousDeviceNeitherWatchesNorEndsTheSession")
+	s.SessionOwnershipSuite.BeforeTest(suiteName, testName)
 }
 
 func (s *SessionOwnershipSuite) SetupSuite() {
@@ -1297,11 +1313,15 @@ func (s *SessionOwnershipSuite) TestAnotherAnonymousDeviceNeitherWatchesNorEndsT
 
 	_, status := stranger.watch("/v1/agents/sessions/" + opened.Id + "/events")
 	s.Equal(http.StatusNotFound, status, "the stranger's socket")
-	// An anonymous device has no session.delete, so its delete is refused before the session is looked up;
-	// it has session.stop, and its stop is answered as for a session it does not have.
+	// In enforce an anonymous device has no session.delete, so its delete is refused before the session
+	// is looked up. It has session.stop, and its stop is answered as for a session it does not have.
 	status, failure := stranger.failure(http.MethodDelete, "/v1/agents/sessions/"+opened.Id, nil)
-	s.Equal(http.StatusForbidden, status, "the stranger's delete")
-	s.Contains(failure, `"session.delete"`, "the stranger's delete")
+	if s.enforced() {
+		s.Equal(http.StatusForbidden, status, "the stranger's delete")
+		s.Contains(failure, `"session.delete"`, "the stranger's delete")
+	} else {
+		s.Equal(http.StatusNotFound, status, "the stranger's delete")
+	}
 	s.Equal(http.StatusNotFound, stranger.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/stop", nil, nil), "the stranger's stop")
 	s.assertReaches(someone, opened.Id)
 }

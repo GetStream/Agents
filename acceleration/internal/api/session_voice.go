@@ -60,7 +60,7 @@ func (s *Server) registerSessionVoice(route *apirouting.Router) {
 			"conversation on in writing, with everything said on the call. Stopping voice on a " +
 			"session held in writing changes nothing. Stopping the session is what ends it.",
 		Responses:  map[string]*huma.Response{"200": {Description: "The agent has left the call"}},
-		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
+		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.stopSessionVoice))
 }
