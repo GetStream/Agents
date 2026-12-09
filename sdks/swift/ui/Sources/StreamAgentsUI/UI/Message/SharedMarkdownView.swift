@@ -44,38 +44,51 @@ private enum SharedMarkdownCache {
 /// `StreamMarkdownUI` without duplicating Markdown parsers or block renderers.
 @available(iOS 15.0, macOS 12.0, *)
 package struct SharedMarkdownStyle: Sendable {
-    package var fontSize: CGFloat?
-    package var fontWeight: Font.Weight?
+    /// The font of the text, such as a theme's body font.
+    package var font: Font
+    /// The fonts of headings, from level 1. A level past the last uses the last.
+    package var headingFonts: [Font]
     package var foregroundColor: Color?
     package var secondaryForegroundColor: Color
     package var borderColor: Color
     package var subtleFillColor: Color
     package var blockSpacing: CGFloat
     package var cornerRadius: CGFloat
+    /// Whether a single newline in a paragraph starts a new line, rather than reading as a space.
+    package var preservesLineBreaks: Bool
 
     package init(
-        fontSize: CGFloat? = nil,
-        fontWeight: Font.Weight? = nil,
+        font: Font = .body,
+        headingFonts: [Font] = [],
         foregroundColor: Color? = nil,
         secondaryForegroundColor: Color = .secondary,
         borderColor: Color = .secondary.opacity(0.3),
         subtleFillColor: Color = .secondary.opacity(0.08),
         blockSpacing: CGFloat = 10,
-        cornerRadius: CGFloat = 8
+        cornerRadius: CGFloat = 8,
+        preservesLineBreaks: Bool = false
     ) {
-        self.fontSize = fontSize
-        self.fontWeight = fontWeight
+        self.font = font
+        self.headingFonts = headingFonts
         self.foregroundColor = foregroundColor
         self.secondaryForegroundColor = secondaryForegroundColor
         self.borderColor = borderColor
         self.subtleFillColor = subtleFillColor
         self.blockSpacing = blockSpacing
         self.cornerRadius = cornerRadius
+        self.preservesLineBreaks = preservesLineBreaks
+    }
+
+    // The font of a heading of `level`, from 1; the text's font when there are no heading fonts.
+    func headingFont(_ level: Int) -> Font {
+        guard !headingFonts.isEmpty else { return font }
+        return headingFonts[min(max(level, 1), headingFonts.count) - 1]
     }
 }
 
 /// Renders Markdown using `StreamMarkdownUI` with cached parsing, disabled remote image fetching,
-/// and link filtering.
+/// and link filtering. It is as wide as its text needs: a caller that fills the width it is offered
+/// adds a frame.
 @available(iOS 15.0, macOS 12.0, *)
 package struct SharedMarkdownView: View {
     private let text: String
@@ -101,19 +114,24 @@ package struct SharedMarkdownView: View {
             .filteringLinks(isLinkAllowed)
         Markdown(content)
             .markdownTheme(markdownTheme)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .markdownSoftBreakMode(style.preservesLineBreaks ? .lineBreak : .space)
+    }
+
+    /// Whether `text` is one paragraph or none, which a caller may show at its natural width
+    /// rather than the width it is offered.
+    @MainActor
+    package static func isAtMostOneParagraph(_ text: String) -> Bool {
+        let blocks = SharedMarkdownCache.content(for: text).blocks
+        guard let block = blocks.first else { return true }
+        guard blocks.count == 1, case .paragraph = block else { return false }
+        return true
     }
 
     private var markdownTheme: Theme {
         let style = self.style
         var theme = Theme.basic
             .text {
-                if let size = style.fontSize {
-                    FontSize(size)
-                }
-                if let weight = style.fontWeight {
-                    FontWeight(weight)
-                }
+                FontFamily(.font(style.font))
                 if let color = style.foregroundColor {
                     ForegroundColor(color)
                 }
@@ -123,30 +141,12 @@ package struct SharedMarkdownView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .markdownMargin(top: .zero, bottom: style.blockSpacing)
             }
-            .heading1 { configuration in
-                configuration.label
-                    .markdownMargin(top: style.blockSpacing * 0.5, bottom: style.blockSpacing)
-                    .markdownTextStyle {
-                        FontWeight(.bold)
-                        FontSize(.em(1.3))
-                    }
-            }
-            .heading2 { configuration in
-                configuration.label
-                    .markdownMargin(top: style.blockSpacing * 0.4, bottom: style.blockSpacing)
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(1.18))
-                    }
-            }
-            .heading3 { configuration in
-                configuration.label
-                    .markdownMargin(top: style.blockSpacing * 0.3, bottom: style.blockSpacing)
-                    .markdownTextStyle {
-                        FontWeight(.semibold)
-                        FontSize(.em(1.05))
-                    }
-            }
+            .heading1 { Self.heading($0, level: 1, style: style) }
+            .heading2 { Self.heading($0, level: 2, style: style) }
+            .heading3 { Self.heading($0, level: 3, style: style) }
+            .heading4 { Self.heading($0, level: 4, style: style) }
+            .heading5 { Self.heading($0, level: 5, style: style) }
+            .heading6 { Self.heading($0, level: 6, style: style) }
             .blockquote { configuration in
                 HStack(alignment: .top, spacing: 12) {
                     RoundedRectangle(cornerRadius: 2)
@@ -194,5 +194,15 @@ package struct SharedMarkdownView: View {
             }
         }
         return theme
+    }
+
+    // A heading in its level's font, with less room above it the deeper it is.
+    @MainActor
+    private static func heading(_ configuration: BlockConfiguration, level: Int, style: SharedMarkdownStyle) -> some View {
+        configuration.label
+            .markdownMargin(top: style.blockSpacing * max(0.6 - 0.1 * CGFloat(level), 0.3), bottom: style.blockSpacing)
+            .markdownTextStyle {
+                FontFamily(.font(style.headingFont(level)))
+            }
     }
 }

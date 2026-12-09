@@ -15,15 +15,13 @@ import AppKit
 @available(iOS 17.0, macOS 14.0, *)
 struct MarkdownView: View {
     let text: String
-    let fontSize: CGFloat?
-    let fontWeight: Font.Weight?
+    let baseFont: Font?
     let foreground: Color?
     @Environment(\.openUITheme) private var theme
 
-    init(_ text: String, fontSize: CGFloat? = nil, fontWeight: Font.Weight? = nil, foreground: Color? = nil) {
+    init(_ text: String, font: Font? = nil, foreground: Color? = nil) {
         self.text = text
-        self.fontSize = fontSize
-        self.fontWeight = fontWeight
+        self.baseFont = font
         self.foreground = foreground
     }
 
@@ -31,20 +29,27 @@ struct MarkdownView: View {
         SharedMarkdownView(
             text,
             style: SharedMarkdownStyle(
-                fontSize: fontSize,
-                fontWeight: fontWeight,
+                font: baseFont ?? theme.fonts.body,
+                headingFonts: [
+                    theme.fonts.titleLarge,
+                    theme.fonts.title,
+                    theme.fonts.heading,
+                    theme.fonts.bodySmall.weight(.semibold),
+                ],
                 foregroundColor: foreground ?? theme.colors.textPrimary,
                 secondaryForegroundColor: theme.colors.textSecondary,
                 borderColor: theme.colors.border,
                 subtleFillColor: theme.colors.subtleFill,
                 blockSpacing: theme.spacing.s + 2,
-                cornerRadius: theme.radius.small
+                cornerRadius: theme.radius.small,
+                preservesLineBreaks: true
             ),
             isLinkAllowed: OpenUILink.isOpenable,
             codeBlock: { language, code in
                 AnyView(CodeBlockView(language: language, code: code))
             }
         )
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

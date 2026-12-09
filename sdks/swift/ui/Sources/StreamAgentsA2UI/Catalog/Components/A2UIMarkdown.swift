@@ -18,10 +18,11 @@ struct A2UIMarkdownText: View {
     @Environment(\.a2uiTheme) private var theme
 
     var body: some View {
-        SharedMarkdownView(
+        let markdown = SharedMarkdownView(
             text,
             style: SharedMarkdownStyle(
-                fontSize: isCaption ? 12 : nil,
+                font: isCaption ? theme.caption : theme.body,
+                headingFonts: theme.headings,
                 foregroundColor: isCaption ? theme.secondaryText : nil,
                 secondaryForegroundColor: theme.secondaryText,
                 borderColor: theme.border,
@@ -29,5 +30,12 @@ struct A2UIMarkdownText: View {
             ),
             isLinkAllowed: { _ in false }
         )
+        // One paragraph keeps the width of its text, so the row or column it is in can justify
+        // and align it. Longer Markdown fills the width, its blocks along the leading edge.
+        if SharedMarkdownView.isAtMostOneParagraph(text) {
+            markdown
+        } else {
+            markdown.frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
