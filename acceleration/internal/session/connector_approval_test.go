@@ -303,9 +303,8 @@ func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker 
 }
 
 // A guest cannot answer approvals, so a tool that gains approval after its session opened is answered at once
-// and never waits out approvalWait, whatever kind of device the caller is. This holds for a guest the router
-// minted, which has an account's kind, for a scheduled run of a guest's task, whose turn has a server-side sender, and
-// for the router's session for a person on a texting line, which names them as its caller.
+// and never waits out approvalWait. This holds for a guest the router minted, a scheduled run of a guest's task
+// (its turn has a server-side sender), and the router's session for a person on a texting line.
 func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() {
 	for name, caller := range map[string]struct {
 		kind                      auth.Kind
@@ -344,8 +343,8 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() 
 	}
 }
 
-// A signed-in user, the backend, a scheduled run of a signed-in user's task, a session the router opened (no caller
-// kind) and the router's session for a signed-in person can answer, so their call waits for the answer.
+// These callers can answer, so their call waits: a signed-in user, the backend, a scheduled run of a signed-in
+// user's task, a session the router opened (no caller kind), and the router's session for a signed-in person.
 func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	for name, caller := range map[string]struct {
 		kind       auth.Kind

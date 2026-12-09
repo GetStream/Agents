@@ -1175,8 +1175,8 @@ func on(side func(Spec) bool, s Spec) bool {
 
 // features lists the guarded features the device asked for and those the agent config turned on.
 // In a fork of a backend's session, what the fork copied counts as configured. A scheduled run
-// for a device's task, and the router's session for a person, count the same features, and the
-// client tools, as configured.
+// for a device's task and the router's session for a person do the same, and they count the
+// client tools as configured too.
 func (s Spec) features() (asked, configured permission.Features) {
 	return s.featuresIn(guardedFeatures)
 }
