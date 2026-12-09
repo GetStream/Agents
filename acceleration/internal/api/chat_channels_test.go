@@ -510,7 +510,7 @@ func (s *ChatGuestSuite) TestAChatUserWhoseRoleCannotBeReadIsAGuest() {
 
 	s.lacksWhatAGuestMayNotUse(first)
 	s.lacksWhatAGuestMayNotUse(second)
-	s.Equal(1, strings.Count(s.logged.String(), "could not read the role of a Chat user"), "logged once a minute")
+	s.Equal(1, s.warned("could not read the role of a Chat user"), "logged once a minute")
 }
 
 // A writer with a minted guest's id, whose guest record cannot be read, is answered as a guest.
@@ -522,7 +522,7 @@ func (s *ChatGuestSuite) TestAChatWriterWhoseGuestRecordCannotBeReadIsAnsweredAs
 
 	s.lacksWhatAGuestMayNotUse(first)
 	s.lacksWhatAGuestMayNotUse(second)
-	s.Equal(1, strings.Count(s.logged.String(), "could not read whether the router minted a Chat user"), "logged once a minute")
+	s.Equal(1, s.warned("could not read whether the router minted a Chat user"), "logged once a minute")
 }
 
 // The two warnings are throttled apart, and per app: one read's failures, or one app's, silence no other line.
@@ -535,13 +535,13 @@ func (s *ChatGuestSuite) TestAChatWriterWarningIsThrottledPerAppAndRead() {
 	s.chat.Fail(http.MethodGet, "/users")
 	s.answered(channelType, map[string]any{"id": "ben-" + s.utils.uuid(), "role": "user"}, "")
 	s.chat.Heal(http.MethodGet, "/users")
-	s.Equal(1, strings.Count(s.logged.String(), minted), "the first app's minted read")
-	s.Equal(1, strings.Count(s.logged.String(), role), "the first app's role read")
+	s.Equal(1, s.warned(minted), "the first app's minted read")
+	s.Equal(1, s.warned(role), "the first app's role read")
 
 	s.SetupTest()
 	s.answered(s.rota(), map[string]any{"id": guestPrefix + s.utils.uuid(), "role": "user"}, "user")
 
-	s.Equal(2, strings.Count(s.logged.String(), minted), "the second app's minted read")
+	s.Equal(1, s.warned(minted), "the second app's minted read")
 }
 
 // A guest the router minted is a user in Chat. Its role says nothing, so the router's own record decides.
@@ -577,6 +577,17 @@ func (s *ChatGuestSuite) TestASignedInChatUserKeepsTheConfigsFeatures() {
 		s.Contains(offered, "run_code", role)
 		s.Contains(offered, "crm__echo", role)
 	}
+}
+
+// warned is how many lines the suite logged with message for the test's app. The log holds every test's lines.
+func (s *ChatGuestSuite) warned(message string) int {
+	count := 0
+	for _, line := range strings.Split(s.logged.String(), "\n") {
+		if strings.Contains(line, message) && strings.Contains(line, "app_id="+s.customerID()) {
+			count++
+		}
+	}
+	return count
 }
 
 func (s *ChatGuestSuite) lacksWhatAGuestMayNotUse(offered []string) {
