@@ -457,12 +457,15 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"connector a live connection was made from, or an agent config binds, is refused " +
 			"with a 409 naming them, unless force is set: then its connections are deleted as a " +
 			"forced connection delete deletes one, credentials dropped at once, and the " +
-			"bindings are left in place. The same id may be created again, from revision 1.\n\n" +
+			"bindings are left in place. With revoke_on_delete, a forced delete first revokes " +
+			"each connection's grant at the provider. If it cannot read every grant in time, it " +
+			"changes nothing and answers 503: try again. The same id may be created again, from " +
+			"revision 1.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The connector is deleted"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
-			http.StatusNotFound, http.StatusConflict},
+			http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable},
 	}, s.deleteConnector))
 }
 
