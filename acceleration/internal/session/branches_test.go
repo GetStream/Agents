@@ -577,7 +577,8 @@ func (s *BranchesSuite) TestTruncatingAUsersMemoriesDeletesTheCopiesOfTheirBranc
 	s.Require().NoError(err)
 	s.Require().NotEmpty(copies)
 
-	s.Require().NoError(s.manager.TruncateMemories(s.ctx, s.customer, "employee-1"))
+	_, err = s.manager.TruncateMemories(s.ctx, s.customer, "employee-1")
+	s.Require().NoError(err)
 
 	copies, err = s.store.BranchMessages.Select(s.ctx, s.customer, session.ID(), nil)
 	s.Require().NoError(err)

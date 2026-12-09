@@ -337,6 +337,7 @@ from .invocation_argument_type import InvocationArgumentType
 from .invocation_error_type import InvocationErrorType
 from .knowledge_document import KnowledgeDocument
 from .knowledge_document_state import KnowledgeDocumentState
+from .knowledge_file_digest import KnowledgeFileDigest
 from .knowledge_passage import KnowledgePassage
 from .knowledge_url import KnowledgeUrl
 from .knowledge_url_declaration import KnowledgeUrlDeclaration
@@ -380,6 +381,7 @@ from .manage_limit_reset_input import ManageLimitResetInput
 from .manage_status import ManageStatus
 from .managed_app import ManagedApp
 from .managed_organization import ManagedOrganization
+from .memory_page import MemoryPage
 from .modality import Modality
 from .model_call_timing import ModelCallTiming
 from .model_overwrites import ModelOverwrites
@@ -677,6 +679,7 @@ from .use_case_request import UseCaseRequest
 from .use_case_review import UseCaseReview
 from .use_case_review_vendor_payload import UseCaseReviewVendorPayload
 from .use_case_status import UseCaseStatus
+from .user_memory import UserMemory
 from .user_policy import UserPolicy
 from .user_policy_entry import UserPolicyEntry
 from .user_policy_input import UserPolicyInput
@@ -1029,6 +1032,7 @@ __all__ = (
     "InvocationErrorType",
     "KnowledgeDocument",
     "KnowledgeDocumentState",
+    "KnowledgeFileDigest",
     "KnowledgePassage",
     "KnowledgeUrl",
     "KnowledgeUrlDeclaration",
@@ -1072,6 +1076,7 @@ __all__ = (
     "ManageStatus",
     "ManagedApp",
     "ManagedOrganization",
+    "MemoryPage",
     "Modality",
     "ModelCallTiming",
     "ModelOverwrites",
@@ -1369,6 +1374,7 @@ __all__ = (
     "UseCaseReview",
     "UseCaseReviewVendorPayload",
     "UseCaseStatus",
+    "UserMemory",
     "UserPolicy",
     "UserPolicyEntry",
     "UserPolicyInput",

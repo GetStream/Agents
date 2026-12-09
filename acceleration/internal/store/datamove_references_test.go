@@ -516,7 +516,7 @@ var words = map[string]string{
 	"sip_trunks":             "host name transport username",
 	"phone_numbers":          "country e164 stream_call_type vendor",
 	"knowledge_urls":         "declared_title description error error_code namespace state title url",
-	"knowledge_documents":    "content_type error error_code namespace object_key source state text",
+	"knowledge_documents":    "content_type error error_code namespace object_key sha256 source state text",
 	"campaigns":              "default_country from_number name paused_reason state type",
 	"campaign_contacts":      "instructions leased_by outcome reason stage time_zone to_number",
 	"campaign_attempts":      "call_outcome classify_state outcome result",
