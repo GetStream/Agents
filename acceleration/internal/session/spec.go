@@ -1088,7 +1088,7 @@ var guardedFeatures = []guardedFeature{
 		asked:      func(s Spec) bool { return len(s.ConnectorSelections) > 0 },
 		configured: func(s Spec) bool { return len(s.ConnectorBindings) > 0 },
 		drop:       func(s *Spec) { s.ConnectorBindings, s.ConnectorSelections = nil, nil },
-		restore:    func(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings },
+		restore:    restoreBindings,
 		forkCopies: true,
 	},
 	{
@@ -1097,7 +1097,7 @@ var guardedFeatures = []guardedFeature{
 		name:       permission.ToolApprove,
 		configured: func(s Spec) bool { return slices.ContainsFunc(s.ConnectorBindings, needsApproval) },
 		drop:       (*Spec).dropApprovalBindings,
-		restore:    func(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings },
+		restore:    restoreBindings,
 		callerActs: true,
 	},
 	{
@@ -1136,6 +1136,9 @@ var guardedFeatures = []guardedFeature{
 		restore:    func(s *Spec, config Spec) { s.Agents = config.Agents },
 	},
 }
+
+// restoreBindings puts back the config's connector bindings, with the ones that need approval.
+func restoreBindings(s *Spec, config Spec) { s.ConnectorBindings = config.ConnectorBindings }
 
 // needsApproval reports whether some call of the binding waits for a person to allow it.
 func needsApproval(binding store.ConnectorBinding) bool {
