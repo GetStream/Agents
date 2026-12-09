@@ -75,8 +75,11 @@ offers no copy); `expo` for the config plugin.
 
 ## Working on this package
 
-It is part of the repository's Yarn workspace. Metro and Jest read its TypeScript source, and the
-core's: the build writes only the declarations, for an app's type checker.
+It is part of the repository's Yarn workspace. Metro and Jest read its TypeScript source: the
+build writes only the declarations, for an app's type checker. The core (`sdks/js`) is read two
+ways: Jest and the typecheck read its source, an app's Metro reads its build, so a change there
+reaches the example app after `yarn build` in `sdks/js`. CI bundles the example with Metro and
+Hermes to catch what only the build shows.
 
 ```bash
 yarn install                 # at the repository root
