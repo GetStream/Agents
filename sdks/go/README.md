@@ -662,7 +662,8 @@ first run returned. A text session's socket is the one thing reconnected for you
 
 A 403 `wrong_region` on the default URL is sent once more to the region the router names, and
 the client stays there, since the router refuses such a request before it does anything. A
-client set to a region or to another URL gets the 403 as an error.
+socket refused this way is opened once more at that region too, and later sockets of the app
+open there first. A client set to a region or to another URL gets the 403 as an error.
 
 ## What it cost, and when credit runs low
 

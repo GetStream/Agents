@@ -2,6 +2,7 @@ A strict-region app's request that reaches a router in another region is refused
 
 - Follow only from the default URL (`https://accelerate.gcp.stream-io-api.com`). A client that the developer set to a region or a URL gets the 403 back as an error.
 - Follow only a URL that equals `https://accelerate-<region>.gcp.stream-io-api.com`, with `<region>` like `us-east4`: no port, path, query or user info. The app's token goes with the request, so it must never reach another host.
-- Never follow an answer of a connection's proxy (`/v1/agents/connections/{id}/proxy/...`): it is the provider's answer, headers included.
+- Follow it on a connection's proxy (`/v1/agents/connections/{id}/proxy/...`) too. The router refuses there before it calls the provider, and it drops a `Stream-Region-URL` header that a provider sends.
 - Do not retry a 401, any other 403, or a 403 with no header. If the resent request gets a 403 `wrong_region` again, return it and keep nothing. Send a request body again only when it can be read again.
 - Keep the region for the process, per router URL and API key. Every client of that app uses it, the ones made from another (a user client) included, and a WebSocket opened later uses it too.
+- Follow it on a WebSocket handshake too, by the same rules (KA-131). A dispatch worker, a session socket or a modality socket can open before any HTTP request, so the handshake may be the first thing the router refuses. Dial the socket once more at the region named, with the same path and query, and keep the region as for a request.
