@@ -1,7 +1,7 @@
-import type { ReasoningPart } from "@stream-io/stream-agents/chat";
 import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
   headingsAsBold,
+  type ReasoningStateProps,
   splitReasoningParagraphs,
   useAIThinkingTurn,
   useReasoningState,
@@ -55,23 +55,8 @@ const ReasoningPanel = ({ id, isLive, maxHeight, text }: { id: string; isLive: b
   );
 };
 
-export type StreamingReasoningViewProps = {
-  /** A round of the model's thinking, whose text, summary and duration it shows. */
-  readonly part?: ReasoningPart | undefined;
-  /** The thinking so far, in place of `part.text`. Blank lines separate paragraphs. */
-  readonly text?: string | undefined;
-  /** Whether the model is still thinking. `part.isStreaming` by default. */
-  readonly isThinking?: boolean | undefined;
-  /** How long the model thought, in seconds, in place of `part.durationMs`. */
-  readonly duration?: number | undefined;
-  /** A one-line summary beside the header once done, in place of `part.summary`. */
-  readonly summary?: string | undefined;
-  /** When the thinking began (`Date.now()`), for a header that counts from before it showed. */
-  readonly since?: number | undefined;
-  /** Whether the reasoning is open once the model is done. False by default. */
-  readonly initiallyExpanded?: boolean | undefined;
-  /** Whether the reasoning is open while the model thinks. True by default. */
-  readonly showsLiveReasoning?: boolean | undefined;
+/** A round of the model's thinking, as `ReasoningStateProps` takes it; blank lines in its text separate paragraphs. */
+export type StreamingReasoningViewProps = Omit<ReasoningStateProps, "stepKey"> & {
   /** How tall the reasoning grows, in pixels, before it scrolls. 260 by default. */
   readonly maxExpandedHeight?: number | undefined;
   /** A note under the open reasoning, such as how long it is kept. */

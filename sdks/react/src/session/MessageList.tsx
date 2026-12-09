@@ -4,13 +4,12 @@ import {
   AIThinkingTurnContext,
   aiUIDocumentOf,
   branchSwitchOf,
-  type EntryRow,
   hasOtherReplyVersions,
   isAnswering,
   messageListShown,
   type MessageListActions,
   type MessageListEntry,
-  type MessageListRow,
+  type MessageListTurnRows,
   NO_MESSAGE_LIST_ACTIONS,
   type MessageListOffers,
   replyActionsOf,
@@ -61,27 +60,6 @@ export type MessageListProps = {
 
 // How far from the end still counts as at the end, in pixels.
 const END_SLACK = 32;
-
-// A turn as the list lays it out: one block, which a new question pins to the top of what is
-// visible. The rows of its messages, then, for the latest, what ends it (`tail`).
-type TurnRows = { readonly id: string; readonly rows: EntryRow[]; readonly tail: boolean };
-
-const turnsOfRows = (rows: readonly MessageListRow[]): TurnRows[] => {
-  const turns: { id: string; rows: EntryRow[]; tail: boolean }[] = [];
-  for (const row of rows) {
-    let turn = turns[turns.length - 1];
-    if (turn?.id !== row.turnKey) {
-      turn = { id: row.turnKey, rows: [], tail: false };
-      turns.push(turn);
-    }
-    if (row.kind === "entry") {
-      turn.rows.push(row);
-    } else {
-      turn.tail = true;
-    }
-  }
-  return turns;
-};
 
 const scrollScroller = (scroller: HTMLElement, top: number, smooth: boolean) => {
   if (typeof scroller.scrollTo !== "function") {
@@ -188,7 +166,7 @@ const EntryView = memo(({ entry, offers, showToolCalls, thinkingSince, ui }: Ent
 EntryView.displayName = "EntryView";
 
 type TurnViewProps = {
-  readonly turn: TurnRows;
+  readonly turn: MessageListTurnRows;
   readonly isLatest: boolean;
   /** Whether the agent thinks under the turn, the latest. */
   readonly thinking: boolean;
@@ -228,7 +206,7 @@ const TurnView = ({ clock, isLatest, minHeight, offers, register, showToolCalls,
           />
         ))}
         {isLatest && thinking && <AIThinkingView />}
-        {turn.tail && <Footer showToolCalls={showToolCalls} state={offers.state} />}
+        {turn.tail !== undefined && <Footer showToolCalls={showToolCalls} state={offers.state} />}
       </AIThinkingTurnContext.Provider>
     </div>
   );
@@ -274,12 +252,10 @@ const MessageListContent = ({
   const uiVersion = useAIUIHostRefresh(ui);
   ui?.receive(all);
   const canShowUI = useMemo(() => (ui ? ui.canShow.bind(ui) : undefined), [ui]);
-  const { rows } = useMessageListRows({ canShowUI, clock, messages: all, status });
-  const turns = useMemo(() => turnsOfRows(rows), [rows]);
+  const { turns } = useMessageListRows({ canShowUI, clock, messages: all, status });
   const latest = turns[turns.length - 1];
   // The agent thinks under the latest turn until its reply shows something.
-  const tail = rows[rows.length - 1];
-  const thinking = tail?.kind === "tail" && tail.isThinking;
+  const thinking = !!latest?.tail?.isThinking;
   const busy = isAnswering(status) || isSwitchingBranch;
 
   const offers = useMemo<MessageListOffers>(() => ({ actions, busy, ratings, state }), [actions, busy, ratings, state]);
@@ -463,7 +439,7 @@ const MessageListContent = ({
     };
   }, [loadsOlder, olderLoads]);
 
-  const renderTurn = (turn: TurnRows) => {
+  const renderTurn = (turn: MessageListTurnRows) => {
     const isLatest = turn.id === lastTurnId;
     return (
       <TurnView

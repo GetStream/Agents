@@ -123,7 +123,12 @@ type AgentStringsProviderProps = {…}
     strings: Partial<AgentStrings>
 const AI_UI_ACTION_MAX_BYTES: number
 const AIBranchSwitcher: ({ className, count, index, onNext, onPrevious }: AIBranchSwitcherProps) => JSX.Element | null
-type AIBranchSwitcherProps = BranchSwitch & { readonly className?: string | undefined; }
+type AIBranchSwitcherProps = {…}
+    className?: string | undefined
+    count: number
+    index: number
+    onNext: (() => void) | undefined
+    onPrevious: (() => void) | undefined
 const AIChart: ({ data, fallback }: AIMarkdownCodeBlockProps) => JSX.Element
 const AIMarkdown: ({ children, codeBlocks, imageUrl }: AIMarkdownProps) => JSX.Element
 type AIMarkdownCodeBlockProps = {…}
@@ -156,7 +161,12 @@ type AIReplyActions = {…}
     onRegenerate: (() => void) | undefined
     rating: MessageRating | undefined
 const AIReplyActionsView: ({ actions, className, text }: AIReplyActionsViewProps) => JSX.Element | null
-type AIReplyActionsViewProps = ReplyActionsParams & { readonly className?: string | undefined; }
+type AIReplyActionsViewProps = {…}
+    actions: AIReplyActions | undefined
+    className?: string | undefined
+    isLatestReply: boolean
+    message: AIMessage
+    text: string
 const AIThinkingView: ({ className, since }: AIThinkingViewProps) => JSX.Element
 type AIThinkingViewProps = {…}
     className?: string | undefined
@@ -189,7 +199,12 @@ class AIUICascade: typeof AIUICascade
     static step: 0.1
     delay: (now?: number) => number
     next: any
-type AIUIClientTool = AIUIClientToolDefinition & { run: (args: Record<string, unknown>) => unknown; }
+type AIUIClientTool = {…}
+    description?: string
+    inputSchema?: Record<string, unknown>
+    name: string
+    readOnly?: boolean
+    run: (args: Record<string, unknown>) => unknown
 type AIUIClientToolDefinition = {…}
     description?: string
     inputSchema?: Record<string, unknown>
@@ -327,7 +342,21 @@ type AIUIViewProps = {…}
     host: AIUIHost
     messageId: string
 const AssistantMessageItem: ({ attachments, className, generatedUI, isGenerating, message, onConnectTool, onDecideTool, onDeclineAuthorization, onRetryAuthorization, onWritingChange, parts, showToolCalls, state, text, }: AssistantMessageItemProps) => JSX.Element
-type AssistantMessageItemProps = AssistantMessageParams & { readonly className?: string | undefined; }
+type AssistantMessageItemProps = {…}
+    attachments: ReadonlyArray<MessageAttachment>
+    className?: string | undefined
+    generatedUI?: ReactNode
+    isGenerating: boolean
+    message: AIMessage
+    onConnectTool?: ((toolCallId: string) => void) | undefined
+    onDecideTool?: ((toolCallId: string, allowed: boolean) => void) | undefined
+    onDeclineAuthorization?: ((toolCallId: string) => void) | undefined
+    onRetryAuthorization?: ((call: AIToolCall) => void) | undefined
+    onWritingChange?: ((isWriting: boolean) => void) | undefined
+    parts: ReadonlyArray<MessagePart>
+    showToolCalls?: boolean | undefined
+    state: AgentSessionState | undefined
+    text: string
 type AssistantMessageParams = {…}
     attachments: ReadonlyArray<MessageAttachment>
     generatedUI?: ReactNode
@@ -1172,20 +1201,12 @@ type StreamingMessageViewProps = {…}
     onWritingChange?: ((isWriting: boolean) => void) | undefined
     text: string
 const StreamingReasoningView: ({ className, footnote, maxExpandedHeight, ...props }: StreamingReasoningViewProps) => JSX.Element
-type StreamingReasoningViewProps = {…}
-    className?: string | undefined
-    duration?: number | undefined
-    footnote?: ReactNode
-    initiallyExpanded?: boolean | undefined
-    isThinking?: boolean | undefined
-    maxExpandedHeight?: number | undefined
-    part?: ReasoningPart | undefined
-    showsLiveReasoning?: boolean | undefined
-    since?: number | undefined
-    summary?: string | undefined
-    text?: string | undefined
+type StreamingReasoningViewProps = Omit<ReasoningStateProps, 'stepKey'> & { readonly maxExpandedHeight?: number | undefined; readonly footnote?: ReactNode | undefined; readonly className?: string | undefined; }
 const SuggestionsView: ({ className, onSuggestionTap, suggestions }: SuggestionsViewProps) => JSX.Element | null
-type SuggestionsViewProps = SuggestionsViewProps & { readonly className?: string | undefined; }
+type SuggestionsViewProps = {…}
+    className?: string | undefined
+    onSuggestionTap: (suggestion: string) => void
+    suggestions: ReadonlyArray<string>
 const thinkHarderChatOption: (strings: AgentStrings, reasoningEffort?: string) => ChatOption
 const ToolApprovalCard: ({ approval, className, onDecide }: ToolApprovalCardProps) => JSX.Element
 type ToolApprovalCardProps = {…}
@@ -1218,7 +1239,13 @@ const useAIUIHostRefresh: (host: AIUIHost | undefined) => number
 const useComponentFactory: () => AgentSessionComponentFactory
 const useMessageComposerState: <A extends { id: string; }>(composer: MessageComposerState<A>) => MessageComposerStateValue<A>
 const UserMessageItem: ({ attachments, branch, className, message, onEdit, text }: UserMessageItemProps) => JSX.Element
-type UserMessageItemProps = UserMessageParams & { readonly className?: string | undefined; }
+type UserMessageItemProps = {…}
+    attachments: ReadonlyArray<MessageAttachment>
+    branch?: BranchSwitch | undefined
+    className?: string | undefined
+    message: AIMessage
+    onEdit?: ((text: string) => void) | undefined
+    text: string
 type UserMessageParams = {…}
     attachments: ReadonlyArray<MessageAttachment>
     branch?: BranchSwitch | undefined

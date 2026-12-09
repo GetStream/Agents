@@ -2,6 +2,7 @@ import { type ComponentPropsWithoutRef, type ComponentType } from "react";
 import type { AIUIDocument, AIUIRenderer } from "@stream-io/stream-agents/react";
 import {
   A2UIEngine,
+  type A2UIEngineKit,
   type A2UIError,
   createA2UIRendererCore,
 } from "@stream-io/stream-agents/react/a2ui-engine";
@@ -145,7 +146,7 @@ export class WebA2UIEngine extends A2UIEngine {
 
   // The A2UI core, which loads with the runtime: the catalogs and a reply's surfaces are made
   // only once it has, as a reply's surfaces first show.
-  protected override engineKit() {
+  protected override engineKit(): A2UIEngineKit {
     const runtime = this.loader.runtime;
     if (!runtime) throw new Error("A reply's A2UI was made before the A2UI runtime loaded");
     return runtime.a2uiEngineKit;
