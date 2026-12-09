@@ -18,8 +18,11 @@ final readonly class ErrorDetail
         // What went wrong, for a person to read. Its wording may change; branch on code.
         public string $message,
         public ErrorType|string $type,
-        // Which limit refused the work, present with tier_limit_reached only: country, per_day, recipients_per_day or...
-        public ?string $limit = null,
+        // The fields of the request that the failure is about. It is present with any code when the failure is about...
+        /** @var array<string, string>|null */
+        public ?array $exceptionFields = null,
+        // What the code of the failure adds to it. It is present only with the codes that add something. Each field o...
+        public ?ErrorContext $context = null,
     ) {
     }
 
@@ -33,7 +36,8 @@ final readonly class ErrorDetail
             docUrl: Json::string($data, 'doc_url'),
             message: Json::string($data, 'message'),
             type: Json::enum($data, 'type', ErrorType::class),
-            limit: array_key_exists('limit', $data) && $data['limit'] !== null ? Json::string($data, 'limit') : null,
+            exceptionFields: array_key_exists('exception_fields', $data) && $data['exception_fields'] !== null ? Json::stringMap($data, 'exception_fields') : null,
+            context: array_key_exists('context', $data) && $data['context'] !== null ? ErrorContext::fromArray(Json::object($data, 'context')) : null,
         );
     }
 
@@ -49,8 +53,11 @@ final readonly class ErrorDetail
         $out['doc_url'] = $this->docUrl;
         $out['message'] = $this->message;
         $out['type'] = Json::enumValue($this->type);
-        if ($this->limit !== null) {
-            $out['limit'] = $this->limit;
+        if ($this->exceptionFields !== null) {
+            $out['exception_fields'] = $this->exceptionFields;
+        }
+        if ($this->context !== null) {
+            $out['context'] = $this->context->toArray();
         }
         return $out;
     }

@@ -139,6 +139,8 @@ the other commands that read them there.
 | `ROUTER_CODE_SANDBOX_PROXY_PUBLIC_URL` | The proxy as a sandbox reaches it, `http://<public IPv4 address>:port`, for `ROUTER_CODE_SANDBOX_BROKER=proxy`. The router refuses to start with that broker and this, the CA certificate, the proxy address or the CA key missing, or with a host name or an IPv6 address here: the sandbox reaches that address alone and has no DNS. `https://` has the proxy serve TLS on `ROUTER_CODE_SANDBOX_PROXY_ADDR` with a certificate for that address the CA signs; the proxy broker refuses it until the sandbox has a local forwarder for TLS |
 | `<ENV>_MCP_CLIENT_ID`, `<ENV>_MCP_CLIENT_SECRET` | This deployment's own OAuth client for a connector whose manifest has `client.env: <ENV>` and lists `operator` in `client.registration`, such as `SLACK_MCP_CLIENT_ID` for `slack`. Read at each consent and refresh. An app's own client is put through `PUT /v1/agents/connectors/{id}/oauth-client` instead |
 | `ROUTER_LIMITS_MODE` | `enforce` (default), `shadow` or `off`: how much of credit, the spend hard limit and the customer's spend limits the router enforces. `shadow` works every refusal out, logs it as `would refuse` and admits the request; `off` refuses nothing for money, and work is still priced, recorded and shipped. Both log a warning at start. With limits on, the router refuses to start without `ROUTER_POSTGRES_DSN`, and in `proxy` mode without `ROUTER_USAGE_URL`. See [Admission](#admission) |
+| `ROUTER_PERMISSIONS_MODE` | `shadow` (default), `enforce` or `off`: whether the router refuses end-user devices that lack a permission. In `shadow` the router lets the request through and logs `would refuse`. It also counts what `enforce` would have refused, and the session features that `enforce` would have removed. In `enforce` it refuses. With `off` it checks nothing, and that includes the apps in `ROUTER_PERMISSIONS_ENFORCE_APPS`, so `off` stops every refusal at once. The router reads both settings at start, so restart the routers after a change. `shadow` and `off` log a warning at start. The tests run `enforce`. Turn on `enforce` only when every node runs a build that checks permissions. During a rolling deploy, an older node passes a minted guest's socket frames on to the node that holds the session, and does not mark the sender as a guest. That node then treats the guest's `tool_approval` frame as a signed-in user's. |
+| `ROUTER_PERMISSIONS_ENFORCE_APPS` | Comma-separated app ids that the router runs in `enforce` when `ROUTER_PERMISSIONS_MODE` is `shadow`. Every other app runs in `ROUTER_PERMISSIONS_MODE`, and `off` turns the check off for the listed apps too. Use it to turn on `enforce` one app at a time, and only after every node runs a build that checks permissions, as for `ROUTER_PERMISSIONS_MODE`. In a YAML file, write the ids as a list: the router refuses to start with an id that holds anything but letters, digits, `.`, `_`, `~` and `-`. The warning at start lists the app ids, so check them there |
 | `ROUTER_LIMITS_SLACK_TOKEN`, `ROUTER_LIMITS_SLACK_CHANNEL` | A Slack bot token holding `chat:write`, and the id of a channel the bot is a member of, where the operator is told the first time each organization is refused at its credit, Stream's spend hard limit or one of its own spend limits, or would have been in `shadow`. Once per organization and kind of limit, across every router: the first to write its `notices` row posts it, and a post that failed is retried by the next sweep. Either unset, or `ROUTER_LIMITS_MODE=off`: nobody is told. The same channel is told, once per organization and UTC day, when an organization's billable spend today reaches 5x its median day of the 7 before and a minimum spend (`anomalyMinSpendMicros` in `internal/limitnotice/anomaly.go`): one router of the deployment checks every hour under a Postgres advisory lock, and the same `notices` table keeps what was posted. An organization that spent on fewer than 4 of the 7 days has no baseline and is not checked. This check runs in every limits mode. The same check posts the activity digest of the UTC day before, once per day on its first check after 00:05 UTC: the organizations whose first request it was, how far each got, those whose every request was refused, those stuck (at least 10 requests and a quarter of them refused, not all: "Stuck"), those whose apps had a conversation answered for the first time, with the days since their first request ("First conversation"), and how many were active, against the day before. "Stuck" and "First conversation" are left out on a day with none. `activity_digests` keeps the day it was posted. The same check deletes the activity older than 400 days, once a day, and does so without these two as well (see Usage tracking for staff) |
 | `ROUTER_LIMITS_APP_URL`, `ROUTER_LIMITS_STAFF_URL` | The pages each of those Slack notices links to: the app's own, and the operator's for the organization or app. `{organization}` and `{app}` in either stand for the notice's ids, such as `https://dashboard.example/{organization}/{app}`. A URL naming `{app}` is left out of a notice with no app. Unset: no link |
 | `ROUTER_USAGE_REDIS_URL` | The Redis the usage service mirrors every subject's spend to (its `USAGE_REDIS_URL`), which the customer's spend limits are read from every second. Needs `ROUTER_USAGE_URL`. Unset, they are read from the usage service itself every 5 s. See [Spend limits](#spend-limits) |
@@ -1889,24 +1891,23 @@ the node the socket opened on, and that is where it stays.
 ### More than one node
 
 A session lives in one process's memory, and a load balancer has no reason to send a
-caller to the process holding theirs. Two things make the deployment answer anyway, and
-both need `redis.addr`:
+caller to the process holding theirs. `internal/node` keeps a register in Redis
+(`redis.addr`) of which node is running which session, renewed while it runs, and routes
+requests and sockets to that node:
 
-- The events socket is relayed. `internal/relay` publishes a session's frames on one
-  Redis pub/sub channel and the watcher's commands on another, and the node holding the
-  socket attaches a real watcher on the node holding the conversation. Every node is sent
-  every session's events, so each keeps a cuckoo filter of the owners it holds sockets for
-  and drops the rest before they cost anything.
-- Everything else is carried to the node that can answer it. `internal/node` keeps a
-  register in Redis of which node is running which session, renewed while it runs, and a
-  request naming a session that is not here is handed to the node that is by gRPC. Peers
-  are reached over h2c on the API's own port, so there is no second port to open between
-  them, and the node answering runs its own handler: it authenticates and authorizes the
-  caller itself rather than taking a peer's word for either. Since anyone reaching that
-  port can speak gRPC to it, a peer presents a credential derived from the key encryption
-  keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED`, or `ROUTER_DEV_KEK` on a laptop), and a node accepts the one of any key
-  it holds, so a rotation needs no pause. A node with no keyring refuses every peer, and
-  every node holding one refuses it.
+- The events socket (and other WebSocket/streaming endpoints) is proxied directly from
+  the node it landed on to the node running the session (`httputil.ReverseProxy`),
+  upgrade and all, preserving strict TCP frame ordering without going through Redis
+  pub/sub.
+- Every other HTTP request naming a session that is not here is handed to the node that
+  runs it by gRPC. Peers are reached over h2c on the API's own port, so there is no
+  second port to open between them, and the node answering runs its own handler: it
+  authenticates and authorizes the caller itself rather than taking a peer's word for
+  either. Since anyone reaching that port can speak gRPC to it, a peer presents a
+  credential derived from the key encryption keyring (`ROUTER_AUTH_KEK_V<n>_WRAPPED`, or
+  `ROUTER_DEV_KEK` on a laptop), and a node accepts the one of any key it holds, so a
+  rotation needs no pause. A node with no keyring refuses every peer, and every node
+  holding one refuses it.
 
 That register also answers who is writing as an agent, which is what an arriving chat
 message names. Without it a message landing on the wrong node finds nothing running and
@@ -2490,7 +2491,7 @@ is left out when the request has none:
 | `build_version` | The release the router was built from. None in a local build |
 | `close_reason` | Why a socket closed: the events socket (`/v1/agents/sessions/{id}/events`), `/v1/agents/socket`, `/v1/dispatch` and `/v1/{modality}/stream`. None for any other request or socket. The values are below |
 | `close_code` | The code of the close frame the caller sent, or of the one the router sent. None for `client_gone` and `timeout` |
-| `end_reason` | Why the session ended, as its row keeps it (`closed`, `agent_hangup` and the rest), with `session_ended` only. None on a socket relayed from another node: the node running the session keeps it. None on `/v1/dispatch` and `/v1/{modality}/stream`, which hold no session |
+| `end_reason` | Why the session ended, as its row keeps it (`closed`, `agent_hangup` and the rest), with `session_ended` only. None on `/v1/dispatch` and `/v1/{modality}/stream`, which hold no session |
 
 A socket is logged once, when it closes, so its `duration` is how long the connection lived
 rather than a time to respond and its status is the `101` of the upgrade. A socket's
@@ -2502,7 +2503,6 @@ rather than a time to respond and its status is the `101` of the upgrade. A sock
 | `client_gone` | The connection broke with no close frame, or a write to the caller failed |
 | `timeout` | The caller answered no ping in time, or sent no start frame in time on `/v1/agents/socket` and `/v1/{modality}/stream` |
 | `session_ended` | The session ended for another reason. `end_reason` says which. Session sockets only |
-| `relay_ended` | A socket relayed from another node lost the watcher the node running the session held for it, such as one given back for a socket it had not heard from in time, while the session went on (`1011`). A resumable socket's caller reconnects to go on watching (the Go SDK does, for a text session); the other clients see their socket fail with that code; the session still runs. Events socket only |
 | `refused` | The router refused the caller: a start frame it would not take, a session it would not open, a frame it could not read (`1008`) or one past the size limit (`1009`). A stream socket closes a refused start frame with the code it always has (`1011`, or `1008` for an unknown target, a setting the model cannot take or a refusal about money), and a frame it cannot read after the start (`tts`, `llm`) with `1000` |
 | `server_error` | A failure that is not the caller's: `/v1/agents/socket` could not open the session for a failure of the router's own, such as a database read (`1008`), or a stream socket could not read the config it names or start a provider (`1011`) |
 | `shutdown` | The router stopped a resumable socket's session on its way down (`1012`), or sent a dispatch worker to reconnect elsewhere (`1001`) |
@@ -3509,7 +3509,7 @@ docker run --rm -v "$REPO":/repo -v va-rust-cargo:/usr/local/cargo/registry \
   -w /repo/sdks/rust rust:1 cargo run -q -p generate
 docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
 docker run --rm -v "$REPO":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
+  -w /repo/sdks/dart/stream_agents_core ghcr.io/cirruslabs/flutter:3.44.0 \
   sh -c 'flutter pub get && dart run tool/generate.dart'
 ```
 

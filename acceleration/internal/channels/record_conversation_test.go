@@ -12,16 +12,21 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
+
+// testPermissions is the Checker of a Manager a test builds, in enforce as the tests run.
+var testPermissions = permission.NewChecker(config.Permissions{Mode: config.PermissionsEnforce}, slog.New(slog.DiscardHandler))
 
 // RecordConversationSuite is a person's first message on a router that lost the race to record
 // its conversation: the message goes on in the conversation recorded first.
@@ -65,7 +70,8 @@ func (s *RecordConversationSuite) SetupSuite() {
 		APIKey: "deploy-key", Secret: "deploy-secret", BaseURL: chat.URL, App: 4,
 	}), streamapp.ClientsOptions{})
 	manager, err := session.NewManager(session.ManagerOptions{
-		LLM: reasoner, Stream: apps, Conversations: persistent.NewForChats(persistent.StreamApps(apps)), Logger: logger,
+		Permissions: testPermissions,
+		LLM:         reasoner, Stream: apps, Conversations: persistent.NewForChats(persistent.StreamApps(apps)), Logger: logger,
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return nil, nil
 		},

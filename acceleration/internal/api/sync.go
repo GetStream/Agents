@@ -434,10 +434,10 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	} else if refused {
 		return nil, failure
 	}
-	if message, ok, err := s.regionComplaint(ctx, regional, prior); err != nil {
+	if refusal, ok, err := s.regionComplaint(ctx, regional, prior); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, invalidRequest(message)
+		return nil, refusal
 	}
 
 	skills := derefSkills(body.Skills)

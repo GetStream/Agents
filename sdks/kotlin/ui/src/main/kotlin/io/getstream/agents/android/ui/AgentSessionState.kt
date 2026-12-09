@@ -8,6 +8,7 @@ import io.getstream.agents.android.core.AgentSession
 import io.getstream.agents.android.core.Conversation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -80,6 +82,10 @@ public class AgentSessionState internal constructor(
     private val connectToolAction: (String, String) -> Unit,
     private val declineToolAuthAction: (String) -> Unit,
     private val closeAction: () -> Unit,
+    /** Whether a page of older messages is on its way. */
+    internal val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow(),
+    /** Whether the latest stored message carries its reply's tool steps ([carriesToolSteps]). */
+    internal val latestCarriesToolSteps: StateFlow<Boolean> = MutableStateFlow(false),
 ) {
     /**
      * Creates an agent response for [text] and optional local [attachments] (photos and/or audio).
@@ -282,12 +288,27 @@ private class LiveSessionController(
     private val sessionFlow = MutableStateFlow<AgentSession?>(null)
     private val isOfflineFlow = MutableStateFlow(false)
     private val activeToolCallsFlow = MutableStateFlow<List<ToolCall>>(emptyList())
+    private val latestCarriesToolStepsFlow = MutableStateFlow(false)
     private val observedToolStarts = HashMap<String, Long>()
 
     private val messagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
     private val statusFlow = MutableStateFlow<ThinkingStatus>(ThinkingStatus.Idle)
     private val hasMessagesFlow = MutableStateFlow(false)
     private val hasOlderMessagesFlow = MutableStateFlow(false)
+    private val loadingOlderFlow = MutableStateFlow(false)
+
+    /** The engine's messages, as last shown, before [unsent] is added. */
+    private var engineMessages: List<AIMessage> = emptyList()
+
+    /**
+     * Questions asked while no session was ready, oldest first, each with the id it is shown
+     * under: shown at once, and sent in order once one is.
+     */
+    private val unsent = ArrayDeque<Pair<String, PendingAttempt>>()
+    private var unsentCount = 0
+
+    /** Tool approvals answered while no session was ready, sent once one is. */
+    private val unsentDecisions = LinkedHashMap<String, Boolean>()
 
     @Volatile private var closed = false
     private var connectJob: Job? = null
@@ -308,22 +329,25 @@ private class LiveSessionController(
         connection.value = SessionConnectionState.Connecting
         connectJob = scope.launch {
             try {
-                if (explicitContext != null && isDeviceCurrentlyOffline(explicitContext)) {
-                    isOfflineFlow.value = true
-                    connection.value = SessionConnectionState.Failed(
-                        message = userFacingErrorMessage(error = null, isOffline = true),
-                        isOffline = true,
-                    )
-                    return@launch
+                // A session still open with its socket going is kept: only its conversation is
+                // followed again.
+                val current = sessionFlow.value
+                val session = if (current != null && current.failure.value == null) {
+                    current
+                } else {
+                    val made = createSession()
+                    if (closed) {
+                        release(made)
+                        return@launch
+                    }
+                    // The session an earlier attempt opened, unless this one is it again. One the
+                    // new session carries on is only detached, so the conversation goes on.
+                    if (current != null && current !== made) {
+                        release(current, detachOnly = current.session.id == made.session.id)
+                    }
+                    sessionFlow.value = made
+                    made
                 }
-                val session = createSession()
-                if (closed) {
-                    release(session)
-                    return@launch
-                }
-                // The session an earlier attempt opened, unless this one is it again.
-                sessionFlow.value?.takeIf { it !== session }?.let(::release)
-                sessionFlow.value = session
                 val context = if (session.session.conversationId.isNotEmpty()) {
                     resolveContext(session)
                 } else {
@@ -344,8 +368,8 @@ private class LiveSessionController(
                 engineFlow.value = engine
                 childScope.launch {
                     engine.messages.collect { msgs ->
-                        messagesFlow.value = msgs
-                        hasMessagesFlow.value = msgs.isNotEmpty()
+                        engineMessages = msgs
+                        publishMessages()
                     }
                 }
                 childScope.launch {
@@ -353,6 +377,10 @@ private class LiveSessionController(
                 }
                 childScope.launch {
                     engine.hasOlderMessages.collect { hasOlderMessagesFlow.value = it }
+                }
+                childScope.launch {
+                    engine.isLoadingOlderMessages.collect { loadingOlderFlow.value = it }
+                    engine.latestCarriesToolSteps.collect { latestCarriesToolStepsFlow.value = it }
                 }
                 toolCallsJob?.cancel()
                 toolCallsJob = scope.launch {
@@ -363,7 +391,7 @@ private class LiveSessionController(
                 connectivityJob?.cancel()
                 connectivityJob = scope.launch {
                     if (context != null) {
-                        combine(observeNetworkOffline(context), session.failure) { netOffline, failure ->
+                        combine(observeNetworkOffline(context).wentOffline(), session.failure) { netOffline, failure ->
                             netOffline || isOfflineError(failure)
                         }.collect { isOfflineFlow.value = it }
                     } else {
@@ -372,13 +400,14 @@ private class LiveSessionController(
                         }
                     }
                 }
-                isOfflineFlow.value = context?.let(::isDeviceCurrentlyOffline) == true
                 connection.value = SessionConnectionState.Ready
+                sendUnsent(engine, childScope)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                val deviceOffline = explicitContext?.let(::isDeviceCurrentlyOffline) == true
-                val offline = deviceOffline || isOfflineError(e)
+                // A first reading of no network is not believed, as when a router on this device
+                // can still be reached: only what the attempt ran into says it is offline.
+                val offline = isOfflineError(e)
                 isOfflineFlow.value = offline
                 connection.value = SessionConnectionState.Failed(
                     message = userFacingErrorMessage(e, isOffline = offline),
@@ -426,7 +455,73 @@ private class LiveSessionController(
             )
 
     fun send(text: String, attachments: List<Uri>, uiAction: Map<String, Any?>?) {
-        engineFlow.value?.send?.invoke(text, attachments, uiAction)
+        val engine = engineFlow.value
+        if (closed && engine == null) return
+        // Shown at once, and asked once the session is open; one that could not be is opened again.
+        // Behind questions still waiting their turn, a new one waits too.
+        val queued = synchronized(unsent) {
+            if (engine != null && unsent.isEmpty()) {
+                false
+            } else {
+                enqueueUnsent(PendingAttempt(text = text, attachments = attachments, uiAction = uiAction))
+                true
+            }
+        }
+        if (!queued) {
+            engine?.send(text, attachments, uiAction)
+            return
+        }
+        publishMessages()
+        if (connection.value is SessionConnectionState.Failed) start()
+    }
+
+    private fun enqueueUnsent(attempt: PendingAttempt, first: Boolean = false) = synchronized(unsent) {
+        // Apart from the engine's own, which shows the question it is sending.
+        val id = "$PENDING_MESSAGE_ID-${unsentCount++}"
+        if (first) unsent.addFirst(id to attempt) else unsent.addLast(id to attempt)
+    }
+
+    /** Sends what was asked or answered while no session was ready through [engine]. */
+    private fun sendUnsent(engine: ChatEngine, engineScope: CoroutineScope) {
+        if (synchronized(unsent) { unsent.isNotEmpty() }) {
+            // The first is asked at once, before the tool approvals, as it was asked first.
+            engineScope.launch(start = CoroutineStart.UNDISPATCHED) { sendUnsentInOrder(engine) }
+        }
+        val decisions = unsentDecisions.toList()
+        unsentDecisions.clear()
+        decisions.forEach { (toolCallId, allowed) -> engine.decideTool(toolCallId, allowed) }
+    }
+
+    /** Asks each unsent question in turn, the next once the reply to the last has ended. */
+    private suspend fun sendUnsentInOrder(engine: ChatEngine) {
+        while (true) {
+            val (_, attempt) = synchronized(unsent) { unsent.removeFirstOrNull() } ?: return
+            publishMessages()
+            engine.send(attempt.text, attempt.attachments, attempt.uiAction)
+            if (synchronized(unsent) { unsent.isEmpty() }) return
+            // A question the engine failed to send stays with it, and retry() asks it again; the
+            // rest wait until it is answered or dismissed.
+            do {
+                engine.isSending.first { !it }
+                engine.status.first { !it.isBusy && it !is ThinkingStatus.Error }
+            } while (engine.isSending.value)
+        }
+    }
+
+    /** Takes over the question [engine] failed to send, so the next session asks it before the rest. */
+    private fun keepUnsent(engine: ChatEngine?) {
+        engine?.unsent?.invoke()?.let {
+            enqueueUnsent(it, first = true)
+            engineMessages = engineMessages.filter { message -> message.id != PENDING_MESSAGE_ID }
+            publishMessages()
+        }
+    }
+
+    private fun publishMessages() {
+        val queued = synchronized(unsent) { unsent.map { (id, attempt) -> attempt.asPendingMessage(id) } }
+        val msgs = if (queued.isEmpty()) engineMessages else engineMessages + queued
+        messagesFlow.value = msgs
+        hasMessagesFlow.value = msgs.isNotEmpty()
     }
 
     fun stop() {
@@ -437,10 +532,17 @@ private class LiveSessionController(
         val currentSession = sessionFlow.value
         val activeEngine = engineFlow.value
         when {
+            // A question that could not be sent for want of the session goes once it opens.
             connection.value is SessionConnectionState.Failed -> start()
-            currentSession?.failure?.value != null -> start()
+            currentSession?.failure?.value != null -> {
+                keepUnsent(activeEngine)
+                start()
+            }
             statusFlow.value is ThinkingStatus.Error -> activeEngine?.retry?.invoke()
-            isOfflineFlow.value -> start()
+            isOfflineFlow.value -> {
+                keepUnsent(activeEngine)
+                start()
+            }
             else -> activeEngine?.retry?.invoke()
         }
     }
@@ -454,7 +556,14 @@ private class LiveSessionController(
     }
 
     fun decideTool(toolCallId: String, allowed: Boolean) {
-        engineFlow.value?.decideTool?.invoke(toolCallId, allowed)
+        val engine = engineFlow.value
+        if (engine != null) {
+            engine.decideTool(toolCallId, allowed)
+            return
+        }
+        if (closed) return
+        unsentDecisions[toolCallId] = allowed
+        if (connection.value is SessionConnectionState.Failed) start()
     }
 
     fun connectTool(toolCallId: String, url: String) {
@@ -480,15 +589,16 @@ private class LiveSessionController(
         engineScope?.cancel()
         engineScope = null
         engineFlow.value = null
+        loadingOlderFlow.value = false
         toolCallsJob?.cancel()
         connectivityJob?.cancel()
     }
 
     /** Closes (or detaches) [session] in the background. */
-    private fun release(session: AgentSession) {
+    private fun release(session: AgentSession, detachOnly: Boolean = false) {
         CoroutineScope(Dispatchers.IO).launch {
             withContext(NonCancellable) {
-                if (closeOnDispose) session.close() else session.detach()
+                if (closeOnDispose && !detachOnly) session.close() else session.detach()
             }
         }
     }
@@ -511,5 +621,7 @@ private class LiveSessionController(
         connectToolAction = ::connectTool,
         declineToolAuthAction = ::declineToolAuthorization,
         closeAction = ::close,
+        isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
+        latestCarriesToolSteps = latestCarriesToolStepsFlow.asStateFlow(),
     )
 }

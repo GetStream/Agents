@@ -103,7 +103,7 @@ func (s *OAuthClientDataKeysSuite) TestTheEventsRoutesOpenASigningSecretUnderThe
 	connections, err := resolver.New(resolver.Config{Store: s.db, Credentials: credentials})
 	s.Require().NoError(err)
 	verifier := hmacheader.New()
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: s.sealer, ConnectorDataKeys: keys, ConnectorResolver: connections,
 		Connectors: core.Registry{Verifiers: map[string]core.Verifier{verifier.Name(): verifier}}})
 	s.Require().NoError(err)
@@ -138,7 +138,7 @@ func (s *OAuthClientDataKeysSuite) TestAVerifiedEventOnAConnectorsOwnRouteIsAnsw
 	s.Require().NoError(err)
 	connections, err := resolver.New(resolver.Config{Store: s.db, Credentials: credentials})
 	s.Require().NoError(err)
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: s.sealer, ConnectorDataKeys: keys, ConnectorResolver: connections,
 		ConnectorEventSecrets: func(core.Manifest) ([]byte, bool) { return []byte("operator-secret"), true },
 		Connectors:            core.Registry{Verifiers: map[string]core.Verifier{verifier.Name(): verifier}}})
@@ -523,7 +523,7 @@ func (s *OAuthClientDataKeysSuite) eventsServer(dataKeys *appkeys.Keys) *Server 
 	connections, err := resolver.New(resolver.Config{Store: s.db, Credentials: credentials})
 	s.Require().NoError(err)
 	verifier := hmacheader.New()
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: s.sealer, ConnectorDataKeys: dataKeys, ConnectorResolver: connections,
 		Connectors: core.Registry{Verifiers: map[string]core.Verifier{verifier.Name(): verifier}}})
 	s.Require().NoError(err)
@@ -556,7 +556,7 @@ func (s *OAuthClientDataKeysSuite) keys(seal bool) *appkeys.Keys {
 
 // server is a router with connectors on, over the suite's keyring and dataKeys.
 func (s *OAuthClientDataKeysSuite) server(dataKeys *appkeys.Keys) *Server {
-	server, err := NewServer(Options{Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+	server, err := NewServer(Options{Permissions: testPermissions, Routers: map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Store: s.db, ConnectorSecrets: s.sealer, ConnectorDataKeys: dataKeys})
 	s.Require().NoError(err)
 	return server

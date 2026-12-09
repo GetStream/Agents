@@ -79,6 +79,12 @@ func (d *Deps) ServerOnly() routing.Middleware {
 	return apiauth.ServerOnly{Auth: d.AppAuth}
 }
 
+// Permitted returns the middleware that refuses an end-user device without the permissions of
+// operation, for a route served by hand.
+func (d *Deps) Permitted(operation string) routing.Middleware {
+	return apiauth.Permitted{Auth: d.AppAuth, Operation: operation}
+}
+
 // RequireManage returns the Management API JWT auth middleware requiring one of scopes.
 func (d *Deps) RequireManage(scopes ...string) routing.Middleware {
 	if d == nil {

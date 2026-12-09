@@ -107,10 +107,11 @@ func (s *KnowledgeScreenSuite) lookedUp(app string) string {
 	s.T().Cleanup(thinking.Close)
 
 	manager, err := NewManager(ManagerOptions{
-		LLM:        thinking,
-		Store:      s.store,
-		Policies:   s.policies,
-		Classifier: s.judging,
+		Permissions: testPermissions,
+		LLM:         thinking,
+		Store:       s.store,
+		Policies:    s.policies,
+		Classifier:  s.judging,
 		Knowledge: metered.NewKnowledge(passages{
 			{Text: "Delivery is free over $50.", Source: "shipping.md"},
 			{Text: "Returns are accepted within 30 days.", Source: "returns.md"},

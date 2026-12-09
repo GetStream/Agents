@@ -557,6 +557,8 @@ func (s *SelfHostedAccountSuite) TestNoUsageServiceAnswersNotConfigured() {
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 		s.Equal("not_configured", answered.Error.Code, path)
+		s.Require().NotNil(answered.Error.Context, path)
+		s.Equal("billing", answered.Error.Context.Feature, path)
 	}
 }
 

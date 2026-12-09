@@ -3,17 +3,23 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -280,6 +286,217 @@ func (s *ConnectorApprovalSuite) TestApprovalAddedToTheConfigHoldsTheNextCall() 
 	s.Zero(s.provider.calls("primary"))
 	s.NoError(d.answerApproval("call-1", "command-1", anyone, false, ""))
 	s.Contains(s.answerOf(answer).said, `"status":"declined"`)
+}
+
+// approvalAddedAfterOpen is alice's session of a config whose binding has no approval when it
+// opens and gains it after, with the caller's kind set to kind and permissions to checker.
+func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker *permission.Checker) (*dispatcher, string) {
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	config := s.config(binding)
+	d := s.asking(config, "alice")
+	d.spec.CallerKind, d.approvals.permissions = kind, checker
+	binding.RequireApproval = []string{"whoami"}
+	s.rebind(config, binding)
+	return d, connection
+}
+
+// A guest cannot answer approvals, so a tool that gains approval after its session opened is answered at once
+// and never waits out approvalWait, whatever kind of device the caller is. This holds for a guest the router
+// minted, which has an account's kind, and for a scheduled run of a guest's task, whose turn has a server-side sender.
+func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() {
+	for name, caller := range map[string]struct {
+		kind              auth.Kind
+		guest, serverSide bool
+		sender            *routing.Caller
+	}{
+		"guest": {kind: auth.KindGuest}, "anonymous": {kind: auth.KindAnonymous},
+		"minted guest": {kind: auth.KindAuthenticated, guest: true}, "run of a guest's task": {kind: auth.KindGuest, serverSide: true},
+		"turn of a run of a guest's task": {kind: auth.KindGuest, serverSide: true,
+			sender: &routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
+	} {
+		s.Run(name, func() {
+			d, connection := s.approvalAddedAfterOpen(caller.kind, testPermissions)
+			d.spec.Caller.Guest, d.spec.Caller.ServerSide = caller.guest, caller.serverSide
+			d.approvals.wait = time.Minute
+			ctx := s.ctx
+			if caller.sender != nil {
+				ctx = agent.WithSender(ctx, *caller.sender)
+			}
+
+			parts, err := d.Run(ctx, llm.ToolCall{ID: "call-" + name, Name: "crm__whoami", Arguments: "{}"})
+
+			s.Require().NoError(err)
+			s.JSONEq(`{"status":"unavailable","message":"crm__whoami runs only once the user allows it, and this user may not allow it, so it was not run. Do not call it again. Tell the user it cannot be used in this chat."}`, llm.TextOf(parts))
+			s.Empty(s.questionOfAny(), "nobody was asked")
+			s.Zero(s.provider.calls("primary"))
+			row := s.rows(connection)[0]
+			s.Equal(store.InvocationDenied, row.ErrorType)
+			s.Equal("declined: the caller may not approve", row.ErrorMessage)
+		})
+	}
+}
+
+// A signed-in user, the backend, a scheduled run of a signed-in user's task and a session the router opened (no caller
+// kind) can answer, so their call waits for the answer.
+func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
+	for name, caller := range map[string]struct {
+		kind       auth.Kind
+		serverSide bool
+	}{
+		"signed in": {auth.KindAuthenticated, false}, "backend": {auth.KindServer, true},
+		"run of a signed-in user's task": {auth.KindAuthenticated, true}, "router": {"", false},
+	} {
+		s.Run(name, func() {
+			d, _ := s.approvalAddedAfterOpen(caller.kind, testPermissions)
+			d.spec.Caller.ServerSide = caller.serverSide
+			callID := "call-" + name
+
+			answer := s.callInBackground(s.ctx, d, callID, "crm__whoami", "{}")
+
+			s.Require().Eventually(func() bool { return s.questionOf(callID) != nil }, 5*time.Second, 10*time.Millisecond)
+			s.NoError(d.answerApproval(callID, "command-1", anyone, true, ""))
+			s.Equal("primary", s.answerOf(answer).said)
+		})
+	}
+}
+
+// backendsSession is the session alice's backend opened for her, whose binding needed approval
+// when it opened, with its permissions checked by checker.
+func (s *ConnectorApprovalSuite) backendsSession(checker *permission.Checker) *dispatcher {
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	binding.RequireApproval = []string{"whoami"}
+	d := s.asking(s.config(binding), "alice")
+	d.spec.CallerKind, d.spec.Caller.ServerSide, d.approvals.permissions = auth.KindServer, true, checker
+	return d
+}
+
+// A guest can send a turn into a session its backend opened for its user id. The guest cannot
+// answer approvals, so a call of that turn is answered at once, though the session's caller could
+// answer.
+func (s *ConnectorApprovalSuite) TestAGuestsTurnOnItsBackendsSessionIsAnsweredAtOnce() {
+	for name, sender := range map[string]routing.Caller{
+		"guest":     {UserID: "alice", Verified: true, Guest: true},
+		"anonymous": {UserID: "alice"},
+	} {
+		s.Run(name, func() {
+			d := s.backendsSession(testPermissions)
+			d.approvals.wait = time.Minute
+
+			parts, err := d.Run(agent.WithSender(s.ctx, sender), llm.ToolCall{ID: "call-" + name, Name: "crm__whoami", Arguments: "{}"})
+
+			s.Require().NoError(err)
+			s.Contains(llm.TextOf(parts), "this user may not allow it")
+			s.Empty(s.questionOfAny(), "nobody was asked")
+			s.Zero(s.provider.calls("primary"))
+		})
+	}
+}
+
+// The control: on the same session the backend's own turn, a scheduled turn and a signed-in
+// user's turn still wait, since each of them can answer. The backend's turn waits on a session its
+// guest opened too: the backend sends for the guest's user id, but it can answer.
+func (s *ConnectorApprovalSuite) TestOtherTurnsOnTheBackendsSessionStillWait() {
+	for name, turn := range map[string]struct {
+		sender      routing.Caller
+		guestOpened bool
+	}{
+		"backend":                        {sender: routing.Caller{UserID: "alice", ServerSide: true, Verified: true}},
+		"scheduled":                      {sender: routing.Caller{UserID: "alice", ServerSide: true, Guest: true}},
+		"signed in":                      {sender: routing.Caller{UserID: "alice", Verified: true}},
+		"backend on its guest's session": {sender: routing.Caller{UserID: "alice", ServerSide: true, Verified: true}, guestOpened: true},
+	} {
+		s.Run(name, func() {
+			d := s.backendsSession(testPermissions)
+			if turn.guestOpened {
+				d, _ = s.approvalAddedAfterOpen(auth.KindGuest, testPermissions)
+			}
+			callID := "call-" + name
+
+			answer := s.callInBackground(agent.WithSender(s.ctx, turn.sender), d, callID, "crm__whoami", "{}")
+
+			s.Require().Eventually(func() bool { return s.questionOf(callID) != nil }, 5*time.Second, 10*time.Millisecond)
+			s.NoError(d.answerApproval(callID, "command-1", anyone, true, ""))
+			s.Equal("primary", s.answerOf(answer).said)
+		})
+	}
+}
+
+// When a guest's session opened, the check already counted the binding that needs approval. Its
+// calls are not counted again, so shadow does not overstate what enforce would take out.
+func (s *ConnectorApprovalSuite) TestShadowDoesNotCountABindingCheckedWhenTheSessionOpenedAgain() {
+	var logged bytes.Buffer
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+	logged.Reset()
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	binding.RequireApproval = []string{"whoami"}
+	d := s.asking(s.config(binding), "alice")
+	d.spec.CallerKind, d.approvals.permissions = auth.KindGuest, checker
+	turn := agent.WithSender(s.ctx, routing.Caller{UserID: "alice", Verified: true, Guest: true})
+
+	answer := s.callInBackground(turn, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.Empty(logged.String())
+}
+
+// An incognito session's id is never written down, so the shadow log line about its call leaves
+// the id out.
+func (s *ConnectorApprovalSuite) TestShadowLogsNoIdForAnIncognitoSession() {
+	var logged bytes.Buffer
+	checker := permission.NewChecker(config.Permissions{Mode: config.PermissionsShadow}, slog.New(slog.NewTextHandler(&logged, nil)))
+	d, _ := s.approvalAddedAfterOpen(auth.KindGuest, checker)
+	d.spec.ID, d.spec.Incognito = "incognito-session", true
+	logged.Reset()
+
+	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.Contains(logged.String(), "would take a feature out of a device's session")
+	s.NotContains(logged.String(), "incognito-session")
+}
+
+// The manager hands its permission checker to the dispatchers it opens, so a guest's session
+// opened through it, whose binding gained approval since, is answered at once with no test
+// setting the checker by hand.
+func (s *ConnectorApprovalSuite) TestAManagersDispatcherAnswersAGuestsCallAtOnce() {
+	s.manager.options.Permissions = testPermissions
+	s.T().Cleanup(func() { s.manager.options.Permissions = nil })
+	connection := s.connection("", "primary")
+	binding := s.fixed("crm", connection, "whoami")
+	config := s.config(binding)
+	spec := s.spec(config, "alice", nil)
+	spec.CallerKind = auth.KindGuest
+	d, _, _, err := s.attach(spec)
+	s.Require().NoError(err)
+	binding.RequireApproval = []string{"whoami"}
+	s.rebind(config, binding)
+
+	said, err := s.call(d, "crm__whoami", "{}")
+
+	s.Require().NoError(err)
+	s.Contains(said, "this user may not allow it")
+	s.Zero(s.provider.calls("primary"))
+}
+
+// Shadow lets the guest's call wait for an answer, and counts the refusal that enforce would have made.
+func (s *ConnectorApprovalSuite) TestShadowHoldsAGuestsCallAndCountsIt() {
+	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.ToolApprove))
+	before := testutil.ToFloat64(counted)
+	d, _ := s.approvalAddedAfterOpen(auth.KindGuest, shadowPermissions)
+
+	answer := s.callInBackground(s.ctx, d, "call-1", "crm__whoami", "{}")
+
+	s.Require().Eventually(func() bool { return s.questionOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.NoError(d.answerApproval("call-1", "command-1", anyone, true, ""))
+	s.Equal("primary", s.answerOf(answer).said)
+	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
 }
 
 // Approval taken off the config does not free the calls of a session opened with it.

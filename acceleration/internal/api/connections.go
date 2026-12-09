@@ -19,11 +19,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-var errNoConnections = notConfigured("connections are not available: no database configured")
+var errNoConnections = notConfigured("connections", "connections are not available: no database configured")
 
 // errConnectorsOff is the answer to a create on a deployment with no scheme registered, which is
 // what cmd/router builds with connectors.enabled off (newConnectorRegistry).
-var errConnectorsOff = notConfigured("connections cannot be created: connectors are not enabled on this deployment").
+var errConnectorsOff = notConfigured("connectors", "connections cannot be created: connectors are not enabled on this deployment").
 	Because("connectors are not enabled on this deployment")
 
 // errNoSuchConnection is the one answer for a connection the caller may not have: none was

@@ -246,6 +246,21 @@ describe("AgentSessionState", () => {
     assert.equal(uiParts("r1")?.length, 1);
   });
 
+  it("shows generated UI on a reply the agent spoke on a call, as the user it joined as", async () => {
+    api = new Client({ url: router.url, customerId: "local", userId: "john" });
+    router.serve("POST", SESSIONS, { status: 201, body: { ...KEPT, user_id: "vision-agent" } });
+    const ui = { ai_generated: true, ai_ui: { format: "openui", content: "<Card />", status: "completed" } };
+    const spoken = { ...chatMessage("v1", 2, { ...ui, source: "agent" }, "vision-agent"), text: "Here" };
+    const unmarked = { ...chatMessage("v2", 3, ui, "vision-agent"), text: "Here" };
+    const posted = { ...chatMessage("m1", 4, { ...ui, source: "agent" }, "mallory"), text: "Look" };
+    const { value } = await opened([question("q0", 1), spoken, unmarked, posted]);
+
+    const uiParts = (id: string) => value().messages.find((message) => message.id === id)?.parts.filter((part) => part.type === "ui");
+    assert.equal(uiParts("v1")?.length, 1, "the agent's spoken reply shows its card");
+    assert.equal(uiParts("v2")?.length, 0, "the router marks each spoken reply as the agent's");
+    assert.equal(uiParts("m1")?.length, 0, "a channel member's message runs none of the app's UI");
+  });
+
   it("hands back the same message for one that did not change, and a new frozen one for one that did", async () => {
     const { streamChat, value } = await opened([question("q0", 1), reply("r0", 2, "Sunny")]);
     const [asking, answering] = value().messages;

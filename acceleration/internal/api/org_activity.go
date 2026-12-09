@@ -29,7 +29,7 @@ const latestSessions = 20
 const steadyDays = 3
 
 var (
-	errNoActivity      = notConfigured("activity is not available: this deployment has no database")
+	errNoActivity      = notConfigured("activity", "activity is not available: this deployment has no database")
 	errActivityHorizon = invalidRequest("since may be at most 90 days ago")
 )
 

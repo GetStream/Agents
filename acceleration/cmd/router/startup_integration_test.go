@@ -66,6 +66,7 @@ func (s *RouterStartSuite) SetupSuite() {
 	s.settings = config.Defaults()
 	s.settings.Postgres.DSN = testenv.Database(dsn, "start")
 	s.settings.Addr = "127.0.0.1:0"
+	s.settings.Permissions.Mode = config.PermissionsEnforce
 	// api_key, the default, wants a keyring to seal the keys it issues; a router of no
 	// customer needs none.
 	s.settings.Development = true
@@ -1063,6 +1064,39 @@ func (s *RouterStartSuite) TestARouterWithASlackChannelChecksCostAnomaliesUntilI
 	held, err := other.Hold(s.ctx)
 	s.Require().NoError(err)
 	s.True(held, "the router kept the lock after it stopped")
+}
+
+// This test catches the router building its permission check from the mode alone, so that apps in
+// ROUTER_PERMISSIONS_ENFORCE_APPS run in shadow like every other app.
+func (s *RouterStartSuite) TestARouterStartedInShadowRefusesTheGuestsOfTheAppsInEnforce() {
+	listed, other := "customer-"+uuid.NewString(), "customer-"+uuid.NewString()
+	settings := s.settings
+	settings.Addr = freeAddress(s.T())
+	settings.Permissions = config.Permissions{Mode: config.PermissionsShadow, EnforceApps: []string{listed}}
+	s.start(settings)
+	search := func(customer string) (int, string) {
+		token, err := auth.UnsignedToken(auth.TokenClaims{
+			Kind: auth.KindGuest, UserID: "guest-1", AppID: customer, OrganizationID: "org-" + customer,
+		})
+		s.Require().NoError(err)
+		request, err := http.NewRequest(http.MethodPost, "http://"+settings.Addr+"/v1/search",
+			strings.NewReader(`{"query":"anything"}`))
+		s.Require().NoError(err)
+		request.Header.Set("Authorization", "Bearer "+token)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(request)
+		s.Require().NoError(err)
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		s.Require().NoError(err)
+		return response.StatusCode, string(body)
+	}
+
+	status, body := search(listed)
+	s.Equal(http.StatusForbidden, status, body)
+	s.Contains(body, `"code":"permission_denied"`)
+	status, body = search(other)
+	s.NotEqual(http.StatusForbidden, status, "an app not in the list is refused: %s", body)
 }
 
 // Defect: the warning of a router with no keyring names a variable the router no longer

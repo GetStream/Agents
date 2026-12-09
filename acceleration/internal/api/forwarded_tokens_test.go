@@ -77,11 +77,12 @@ func (s *ForwardedTokensSuite) router(mode auth.Mode) *httptest.Server {
 	authenticator, err := auth.New(opts)
 	s.Require().NoError(err)
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		Auth:     authenticator,
-		AuthMode: mode,
-		Stream:   streamapp.NewClients(stored, streamapp.ClientsOptions{}),
-		Logger:   slog.New(slog.DiscardHandler),
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		Auth:        authenticator,
+		AuthMode:    mode,
+		Stream:      streamapp.NewClients(stored, streamapp.ClientsOptions{}),
+		Logger:      slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
 	running := httptest.NewServer(server.Handler())

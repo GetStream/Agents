@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	errNoSuspensions = notConfigured("suspensions are not available: this deployment has no database")
+	errNoSuspensions = notConfigured("suspensions", "suspensions are not available: this deployment has no database")
 	errNotSuspended  = notFound("this app's telephony is not suspended")
 )
 

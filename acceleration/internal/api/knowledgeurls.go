@@ -14,7 +14,7 @@ import (
 
 // errNoKnowledgeURLs is what these paths say on a deployment that cannot honour a
 // subscription: it takes a database to remember one and a reader to fetch the page.
-var errNoKnowledgeURLs = notConfigured("knowledge urls are not available: no database or no way to read a page configured")
+var errNoKnowledgeURLs = notConfigured("knowledge_urls", "knowledge urls are not available: no database or no way to read a page configured")
 
 // errUnknownKnowledgeURL is what a caller is told about a page that is not theirs, which is
 // the same thing they are told about one that never existed.

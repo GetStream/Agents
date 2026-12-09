@@ -18,6 +18,7 @@ type (
 	APIError      = apierr.APIError
 	ErrorResponse = apierr.ErrorResponse
 	ErrorDetail   = apierr.ErrorDetail
+	ErrorContext  = apierr.ErrorContext
 )
 
 const (
@@ -44,6 +45,7 @@ const (
 	codeValidationFailed         = errcode.ValidationFailed
 	codeMissingOrganization      = errcode.MissingOrganization
 	codeServerSideOnly           = errcode.ServerSideOnly
+	codePermissionDenied         = errcode.PermissionDenied
 	codeNotConfigured            = errcode.NotConfigured
 	codeContactDuplicate         = errcode.ContactDuplicate
 	codeCampaignLocked           = errcode.CampaignLocked
@@ -55,6 +57,9 @@ const (
 	codeUnsyncedChanges          = errcode.UnsyncedChanges
 	codePhoneNumberNeedsAddress  = errcode.PhoneNumberNeedsAddress
 	codePhoneVendorFailed        = errcode.PhoneVendorFailed
+	codeCallNotConfirmed         = errcode.CallNotConfirmed
+	codeCallRefused              = errcode.CallRefused
+	codeSandboxMinutesReached    = errcode.SandboxMinutesReached
 	codePhoneNumberSettling      = errcode.PhoneNumberSettling
 	codeTelephonySuspended       = errcode.TelephonySuspended
 	codeVerificationRequired     = errcode.VerificationRequired
@@ -102,7 +107,7 @@ const (
 	codeSystemLimitReached  = errcode.SystemLimitReached
 	codeSpendLimitReached   = errcode.SpendLimitReached
 	codeUserLimitReached    = errcode.UserLimitReached
-	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
+	// Work the organization's tier limits refuse, with the limit in ErrorContext.Limit.
 	codeTierLimitReached = errcode.TierLimitReached
 	// codeSpendCheckUnavailable is billable work refused while this router cannot share what it
 	// holds with the others (internal/api/refusal).
@@ -121,6 +126,7 @@ func newAPIError(errorType ErrorType, message string) APIError { return apierr.N
 func invalidRequest(message string) APIError                   { return apierr.InvalidRequest(message) }
 func unauthenticated(message string) APIError                  { return apierr.Unauthenticated(message) }
 func forbidden(message string) APIError                        { return apierr.Forbidden(message) }
+func permissionDenied(message string) APIError                 { return apierr.PermissionDenied(message) }
 func notFound(message string) APIError                         { return apierr.NotFound(message) }
 func unknownOr(err, missing error, unknown APIError) error {
 	return apierr.UnknownOr(err, missing, unknown)
@@ -130,7 +136,7 @@ func gone(message string) APIError                    { return apierr.Gone(messa
 func payloadTooLarge(message string) APIError         { return apierr.PayloadTooLarge(message) }
 func rateLimited(message string) APIError             { return apierr.RateLimited(message) }
 func unavailable(message string) APIError             { return apierr.Unavailable(message) }
-func notConfigured(message string) APIError           { return apierr.NotConfigured(message) }
+func notConfigured(feature, message string) APIError  { return apierr.NotConfigured(feature, message) }
 func toolNotConfigured(err error) APIError            { return apierr.ToolNotConfigured(err) }
 func invalidTimezone(message string) APIError         { return apierr.InvalidTimezone(message) }
 func internalError() APIError                         { return apierr.Internal() }

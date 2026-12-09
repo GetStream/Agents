@@ -9,18 +9,18 @@ var ErrMissingCustomer = APIError{
 
 // ErrNoConfigs is what the config and skill paths say on a deployment without a database.
 // They are stored rather than computed, so there is nothing to serve without one.
-var ErrNoConfigs = NotConfigured("agent configs are not available: no database configured")
+var ErrNoConfigs = NotConfigured("agent_configs", "agent configs are not available: no database configured")
 
 // ErrUnknownConfig is what a caller is told about a config that is not theirs, which is the
 // same thing they are told about one that never existed.
 var ErrUnknownConfig = NotFound("no such agent config")
 
 // ErrNoSessions is what every session path says on a deployment that only inspects routing.
-var ErrNoSessions = NotConfigured("this deployment does not run sessions")
+var ErrNoSessions = NotConfigured("sessions", "this deployment does not run sessions")
 
 // ErrNoManagement is what every management path says on a deployment with no manage keys. It names
 // no setting, since any caller reads it, an unauthenticated one included.
-var ErrNoManagement = NotConfigured("this deployment does not run the management API")
+var ErrNoManagement = NotConfigured("management", "this deployment does not run the management API")
 
 // ErrUnknownSession is what a caller is told about a session that is not theirs, which is the
 // same thing they are told about one that never existed.
@@ -32,7 +32,7 @@ var ErrUnknownSession = NotFound("no such session")
 var ErrTeamsUnreadable = Unavailable("could not read the user's teams from Stream; try again shortly")
 
 // ErrNoChorusASR refuses stream/chorus-asr on a router with no chorus-asr server to ask.
-var ErrNoChorusASR = NotConfigured("floor_control: this router does not take stream/chorus-asr: leave floor_control out, " +
+var ErrNoChorusASR = NotConfigured("chorus_asr", "floor_control: this router does not take stream/chorus-asr: leave floor_control out, "+
 	"send {}, or name flow-controller")
 
 // ErrEndOfTurn refuses end_of_turn, which floor_control's max_wait_ms replaced.
@@ -60,4 +60,4 @@ var ErrProviderKeyUnavailable = Unavailable("Your provider key for this model co
 // ErrCallUnchecked refuses a session id whose call the router could not tell the customer of.
 var ErrCallUnchecked = Unavailable("could not tell whose call that session id is, try again")
 
-var ErrNoMemory = NotConfigured("memory is not available: no memory provider configured")
+var ErrNoMemory = NotConfigured("memory", "memory is not available: no memory provider configured")

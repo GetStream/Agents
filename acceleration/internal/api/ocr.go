@@ -24,7 +24,7 @@ const ocrDeadline = 150 * time.Second
 const maxOCRBody = ocr.MaxBytes*4/3 + 64<<10
 
 // errNoOCR is what the OCR path says on a deployment that does not read pages.
-var errNoOCR = notConfigured("this deployment does not read pages")
+var errNoOCR = notConfigured("ocr", "this deployment does not read pages")
 
 // readPage reads the text of one page and returns it as Markdown.
 //

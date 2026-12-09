@@ -26,6 +26,13 @@
           "dictationMicrophoneUsageDescription": "$(PRODUCT_NAME) would like to access your microphone to capture your voice.",
           "dictationSpeechRecognitionUsageDescription": "$(PRODUCT_NAME) would like to access speech recognition to transcribe your voice."
         }
+      ],
+      "@stream-io/video-react-native-sdk",
+      [
+        "@config-plugins/react-native-webrtc",
+        {
+          "microphonePermission": "$(PRODUCT_NAME) would like to access your microphone to talk to the assistant."
+        }
       ]
     ]
   }

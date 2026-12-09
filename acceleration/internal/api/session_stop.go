@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -14,7 +15,7 @@ type stopSessionRequest struct {
 
 func (s *Server) registerSessionStop(route *apirouting.Router) {
 	route.Post("/agents/sessions/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
-		OperationID:   "stopSession",
+		OperationID:   permission.StopSession,
 		Summary:       "Stop a running session",
 		DefaultStatus: http.StatusNoContent,
 		Description: "The agent leaves the call and the session stops running. Everything it " +
@@ -24,7 +25,7 @@ func (s *Server) registerSessionStop(route *apirouting.Router) {
 			"A conversation in writing has nothing to hang up, so it is usually left running " +
 			"rather than stopped. Stopping is for a call, where the agent is holding a line open.",
 		Responses:  map[string]*huma.Response{"204": {Description: "The agent has left"}},
-		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
+		Errors:     []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.stopSession))
 }

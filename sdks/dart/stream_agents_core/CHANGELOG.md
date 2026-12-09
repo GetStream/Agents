@@ -1,3 +1,20 @@
+## Upcoming
+
+🔄 Changed
+
+- A reply whose tools are still running stays `Responding` until the agent continues it.
+- A model failure (`error` in `llm`) or voice stopping ends the open reply.
+- `Conversation.failure` clears only on a new question or reply.
+- `AgentSession.isOnCall` follows voice started or stopped on another device.
+
+🐞 Fixed
+
+- A tool call that starts a turn early no longer leads to a duplicate turn.
+
+✅ Added
+
+- `Conversation.isOnCall`: whether the agent is on the session's call.
+
 ## 0.9.0
 
 Released with the repository's `v0.9.0`. Re-introduced as a standalone pure-Dart package with zero

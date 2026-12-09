@@ -68,6 +68,8 @@
     "@react-native/jest-preset": "0.88.1",
     "@shopify/react-native-skia": "^2.14.0",
     "@stream-io/stream-agents": "workspace:*",
+    "@stream-io/video-client": "^1.68.0",
+    "@stream-io/video-react-native-sdk": "1.48.0",
     "@testing-library/react-native": "13.3.3",
     "@types/jest": "30.0.0",
     "@types/react": "~19.3.0",
@@ -92,6 +94,7 @@
     "@react-native-clipboard/clipboard": "*",
     "@shopify/react-native-skia": ">=2.0.0",
     "@stream-io/stream-agents": "~0.9.0",
+    "@stream-io/video-react-native-sdk": "^1.48.0",
     "expo": ">=53.0.0",
     "expo-clipboard": "*",
     "expo-image-picker": "*",
@@ -115,6 +118,9 @@
       "optional": true
     },
     "@shopify/react-native-skia": {
+      "optional": true
+    },
+    "@stream-io/video-react-native-sdk": {
       "optional": true
     },
     "expo": {

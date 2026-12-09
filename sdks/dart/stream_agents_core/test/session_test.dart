@@ -3197,6 +3197,63 @@ void main() {
       );
     });
 
+    group('isOnCall', () {
+      const starting = 'POST /v1/agents/sessions/s1/voice';
+      const off = '{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":false}';
+      final onCall = {...sessionJson(callId: 'agent:s1'), 'mode': 'voice'};
+
+      test('follows voice requests, voice stopped elsewhere and a lossy resume', () async {
+        await _withRouter((router, agents) async {
+          router
+            ..answer(starting, Answer(200, onCall))
+            ..answer('DELETE /v1/agents/sessions/s1/voice', Answer(200, sessionJson()));
+          final chat = await agents.chat();
+          final socket = await router.socket();
+          expect(chat.isOnCall, isFalse);
+          await chat.startVoice();
+          expect(chat.isOnCall, isTrue);
+          await chat.stopVoice();
+          expect(chat.isOnCall, isFalse);
+          await chat.startVoice();
+          socket.send(off);
+          await until(() => !chat.isOnCall);
+          await chat.close();
+        });
+
+        // The joined saying voice stopped was among the frames the router lost: read the session.
+        await _withRouter(session: onCall, (router, agents) async {
+          router.answer('GET /v1/agents/sessions/s1', Answer(200, sessionJson()));
+          final chat = await agents.chat();
+          expect(chat.isOnCall, isTrue);
+          chat.reconnection = _quickReconnect;
+          (await router.socket()).drop();
+          (await router.socket(1)).send('{"type":"resumed","cursor":"r5","complete":false}');
+          await until(() => !chat.isOnCall);
+          await chat.close();
+        });
+      });
+
+      test('a joined read while starting voice was asked outranks its answer', () async {
+        await _withRouter((router, agents) async {
+          final answered = Completer<void>();
+          router
+            ..answer(starting, Answer(200, onCall))
+            ..hold(starting, answered.future);
+          final chat = await agents.chat();
+          final socket = await router.socket();
+          final started = chat.startVoice();
+          await until(() => router.arrived.any((request) => request.path.endsWith('/voice')));
+          final before = chat.conversation.value;
+          socket.send(off);
+          await until(() => chat.conversation.value != before);
+          answered.complete();
+          await started;
+          expect(chat.isOnCall, isFalse);
+          await chat.close();
+        });
+      });
+    });
+
     group('unstarted sessions', () {
       AgentSession unstarted(StreamAgents agents) => AgentSession(
         Session(id: 's1', createdAt: DateTime.utc(2026), modality: SessionModality.text),

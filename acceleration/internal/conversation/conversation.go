@@ -212,13 +212,10 @@ var ErrInvalid = errors.New("conversation: invalid request")
 // invalid marks err as ErrInvalid without changing its message.
 func invalid(err error) error { return marked{err, ErrInvalid} }
 
-// notYours is refused, the refusal of a conversation that is somebody else's, for a caller of
-// kind. The app's own backend gets refused as it is, since whether a conversation exists is no
-// secret from it. Anybody else gets it marked ErrNotYours, to be answered as an unknown one.
-func notYours(kind auth.Kind, refused error) error {
-	if kind == auth.KindServer {
-		return refused
-	}
+// notYours marks refused with ErrNotYours, for a conversation of somebody else. The router
+// answers it as an unknown conversation. Every caller gets this answer, the backend of the app
+// included.
+func notYours(refused error) error {
 	return marked{refused, ErrNotYours}
 }
 
@@ -803,17 +800,11 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		if c.data.Customer != customer || (agentID != "" && c.data.Agent != agentID) || c.data.Owner == "" && caller != "" {
 			c.mu.Unlock()
-			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another customer or agent"))))
+			return nil, nil, false, stack.Wrap(notYours(invalid(errors.New("conversation belongs to another customer or agent"))))
 		}
 		agentID = c.data.Agent
 		in := c.data.StreamApp
-		// The app's own backend is told the conversation is open before anything is read, as it
-		// always was: whether a conversation exists is no secret from it.
-		openToBackend := c.active && callerKind(ctx) == auth.KindServer
 		c.mu.Unlock()
-		if openToBackend {
-			return nil, nil, false, stack.Wrap(ErrAlreadyOpen)
-		}
 
 		client, err := s.chats.ForApp(ctx, customer, in)
 		if err != nil {
@@ -850,7 +841,7 @@ func (s *Service) open(ctx context.Context, app int64, customer, agentID, cid st
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		if c.data.Owner != caller && !page.shared {
-			return nil, nil, false, stack.Wrap(notYours(callerKind(ctx), invalid(errors.New("conversation belongs to another user"))))
+			return nil, nil, false, stack.Wrap(notYours(invalid(errors.New("conversation belongs to another user"))))
 		}
 		c.data.Owner, c.data.OwnerKind = caller, callerKind(ctx)
 		c.shared, c.thread, c.dispatched, c.sessionCommand = page.shared, page.thread, page.dispatched, page.sessionCommand
@@ -1118,7 +1109,7 @@ func (r RefusedRead) Error() string { return string(r) }
 // one would shut its owner out. Another member of a shared one is verified whether or not it has a kind.
 func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.Kind) error {
 	if custom[CustomerField] != customer || (agentID != "" && custom["support_agent_id"] != agentID) {
-		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another customer or agent")))
+		return stack.Wrap(notYours(RefusedRead("conversation belongs to another customer or agent")))
 	}
 	rawOwner, bound := custom["support_owner_id"]
 	owner, valid := rawOwner.(string)
@@ -1136,13 +1127,18 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 	if mode, present := custom["support_access"]; present {
 		switch mode {
 		case "members":
+			if caller == "" && kind == auth.KindServer {
+				// The backend passed the customer and agent check, so the conversation is its
+				// own. The missing user is its mistake.
+				return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+			}
 			if owner == "" || caller == "" {
-				return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
+				return stack.Wrap(notYours(RefusedRead("shared conversations require a verified user")))
 			}
 			// A member is known by id alone, so only a caller whose id was checked is one.
 			if owner != caller {
 				if !kind.Verified() {
-					return stack.Wrap(notYours(kind, RefusedRead("shared conversations require a verified user")))
+					return stack.Wrap(notYours(RefusedRead("shared conversations require a verified user")))
 				}
 				return nil
 			}
@@ -1152,7 +1148,7 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 		}
 	}
 	if owner != caller || !kind.Reaches(ownerKind, caller) {
-		return stack.Wrap(notYours(kind, RefusedRead("conversation belongs to another user")))
+		return stack.Wrap(notYours(RefusedRead("conversation belongs to another user")))
 	}
 	return nil
 }
@@ -1386,7 +1382,7 @@ func (s *Service) readPage(ctx context.Context, client *getstream.Stream, custom
 			}
 		}
 		if !member {
-			return Page{}, stack.Wrap(notYours(callerKind(ctx), RefusedRead("conversation caller is not a channel member")))
+			return Page{}, stack.Wrap(notYours(RefusedRead("conversation caller is not a channel member")))
 		}
 	}
 	p := Page{agent: stored, shared: Shared(r.Data.Channel.Custom), thread: thread, named: channelType != streamapp.AgentChannelType, dispatched: dispatched, empty: len(r.Data.Messages) == 0, Messages: []Message{}, Truncated: len(r.Data.Messages) == limit,

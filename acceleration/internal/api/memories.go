@@ -134,7 +134,7 @@ func (s *Server) registerMemories(route *apirouting.Router) {
 			"A device lists only its own signed-in user's memories; a guest's are listed with " +
 			"a server-side token.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of memories"}},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized,
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusServiceUnavailable},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.listUserMemories))
@@ -145,8 +145,8 @@ func (s *Server) registerMemories(route *apirouting.Router) {
 			"each was learned. A device reaches only its own sessions, and lists only the " +
 			"memories about its own user.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of memories"}},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound,
-			http.StatusServiceUnavailable},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
+			http.StatusNotFound, http.StatusServiceUnavailable},
 		Extensions: map[string]any{clientAccessibleExtension: true},
 	}, s.listSessionMemories))
 }

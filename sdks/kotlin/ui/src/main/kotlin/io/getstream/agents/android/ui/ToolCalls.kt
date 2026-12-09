@@ -576,6 +576,41 @@ internal fun shownToolCalls(calls: List<ToolCall>, text: String): List<ToolCall>
         }
     }
 
+/** The ids of the tool calls the latest message shows, when it is the agent's reply. */
+internal fun latestReplyToolIds(messages: List<AIMessage>): Set<String> {
+    val latest = messages.lastOrNull()?.takeIf { it.role == MessageRole.Assistant } ?: return emptySet()
+    val ids = HashSet<String>(latest.parts.size)
+    for (part in latest.parts) {
+        (part as? MessagePart.Tool)?.call?.id?.let { ids += it }
+    }
+    return ids
+}
+
+/**
+ * Whether a stored message was written by the agent's conversation, which puts the steps of the
+ * calls its agent config shows on the reply as they start, before the reply has any text, and
+ * leaves the rest off. A reply said on a call carries no steps.
+ */
+internal fun carriesToolSteps(extraData: Map<String, Any?>): Boolean = extraData["support_runtime"] is Map<*, *>
+
+/**
+ * The live tool calls the conversation footer shows under the latest reply: those it does not
+ * show yet.
+ *
+ * None when the latest stored message [carriesToolSteps]: its reply shows the calls the agent
+ * config shows as they run, and the session reports every call, so the footer would show the
+ * hidden ones, move them under the reply once it appears, and drop them when it is done.
+ */
+internal fun footerToolCalls(
+    activeToolCalls: List<ToolCall>,
+    renderedToolIds: Set<String>,
+    latestCarriesToolSteps: Boolean,
+): List<ToolCall> = when {
+    latestCarriesToolSteps -> emptyList()
+    renderedToolIds.isEmpty() -> activeToolCalls
+    else -> activeToolCalls.filter { it.id !in renderedToolIds }
+}
+
 private val CAMEL_CASE_REGEX = Regex("([a-z0-9])([A-Z])")
 private val WHITESPACE_REGEX = Regex("\\s+")
 

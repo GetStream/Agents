@@ -44,7 +44,8 @@ const noStoredOAuthClient = "the router keeps no OAuth client or provider app fo
 // errClientIDRequired is what Huma answered for a put without client_id while the schema required
 // it. Without connectors no provider app exists, so the put keeps answering it.
 var errClientIDRequired = APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-	Message: "validation failed: expected required property client_id to be present (body)"}
+	Message: "validation failed: expected required property client_id to be present (body)"}.
+	WithExceptionFields(map[string]string{"client_id": "Enter a value."})
 
 // errProviderAppTaken is the answer to a record naming a provider app another customer's
 // record of the connector already names (store.ErrProviderAppTaken). 409: the request
@@ -231,7 +232,7 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil {
-		return nil, notConfigured("OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
+		return nil, notConfigured("connectors", "OAuth clients cannot be stored: connectors are not enabled on this deployment, so there is no key to seal the secret with")
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, request.ID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {

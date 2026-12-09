@@ -81,7 +81,7 @@ func branchRefused(err error) error {
 	case errors.Is(err, session.ErrBranchGone):
 		return errBranchGone
 	case errors.Is(err, conversation.ErrBranchUnavailable):
-		return notConfigured("regenerate and edit are not enabled for this app: its Stream Chat app needs the agent rewind feature")
+		return notConfigured("branches", "regenerate and edit are not enabled for this app: its Stream Chat app needs the agent rewind feature")
 	case errors.Is(err, conversation.ErrBranchConflict):
 		return conflict("the conversation changed while it was being switched; read it again and retry")
 	case errors.Is(err, conversation.ErrCommandConflict):

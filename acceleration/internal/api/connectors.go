@@ -14,6 +14,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -23,7 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-var errNoConnectors = notConfigured("connector definitions are not available: no database configured")
+var errNoConnectors = notConfigured("connectors", "connector definitions are not available: no database configured")
 
 // errNoCustomConnector answers a delete of an id the app has no custom connector under. A
 // built-in is answered the same, since an app cannot delete one.
@@ -595,21 +596,29 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 }
 
 // connectorInUse is the refusal of an unforced delete of a connector uses still name: the
-// connections by id and the bindings by config name and alias, usesNamed of each.
+// connections by id and the bindings by config name and alias, usesNamed of each in the message
+// and every one in Uses.
 func connectorInUse(id string, uses store.ConnectorUses) APIError {
 	var users []string
+	listed := &apierr.ConnectorUses{}
 	if len(uses.Connections) > 0 {
 		users = append(users, "connections "+namedFew(uses.Connections))
+	}
+	for _, connection := range uses.Connections {
+		listed.Connections = append(listed.Connections, apierr.ConnectorUseConnection{ID: connection})
 	}
 	if len(uses.Bindings) > 0 {
 		bindings := make([]string, 0, len(uses.Bindings))
 		for _, binding := range uses.Bindings {
 			bindings = append(bindings, fmt.Sprintf("%q as %s", binding.ConfigName, binding.Binding))
+			listed.Bindings = append(listed.Bindings, apierr.ConnectorUseBinding{ConfigName: binding.ConfigName, Binding: binding.Binding})
 		}
 		users = append(users, "agent config bindings "+namedFew(bindings))
 	}
-	return conflict(fmt.Sprintf("%s is used by %s: delete or unbind them first, or delete with force=true",
+	failure := conflict(fmt.Sprintf("%s is used by %s: delete or unbind them first, or delete with force=true",
 		id, strings.Join(users, " and by ")))
+	failure.Uses = listed
+	return failure
 }
 
 // namedFew is the first usesNamed of names, and how many more there are.

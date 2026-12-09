@@ -29,7 +29,7 @@ const (
 const defaultCredits = 50
 
 var (
-	errBillingNotEnabled    = notConfigured("billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills")
+	errBillingNotEnabled    = notConfigured("billing", "billing is not enabled here: this deployment has no usage service, or the app is in no organization it bills")
 	errUsageUnavailable     = unavailable("the usage service did not answer; try again shortly")
 	errPageCursor           = invalidRequest("cursor is not one this list answered")
 	errOtherApp             = invalidRequest("app_id names another app: with scope=app the app is the caller's; read another app of the organization with scope=organization")

@@ -53,7 +53,7 @@ func (s *Server) dispatchCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.dispatch == nil {
-		writeError(w, notConfigured("this deployment does not dispatch calls"))
+		writeError(w, notConfigured("dispatch", "this deployment does not dispatch calls"))
 		return
 	}
 

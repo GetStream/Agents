@@ -2,6 +2,8 @@
 
 package api
 
+import "net/http"
+
 func (s *SessionEventsSuite) TestAStatusForARunningCallReachesEveryWatcher() {
 	opened, backend, browser := s.backendsToolWatchedByItsUser("")
 	s.respondFor(opened.Id)
@@ -53,8 +55,12 @@ func (s *SessionEventsSuite) TestWordsAUsersDeviceAsksToSayAreNotSaidAsWritten()
 	s.assertADevicesUpdateIsNotSaidAsWritten(s.client)
 }
 
-func (s *SessionEventsSuite) TestWordsAGuestsDeviceAsksToSayAreNotSaidAsWritten() {
-	s.assertADevicesUpdateIsNotSaidAsWritten(s.guestClient)
+// A guest has no session.tools, so it runs no tool on a session of its own to update.
+func (s *SessionEventsSuite) TestAGuestsDeviceRunsNoToolToSayWordsWith() {
+	status, failure := s.guestClient.failure(http.MethodPost, "/v1/agents/sessions", s.askingForATool())
+
+	s.Equal(http.StatusForbidden, status)
+	s.Contains(failure, `"session.tools"`)
 }
 
 // assertADevicesUpdateIsNotSaidAsWritten has client run a tool on a session of its own and send

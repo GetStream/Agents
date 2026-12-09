@@ -38,6 +38,9 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
 
   VoiceController get _voice => widget.chat.voice;
 
+  /// Follows whether the agent is on the call, once the call's session is known.
+  StreamSubscription<Conversation>? _onCall;
+
   late final genui_ai.AIUIHost _voiceUI = genui_ai.AIUIHost(
     components: TripComponents.all,
     renderers: [
@@ -69,8 +72,19 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   }
 
   void _onVoiceChanged() {
+    final session = _voice.voiceSession?.session;
     // The agent ending the conversation closes voice mode and returns to chat.
-    if (_voice.voiceSession?.session.state is Ended) _close();
+    if (session?.state is Ended) _close();
+    // Voice stopped, here or on another device, carries the conversation on in writing: go back
+    // to it. Only the agent leaving counts, not the call's session arriving.
+    if (session != null && _onCall == null) {
+      var wasOnCall = session.isOnCall;
+      _onCall = session.conversation.stream.listen((conversation) {
+        final left = wasOnCall && !conversation.isOnCall;
+        wasOnCall = conversation.isOnCall;
+        if (left) _close();
+      });
+    }
   }
 
   /// Looks at the permissions again once the app is back, such as from Settings or from the
@@ -102,6 +116,7 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _voice.removeListener(_onVoiceChanged);
+    unawaited(_onCall?.cancel());
     _voiceUI.dispose();
     unawaited(_voice.leave());
     super.dispose();

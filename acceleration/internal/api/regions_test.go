@@ -422,6 +422,18 @@ func (s *RegionsSuite) TestAConfigNamingAModelWithNoInstanceInItsRegionIsRefused
 	s.Contains(refusal, "no instance of "+usOnly+" in region eu")
 }
 
+func (s *RegionsSuite) TestAnAgentWhoseModelHasNoInstanceInItsRegionIsRefusedAtRegion() {
+	const usOnly = "echo/local-model"
+
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", AgentConfigRequest{
+		Name: "agent-" + s.utils.uuid(), Region: pointerTo(pricing.RegionEU), Llm: pointerTo(usOnly),
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Len(failure.ExceptionFields, 1)
+	s.Contains(failure.ExceptionFields["region"], "llm: no instance of "+usOnly+" in region eu")
+}
+
 func (s *RegionsSuite) TestAPutLeavingTheRegionOutKeepsTheStoredOne() {
 	var stored AgentConfig
 	request := AgentConfigRequest{Name: "agent-" + s.utils.uuid(), Region: pointerTo(pricing.RegionEU), Llm: pointerTo(haiku)}
