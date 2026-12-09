@@ -276,8 +276,9 @@ type ToolApprovalSettings struct {
 }
 
 var (
-	toolDefinitionKeys = []string{"name", "description", "parameters", "display_title", "approval"}
-	toolApprovalKeys   = []string{"title", "message", "reason_argument", "allow_title", "decline_title"}
+	toolGroupKeys      = yamlKeys[ToolGroupSettings]()
+	toolDefinitionKeys = yamlKeys[ToolDefinitionSettings]()
+	toolApprovalKeys   = yamlKeys[ToolApprovalSettings]()
 )
 
 // toolLoadings are what a group's or a connector's loading may say.
@@ -296,13 +297,12 @@ func (t *toolGroupList) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.SequenceNode {
 		return fmt.Errorf("line %d: tools must be a list of groups", node.Line)
 	}
-	keys := []string{"name", "loading", "tools", "output_retention", "definitions"}
 	groups := make(toolGroupList, 0, len(node.Content))
 	for _, item := range node.Content {
 		if item.Kind != yaml.MappingNode {
 			return fmt.Errorf("line %d: a tool group is a mapping with a name and its tools", item.Line)
 		}
-		if err := knownKeys(item, keys, "a tool group"); err != nil {
+		if err := knownKeys(item, toolGroupKeys, "a tool group"); err != nil {
 			return err
 		}
 		if definitions := keyValue(item, "definitions"); definitions != nil {
@@ -375,14 +375,17 @@ type TemplateSettings struct {
 }
 
 // connectorKeys are the keys a connector entry may hold: the yaml tags of ConnectorSettings.
-var connectorKeys = func() []string {
-	settings := reflect.TypeFor[ConnectorSettings]()
+var connectorKeys = yamlKeys[ConnectorSettings]()
+
+// yamlKeys are the keys a mapping that decodes into T may hold: the yaml tags of its fields.
+func yamlKeys[T any]() []string {
+	settings := reflect.TypeFor[T]()
 	keys := make([]string, settings.NumField())
 	for i := range keys {
 		keys[i] = settings.Field(i).Tag.Get("yaml")
 	}
 	return keys
-}()
+}
 
 func (c *ConnectorSettings) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind == yaml.ScalarNode {
