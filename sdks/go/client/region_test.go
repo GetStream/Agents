@@ -226,9 +226,19 @@ func (s *followSuite) client(backend stream.Backend) *Client {
 	return api
 }
 
+// servesTheApp answers as serveSettings for a request that carries the app's ?api_key=, and
+// refuses any other with a 401, as the router does.
+func (s *followSuite) servesTheApp(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Query().Get(stream.APIKeyParam) != s.app {
+		refuse(http.StatusUnauthorized, "unauthorized", "")(w, r)
+		return
+	}
+	serveSettings(w, r)
+}
+
 func (s *followSuite) TestARefusalIsRetriedOnTheNamedRegionAndThatRegionIsKept() {
 	s.hosts[homeHost] = refuseWith(stream.WrongRegionCode, "https://"+otherHost)
-	s.hosts[otherHost] = serveSettings
+	s.hosts[otherHost] = s.servesTheApp
 	api := s.client(stream.Backend{})
 
 	for range 2 {
