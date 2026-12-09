@@ -1,16 +1,15 @@
 [project]
 name = "roboflow-moderation-example"
 version = "0.0.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 dependencies = [
   "python-dotenv>=1.0",
   "inference>=1.1.0",
   "vision-agents-plugins-roboflow",
-  "vision-agents-plugins-getstream",
+  "stream-agents",
   "vision-agents-plugins-gemini",
   "vision-agents-plugins-deepgram",
-  "vision-agents",
 ]
 
 # inference pins tight upper bounds on many shared deps that conflict with
@@ -30,7 +29,6 @@ override-dependencies = [
 
 [tool.uv.sources]
 "vision-agents-plugins-roboflow" = {path = "../../../plugins/roboflow", editable=true}
-"vision-agents-plugins-getstream" = {path = "../../../plugins/getstream", editable=true}
+"stream-agents" = { path = "../../../plugins/stream", editable = true }
 "vision-agents-plugins-gemini" = {path = "../../../plugins/gemini", editable=true}
 "vision-agents-plugins-deepgram" = {path = "../../../plugins/deepgram", editable=true}
-"vision-agents" = {path = "../../../sdks/python", editable=true}

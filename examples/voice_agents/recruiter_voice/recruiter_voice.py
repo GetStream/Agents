@@ -3,7 +3,7 @@ import logging
 import os
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)

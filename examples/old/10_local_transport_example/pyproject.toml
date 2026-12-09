@@ -1,7 +1,7 @@
 [project]
 name = "local-transport-example"
 version = "0.0.0"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 
 # Dependencies for local audio transport
 dependencies = [
@@ -15,4 +15,4 @@ dependencies = [
 "vision-agents-plugins-deepgram" = { path = "../../../plugins/deepgram", editable = true }
 "vision-agents-plugins-gemini" = { path = "../../../plugins/gemini", editable = true }
 "vision-agents-plugins-local" = { path = "../../../plugins/local", editable = true }
-"vision-agents" = { path = "../../../sdks/python", editable = true }
+"stream-agents" = { path = "../../../plugins/stream", editable = true }

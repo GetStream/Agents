@@ -152,7 +152,7 @@ from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.sdk.metrics import MeterProvider
 from prometheus_client import start_http_server
 
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 # Start Prometheus exporter on localhost:9464
 start_http_server(9464)

@@ -23,9 +23,10 @@ from security_camera_processor import (
     PersonDisappearedEvent,
     SecurityCameraProcessor,
 )
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, elevenlabs, gemini, getstream
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs, gemini
 
 load_dotenv()
 

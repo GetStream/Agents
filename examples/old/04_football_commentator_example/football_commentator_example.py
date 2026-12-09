@@ -3,9 +3,10 @@ import random
 
 from dotenv import load_dotenv
 from utils import Debouncer
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import getstream, openai, roboflow
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import openai, roboflow
 
 logger = logging.getLogger(__name__)
 

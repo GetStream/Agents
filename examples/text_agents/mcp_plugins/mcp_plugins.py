@@ -5,7 +5,7 @@ import sys
 import webbrowser
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 import stream_agents as stream
 
 logging.basicConfig(level=logging.INFO)

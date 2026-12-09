@@ -9,10 +9,10 @@ from pathlib import Path
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent
-from vision_agents.core.llm import ImageContent
-from vision_agents.core.llm.llm import jpeg_bytes
-from vision_agents.core.llm.remote import RemotePipelineError
+from stream_agents.core import Agent
+from stream_agents.core.llm import ImageContent
+from stream_agents.core.llm.llm import jpeg_bytes
+from stream_agents.core.llm.remote import RemotePipelineError
 import stream_agents as stream
 
 logger = logging.getLogger(__name__)

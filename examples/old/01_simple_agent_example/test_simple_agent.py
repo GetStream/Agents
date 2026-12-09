@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 from simple_agent_example import INSTRUCTIONS, setup_llm
 
 from vision_agents.plugins import gemini
-from vision_agents.testing import LLMJudge, TestSession
+from stream_agents.testing import LLMJudge, TestSession
 
 load_dotenv()
 

@@ -5,12 +5,8 @@ requires-python = ">=3.13,<3.14"
 
 dependencies = [
   "python-dotenv>=1.0",
-  "vision-agents-plugins-getstream",
   "stream-agents",
-  "vision-agents",
 ]
 
 [tool.uv.sources]
-"vision-agents-plugins-getstream" = {path = "../../../plugins/getstream", editable=true}
-"stream-agents" = {path = "../../../plugins/stream", editable=true}
-"vision-agents" = {path = "../../../sdks/python", editable=true}
+"stream-agents" = { path = "../../../plugins/stream", editable = true }

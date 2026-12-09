@@ -9,13 +9,14 @@ from opentelemetry import metrics
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.sdk.metrics import MeterProvider
 from prometheus_client import CONTENT_TYPE_LATEST, Gauge, generate_latest
-from vision_agents.core import Agent, AgentLauncher, Runner, User
-from vision_agents.core.agents.session_registry import (
+from stream_agents.core import Agent, AgentLauncher, Runner, User
+from stream_agents.core.agents.session_registry import (
     RedisSessionKVStore,
     SessionRegistry,
 )
-from vision_agents.core.utils.examples import get_weather_by_location
-from vision_agents.plugins import deepgram, elevenlabs, gemini, getstream
+from stream_agents.core.utils.examples import get_weather_by_location
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs, gemini
 
 logger = logging.getLogger(__name__)
 

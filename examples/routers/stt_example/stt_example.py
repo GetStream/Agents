@@ -3,9 +3,9 @@ import logging
 from pathlib import Path
 
 from dotenv import load_dotenv
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import Transcript
-from vision_agents.core.utils.examples import recorded_call
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import Transcript
+from stream_agents.core.utils.examples import recorded_call
 import stream_agents as acceleration
 
 logging.basicConfig(level=logging.INFO)

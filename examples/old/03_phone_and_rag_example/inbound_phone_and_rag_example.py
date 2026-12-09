@@ -29,12 +29,12 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
-from vision_agents.core import Agent, User
+from stream_agents.core import Agent, User
+from stream_agents import getstream
 from vision_agents.plugins import (
     deepgram,
     elevenlabs,
     gemini,
-    getstream,
     turbopuffer,
     qdrant,
     twilio,

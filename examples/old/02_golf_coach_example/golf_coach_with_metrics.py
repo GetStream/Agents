@@ -26,10 +26,11 @@ metrics.set_meter_provider(provider)
 import logging  # noqa: E402
 
 from dotenv import load_dotenv  # noqa: E402
-from vision_agents.core import Agent, Runner, User  # noqa: E402
-from vision_agents.core.agents import AgentLauncher  # noqa: E402
-from vision_agents.core.observability import MetricsCollector  # noqa: E402
-from vision_agents.plugins import getstream, openai, ultralytics  # noqa: E402
+from stream_agents.core import Agent, Runner, User  # noqa: E402
+from stream_agents.core.agents import AgentLauncher  # noqa: E402
+from stream_agents.core.observability import MetricsCollector  # noqa: E402
+from stream_agents import getstream  # noqa: E402
+from vision_agents.plugins import openai, ultralytics  # noqa: E402
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO)

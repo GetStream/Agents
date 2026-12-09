@@ -18,8 +18,8 @@ import logging
 from typing import Any
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, AgentLauncher, Runner, User
-from vision_agents.core.utils.examples import get_weather_by_location
+from stream_agents.core import Agent, AgentLauncher, Runner, User
+from stream_agents.core.utils.examples import get_weather_by_location
 from vision_agents.plugins import deepgram, gemini
 from vision_agents.plugins.local import LocalEdge
 from vision_agents.plugins.local.devices import (

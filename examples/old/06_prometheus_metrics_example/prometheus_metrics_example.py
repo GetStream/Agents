@@ -28,9 +28,10 @@ from opentelemetry import metrics
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.sdk.metrics import MeterProvider
 from prometheus_client import start_http_server
-from vision_agents.core import Agent, AgentLauncher, Runner, User
-from vision_agents.core.utils.examples import get_weather_by_location
-from vision_agents.plugins import deepgram, elevenlabs, gemini, getstream
+from stream_agents.core import Agent, AgentLauncher, Runner, User
+from stream_agents.core.utils.examples import get_weather_by_location
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs, gemini
 
 load_dotenv()
 

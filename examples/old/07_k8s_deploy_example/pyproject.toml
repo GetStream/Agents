@@ -7,9 +7,8 @@ dependencies = [
   "python-dotenv>=1.0",
   "vision-agents-plugins-deepgram",
   "vision-agents-plugins-elevenlabs",
-  "vision-agents-plugins-getstream",
+  "stream-agents[redis]",
   "vision-agents-plugins-gemini",
-  "vision-agents[redis]>=0.4.1",
   "opentelemetry-exporter-prometheus",
   "prometheus-client>=0.20",
 ]
@@ -18,6 +17,5 @@ dependencies = [
 # [tool.uv.sources]
 # "vision-agents-plugins-deepgram" = {path = "../../../plugins/deepgram", editable=true}
 # "vision-agents-plugins-elevenlabs" = {path = "../../../plugins/elevenlabs", editable=true}
-# "vision-agents-plugins-getstream" = {path = "../../../plugins/getstream", editable=true}
+# "stream-agents" = { path = "../../../plugins/stream", editable = true }
 # "vision-agents-plugins-gemini" = {path = "../../../plugins/gemini", editable=true}
-# "vision-agents" = {path = "../../../sdks/python", editable=true}

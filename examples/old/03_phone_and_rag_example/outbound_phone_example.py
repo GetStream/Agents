@@ -9,8 +9,9 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket
 from twilio.rest import Client
 
-from vision_agents.core import Agent, User
-from vision_agents.plugins import gemini, getstream, twilio
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import gemini, twilio
 
 load_dotenv()
 

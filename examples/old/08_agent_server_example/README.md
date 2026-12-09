@@ -100,7 +100,7 @@ if __name__ == "__main__":
 Customize the HTTP server behavior with `ServeOptions`:
 
 ```python
-from vision_agents.core import Runner, AgentLauncher, ServeOptions
+from stream_agents.core import Runner, AgentLauncher, ServeOptions
 from fastapi import Depends, HTTPException, Header
 
 
@@ -190,7 +190,7 @@ By default,
 `AgentLauncher` uses an in-memory session store which works for single-node deployments. For running across multiple nodes behind a load balancer, you can use a Redis-backed session store so that every node shares the same session state.
 
 ```python
-from vision_agents.core import AgentLauncher, Runner, SessionRegistry, RedisSessionKVStore
+from stream_agents.core import AgentLauncher, Runner, SessionRegistry, RedisSessionKVStore
 
 registry = SessionRegistry(
     store=RedisSessionKVStore(url="redis://localhost:6379/0"),

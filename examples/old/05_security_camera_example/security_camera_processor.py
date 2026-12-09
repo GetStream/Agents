@@ -14,12 +14,12 @@ import cv2
 import face_recognition
 import numpy as np
 
-from vision_agents.core.events.base import PluginBaseEvent
-from vision_agents.core.events.manager import EventManager
-from vision_agents.core.processors.base_processor import VideoProcessorPublisher
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_track import QueuedVideoTrack
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.events.base import PluginBaseEvent
+from stream_agents.core.events.manager import EventManager
+from stream_agents.core.processors.base_processor import VideoProcessorPublisher
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.warmup import Warmable
 
 logger = logging.getLogger(__name__)
 

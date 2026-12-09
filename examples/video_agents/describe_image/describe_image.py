@@ -2,7 +2,7 @@ import asyncio
 import os
 
 from dotenv import load_dotenv
-from vision_agents.core.llm.llm import ImageContent, LLMResponseDelta
+from stream_agents.core.llm.llm import ImageContent, LLMResponseDelta
 import stream_agents as stream
 
 load_dotenv()

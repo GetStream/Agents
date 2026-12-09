@@ -14,9 +14,9 @@ from dotenv import load_dotenv
 from fastapi import Query
 from fastapi.responses import JSONResponse
 from getstream import Stream
-from vision_agents.core import Agent, AgentLauncher, Runner, User
+from stream_agents.core import Agent, AgentLauncher, Runner, User
 from vision_agents.plugins import assemblyai, gemini
-from vision_agents.plugins import getstream as getstream_edge
+from stream_agents import getstream as getstream_edge
 
 logger = logging.getLogger(__name__)
 load_dotenv()

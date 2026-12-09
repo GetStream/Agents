@@ -5,7 +5,7 @@ import sys
 from uuid import uuid4
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 import stream_agents as stream
 
 logger = logging.getLogger(__name__)

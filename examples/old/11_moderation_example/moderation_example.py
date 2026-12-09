@@ -32,16 +32,16 @@ import numpy as np
 import supervision as sv
 import vision_agents.plugins.deepgram as deepgram
 import vision_agents.plugins.gemini as gemini
-import vision_agents.plugins.getstream as getstream
+import stream_agents.getstream as getstream
 import vision_agents.plugins.roboflow as roboflow
 from dotenv import load_dotenv
 from inference import get_model
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.tts.events import TTSSynthesisCompleteEvent
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.warmup import Warmable
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.tts.events import TTSSynthesisCompleteEvent
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.warmup import Warmable
 from vision_agents.plugins.roboflow.events import (
     DetectedObject,
     DetectionCompletedEvent,

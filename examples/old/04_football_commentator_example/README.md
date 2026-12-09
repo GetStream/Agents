@@ -36,8 +36,9 @@ flowchart TD
 Here's the core configuration:
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.plugins import getstream, roboflow, openai
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import roboflow, openai
 
 async def create_agent(**kwargs) -> Agent:
     agent = Agent(
@@ -61,7 +62,8 @@ One of Vision Agents' strengths is hot-swapping models with minimal code changes
 
 ```python
 # Gemini Live
-from vision_agents.plugins import getstream, gemini
+from stream_agents import getstream
+from vision_agents.plugins import gemini
 
 agent = Agent(
     llm = gemini.Realtime()
@@ -69,7 +71,8 @@ agent = Agent(
 )
 
 # OpenAI Realtime
-from vision_agents.plugins import getstream, openai
+from stream_agents import getstream
+from vision_agents.plugins import openai
 
 agent = Agent(
     llm = openai.Realtime()

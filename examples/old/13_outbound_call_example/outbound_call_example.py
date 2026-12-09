@@ -4,9 +4,9 @@ import os
 from typing import Any, Dict
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, User
-from vision_agents.core.utils.examples import get_weather_by_location
-from vision_agents.plugins import getstream
+from stream_agents.core import Agent, User
+from stream_agents.core.utils.examples import get_weather_by_location
+from stream_agents import getstream
 import stream_agents as stream
 
 logger = logging.getLogger(__name__)
