@@ -176,8 +176,13 @@ func (s *SettingsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnAS
 	status, body := s.onShardedNode().call(http.MethodPatch, "/v1/settings/app", map[string]any{"routing_policy": "us_only"})
 
 	s.Equal(http.StatusBadRequest, status, string(body))
-	s.Contains(string(body), `"code":"invalid_request"`)
-	s.Contains(string(body), "choose another routing_policy")
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered), string(body))
+	s.Equal("validation_failed", answered.Error.Code)
+	s.Contains(answered.Error.Message, "routing_policy us_only keeps work in us, and this deployment has no region there: "+
+		"choose another routing_policy")
+	s.Contains(answered.Error.Message, "(body.routing_policy: us_only)")
+	s.Contains(answered.Error.ExceptionFields, "routing_policy")
 	s.NotContains(string(body), "shard_routing")
 	s.Equal(RoutingPolicy("closest"), s.routingPolicy())
 }

@@ -3118,8 +3118,8 @@ func (s *ConfigsSuite) TestAPatchSetsAnAgentsRoutingPolicy() {
 }
 
 // Catches a policy whose work every request would refuse, and no shard would claim, stored by
-// any of the three writes.
-func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnEveryWriteOnAShardedDeployment() {
+// any of the three writes, or refused with invalid_request and no field, as the sync names routing_policy.
+func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnEveryWriteOnAShardedDeployment() {
 	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid()})
 	sharded := s.onShardedNode()
 	for _, write := range []struct{ method, path string }{
@@ -3128,11 +3128,17 @@ func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnEve
 		{http.MethodPatch, "/v1/agents/configs/" + created.Id},
 	} {
 		status, body := sharded.call(write.method, write.path,
-			map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "us_only"})
-		s.Equal(http.StatusBadRequest, status, "%s: %s", write.method, body)
-		s.Contains(string(body), `"code":"invalid_request"`, write.method)
-		s.Contains(string(body), "choose another routing_policy", write.method)
-		s.NotContains(string(body), "shard_routing", write.method)
+			map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "canada_only"})
+
+		message := s.refusedAt("routing_policy", writeAnswer{write: write.method, status: status, body: body})
+		s.Contains(message, "routing_policy canada_only keeps work in ca, and this deployment has no region there: "+
+			"choose another routing_policy", write.method)
+		s.Contains(message, "(body.routing_policy: canada_only)", write.method)
+		s.NotContains(message, "shard_routing", write.method)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answered), write.method)
+		s.Len(answered.Error.ExceptionFields, 1, write.method)
+		s.NotEmpty(answered.Error.ExceptionFields["routing_policy"], write.method)
 	}
 	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)

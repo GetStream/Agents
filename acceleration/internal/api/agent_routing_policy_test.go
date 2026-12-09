@@ -268,6 +268,17 @@ func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefus
 	}
 }
 
+// Control: every write of a policy whose geography the sharded deployment has a region in is
+// taken, as before.
+func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithARegionIsTakenOnEveryWrite() {
+	stored := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid(), "region": "eu"})
+
+	for _, answer := range s.everyWrite(s.onShardedNode(), stored, map[string]any{"routing_policy": "eu_only", "region": "eu"}) {
+		s.Less(answer.status, 300, "%s: %s", answer.write, answer.body)
+		s.Equal(RoutingPolicy("eu_only"), *s.writtenPolicy(answer), answer.write)
+	}
+}
+
 // Catches a sync of canada_only that loses its field once the deployment has a Canada shard. The
 // app's us_only policy then refuses the sync, and the refusal must still name routing_policy.
 func (s *ConfigsSuite) TestASyncOfCanadaOnlyInAUSOnlyAppIsRefusedAtTheFieldOnADeploymentWithACanadaShard() {
