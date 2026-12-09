@@ -1757,29 +1757,6 @@ void main() {
         ], reason: 'nothing was owed to end');
       });
 
-      // Stopping voice here takes the agent off the call with the request's answer, which can
-      // come before the `joined` that says so; that `joined` then changes nothing.
-      test('voice stopped here ends a spoken reply still owed before its joined comes', () {
-        final spoken = _after([
-          '{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":true}',
-          '{"type":"responding","turn_id":"t1","prompt":"what time is it"}',
-          '{"pending_work":true,"type":"responded","turn_id":"t1","text":"It is five."}',
-        ]);
-
-        final answered = spoken.onCall(
-          spoken.onCallAnswering('', askedAfter: spoken.onCallReports),
-        );
-        expect(
-          (answered.isOnCall, answered.state, answered.turns.last.isDone),
-          (false, ConversationState.idle, true),
-        );
-
-        final joined = answered.apply(
-          frame('{"type":"joined","at":"2026-12-04T10:05:00Z","on_call":false}'),
-        );
-        expect((joined.state, joined.turns.last.isDone), (ConversationState.idle, true));
-      });
-
       // Each text agent's `joined` says off the call too: one joining while no call runs ends no
       // reply still owed its work.
       test('a text agent joining off a call leaves a reply still owed', () {

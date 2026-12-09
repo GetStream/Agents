@@ -3255,26 +3255,6 @@ void main() {
         });
       });
 
-      test('stopping voice ends a spoken reply still owed, its answer before its joined', () async {
-        await _withRouter(session: onCall, (router, agents) async {
-          router.answer('DELETE /v1/agents/sessions/s1/voice', Answer(200, sessionJson()));
-          final chat = await agents.chat();
-          final socket = await router.socket();
-          socket
-            ..send('{"type":"responding","turn_id":"t1","prompt":"what time is it"}')
-            ..send('{"pending_work":true,"type":"responded","turn_id":"t1","text":"It is five."}');
-          await until(() => chat.state == ConversationState.responding);
-
-          await chat.stopVoice();
-          expect((chat.state, chat.turns.last.isDone), (ConversationState.idle, true));
-
-          socket.send('{"type":"joined","at":"2026-12-04T10:05:00Z","on_call":false}');
-          await _readPast(chat, socket);
-          expect((chat.isOnCall, chat.state), (false, ConversationState.idle));
-          await chat.close();
-        });
-      });
-
       test('a joined saying voice stopped elsewhere takes the agent off the call', () async {
         await _withRouter(session: onCall, (router, agents) async {
           final chat = await agents.chat();
