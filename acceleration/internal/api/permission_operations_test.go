@@ -37,11 +37,10 @@ func TestEveryClientAccessibleOperationNamesItsPermissions(t *testing.T) {
 // free marks a request field that needs no permission.
 const free permission.Name = ""
 
-// deviceSessionFields holds, for each request a device sends to open or carry on a session, the
-// permission each field needs. A field that picks an agent config is free: the check drops what the
-// config turns on, it does not refuse it. The test reads only the top-level fields, so a new field
-// inside memory, video or tools[] needs a decision from whoever adds it. It also does not check
-// that the session reads the field it maps to a permission.
+// deviceSessionFields lists the permission each field needs, for each request that opens or carries on a session.
+// A field that picks an agent config needs none: the check drops what the config turns on and does not refuse it.
+// The test reads only top-level fields, so whoever adds a field inside memory, video or tools[] must add its
+// permission here. It also does not check that the session reads the field it maps to a permission.
 var deviceSessionFields = map[reflect.Type]map[string]permission.Name{
 	reflect.TypeFor[CreateSessionRequest](): {
 		"agent": free, "backchannel": free, "config_id": free, "connector_bindings": permission.SessionConnectors,

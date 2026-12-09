@@ -6138,6 +6138,26 @@ components:
         - indexed
         - failed
       type: string
+    KnowledgeFileDigest:
+      description: A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+      properties:
+        sha256:
+          description: The hex SHA-256 of the file's content.
+          pattern: ^[0-9a-f]{64}$
+          patternDescription: 64 lowercase hex digits
+          type: string
+        source:
+          description: The file's path under knowledge/, which the upload is keyed by.
+          example: manual.pdf
+          maxLength: 256
+          minLength: 1
+          pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
+          patternDescription: not blank
+          type: string
+      required:
+        - source
+        - sha256
+      type: object
     KnowledgePassage:
       properties:
         id:
@@ -7064,6 +7084,20 @@ components:
         - id
         - name
         - created_at
+      type: object
+    MemoryPage:
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: '#/components/schemas/UserMemory'
+          type: array
+        next_cursor:
+          type: string
+      required:
+        - items
+        - has_more
       type: object
     MessageContent:
       oneOf:
@@ -11156,6 +11190,12 @@ components:
           items:
             $ref: '#/components/schemas/KnowledgeDocument'
           type: array
+        knowledge_files:
+          description: 'The files in the directory''s knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer''s knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.'
+          items:
+            $ref: '#/components/schemas/KnowledgeFileDigest'
+          maxItems: 1000
+          type: array
         knowledge_urls:
           description: 'The pages the directory''s knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.'
           items:
@@ -11269,6 +11309,11 @@ components:
           type: array
         config:
           $ref: '#/components/schemas/AgentConfig'
+        knowledge_files_to_upload:
+          description: 'Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.'
+          items:
+            type: string
+          type: array
         unchanged:
           description: True when the hash matched and nothing was written.
           type: boolean
@@ -12854,6 +12899,38 @@ components:
         - approved
         - vendor_rejected
       type: string
+    UserMemory:
+      properties:
+        agent_id:
+          description: The agent config that learned it, or the agent id of a session that named no config.
+          type: string
+        created_at:
+          description: When it was learned.
+          format: date-time
+          type: string
+        id:
+          description: The memory store's id for it.
+          type: string
+        session_id:
+          description: The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+          type: string
+        text:
+          description: The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+          type: string
+        updated_at:
+          description: When the memory store last rewrote it, as it does when a later conversation corrects it.
+          format: date-time
+          type: string
+        user_id:
+          description: 'Who it is about: the memory user id of the session that learned it.'
+          type: string
+      required:
+        - id
+        - text
+        - user_id
+        - created_at
+        - updated_at
+      type: object
     UserPolicy:
       description: 'One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.'
       properties:
@@ -20060,6 +20137,11 @@ paths:
         "204":
           description: The memories are deleted
           headers:
+            X-Deleted-Count:
+              schema:
+                description: How many memories were deleted. 0 when nothing was remembered.
+                format: int64
+                type: integer
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
             X-Stream-Balance-Warning:
@@ -20083,6 +20165,66 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Delete what one session remembered
+    get:
+      description: Lists the memories learned in the session, running or ended, with when each was learned. A device reaches only its own sessions, and lists only the memories about its own user.
+      operationId: listSessionMemories
+      parameters:
+        - description: The session whose memories to list.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The session whose memories to list.
+            type: string
+        - description: Up to 200. Omitted is 50.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Up to 200. Omitted is 50.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page. Omitted is the first page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page. Omitted is the first page.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryPage'
+          description: A page of memories
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: What one session taught the memory store
+      x-client-accessible: true
   /v1/agents/sessions/{id}/respond:
     post:
       description: |-
@@ -22055,6 +22197,11 @@ paths:
         "204":
           description: The memories are deleted
           headers:
+            X-Deleted-Count:
+              schema:
+                description: How many memories were deleted. 0 when nothing was remembered.
+                format: int64
+                type: integer
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
             X-Stream-Balance-Warning:
@@ -22076,6 +22223,68 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Delete everything remembered about one user
+    get:
+      description: |-
+        Lists the memories about the user, whichever session and agent learned them and whatever memory filter they were written under, with when each was learned. Only the calling app's memories are listed. A memory is listed once the memory store has extracted it, which can take a few seconds after the turn it came from.
+
+        A device lists only its own signed-in user's memories; a guest's are listed with a server-side token.
+      operationId: listUserMemories
+      parameters:
+        - description: The memory user id sessions were opened with, memory.user_id on a session.
+          in: path
+          name: user_id
+          required: true
+          schema:
+            description: The memory user id sessions were opened with, memory.user_id on a session.
+            minLength: 1
+            type: string
+        - description: Up to 200. Omitted is 50.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: Up to 200. Omitted is 50.
+            format: int64
+            maximum: 200
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page. Omitted is the first page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page. Omitted is the first page.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemoryPage'
+          description: A page of memories
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: What is remembered about one user
+      x-client-accessible: true
   /v1/agents/voices:
     get:
       operationId: listVoices

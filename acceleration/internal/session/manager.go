@@ -279,7 +279,7 @@ func (m *Manager) SetSchedulerKick(kick func()) {
 
 // NewManager validates the options and returns a Manager. It starts nothing.
 func NewManager(options ManagerOptions) (*Manager, error) {
-	// Refused here, a missing checker stops the router at start, and not at a device's first request.
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
 	if options.Permissions == nil {
 		return nil, errors.New("session: a permission checker is required")
 	}
@@ -2277,7 +2277,7 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 		// the session is kept to delete again.
 		forgetCtx, cancel := context.WithDeadline(ctx, started.Add(deleteWithin))
 		defer cancel()
-		if err := m.options.Memory.For(forgetting(ctx, owner.CustomerID)).ForgetRun(forgetCtx, owner.CustomerID, id); err != nil {
+		if _, err := m.options.Memory.For(forgetting(ctx, owner.CustomerID)).ForgetRun(forgetCtx, owner.CustomerID, id); err != nil {
 			return memoryFailed(ctx, err)
 		}
 	}
@@ -2313,13 +2313,14 @@ func (m *Manager) mayRemember(ctx context.Context, customerID, id string) bool {
 }
 
 // TruncateMemories deletes everything remembered about one of the customer's users, from
-// every session and every agent.
+// every session and every agent, and says how many memories it deleted: the user's, and those
+// of the guests the user claimed that were not moved to the user yet.
 //
 // The copies of the user's hidden branches go with them: they are what the user said as much
-// as what was learned from it.
-func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID string) error {
+// as what was learned from it. They are not memories, and are not counted.
+func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID string) (int, error) {
 	if m.options.Memory == nil {
-		return stack.Wrap(ErrNoMemory)
+		return 0, stack.Wrap(ErrNoMemory)
 	}
 	// A claimed guest's memories are the account's, moved or not: the guests of the moves
 	// naming the user are truncated with the user's. The moves are deleted only once that
@@ -2328,11 +2329,11 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 	truncating := []string{userID}
 	if m.options.Store != nil {
 		if _, err := m.options.Store.BranchMessages.DeleteUser(ctx, customerID, userID); err != nil {
-			return err
+			return 0, err
 		}
 		guests, err := m.options.Store.GuestMemoryMoves.Naming(ctx, customerID, userID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		for _, guest := range guests {
 			if !slices.Contains(truncating, guest) {
@@ -2341,20 +2342,23 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 		}
 	}
 	owned := m.options.Memory.For(forgetting(ctx, customerID))
+	deletedMemories := 0
 	for _, truncated := range truncating {
-		if err := owned.Truncate(ctx, customerID, truncated); err != nil {
-			return memoryFailed(ctx, err)
+		count, err := owned.Truncate(ctx, customerID, truncated)
+		deletedMemories += count
+		if err != nil {
+			return deletedMemories, memoryFailed(ctx, err)
 		}
 	}
 	if m.options.Store == nil {
-		return nil
+		return deletedMemories, nil
 	}
 	// A pass that held its move through the truncate may have copied under the account since,
 	// and a move queued meanwhile names a guest not truncated yet: once the moves are gone,
 	// what they named is truncated again.
 	deleted, err := m.options.Store.GuestMemoryMoves.DeleteFor(ctx, customerID, userID)
 	if err != nil || len(deleted) == 0 {
-		return err
+		return deletedMemories, err
 	}
 	for _, guest := range deleted {
 		if !slices.Contains(truncating, guest) {
@@ -2362,20 +2366,35 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 		}
 	}
 	for _, truncated := range truncating {
-		if err := owned.Truncate(ctx, customerID, truncated); err != nil {
-			return memoryFailed(ctx, err)
+		count, err := owned.Truncate(ctx, customerID, truncated)
+		deletedMemories += count
+		if err != nil {
+			return deletedMemories, memoryFailed(ctx, err)
 		}
 	}
-	return nil
+	return deletedMemories, nil
 }
 
-// ForgetSession deletes what one session learned. Whoever asks has to have checked the
-// session is the customer's: the id alone says nothing about whose it is.
-func (m *Manager) ForgetSession(ctx context.Context, customerID, sessionID string) error {
+// ForgetSession deletes what one session learned, and says how many memories it deleted.
+// Whoever asks has to have checked the session is the customer's: the id alone says nothing
+// about whose it is.
+func (m *Manager) ForgetSession(ctx context.Context, customerID, sessionID string) (int, error) {
 	if m.options.Memory == nil {
-		return stack.Wrap(ErrNoMemory)
+		return 0, stack.Wrap(ErrNoMemory)
 	}
-	return memoryFailed(ctx, m.options.Memory.For(forgetting(ctx, customerID)).ForgetRun(ctx, customerID, sessionID))
+	deleted, err := m.options.Memory.For(forgetting(ctx, customerID)).ForgetRun(ctx, customerID, sessionID)
+	return deleted, memoryFailed(ctx, err)
+}
+
+// ListMemories reads a page of what is remembered about one of the customer's users, or of
+// what one of its sessions learned. Whoever asks has to have checked that the caller may read
+// them: a user id or a session id alone says nothing about whose it is.
+func (m *Manager) ListMemories(ctx context.Context, customerID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	if m.options.Memory == nil {
+		return memory.Listed{}, stack.Wrap(ErrNoMemory)
+	}
+	listed, err := m.options.Memory.For(forgetting(ctx, customerID)).List(ctx, customerID, of, page)
+	return listed, memoryFailed(ctx, err)
 }
 
 // forgetting is who deleting a customer's memories is recorded for: the customer, and whoever

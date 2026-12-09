@@ -301,10 +301,9 @@ func (s *ConnectorApprovalSuite) approvalAddedAfterOpen(kind auth.Kind, checker 
 	return d, connection
 }
 
-// A guest cannot answer approvals, so a tool that gains approval after its session opened is
-// answered at once and never waits out approvalWait, whatever kind of device the caller is. A
-// guest the router minted has an account's kind, and a scheduled run of a guest's task acts for
-// that guest, also in the turn the task sends, whose sender is server-side.
+// A guest cannot answer approvals, so a tool that gains approval after its session opened is answered at once
+// and never waits out approvalWait, whatever kind of device the caller is. This holds for a guest the router
+// minted, which has an account's kind, and for a scheduled run of a guest's task, whose turn has a server-side sender.
 func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() {
 	for name, caller := range map[string]struct {
 		kind              auth.Kind
@@ -338,8 +337,8 @@ func (s *ConnectorApprovalSuite) TestACallerThatMayNotApproveIsAnsweredAtOnce() 
 	}
 }
 
-// A signed-in user, the backend, a scheduled run of a signed-in user's task and a session the
-// router opened (no caller kind) can answer, so their call waits for the answer as before.
+// A signed-in user, the backend, a scheduled run of a signed-in user's task and a session the router opened (no caller
+// kind) can answer, so their call waits for the answer.
 func (s *ConnectorApprovalSuite) TestACallerThatMayApproveStillWaits() {
 	for name, caller := range map[string]struct {
 		kind       auth.Kind
@@ -486,8 +485,7 @@ func (s *ConnectorApprovalSuite) TestAManagersDispatcherAnswersAGuestsCallAtOnce
 	s.Zero(s.provider.calls("primary"))
 }
 
-// Shadow answers as main: the guest's call waits for an answer, and the refusal enforce would
-// have made is counted.
+// Shadow lets the guest's call wait for an answer, and counts the refusal that enforce would have made.
 func (s *ConnectorApprovalSuite) TestShadowHoldsAGuestsCallAndCountsIt() {
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.ToolApprove))
 	before := testutil.ToFloat64(counted)

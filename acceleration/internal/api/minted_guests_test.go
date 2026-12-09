@@ -202,9 +202,8 @@ func (s *ScheduledTasksSuite) TestARunOpensTheSessionOfAMintedGuestsTaskWithoutS
 	s.True(scheduling(s.data.createUser()))
 }
 
-// Who opened a session is decided by its kind alone, so a guest's carry-on of the session a run
-// opened for it is checked the same whether the session ended in this process or is carried on
-// from its row after a restart.
+// The check reads only the kind of caller that opened the session. A guest resumes a session that a run opened for it,
+// and the check gives the same result whether the session ended in this process or loads from its row after a restart.
 func (s *ScheduledTasksSuite) TestAGuestsCarryOnOfARunsSessionIsCheckedTheSameHereAndFromItsRow() {
 	config, guest := s.agentWithScheduling(nil), s.mintedGuest()
 	task := s.guestsTask(guest, config)
@@ -323,8 +322,7 @@ func (s *ScheduledTasksSuite) TestATasksUserIsAGuestByItsRowOrTheKindItWasMadeBy
 	s.False(guest(s.mintedGuest(), auth.KindServer), "a task their backend made")
 }
 
-// A minted guest's own task is found and managed over REST, though the router made the guest
-// (#2404). A minted guest is on the guest line, which has no task.read or task.manage, so in
+// A minted guest's own task is found and managed over REST. A minted guest has no task.read or task.manage, so in
 // enforce each call is refused and the task stays as it was.
 func (s *ScheduledTasksSuite) TestAMintedGuestManagesATaskTheyHaveOverRESTUnlessEnforced() {
 	guest := s.mintedGuest()
@@ -684,8 +682,8 @@ func (s *MintedGuestsSuite) importedAsAnAccount(id string) {
 
 func (s *MintedGuestsSuite) sessionsHere() *session.Manager { return s.router.sessions }
 
-// ShadowRouterOpenedConnectorsSuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the minted guest
-// tests of RouterOpenedConnectorsSuite, which enforce answers with a 403 first.
+// ShadowRouterOpenedConnectorsSuite reruns the minted guest tests of RouterOpenedConnectorsSuite with
+// ROUTER_PERMISSIONS_MODE=shadow. Enforce answers those with a 403 first.
 type ShadowRouterOpenedConnectorsSuite struct{ RouterOpenedConnectorsSuite }
 
 func TestShadowRouterOpenedConnectorsSuite(t *testing.T) {
@@ -711,9 +709,9 @@ func (s *RouterOpenedConnectorsSuite) TestAMintedGuestAnImportBroughtUsesNoConne
 	s.usesNoConnectionOfTheirOwn(guest)
 }
 
-// usesNoConnectionOfTheirOwn checks a minted guest's session uses no connection of theirs
-// (#2404): in shadow it is told caller_unverified, or refused a required one; in enforce the
-// guest opens no session of a connector's config at all.
+// usesNoConnectionOfTheirOwn checks that a minted guest's session uses no connection of its own. In shadow the guest
+// gets caller_unverified for an optional connection and a 400 for a required one. In enforce the guest's session opens
+// without the config's bindings, optional or required.
 func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClient) {
 	connector := s.connector()
 	grant := s.grant(s.userConnection(connector, guest.userID))
@@ -731,8 +729,8 @@ func (s *RouterOpenedConnectorsSuite) usesNoConnectionOfTheirOwn(guest *testClie
 	optional, required := config(false), config(true)
 
 	if s.enforced() {
-		// A minted guest is on the guest line, which has no session.connectors: its session of a
-		// config that binds a connector, required or not, opens without the config's bindings.
+		// A minted guest has the guest permissions, which lack session.connectors. Its session of a config with connector
+		// bindings, required or not, opens without those bindings.
 		for _, configID := range []string{optional, required} {
 			opened := guest.createSession(CreateSessionRequest{ConfigId: &configID})
 			s.Empty(s.heldSession(opened.Id).Spec().ConnectorBindings)

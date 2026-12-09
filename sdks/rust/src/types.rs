@@ -7680,6 +7680,14 @@ impl ::std::convert::TryFrom<::std::string::String> for KnowledgeDocumentState {
         value.parse()
     }
 }
+///A file an agent directory holds in knowledge/ that is uploaded to be read, named by its source and the digest of its content.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct KnowledgeFileDigest {
+    ///The hex SHA-256 of the file's content.
+    pub sha256: ::std::string::String,
+    ///The file's path under knowledge/, which the upload is keyed by.
+    pub source: ::std::string::String,
+}
 ///`KnowledgePassage`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct KnowledgePassage {
@@ -8628,6 +8636,14 @@ pub struct ManagedOrganization {
     pub name: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tier: ::std::option::Option<::std::string::String>,
+}
+///`MemoryPage`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct MemoryPage {
+    pub has_more: bool,
+    pub items: ::std::vec::Vec<UserMemory>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub next_cursor: ::std::option::Option<::std::string::String>,
 }
 ///`MessageContent`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -13951,6 +13967,9 @@ pub struct SyncAgentRequest {
     pub keyterms: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge: ::std::option::Option<::std::vec::Vec<KnowledgeDocument>>,
+    ///The files in the directory's knowledge/ that are read rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content. Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files under the same source. Left out, the uploaded files of the knowledge base are left alone.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub knowledge_files: ::std::option::Option<::std::vec::Vec<KnowledgeFileDigest>>,
     ///The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge_urls: ::std::option::Option<::std::vec::Vec<KnowledgeUrlDeclaration>>,
@@ -14049,6 +14068,9 @@ pub struct SyncAgentResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub changes: ::std::option::Option<::std::vec::Vec<SyncChange>>,
     pub config: AgentConfig,
+    ///Sent when the sync declared knowledge_files: the sources of those the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is not answered unchanged.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub knowledge_files_to_upload: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///True when the hash matched and nothing was written.
     pub unchanged: bool,
     ///What was stored but will not work yet, such as a channel line the app has not connected.
@@ -15786,6 +15808,26 @@ impl ::std::convert::TryFrom<::std::string::String> for UseCaseStatus {
     ) -> ::std::result::Result<Self, self::error::ConversionError> {
         value.parse()
     }
+}
+///`UserMemory`
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct UserMemory {
+    ///The agent config that learned it, or the agent id of a session that named no config.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub agent_id: ::std::option::Option<::std::string::String>,
+    ///When it was learned.
+    pub created_at: ::std::string::String,
+    ///The memory store's id for it.
+    pub id: ::std::string::String,
+    ///The session it was learned in. Absent for one the memory store keeps under no session, such as a guest's memory moved to the account that claimed it.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub session_id: ::std::option::Option<::std::string::String>,
+    ///The fact as the memory store keeps it, usually a rewrite of what was said rather than the words themselves.
+    pub text: ::std::string::String,
+    ///When the memory store last rewrote it, as it does when a later conversation corrects it.
+    pub updated_at: ::std::string::String,
+    ///Who it is about: the memory user id of the session that learned it.
+    pub user_id: ::std::string::String,
 }
 ///One end user of the calling app: their own quota, if any, the quota they are held to, and what they spent today.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]

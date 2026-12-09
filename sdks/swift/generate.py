@@ -295,7 +295,10 @@ def main(argv: list[str]) -> int:
         return 0
 
     if not GENERATOR.exists():
-        print(f"no generator at {GENERATOR}; see sdks/swift/README.md", file=sys.stderr)
+        print(
+            f"no generator at {GENERATOR}; see sdks/swift/DEVELOPMENT.md",
+            file=sys.stderr,
+        )
         return 1
 
     work = SWIFT / ".codegen"

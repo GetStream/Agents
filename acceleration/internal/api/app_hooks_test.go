@@ -58,8 +58,8 @@ func (s *ShadowAppHooksSuite) BeforeTest(suiteName, testName string) {
 	s.AppHooksSuite.BeforeTest(suiteName, testName)
 }
 
-// incognitoFor is who opens guest's incognito session. In enforce a guest has no session.incognito,
-// so its backend opens it; in shadow the guest opens its own, as before the permissions.
+// incognitoFor is who opens guest's incognito session. In enforce a guest has no session.incognito, so its backend opens
+// it. In shadow the guest opens its own.
 func (s *AppHooksSuite) incognitoFor(guest *testClient) *testClient {
 	if s.enforced() {
 		return s.serverClient.actingFor(guest)

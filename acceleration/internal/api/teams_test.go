@@ -268,10 +268,9 @@ func (s *AgentTeamsSuite) TestAGuestIsCheckedByTheTeamsOfTheirStreamUser() {
 func (s *AgentTeamsSuite) TestACallerWithNoTokenIsInNoTeamWhoeverItClaimsToBe() {
 	anya := s.inTeams("red")
 	claiming := s.data.claiming(anya.userID)
-	// An anonymous caller has no session.incognito, so its session opens a channel, and the router
-	// asks Stream once which of the channel's users it lacks, with the same user query a teams
-	// read makes. It remembers the answer, so a first session of a config whose agent is always
-	// the same user warms that up.
+	// An anonymous caller has no session.incognito, so its session opens a channel. The router asks Stream which
+	// of the channel's users it lacks, with the same user query as a teams read, and remembers the answer.
+	// So a first session of a config whose agent is always the same user warms that up.
 	var noTeam AgentConfig
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "agent-" + s.utils.uuid(), "llm": "en-low-latency",

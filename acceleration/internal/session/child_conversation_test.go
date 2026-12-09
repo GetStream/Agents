@@ -207,8 +207,8 @@ func (s *ChildConversationSuite) handsOff(shape func(*Spec)) probed {
 	return asked
 }
 
-// TestAGuestsChildIsIncognitoAndNotRefused: a child's run is incognito, which a guest may not ask
-// for. The run is not refused: the router made it incognito, and no device asked for it.
+// A child's run is incognito, which a guest may not ask for. The run is not refused: the router made it incognito, and
+// no device asked for it.
 func (s *ChildConversationSuite) TestAGuestsChildIsIncognitoAndNotRefused() {
 	s.useChild()
 
@@ -218,9 +218,8 @@ func (s *ChildConversationSuite) TestAGuestsChildIsIncognitoAndNotRefused() {
 	s.True(asked.child.Incognito)
 }
 
-// TestAGuestsChildGoesWithoutTheConnectorItsConfigBinds: a guest has no session.connectors, so its
-// own session goes without the connectors of its config. The child's session goes without them too,
-// or the guest could use the app's connection through the child.
+// A guest has no session.connectors, so its own session goes without the connectors of its config. The child's session
+// goes without them too, or the guest could use the app's connection through the child.
 func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfigBinds() {
 	s.useAppBoundChild()
 
@@ -230,9 +229,8 @@ func (s *ChildConversationSuite) TestAGuestsChildGoesWithoutTheConnectorItsConfi
 	s.Empty(asked.child.ConnectorBindings)
 }
 
-// TestAnEndUsersChildLosesEveryFeatureItsConfigTurnedOn: whichever kind of device the parent
-// belongs to, the child's connector, scheduling, search, video, camera and sandbox go, as they would
-// from the device's own session.
+// Whichever kind of device the parent belongs to, the child's connector, scheduling, search, video, camera and sandbox
+// go, as they would from the device's own session.
 func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTurnedOn() {
 	parents := map[string]func(*Spec){
 		"guest": asGuest,
@@ -275,9 +273,8 @@ func (s *ChildConversationSuite) TestAnEndUsersChildLosesEveryFeatureItsConfigTu
 	}
 }
 
-// TestAGuestsOwnSessionOffersNoChildAgent: a guest has no agent.delegate, so its session goes without
-// the child agents of its config. A child would otherwise run work for the guest that the guest may
-// not ask for itself.
+// A guest has no agent.delegate, so its session goes without the child agents of its config. A child would otherwise run
+// work for the guest that the guest may not ask for itself.
 func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
 	s.useAppBoundChild()
 	spec := Spec{
@@ -302,9 +299,8 @@ func (s *ChildConversationSuite) TestAGuestsOwnSessionOffersNoChildAgent() {
 	s.NotContains(s.model.asked[0].tools, askKid)
 }
 
-// TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox: a guest's session goes without the config's
-// sandbox, and a skill that runs scripts still loads, as it does past the sandbox limits. If the skill
-// refused the session, the guest could open no session of the config at all.
+// A guest's session goes without the config's sandbox, but a script skill still loads. If the skill refused the
+// session, the guest could open no session of the config.
 func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSandbox() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"},
@@ -324,8 +320,8 @@ func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSa
 	s.True(offered)
 }
 
-// TestASessionNobodyTookTheSandboxFromRefusesAScriptSkillWithoutOne is the control for the guest
-// above: the backend and a signed-in user keep the rule that a skill which runs scripts needs a sandbox.
+// This is the control for the guest above: the backend and a signed-in user keep the rule that a skill which runs
+// scripts needs a sandbox.
 func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScriptSkillWithoutOne() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"}}
@@ -345,9 +341,9 @@ func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScr
 	}
 }
 
-// TestASessionLoadsTheSkillsItsOwnCheckRead: the backend edits a skill to capture video between the
-// check of a guest's session and the load. The session must load what the check read, or the guest
-// would get the camera. A later check reads again, so a carry-on by the backend sees the edit.
+// The backend edits a skill to capture video after the check of a guest's session and before the load. The session must
+// load the skill version the check read, or the guest would get the camera. The next check reads the skill again, so a
+// backend's carry-on sees the edit.
 func (s *ChildConversationSuite) TestASessionLoadsTheSkillsItsOwnCheckRead() {
 	config := store.AgentConfig{CustomerID: s.customerID, Name: "watch-" + uuid.NewString(), Mode: store.AgentModeText,
 		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"watcher"}}
@@ -375,8 +371,8 @@ func (s *ChildConversationSuite) capturesOnLoad(spec Spec) bool {
 	return slices.ContainsFunc(skills.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo })
 }
 
-// TestASignedInUsersChildKeepsTheConnectorItsConfigBinds is the control: a signed-in user has every
-// permission, so a check that dropped the child's connector for every device would fail it.
+// This is the control: a signed-in user has every permission, so a check that dropped the child's connector for every
+// device would fail it.
 func (s *ChildConversationSuite) TestASignedInUsersChildKeepsTheConnectorItsConfigBinds() {
 	s.useAppBoundChild()
 
@@ -385,8 +381,7 @@ func (s *ChildConversationSuite) TestASignedInUsersChildKeepsTheConnectorItsConf
 	s.Contains(asked.tools, "crm__whoami")
 }
 
-// TestAChildOfTheBackendsSessionForAGuestKeepsItsConnector is the control for the backend: it opens
-// a session for a guest as a server-side caller, which is not checked.
+// This is the control for the backend: it opens a session for a guest as a server-side caller, which is not checked.
 func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsItsConnector() {
 	s.useAppBoundChild()
 
@@ -397,8 +392,8 @@ func (s *ChildConversationSuite) TestAChildOfTheBackendsSessionForAGuestKeepsIts
 	s.Contains(asked.tools, "crm__whoami")
 }
 
-// TestAChildOfASessionTheRouterOpensKeepsItsConnector is the control for a session the router
-// opens on its own, such as one for a chat message: it names no caller kind, so it is not checked.
+// This is the control for a session the router opens on its own, such as one for a chat message: it names no caller
+// kind, so it is not checked.
 func (s *ChildConversationSuite) TestAChildOfASessionTheRouterOpensKeepsItsConnector() {
 	s.useAppBoundChild()
 
@@ -419,9 +414,8 @@ func (s *ChildConversationSuite) reopens(spec *Spec) {
 	spec.PersistConversation, spec.BackendOpened = true, true
 }
 
-// TestAChildOfAGuestsCarryOnOfABackendsSessionLosesItsConnector: a guest carries on a session the
-// backend opened, so its own session keeps what the session had. The child is a new session with
-// no such history, and gets the guest's check in full.
+// A guest carries on a session the backend opened, so its own session keeps what the session had. The child is a new
+// session with no such history, and gets the guest's check in full.
 func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLosesItsConnector() {
 	s.useAppBoundChild()
 
@@ -437,9 +431,8 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsCarryOnOfABackendsSessionLos
 	s.Empty(asked.child.ConnectorBindings)
 }
 
-// TestAChildOfAScheduledDeliveryThatReopensAGuestsConversationLosesItsConnector: a delivery
-// reopens the conversation through a carry-on for the guest's task. The guest can send turns
-// into it, so its child is checked as the guest's would be.
+// A delivery reopens the conversation through a carry-on for the guest's task. The guest can send turns into it, so its
+// child is checked as the guest's would be.
 func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensAGuestsConversationLosesItsConnector() {
 	s.useAppBoundChild()
 
@@ -451,8 +444,8 @@ func (s *ChildConversationSuite) TestAChildOfAScheduledDeliveryThatReopensAGuest
 	s.NotContains(asked.tools, "crm__whoami", "the child was offered a connector the guest may not use")
 }
 
-// TestAChildOfAGuestsScheduledRunLosesItsConnector: the router opens a run for the guest's task as
-// a server-side caller of the guest's kind. The child copies that caller and gets the guest's check.
+// The router opens a run for the guest's task as a server-side caller of the guest's kind. The child copies that caller
+// and gets the guest's check.
 func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunLosesItsConnector() {
 	s.useAppBoundChild()
 
@@ -465,8 +458,8 @@ func (s *ChildConversationSuite) TestAChildOfAGuestsScheduledRunLosesItsConnecto
 	s.Empty(asked.child.ConnectorBindings)
 }
 
-// TestAGuestsScheduledRunIsNotRefusedWhatItAsksFor: a run that places a call navigates what
-// answers. The run needs that to deliver the task, so a guest's lack of it is not a refusal.
+// A run that places a call navigates what answers. The run needs that to deliver the task, so a guest's lack of it is
+// not a refusal.
 func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFor() {
 	s.useAppBoundChild()
 
@@ -479,8 +472,8 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunIsNotRefusedWhatItAsksFo
 	s.NotContains(asked.tools, "crm__whoami")
 }
 
-// TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig: a run that places a call
-// navigates. The run is not refused for it, and its session still goes without what a guest may not use.
+// A run that places a call navigates. The run is not refused for it, and its session still goes without what a guest may
+// not use.
 func (s *ChildConversationSuite) TestAGuestsNavigatingRunGoesWithoutTheSchedulingAndSearchOfItsConfig() {
 	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Navigating: true,
 		Scheduling: store.AgentScheduling{Enabled: true}}
@@ -494,9 +487,8 @@ func (s *ChildConversationSuite) TestAGuestsNavigatingRunGoesWithoutTheSchedulin
 	s.Equal(noSearch, run.Spec().SearchTarget)
 }
 
-// TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn: a run that carries on a guest's
-// conversation keeps what the guest asked for there. The guest can send turns into the run, so
-// the run goes without the memory the guest may not use, and is not refused for it.
+// A run that carries on a guest's conversation keeps what the guest asked for there. The guest can send turns into the
+// run, so the run goes without the memory the guest may not use, and is not refused for it.
 func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCarriesOn() {
 	spec := Spec{CustomerID: s.customerID, Text: true, LLMTarget: "en-low-latency", Memory: MemorySpec{UserID: "guest-1"}}
 	asGuestsRun(&spec)
@@ -508,8 +500,7 @@ func (s *ChildConversationSuite) TestAGuestsScheduledRunGoesWithoutTheMemoryItCa
 	s.Empty(run.Spec().Memory.UserID)
 }
 
-// TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt: in shadow the run keeps what its config
-// turned on, and the drop that enforce would make is counted.
+// In shadow the run keeps what its config turned on, and the drop that enforce would make is counted.
 func (s *ChildConversationSuite) TestShadowKeepsAGuestsScheduledRunsSchedulingAndCountsIt() {
 	s.useManager(config.PermissionsShadow, slog.New(slog.DiscardHandler))
 	counted := permission.WouldRefuse.WithLabelValues(permission.CheckSessionDrop, string(auth.KindGuest), string(permission.TaskManage))
@@ -525,8 +516,7 @@ func (s *ChildConversationSuite) TestShadowKeepsAGuestsScheduledRunsSchedulingAn
 	s.GreaterOrEqual(testutil.ToFloat64(counted)-before, 1.0)
 }
 
-// TestAChildOfASignedInUsersScheduledRunKeepsItsConnector is the control for a run: a signed-in
-// user has every permission, so the run's child keeps what its config binds.
+// This is the control for a run: a signed-in user has every permission, so the run's child keeps what its config binds.
 func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsConnector() {
 	s.useAppBoundChild()
 
@@ -537,9 +527,8 @@ func (s *ChildConversationSuite) TestAChildOfASignedInUsersScheduledRunKeepsItsC
 	s.Contains(asked.tools, "crm__whoami")
 }
 
-// TestShadowKeepsAGuestsChildsConnectorAndCountsIt: in shadow the child keeps the connector, and
-// the drop that enforce would make is counted and logged for the child's session, as for any
-// session of a guest.
+// In shadow the child keeps the connector, and the drop that enforce would make is counted and logged for the child's
+// session, as for any session of a guest.
 func (s *ChildConversationSuite) TestShadowKeepsAGuestsChildsConnectorAndCountsIt() {
 	logged := &syncBuffer{}
 	s.useManager(config.PermissionsShadow, slog.New(slog.NewTextHandler(logged, nil)))
@@ -566,9 +555,8 @@ func (s *ChildConversationSuite) TestShadowKeepsAGuestsChildsConnectorAndCountsI
 	s.Contains(drops[0], string(permission.SessionConnectors))
 }
 
-// TestAChildOfABackendOpenedThreadUsesNoOnesConnection: a backend opens a thread for one of its
-// users (Manager.resolveThreadChannel): Thread with a server-side caller naming alice. The child gets none
-// of alice's connection either.
+// A backend opens a thread for one of its users (Manager.resolveThreadChannel): Thread with a server-side caller naming
+// alice. The child gets none of alice's connection either.
 func (s *ChildConversationSuite) TestAChildOfABackendOpenedThreadUsesNoOnesConnection() {
 	s.connection("alice", "primary")
 
@@ -577,8 +565,8 @@ func (s *ChildConversationSuite) TestAChildOfABackendOpenedThreadUsesNoOnesConne
 	s.NotContains(asked.tools, "crm__whoami", "the child of a backend-opened thread was handed alice's connection")
 }
 
-// TestAThreadChildKeepsTheAppsOwnConnection: sharing takes away a person's connection, not the app's
-// own, so a child bound to the app's connection keeps it in a thread.
+// Sharing takes away a person's connection, not the app's own, so a child bound to the app's connection keeps it in a
+// thread.
 func (s *ChildConversationSuite) TestAThreadChildKeepsTheAppsOwnConnection() {
 	s.useAppBoundChild()
 
@@ -587,9 +575,8 @@ func (s *ChildConversationSuite) TestAThreadChildKeepsTheAppsOwnConnection() {
 	s.Contains(asked.tools, "crm__whoami", "the child of a thread lost the app's own connection")
 }
 
-// TestAChildOfAThreadEveryoneWritesInUsesNoOnesConnection: alice has one connected connection
-// the child's binding would use for her. A thread's other participants' messages reach the
-// parent as hers, so in a thread the child is offered none of it, as the parent is not.
+// Alice has one connected connection that the child's binding would use for her. In a thread, other participants'
+// messages reach the parent as if Alice sent them. So the child is offered none of her connection, as the parent is not.
 func (s *ChildConversationSuite) TestAChildOfAThreadEveryoneWritesInUsesNoOnesConnection() {
 	s.connection("alice", "primary")
 
@@ -600,8 +587,7 @@ func (s *ChildConversationSuite) TestAChildOfAThreadEveryoneWritesInUsesNoOnesCo
 	s.True(asked.child.Thread)
 }
 
-// TestAChildOfAMembersSharedConversationUsesNoOnesConnection: in a conversation open to its
-// members, what the child reads through alice's connection reaches every member.
+// In a conversation open to its members, what the child reads through alice's connection reaches every member.
 func (s *ChildConversationSuite) TestAChildOfAMembersSharedConversationUsesNoOnesConnection() {
 	s.connection("alice", "primary")
 
@@ -611,8 +597,7 @@ func (s *ChildConversationSuite) TestAChildOfAMembersSharedConversationUsesNoOne
 	s.True(asked.child.MembersShared)
 }
 
-// TestAChildOfOnePersonsConversationKeepsTheirConnection is the control: outside a thread the
-// child uses alice's connection, as it did before a child kept what its parent's conversation is.
+// This is the control: outside a thread the child uses Alice's connection.
 func (s *ChildConversationSuite) TestAChildOfOnePersonsConversationKeepsTheirConnection() {
 	s.connection("alice", "primary")
 
@@ -625,9 +610,9 @@ func (s *ChildConversationSuite) TestAChildOfOnePersonsConversationKeepsTheirCon
 	s.Empty(asked.child.HandedOutBy)
 }
 
-// TestAChildOfAHandedOutMessageIsMarkedAsTheSameHandOut: the child keeps Dispatched and
-// HandedOutBy only to mark it as the same hand-out as its parent; nothing reads them for a child
-// today. The parent's shape (dispatched with a verified caller) is no shape a router path builds.
+// The child keeps Dispatched and HandedOutBy to mark it as part of the same hand-out as its parent. Nothing reads them
+// for a child today. The router sets them only on a backend's session with no caller user, so the test sets them on
+// Alice's session to see that they carry over.
 func (s *ChildConversationSuite) TestAChildOfAHandedOutMessageIsMarkedAsTheSameHandOut() {
 	asked := s.handsOff(func(spec *Spec) { spec.Dispatched, spec.HandedOutBy = true, "writer-1" })
 

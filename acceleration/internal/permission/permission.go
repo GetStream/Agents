@@ -184,6 +184,8 @@ var Operations = map[string][]Name{
 	"getResponseBranch":            {SessionRead},
 	"listResponseSiblings":         {SessionRead},
 	"listResponseItems":            {SessionRead},
+	"listUserMemories":             {SessionMemory},
+	"listSessionMemories":          {SessionMemory},
 	"listScheduledTasks":           {TaskRead},
 	"getScheduledTask":             {TaskRead},
 	"listScheduledTaskRuns":        {TaskRead},
