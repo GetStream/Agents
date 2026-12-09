@@ -271,6 +271,16 @@ export class SessionFold {
         if (typeof frame["on_call"] === "boolean" && frame["on_call"] !== this.current.isOnCall) {
           this.change({ isOnCall: frame["on_call"] });
         }
+        // A call that ended carries on none of its replies still owed their work, but those
+        // with a call still running or waiting, which settles as usual: on a call every reply
+        // is owed while the agent speaks it, and nothing would carry it on after.
+        if (frame["on_call"] === false) {
+          for (const owed of [...this.owed]) {
+            if (!this.calling(owed)) {
+              this.close(owed, now);
+            }
+          }
+        }
         return;
       case "speech_started": {
         this.hearing = true;
