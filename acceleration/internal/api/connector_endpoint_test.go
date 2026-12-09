@@ -142,6 +142,38 @@ func (s *ConnectorEndpointSuite) TestANewEndpointThatAnswersInitializeAsAnMCPSer
 	s.Equal(2, s.revision(id))
 }
 
+// TestANewConnectorWhoseEndpointIsNoMCPServerIsRefusedAndNotStored: a first revision is tried
+// as a moved endpoint is, so a URL that answers initialize with 405 leaves no connector behind.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointIsNoMCPServerIsRefusedAndNotStored() {
+	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.body(id, "https://8.8.8.8/not-mcp"))
+
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", answered.Error.Code)
+	s.Equal(`endpoint "https://8.8.8.8/not-mcp" did not answer as an MCP server, so `+id+` was not created: check the URL`,
+		answered.Error.Message)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil))
+}
+
+// TestANewConnectorWhoseEndpointAsksForACredentialIsStored: a first revision at a server that
+// answers 401 is taken, as a moved endpoint is.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointAsksForACredentialIsStored() {
+	id := s.connector("https://8.8.8.8/needs-key")
+
+	s.Equal(1, s.revision(id))
+}
+
+// TestANewConnectorWhoseEndpointAnswersInitializeAsAnMCPServerIsStored: a first revision at a
+// server whose answer to initialize is an MCP server's is taken, as a moved endpoint is.
+func (s *ConnectorEndpointSuite) TestANewConnectorWhoseEndpointAnswersInitializeAsAnMCPServerIsStored() {
+	id := s.connector("https://8.8.8.8/lists-nothing")
+
+	s.Equal(1, s.revision(id))
+}
+
 // connector stores a custom MCP connector of the test's app at endpoint, as revision 1.
 func (s *ConnectorEndpointSuite) connector(endpoint string) string {
 	id := "custom_e" + strings.ReplaceAll(s.utils.uuid(), "-", "")

@@ -17,7 +17,6 @@ import (
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -480,28 +479,29 @@ func (s *Server) createConnector(ctx context.Context, request *createConnectorRe
 	return &connectorResponse{Body: toConnector(definition, s.publicURL)}, nil
 }
 
-// tryNewEndpoint opens an MCP session with a custom connector's endpoint when a revision moves
-// it, and refuses the revision when the server does not answer as one. A connection moves to the
-// latest revision when its credentials are saved again, so a URL that is no MCP server would
-// drop the connector's tools from every session that moves. No credential is sent:
-// a server that answers 401 or 403 asks for one, which is an MCP server's answer to a request
-// without it (MCP 2025-11-25 «Authorization»), so it is taken, and so is one whose answer to
-// initialize is an MCP server's whatever came after (mcpAnswer). A first revision and a revision
-// that keeps the endpoint are not tried, so a sync that changes nothing reaches no server.
+// tryNewEndpoint opens an MCP session with a custom connector's endpoint when a revision brings
+// a new one, the first revision included, and refuses the revision when the server does not
+// answer as one. A connection moves to the latest revision when its credentials are saved
+// again, so a URL that is no MCP server would drop the connector's tools from every session
+// that moves, and a first revision at one is a connector no connection can use. No credential
+// is sent: a server that answers 401 or 403 asks for one, which is an MCP server's answer to a
+// request without it (MCP 2025-11-25 «Authorization»), so it is taken, and so is one whose
+// answer to initialize is an MCP server's whatever came after (mcpAnswer). A revision that keeps
+// the endpoint is not tried, so a sync that changes nothing reaches no server.
 func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest core.Manifest) error {
 	endpoint := manifest.Endpoints[core.SourceKindMCP]
 	// Without transports no connection reaches any server, so there is nothing to protect.
 	if endpoint == "" || s.connectorTransports == nil {
 		return nil
 	}
+	outcome := "changed"
 	latest, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, manifest.ID)
-	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrNoConnectorDefinition):
+		outcome = "created"
+	case err != nil:
 		return err
-	}
-	if latest.Manifest.Endpoints[core.SourceKindMCP] == endpoint {
+	case latest.Manifest.Endpoints[core.SourceKindMCP] == endpoint:
 		return nil
 	}
 	source, found := s.connectors.ToolSources[core.SourceKindMCP]
@@ -527,8 +527,8 @@ func (s *Server) tryNewEndpoint(ctx context.Context, customerID string, manifest
 	// The cause names hosts and addresses, and goes only to the log: one answer for every
 	// failure, as customManifest gives for an endpoint egress refuses.
 	recordFailure(ctx, err, "")
-	return invalidRequest(fmt.Sprintf("endpoint %q did not answer as an MCP server, so %s was not changed: "+
-		"check the URL", quote.Value(endpoint), manifest.ID)).
+	return invalidRequest(fmt.Sprintf("endpoint %q did not answer as an MCP server, so %s was not %s: "+
+		"check the URL", quote.Value(endpoint), manifest.ID, outcome)).
 		Because("a custom connector's new endpoint did not answer as an MCP server")
 }
 
@@ -662,11 +662,8 @@ func (s *Server) customManifest(ctx context.Context, sent CustomConnectorRequest
 		return manifest, nil
 	}
 	// Last, since it resolves the host: the checks above cost nothing.
-	// One answer for every refusal: egress's own errors tell a name that does not resolve from
-	// one that resolves to a private address, which would let a caller probe the names the
-	// router's resolver knows.
-	if err := egress.ValidatePublicHTTPSURL(ctx, sent.Endpoint); err != nil {
-		return core.Manifest{}, stack.Wrap(errors.New("endpoint must be a public https URL without userinfo, query or fragment"))
+	if err := core.CheckPublicURL(ctx, "endpoint", sent.Endpoint); err != nil {
+		return core.Manifest{}, err
 	}
 	return manifest, nil
 }
