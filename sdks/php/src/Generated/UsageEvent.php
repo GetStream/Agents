@@ -63,6 +63,8 @@ final readonly class UsageEvent
         public ?string $team = null,
         // The end user the work was for, by the id the app's tokens name them with; only unique within the app. Absen...
         public ?string $userId = null,
+        // The name to show in place of provider and model, for a model that the router selects for its own checks: gu...
+        public ?string $label = null,
     ) {
     }
 
@@ -94,6 +96,7 @@ final readonly class UsageEvent
             tags: array_key_exists('tags', $data) && $data['tags'] !== null ? Json::stringMap($data, 'tags') : null,
             team: array_key_exists('team', $data) && $data['team'] !== null ? Json::string($data, 'team') : null,
             userId: array_key_exists('user_id', $data) && $data['user_id'] !== null ? Json::string($data, 'user_id') : null,
+            label: array_key_exists('label', $data) && $data['label'] !== null ? Json::string($data, 'label') : null,
         );
     }
 
@@ -150,6 +153,9 @@ final readonly class UsageEvent
         }
         if ($this->userId !== null) {
             $out['user_id'] = $this->userId;
+        }
+        if ($this->label !== null) {
+            $out['label'] = $this->label;
         }
         return $out;
     }

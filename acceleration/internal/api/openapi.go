@@ -9,98 +9,71 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/humabind"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/jsonkeys"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
-const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, wants an API key and a token signed with its secret; ` + "`proxy`" + ` believes the X-Stream- headers something in front of the router set; ` + "`noauth`" + ` reads a trusted X-Customer-Id header and takes every caller for that customer's own backend.
+const specDescription = `Routes speech-to-text and text-to-speech traffic across providers and reports what it cost. Every path is scoped by modality, so the same provider serving two modalities is reported on separately. Who the caller is depends on ROUTER_AUTH_MODE: ` + "`api_key`" + `, the default, verifies an HS256-signed JWT against the secret belonging to the ` + "`api_key`" + ` query parameter; ` + "`proxy`" + ` verifies an HS256-signed JWT minted by the gateway using ` + "`ROUTER_AUTH_SIGNING_KEYS`" + `; ` + "`noauth`" + ` (development only, requires ` + "`DEVELOPMENT=true`" + `) parses an unsigned JWT with ` + "`alg`" + ` unset.
 
-Every operation is server-side only unless it is marked ` + "`x-client-accessible`" + `, and eight are: ` + "`createSession`, `querySessions`, `getSession`, `updateSession`, `stopSession`, `deleteSession`" + `, the session events socket and ` + "`search`" + `. Those are the whole of holding a conversation and looking something up, which is all an end user's device has any business doing. Everything else is refused with a 403 unless the caller is a process the customer runs, because a device holding a token its own backend minted may hold a conversation and may not rewrite the agent holding it. A server-side caller sends ` + "`Stream-Auth-Type: server`" + ` and a token carrying ` + "`server: true`" + ` and no ` + "`user_id`" + ` claim. Both are required, and the token is what proves it, since nothing signs the header.
-
-The default is that way round because the cost of forgetting is asymmetric. An operation left unmarked is one nobody decided to open, and refusing it is a bug report; opening it silently is a breach.
+Every operation is server-side only unless it is marked ` + "`x-client-accessible`" + `. Everything else is refused with a 403 unless the caller's JWT carries ` + "`kind: server`" + `, because a device holding an end-user token may hold a conversation and may not rewrite the agent holding it.
 
 An end user comes at one of three levels — anonymous, guest or authenticated — and an app may turn the first two away, in which case their requests are refused with a 403 whatever they ask for.
 
-A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side caller may send X-Stream-User-Id to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
+A session belongs to whoever opened it, and an end user reaches only their own. The session records the customer, the end user and which kind of caller that was, and one that does not match is told the session does not exist rather than that it may not have it. A caller presenting a verified token is a different owner from an anonymous one claiming the same name, so naming somebody else's user id gets an anonymous caller nowhere. The exception is a session a backend opened in a named user's name, which that user's own device reaches: a server-side JWT may carry ` + "`user_id`" + ` to say who it is acting for, and is then held only to the daily quotas the customer set for that user, never to the router's default.
 
-An end user's device is capped at a number of model responses and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing. In noauth mode the end user is named by ` + "`X-Stream-User-Id`" + `, or by a ` + "`user_id`" + ` query parameter on a socket.
+An end user's device is capped at a number of model responses (a reply of a text or speech-to-speech model, or a search) and a number of tokens per UTC day, counted against both the ` + "`user_id`" + ` its token names and the address it came from, an IPv6 address by its /64. A caller with nothing left is answered 429 with a ` + "`Retry-After`" + ` naming the seconds until the limit resets; on a socket the same refusal arrives as an ` + "`error`" + ` frame, because the socket was already open when the day ran out. A server-side caller is held only to quotas the customer set: one naming a user counts toward that user's quota, and is refused only work that asks a model for something (a session, a turn, a run, a search, a socket), never a read. The router's default allowances, which count devices only, are ROUTER_RATE_LIMIT_MESSAGES_PER_DAY and ROUTER_RATE_LIMIT_TOKENS_PER_DAY, and a deployment with no Redis to count in caps nothing.
 `
 
-// Either the customer header, or an API key and the token signed with its secret. Which of
-// the two a deployment accepts is ROUTER_AUTH_MODE, not a per-request choice: noauth reads
-// the header and ignores keys, api_key verifies the pair and ignores the header.
+// Router API authentication: a Bearer JWT (and ?api_key= in api_key mode).
 var specSecurity = []map[string][]string{
-	{"CustomerId": {}},
-	{"ApiKey": {}, "AppToken": {}, "AuthType": {}},
+	{"BearerAuth": {}, "ApiKey": {}},
+	{"BearerAuth": {}},
 }
 
 var securitySchemes = map[string]*huma.SecurityScheme{
-	"OpsKey": {
-		Type: "apiKey",
-		In:   "header",
-		Name: opsKeyHeader,
-		Description: "Stream staff's own key, for reviewing 10DLC use cases across apps. It is " +
-			"held by Stream's internal tools and never by an app or a browser.",
-	},
-	"ManageKey": {
-		Type: "apiKey",
-		In:   "header",
-		Name: manageKeyHeader,
-		Description: "Stream staff's billing key, for price lists. Held by Stream's proxy, which " +
-			"adds it to a staff member's call, or by a self-hosted router's operator, and never " +
-			"by an app or a browser. A deployment without one serves no management operation.",
-	},
-	"CustomerId": {
-		Type: "apiKey",
-		In:   "header",
-		Name: "X-Customer-Id",
-		Description: "The customer, taken at face value. Read in noauth mode, where there is " +
-			"nothing else to go on, and in proxy mode, where something in front has already " +
-			"decided who the caller is. X-Stream-App-Id and X-Stream-Organization-Id say the " +
-			"same thing with the organization around it. It is ignored entirely in api_key " +
-			"mode, where the key decides and a header would only be a way around it.",
-	},
 	"ApiKey": {
 		Type: "apiKey",
-		In:   "header",
-		Name: "X-Api-Key",
-		Description: "The public half of a credential, which names the app and the secret to " +
-			"verify with. A socket sends it as the api_key query parameter, because a browser " +
-			"WebSocket cannot set a header.",
+		In:   "query",
+		Name: "api_key",
+		Description: "The public API key identifying the app and its HS256 signing secret " +
+			"(required in api_key mode). In noauth mode it only labels the request. Proxy mode ignores it " +
+			"and reads the api_key claim of the token instead.",
 	},
-	"AppToken": {
+	"BearerAuth": {
 		Type:         "http",
 		Scheme:       "bearer",
 		BearerFormat: "JWT",
-		Description: "A token signed HS256 with the secret belonging to the API key. A socket " +
-			"sends it as the token query parameter. A token minted for an end user to hold " +
-			"names them in a user_id claim; one a backend mints for itself carries server: " +
-			"true instead, and is what every operation not marked x-client-accessible " +
-			"requires. The user_id claim is also what owns the sessions that end user opens, " +
-			"so a token is what stops one person reading another's conversation. A backend, " +
-			"which names no user in its token, says which of its users it is acting for in " +
-			"X-Stream-User-Id instead; that header is unsigned and needs to be, since a caller " +
-			"holding the secret could mint a token for anyone. Beside it, X-Stream-User-Email says " +
-			"the email that user signs in with, which the router keeps, the latest one per user, " +
-			"for a connector that checks who consents (nessy). It is read from a server-side caller " +
-			"only: an end user's device cannot set it.",
+		Description: "A JWT carrying `kind` (`server`, `authenticated`, `guest`, or `anonymous`), " +
+			"optional `user_id`, and (in proxy/noauth modes) `organization_id` and `app_id`. " +
+			"Signed HS256 in `api_key` and `proxy` modes, or unsigned (alg unset) in " +
+			"`noauth` mode. On WebSocket upgrades in `api_key` and `noauth` modes, pass `stream-auth.<jwt>` " +
+			"alongside `stream-agents.v1` in `Sec-WebSocket-Protocol`. In `proxy` mode, send the token in " +
+			"`Authorization: Bearer` on the upgrade too.",
 	},
-	"AuthType": {
-		Type: "apiKey",
-		In:   "header",
-		Name: "Stream-Auth-Type",
-		Description: "Which kind of credential is presented: server for a process the " +
-			"customer runs, jwt for a request made on an end user's behalf, which is what a " +
-			"caller that names neither is taken to be. A socket in proxy mode, with no proxy " +
-			"that declares kinds, may send jwt or anonymous as the stream-auth-type query " +
-			"parameter instead, but never server, so a browser socket cannot claim to be a " +
-			"backend. The header is the caller's " +
-			"declaration and AppToken is the proof, so both have to say the same thing.",
+	"ManageAuth": {
+		Type:         "http",
+		Scheme:       "bearer",
+		BearerFormat: "JWT",
+		Description: "An HS256-signed Management API JWT signed with one of `ROUTER_AUTH_MANAGE_KEYS`, " +
+			"carrying `kid` in its header and `scope` (`manage` or `activity:read`), `actor_id`, `iat`, `exp` " +
+			"(lifetime at most 15 minutes), and optional `actor_name` in its payload. A deployment with no manage keys " +
+			"configured answers 400 `not_configured` on every management operation.",
 	},
 }
 
@@ -117,19 +90,21 @@ var sharedResponses = map[string]string{
 }
 
 var responseDescriptions = map[string]string{
-	"BadRequest":   "The request was malformed",
-	"Unauthorized": "The customer header is missing",
+	"BadRequest": "The router refused the request. The code gives the reason. For a field that is " +
+		"not valid, the code is validation_failed. For a feature that this deployment does not " +
+		"have, the code is not_configured. The description of ErrorDetail.code gives the other codes.",
+	"Unauthorized": "Authentication credentials are missing or invalid",
 	"PaymentRequired": "The organization may not spend money now, so work that costs money is " +
 		"refused: its credit is spent (insufficient_credits), its spend hard limit for the day " +
 		"or the month is reached whatever its credit (system_limit_reached), or a budget is " +
 		"spent (spend_limit_reached). The message says which, and for a limit when it resets. " +
 		"Work on a model that costs nothing is still served.",
 	"Forbidden": "The caller is known and may not do this. Usually the operation is " +
-		"server-side only: it needs Stream-Auth-Type: server and a token carrying server: true, " +
+		"server-side only: it needs a JWT with kind: server, " +
 		"which means it cannot be reached from an end user's device. With code " +
 		"account_suspended, the organization is suspended, and every request is refused until " +
 		"it is restored; the message says to contact support.",
-	"NotFound": "No such modality, provider or shortcut",
+	"NotFound": "The resource does not exist. The code is not_found.",
 	"InternalError": "Something went wrong that is not the caller's doing. The body says " +
 		"only that: quote the response's X-Request-Id to find out more.",
 	"Unavailable": "The request cannot be served now and may be retried. With code " +
@@ -208,14 +183,16 @@ func init() {
 }
 
 // withoutRefusedValues is errs as an answer or the request log may repeat them. A detail names
-// the value it refused. The value of a secret is the secret, and for a field missing or
-// unexpected the value is the whole object around it, whatever else it carries. Only a single
-// value at a field that is not a secret, and short enough to read, is repeated back.
+// the value it refused. The value of a secret is the secret, for a field missing or
+// unexpected the value is the whole object around it, and for the body as a whole (of a
+// content type not read, JSON of the wrong type, or text that does not parse) it is the body,
+// whatever else they carry. Only a single value at a field that is not a secret, and short
+// enough to read, is repeated back.
 func withoutRefusedValues(errs []error) []error {
 	kept := make([]error, 0, len(errs))
 	for _, err := range errs {
 		var detail *huma.ErrorDetail
-		if errors.As(err, &detail) && (strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
+		if errors.As(err, &detail) && (detail.Value == nil || detail.Location == "body" || strings.Contains(strings.ToLower(detail.Location), "secret") || !scalar(detail.Value) || long(detail.Value)) {
 			kept = append(kept, errors.New(detail.Message+" ("+detail.Location+")"))
 			continue
 		}
@@ -224,15 +201,10 @@ func withoutRefusedValues(errs []error) []error {
 	return kept
 }
 
-// refusedValueLimit is the longest refused value an error repeats. A body that is not JSON
-// at all is refused as one string, and an upload's is megabytes of a customer's document
-// that would go back in the answer and into the request log.
-const refusedValueLimit = 200
-
 // long reports whether a refused value is text too long to repeat.
 func long(value any) bool {
 	text, ok := value.(string)
-	return ok && len(text) > refusedValueLimit
+	return ok && len(text) > quote.Limit
 }
 
 // scalar reports whether a value is one thing rather than an object or a list of them.
@@ -250,50 +222,17 @@ func scalar(value any) bool {
 // namedEnum declares a string enum as a schema of its own, where a Huma enum tag would
 // repeat the values inline on every field using it, and returns the reference to it.
 func namedEnum(registry huma.Registry, name, description string, values ...string) *huma.Schema {
-	enum := make([]any, 0, len(values))
-	for _, value := range values {
-		enum = append(enum, value)
-	}
-	schema := &huma.Schema{Type: huma.TypeString, Description: description, Enum: enum}
-	schema.PrecomputeMessages()
-	registry.Map()[name] = schema
-	return &huma.Schema{Ref: "#/components/schemas/" + name}
+	return schema.NamedEnum(registry, name, description, values...)
 }
 
-// optionalParam is a query parameter a request may leave out. Huma takes no pointer for one,
-// and a handler still needs to tell absent from the zero value.
+// optionalParam is a query parameter a request may leave out (schema.OptionalParam), under
+// the name this package's handlers read it by.
 type optionalParam[T any] struct {
-	Value T
-	Set   bool
-}
-
-func (o optionalParam[T]) Schema(registry huma.Registry) *huma.Schema {
-	schema := huma.SchemaFromType(registry, reflect.TypeFor[T]())
-	schema.Nullable = false
-	// A Go int is documented as a plain integer, which clients have always been generated
-	// from; int64 says so itself.
-	if reflect.TypeFor[T]().Kind() == reflect.Int {
-		schema.Format = ""
-	}
-	return schema
-}
-
-func (o *optionalParam[T]) Receiver() reflect.Value {
-	return reflect.ValueOf(o).Elem().Field(0)
-}
-
-func (o *optionalParam[T]) OnParamSet(set bool, _ any) {
-	o.Set = set
+	schema.OptionalParam[T]
 }
 
 // ptr is the value when the request named one, and nil when it left it out.
-func (o optionalParam[T]) ptr() *T {
-	if !o.Set {
-		return nil
-	}
-	value := o.Value
-	return &value
-}
+func (o optionalParam[T]) ptr() *T { return o.Ptr() }
 
 // itemLimit is a length bound on the items of an array, which a struct tag can only put on
 // the array itself.
@@ -304,17 +243,31 @@ func itemLimit(length int) *int {
 // errorResponse is a failure an operation describes in words of its own, answered in the
 // Error shape every other failure is.
 func errorResponse(description string) *huma.Response {
-	return &huma.Response{
-		Description: description,
-		Content: map[string]*huma.MediaType{
-			"application/json": {Schema: &huma.Schema{Ref: "#/components/schemas/ErrorResponse"}},
-		},
-	}
+	return humabind.ErrorResponse(description)
 }
 
-// newAPI registers every operation declared in Go on router, and returns the API whose
-// OpenAPI document describes them.
-func (s *Server) newAPI(router chi.Router) huma.API {
+// bodyLocation is the location Huma gives a refusal of the request body as a whole, and the start of every body
+// field's location (body.name).
+const bodyLocation = "body"
+
+// jsonFormat reads and writes JSON as Huma's own format does, and refuses a body with two keys that fill one struct
+// field, such as name and NAME. Huma decodes a body twice: into an any for the schema check, where a failure is
+// answered as a body that does not parse, and then into the request's own type, where a failure is answered as one
+// that does not validate. An any has no struct to fill, so the check refuses only on the second decode, and the
+// caller gets a 400 validation_failed.
+var jsonFormat = huma.Format{
+	Marshal: huma.DefaultJSONFormat.Marshal,
+	Unmarshal: func(data []byte, v any) error {
+		if err := json.Unmarshal(data, v); err != nil {
+			return err
+		}
+		return jsonkeys.Check(data, bodyLocation, v)
+	},
+}
+
+// openAPIConfig builds the Huma/OpenAPI configuration shared by every Router
+// serving this API.
+func (s *Server) openAPIConfig() huma.Config {
 	responses := make(map[string]*huma.Response, len(responseDescriptions))
 	for name, description := range responseDescriptions {
 		responses[name] = &huma.Response{
@@ -341,97 +294,200 @@ func (s *Server) newAPI(router chi.Router) huma.API {
 				Headers:         answerHeaders,
 				SecuritySchemes: securitySchemes,
 			},
-			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams},
+			OnAddOperation: []huma.AddOpFunc{shareErrorResponses, apispec.DeprecateParams, valuerule.ApplyToOperation},
 		},
-		Formats:       huma.DefaultFormats,
+		// Huma reads every JSON media type with the format of its suffix, so "json" covers application/foo+json.
+		Formats:       map[string]huma.Format{"application/json": jsonFormat, "json": jsonFormat},
 		DefaultFormat: "application/json",
 		Transformers:  []huma.Transformer{noteRefusals},
 	}
 	// The generated operations ignore a field they do not know, and a client written
 	// against a newer spec sends them.
 	config.AllowAdditionalPropertiesByDefault = true
-
-	api := humachi.New(router, config)
-	api.UseMiddleware(s.requireStaffKey(api))
-	api.UseMiddleware(requireCustomer(api))
-	s.registerHealth(api)
-	s.registerPolicies(api)
-	s.registerUserPolicies(api)
-	s.registerLimitGrants(api)
-	s.registerLimits(api)
-	s.registerAccount(api)
-	s.registerPrices(api)
-	s.registerSettings(api)
-	s.registerSessionQuery(api)
-	s.registerSessionUpdate(api)
-	s.registerSessionStop(api)
-	s.registerSessionVoice(api)
-	s.registerSessionDelete(api)
-	s.registerMemories(api)
-	s.registerUserPhones(api)
-	s.registerSessionTools(api)
-	s.registerConfigs(api)
-	s.registerServer(api)
-	s.registerRouterconfigs(api)
-	s.registerVoices(api)
-	s.registerCustomModels(api)
-	s.registerProviderKeys(api)
-	s.registerScheduledTasks(api)
-	s.registerKnowledge(api)
-	s.registerKnowledgeurls(api)
-	s.registerPhone(api)
-	s.registerConversations(api)
-	s.registerCampaigns(api)
-	s.registerCampaignContacts(api)
-	s.registerSimulations(api)
-	s.registerCalls(api)
-	s.registerReviews(api)
-	s.registerSessionCreate(api)
-	s.registerRuns(api)
-	s.registerGuests(api)
-	s.registerSessions(api)
-	s.registerResponses(api)
-	s.registerBranches(api)
-	s.registerSearch(api)
-	s.registerClassify(api)
-	s.registerRecordings(api)
-	s.registerImages(api)
-	s.registerDetection(api)
-	s.registerOCR(api)
-	documentHandWritten(api)
-	s.registerConfigPatch(api)
-	s.registerSync(api)
-	s.registerAudit(api)
-	s.registerConnectors(api)
-	s.registerOAuthClients(api)
-	s.registerConnectorProviderApps(api)
-	s.registerEventDestinations(api)
-	s.registerConnections(api)
-	s.registerAuthorizations(api)
-	s.registerConnectionTools(api)
-	s.registerConnectionRecords(api)
-	s.registerChannels(api)
-	s.registerDLC(api)
-	s.registerSuspensions(api)
-	s.registerOrganizationActivity(api)
-	s.registerManage(api)
-	s.registerPriceLists(api)
-	return api
+	return config
 }
 
-// requireCustomer answers a request nobody authenticated with a 401 before its input is
-// read, so a caller with no credential is told that rather than what is wrong with its body.
-// An operation declaring no security at all is reached before there is a caller to ask for.
-func requireCustomer(api huma.API) func(huma.Context, func(huma.Context)) {
-	return func(ctx huma.Context, next func(huma.Context)) {
-		// A staff operation is answered for no customer: requireStaffKey let it through.
-		public := ctx.Operation().Security != nil && len(ctx.Operation().Security) == 0 || staffOperation(ctx.Operation())
-		if _, known := CustomerFrom(ctx.Context()); !known && !public {
-			writeOperationError(ctx, errMissingCustomer)
-			return
-		}
-		next(ctx)
+// RouteDeps builds the route-level dependency container from this Server's
+// config-wired dependencies and auth middleware. Route files in internal/api/routes
+// attach auth and logging middleware from the returned *routes.Deps.
+func (s *Server) RouteDeps() *routes.Deps {
+	d := &routes.Deps{
+		Container:     s.deps(),
+		AppAuth:       s.appAuthMiddleware(),
+		ManageAuth:    s.manageAuthMiddleware(),
+		RequestLog:    apirouting.MiddlewareFunc(func(next http.Handler) http.Handler { return s.withRequestLog(s.mux, next) }),
+		NameOperation: nameHumaOperation,
+		Sessions:      s.sessionDeps(),
+		Simulations:   s.simulationDeps(),
+		Health:        s.healthController(),
+		CreateGuest:   s.createGuestController(),
+
+		WatchSession:        s.watchSession,
+		OpenSocketSession:   s.openSocketSession,
+		ListAgentLogs:       s.listAgentLogs,
+		StreamAgentLogs:     s.streamAgentLogs,
+		GetAgentLog:         s.getAgentLog,
+		UploadKnowledgeFile: s.uploadKnowledgeFile,
+		ExportData:          s.exportData,
+		ImportData:          s.importData,
+		ListDataChanges:     s.listDataChanges,
+		StreamModality:      s.streamModality,
+		DispatchCalls:       s.dispatchCalls,
+
+		RegisterLegacyApp: func(app *apirouting.Router) {
+			s.registerPolicies(app)
+			s.registerPrices(app)
+			s.registerSettings(app)
+			s.registerSessionQuery(app)
+			s.registerSessionUpdate(app)
+			s.registerSessionStop(app)
+			s.registerSessionVoice(app)
+			s.registerSessionDelete(app)
+			s.registerMemories(app)
+			s.registerUserPhones(app)
+			s.registerSessionTools(app)
+			s.registerConfigs(app)
+			s.registerServer(app)
+			s.registerRouterconfigs(app)
+			s.registerVoices(app)
+			s.registerCustomModels(app)
+			s.registerProviderKeys(app)
+			s.registerScheduledTasks(app)
+			s.registerKnowledge(app)
+			s.registerKnowledgeurls(app)
+			s.registerPhone(app)
+			s.registerConversations(app)
+			s.registerCampaigns(app)
+			s.registerCampaignContacts(app)
+			s.registerCalls(app)
+			s.registerReviews(app)
+			s.registerRuns(app)
+			s.registerClaimGuest(app)
+			s.registerSessions(app)
+			s.registerResponses(app)
+			s.registerBranches(app)
+			s.registerSearch(app)
+			s.registerClassify(app)
+			s.registerRecordings(app)
+			s.registerImages(app)
+			s.registerDetection(app)
+			s.registerOCR(app)
+			s.registerConfigPatch(app)
+			s.registerSync(app)
+			s.registerAudit(app)
+			s.registerConnectors(app)
+			s.registerOAuthClients(app)
+			s.registerConnectorProviderApps(app)
+			s.registerEventDestinations(app)
+			s.registerConnections(app)
+			s.registerAuthorizations(app)
+			s.registerConnectionTools(app)
+			s.registerConnectionRecords(app)
+			s.registerChannels(app)
+			s.registerDLC(app)
+			s.registerUserPolicies(app, nil)
+			s.registerLimitGrants(app, nil)
+			s.registerLimits(app, nil)
+			s.registerAccount(app, nil)
+		},
+
+		RegisterLegacyActivity: func(act *apirouting.Router) {
+			s.registerOrganizationActivity(act)
+			s.registerActivity(act)
+		},
+
+		RegisterLegacyAdmin: func(admin *apirouting.Router) {
+			s.registerManage(admin)
+			s.registerPriceLists(admin)
+			s.registerSuspensions(admin)
+			s.registerManageConnectorProviderApps(admin)
+			s.registerManageDLC(admin)
+			s.registerManageRollup(admin)
+			s.registerUserPolicies(nil, admin)
+			s.registerLimitGrants(nil, admin)
+			s.registerLimits(nil, admin)
+			s.registerAccount(nil, admin)
+		},
+
+		Webhooks: routes.WebhookHandlers{
+			AnswerPhoneCall:            s.inTokenShard("", s.answerPhoneCall),
+			ReceiveCallStatus:          s.inTokenShard("status", s.receiveCallStatus),
+			ReceiveCallMachine:         s.inTokenShard("machine report", s.receiveCallMachine),
+			ReceiveCallEvent:           s.receiveCallEvent,
+			ReceiveTelnyxCall:          s.receiveTelnyxCall,
+			ReceiveTelnyxEvent:         s.receiveTelnyxEvent,
+			ReceiveTwilioCall:          s.receiveTwilioCall,
+			ReceiveTwilioEvent:         s.receiveTwilioEvent,
+			ReceiveDLCReport:           s.receiveDLCReport,
+			ReceiveMessageEvent:        s.receiveMessageEvent,
+			ReceiveChatInbound:         s.receiveChatInbound,
+			ReceiveConnectorEvent:      s.receiveConnectorEvent,
+			ReceiveProviderAppEvent:    s.receiveProviderAppEvent,
+			AnswerProviderAppHandshake: s.answerProviderAppHandshake,
+			ReceiveConnectionEvent:     s.receiveConnectionEvent,
+			ReceiveChannelMessage:      s.receiveChannelMessage,
+		},
+
+		Consent: routes.ConsentHandlers{
+			ServeLaunch:         s.serveConnectorLaunch,
+			HandOffLaunch:       s.handOffConnectorLaunch,
+			FinishConsent:       s.finishConnectorConsent,
+			ServeClientMetadata: s.serveConnectorClientMetadata,
+		},
+
+		Peers: routes.PeerHandlers{
+			DeliverScheduled:  s.deliverScheduledForPeer,
+			AnswerChatInbound: s.answerChatInboundForPeer,
+			AcceptTask:        s.acceptTaskForPeer,
+			AnswerThreadTurn:  s.answerThreadTurnForPeer,
+			EndUnanswered:     s.endUnansweredForPeer,
+			TellMachine:       s.tellMachineForPeer,
+		},
 	}
+	if s.connectorTransports != nil {
+		d.ProxyConnection = s.proxyConnection
+	}
+	return d
+}
+
+// newAPI registers every operation declared in Go on router, and returns the API whose
+// OpenAPI document describes them.
+func (s *Server) newAPI(router chi.Router) huma.API {
+	var mux *chi.Mux
+	if m, ok := router.(*chi.Mux); ok {
+		mux = m
+	}
+	humaAPI := humabind.New(humachi.New(router, s.openAPIConfig()), validators...)
+	rt := apirouting.New(
+		apirouting.WithMux(mux),
+		apirouting.WithAPI(humaAPI),
+		apirouting.WithPostMount(func(r *apirouting.Router) {
+			documentHandWritten(r.HumaAPI())
+		}),
+	)
+	routes.All(rt, s.RouteDeps())
+	rt.Mount()
+	return humaAPI
+}
+
+// deps is what this server's controllers run on.
+func (s *Server) deps() deps.Container {
+	return deps.New(deps.Options{
+		Sessions:  s.sessions,
+		Store:     s.store,
+		Stream:    s.stream,
+		UserTeams: s.userTeams,
+		Tasks:     s.tasks,
+		Logger:    s.logger,
+	})
+}
+
+func (s *Server) sessionDeps() sessions.Deps {
+	return sessions.NewDeps(s.deps(), s.audioFloor)
+}
+
+func (s *Server) simulationDeps() simulations.Deps {
+	return simulations.NewDeps(s.deps(), s.simulations)
 }
 
 // shareErrorResponses points an operation's error responses at the shared ones, and folds
@@ -483,11 +539,24 @@ func shareErrorResponses(_ *huma.OpenAPI, operation *huma.Operation) {
 // spec, whichever half of it declares the operation.
 type operationSummary struct {
 	method, path string
+	// id is the operation's OperationID, as declared.
+	id string
 	// public is an operation declaring no security at all, reached before there is a
 	// caller to classify.
 	public bool
 	// open is an operation marked x-client-accessible.
 	open bool
+	// maxBody and bodyTimeout are the operation's MaxBodyBytes and BodyReadTimeout, 0 for one
+	// that takes no body.
+	maxBody     int64
+	bodyTimeout time.Duration
+}
+
+// nameHumaOperation names the operation a huma.Register declared for the access line, by its id
+// with the first letter upper-cased (pascalCase).
+func nameHumaOperation(ctx huma.Context, next func(huma.Context)) {
+	nameOperation(ctx.Context(), pascalCase(ctx.Operation().OperationID))
+	next(ctx)
 }
 
 // specifiedOperations lists every operation document declares.
@@ -505,8 +574,12 @@ func specifiedOperations(document *huma.OpenAPI) []operationSummary {
 			operations = append(operations, operationSummary{
 				method: method,
 				path:   path,
+				id:     operation.OperationID,
 				public: operation.Security != nil && len(operation.Security) == 0,
 				open:   open,
+
+				maxBody:     operation.MaxBodyBytes,
+				bodyTimeout: operation.BodyReadTimeout,
 			})
 		}
 	}
@@ -572,14 +645,4 @@ func tidy(value any) any {
 		return float
 	}
 	return value
-}
-
-// object returns the mapping under key, adding an empty one when there is none.
-func object(parent map[string]any, key string) map[string]any {
-	if child, ok := parent[key].(map[string]any); ok {
-		return child
-	}
-	child := map[string]any{}
-	parent[key] = child
-	return child
 }

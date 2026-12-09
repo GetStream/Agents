@@ -32,13 +32,17 @@ VERSION=vX.Y.Z
 mkdir -p /tmp/router-release
 docker run --rm --platform linux/arm64 \
   -v "$PWD":/src:ro -v "$(go env GOMODCACHE)":/go/pkg/mod -v /tmp/router-release:/out \
-  -e GOWORK=off -e GOPROXY=off -e GOTOOLCHAIN=local -e VERSION="$VERSION" \
+  -e GOWORK=off -e GOPROXY=off -e GOTOOLCHAIN=local -e GOEXPERIMENT=simd -e VERSION="$VERSION" \
   -w /src/acceleration golang:1.27-bookworm bash -c '
     apt-get -qq update && apt-get -qq install -y --no-install-recommends \
       pkg-config libopus-dev libopusfile-dev libsoxr-dev >/dev/null
     CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X main.release=$VERSION" \
       -o /out/router-linux-arm64 ./cmd/router'
 ```
+
+`GOEXPERIMENT=simd` builds the vector kernels of the Opus codec and of the echo canceller,
+as CI and `acceleration/Dockerfile` do; without it phone echo cancellation runs in pure Go at
+about five times the cost.
 
 `GOWORK=off` because `go.work` otherwise puts the module in workspace mode, which the build
 refuses; `GOPROXY=off` builds from the host module cache, so the container uses exactly the
@@ -101,12 +105,12 @@ not through Daytona Secrets.
 AI-2462 proved it live on prod us-east4: `run_code` `GET api.github.com/user` through the proxy
 answered 200, and the token never reached the sandbox.
 
-- The values are in GetStream/chat on branch `thierry/accelerate-gke`, not master. Staging's file
+- The values are in GetStream/chat on `master`. Staging's file
   is `infra/shards/us-east1-acceleration/accelerate-staging.yaml`. Each prod shard has its own
   file, `infra/shards/<region>-acceleration/accelerate-prod.yaml`.
 - `router.sandboxProxy` holds `enabled`, `broker: proxy`, the public URL (it holds the proxy port)
   and the LoadBalancer's reserved address. The accelerate chart (`infra/charts/accelerate`, same
-  branch) renders the Service from them.
+  repo) renders the Service from them.
 - `router.overlapDeploy.holdSandboxProxy: true` makes devrun hold the proxy port :8091.
   `router.overlapDeploy.devrunImage` pins the devrun that can hold it (chat #19840).
 - The CA certificate and key are two secrets, `ROUTER_CODE_SANDBOX_PROXY_CA_CERT` and
@@ -128,13 +132,12 @@ Verify after an apply, on each shard (AI-2461, AI-2464):
 Every prod region has a public hostname, `https://accelerate-<region>.gcp.stream-io-api.com`: all
 three are behind the global load balancer (`accelerate_prod_regions` in
 `infra/dns/gcp-stream-io-api-com/accelerate_global_lb.tf`). To test a region, call its hostname as
-the app. Prod runs `authMode: proxy` with `proxyDeclaresKind: true`, so send `X-Stream-App-Id:
-<app>` and `Stream-Auth-Type: server` (`acceleration/internal/auth/auth.go`,
-`proxied.Authenticate`). Also send `X-Stream-Api-Key-Id: <the app's public key>` (`APIKeyIDHeader`,
-`auth.go:112-118`) and `X-Stream-Actor-Name: <your name>`. Without the key header, the router
-records the run's usage with no API key and raises the `unattributed` usage alert. This happened on
-prod us-west1 and europe-west4 on 2026-11-03 21:28Z (AI-2464 E2E). The sandbox still reaches the
-shard's proxy on its public address.
+the app with `?api_key=<public key>` and a server HS256 JWT in `Authorization: Bearer <jwt>` (or,
+when talking directly to the router pod in `authMode: proxy`, a short-lived HS256 JWT signed with
+`ROUTER_AUTH_SIGNING_KEYS` containing `kind: "server"`, `app_id`, `organization_id`, and `api_key`).
+Without `api_key` in the proxy JWT claims, the router records the run's usage with no API key and
+raises the `unattributed` usage alert. This happened on prod us-west1 and europe-west4 on
+2026-11-03 21:28Z (AI-2464 E2E). The sandbox still reaches the shard's proxy on its public address.
 
 Datadog (AI-2463, chat #20097, `infra/shards/us-east4-acceleration/datadog/sandbox_egress.tf`):
 
@@ -169,7 +172,29 @@ A release is a tagged build, published once, then deployed per shard:
 - `rocky launch upload` both architectures once; the binary is shared by every shard.
 - `rocky launch deploy --shard <cluster> --env prod` per shard. The registry lock is global,
   so the three pointer moves run one after another; the restarts they trigger run in parallel.
-- Migrations run on start and take an advisory lock, so shards starting together are safe.
+  Run it from inside the private repo, or set `ROCKY_DIR` to that repo's `infra/` directory (a
+  checkout of its `master` branch). Without either, it stops with "could not locate infra/ directory"
+  before it takes the lock, so nothing moves.
+- Migrate every shard before any `launch deploy` of the release (AI-3286):
+  `rocky accelerate migrate --env prod --version <v>`. It runs the release's `router migrate`
+  as a Job in each prod cluster in turn (the chart's `templates/migrate-job.yaml`), with that
+  shard's settings: its `shard` and `shards` too, since `shard` picks the range its log ids are
+  drawn from. A failed Job runs once more (a trigger re-attach that misses its 3 s lock), then it
+  stops, before any pointer has moved. A rerun waits on a Job of the same release that is still
+  running rather than killing it mid-index; one of another release needs `--force`. Only then
+  deploy the shards, in any order. Staging runs the same step before its own deploys,
+  `rocky accelerate migrate --env staging --version <v>`: since AI-3695 it is two clusters too,
+  us-east1-acceleration and europe-west4-acceleration. Without it, each shard's
+  database was migrated only when that shard's first new router started, so new routers met
+  databases a column or table short for the length of the rollout (accelerate-v0.6.346 and
+  v0.6.354, 2026-11-16). Releases before `accelerate-v0.6.384` have no `router migrate`: for a
+  rollback to one, deploy the shards that serve no traffic first. Such a router migrates on
+  start, so on a shard that sets `postgres.migrate_dsn` it also needs the owner back in
+  `postgres.dsn` (`acceleration/README.md`, «A serving role that owns no table»).
+- Routers still migrate on start and take an advisory lock, so after the step above a start
+  finds nothing to do. A deployment that sets `postgres.migrate_dsn` never migrates on start,
+  and its routers refuse to start until `router migrate` has run
+  (`acceleration/README.md`, «A serving role that owns no table»).
   A migration has to be right for both databases: the global tables and the shard tables
   share one migration set.
 - Prod runs with the overlap deploy on, so a restarted pod drains its calls (up to 1 h),
@@ -177,21 +202,24 @@ A release is a tagged build, published once, then deployed per shard:
 
 ## The key encryption key
 
-A hosted router can unwrap its key encryption key with Cloud KMS at startup in place of holding
-it in `ROUTER_AUTH_KEK`: the steps (IAM role, the `gcloud kms encrypt` line, the two variables)
-are in `acceleration/README.md`, «The key encryption key in Cloud KMS». Ship the build first,
-with the values unchanged, then switch the values and restart: in that one change set
-`ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_V1_WRAPPED` and remove `ROUTER_AUTH_KEK` (and
-`ROUTER_AUTH_KEK_V1`) from the router's environment, because a router with both forms of a
-version refuses to start. Keep a copy of the plain key outside the deployment for rollback,
-and check that the pods start and open an existing connection. To roll back, restore
-`ROUTER_AUTH_KEK` from that copy and unset `ROUTER_AUTH_KMS_KEY` and `ROUTER_AUTH_KEK_V1_WRAPPED`.
+A hosted router unwraps its key encryption key with Cloud KMS at startup: `ROUTER_AUTH_KMS_KEY`
+and `ROUTER_AUTH_KEK_V<n>_WRAPPED`. The steps (IAM role, the `gcloud kms encrypt` line, the two
+variables) are in `acceleration/README.md`, «The key encryption key in Cloud KMS». The router
+refuses to start with a plain `ROUTER_AUTH_KEK` or `ROUTER_AUTH_KEK_V<n>` in its environment, and
+`ROUTER_DEV_KEK` (laptops and CI) beside a KMS setting. So a deployment that still holds a plain
+key switches its values on the build it runs (set the two variables, remove the plain ones,
+restart) before it takes a build that refuses them. Keep a copy of the plain key outside the
+deployment, and check that the pods start and open an existing connection. To roll back a new
+wrapped value, set `ROUTER_AUTH_KEK_V1_WRAPPED` back to the previous one and restart.
 
 ## Before and after
 
 - Commit and push first, and build from a clean tree: the version has to name a commit somebody else can check out.
 - Values and router are one deployment. Rolling the auth work also meant moving `ROUTER_AUTH_MODE` to `proxy`, because `noauth` had changed meaning underneath it. Render the chart, diff it against the live release, explain every line.
-- Migrations run on start. Additive is fine; anything else wants a plan first.
+- Migrations run in `rocky accelerate migrate` before the deploy (prod and staging), and again on start, or only in
+  `router migrate` where `postgres.migrate_dsn` is set. Routers of the release before keep
+  serving on the new schema until their shard is deployed, so additive is fine; anything else
+  wants a plan first.
 - Never roll back below `accelerate-v0.6.135`, the first tag with f38926d2 (#1182): an older
   router ignores `require_approval` on connector bindings, so their write tools run without
   the person's approval. This floor holds in every environment.

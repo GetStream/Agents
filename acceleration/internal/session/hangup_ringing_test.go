@@ -58,6 +58,7 @@ type RingingSuite struct {
 }
 
 func TestRingingSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(RingingSuite))
 }
 
@@ -69,7 +70,7 @@ func (s *RingingSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "session_ringing"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -78,7 +79,7 @@ func (s *RingingSuite) SetupTest() {
 	s.customer = "ringing-" + uuid.NewString()
 	s.number = fmt.Sprintf("+1512%07d", rand.IntN(10_000_000))
 	s.asked, s.stall, s.joining = nil, nil, nil
-	s.Require().NoError(s.store.RecordNumber(s.ctx, &store.PhoneNumber{
+	s.Require().NoError(s.store.PhoneNumbers.Insert(s.ctx, &store.PhoneNumber{
 		E164: s.number, Vendor: "telnyx", Country: "US", CustomerID: s.customer, PurchasedAt: time.Now().UTC(),
 	}))
 	s.manager = s.manages()
@@ -273,8 +274,11 @@ func (s *RingingSuite) TestASessionSupersededWhileItsCallRingsLeavesItToTheNewOn
 func (s *RingingSuite) TestASessionTurnedAwayForAnIdAlreadyHeldLeavesTheCallRinging() {
 	spec := s.places()
 	spec.ID = uuid.NewString()
+	// Another customer's session of the id: a second Create of the same customer's id is refused
+	// at once, while this one is joining, so only a session in another customer's name reaches
+	// the turn-away after the join.
 	other := spec
-	other.UserID = "another-instance"
+	other.CustomerID = "another-customer"
 	joining := make(chan struct{})
 	s.mu.Lock()
 	s.joining = joining
@@ -291,7 +295,7 @@ func (s *RingingSuite) TestASessionTurnedAwayForAnIdAlreadyHeldLeavesTheCallRing
 	s.Require().ErrorIs(<-refused, ErrSessionExists)
 	s.settled()
 
-	s.True(s.manager.Running(held.ID()), "the session holding the id was ended")
+	s.True(s.manager.Running(held.Spec().CustomerID, held.ID()), "the session holding the id was ended")
 	s.False(s.hungUp(), "the session turned away hung up the call another one holds")
 	s.Empty(s.outcome(held))
 }

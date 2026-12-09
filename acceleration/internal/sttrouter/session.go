@@ -3,6 +3,7 @@ package sttrouter
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"sync"
 	"sync/atomic"
@@ -11,8 +12,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -36,8 +41,12 @@ type Session struct {
 	// cancel ends the context reopen starts the next candidate under. Nil when there is no
 	// such context.
 	cancel context.CancelFunc
+	// call is the context of the call. The goroutines of the session start under it.
+	call context.Context
 
 	events chan stt.Event
+	// spent is set once the session's money ran out (unpaid), for good: a failover clears failed.
+	spent atomic.Bool
 	// failed is set once the provider reports a fatal error. The caller has been told, and
 	// the provider hears nothing more, so later audio is dropped rather than failing once
 	// per frame.
@@ -53,22 +62,31 @@ type Session struct {
 	// each vendor the audio that vendor took. Guarded by mu.
 	streamed map[stt.STT]*streamedAudio
 	// lease holds a minute of audio while the session streams, so the other routers count
-	// it before its turns are recorded.
+	// it before its turns are recorded. It follows the model serving the session (swap). Guarded
+	// by mu.
 	lease *routing.Lease
 
 	closeOnce sync.Once
 }
 
+// leaseRenew is how often a session's lease is renewed, for three times as long.
+var leaseRenew = routing.LeaseRenew
+
 // leaseMinute is what a minute of streaming is held at.
 var leaseMinute = pricing.Quantities{pricing.AudioMs: 60_000}
 
-// streamedAudio is audio a provider took and no row has billed yet.
+// streamedAudio is audio a provider took and no row has billed yet, and what its timing line
+// says it took in all, from when, and what the rows that billed it after its turns cost.
 type streamedAudio struct {
-	config routing.ProviderConfig
-	ms     float64
+	config          routing.ProviderConfig
+	ms              float64
+	total           float64
+	firstAt         time.Time
+	unsettledMicros int64
 }
 
 func newSession(
+	ctx context.Context,
 	provider stt.STT,
 	config routing.ProviderConfig,
 	owner routing.Owner,
@@ -77,6 +95,7 @@ func newSession(
 	cancel context.CancelFunc,
 ) *Session {
 	session := &Session{
+		call:     ctx,
 		provider: provider,
 		config:   config,
 		owner:    owner,
@@ -88,24 +107,30 @@ func newSession(
 		readAhead: make(chan chan struct{}),
 		done:      make(chan struct{}),
 		streamed:  map[stt.STT]*streamedAudio{},
-		lease:     routing.StartLease(recorder, config, owner, "stt", uuid.NewString(), leaseMinute),
 	}
-	go session.forward()
+	session.lease = session.leaseOf(config)
+	// Stamped here, as audio may reach the provider before forward runs.
+	started := time.Now()
+	goroutine.Go(ctx, func() { session.forward(started) })
 	return session
 }
 
 // ProcessAudio streams audio to the selected provider, and drops it once the provider has
-// failed for good.
+// failed for good. Once the session's money runs out it answers why, once, and ends it.
 func (s *Session) ProcessAudio(pcm stt.PcmData, participant stt.Participant) error {
-	if s.failed.Load() {
+	if s.failed.Load() || s.spent.Load() {
 		return nil
 	}
 	s.mu.Lock()
-	provider, config := s.provider, s.config
+	provider, config, lease := s.provider, s.config, s.lease
 	s.mu.Unlock()
+	if err := s.unpaid(lease); err != nil {
+		return err
+	}
 	err := provider.ProcessAudio(pcm, participant)
 	if err == nil {
 		s.took(provider, config, pcm.DurationMs())
+		lease.Used(pricing.AudioMs, pcm.DurationMs())
 	}
 	if err != nil && s.toldOf(provider) {
 		// The provider failed while this frame was on its way to it. The caller hears of
@@ -113,6 +138,57 @@ func (s *Session) ProcessAudio(pcm stt.PcmData, participant stt.Participant) err
 		return nil
 	}
 	return err
+}
+
+// maxRefusals is how many renewals of its lease in a row are refused before a session ends: one
+// alone may come from another reservation that is soon let go. At real time they are LeaseRenew
+// apart. Audio sent faster than real time is renewed after each minute of it, so they can come
+// close together.
+const maxRefusals = 2
+
+// unpaid is why the session may take no more audio: maxRefusals renewals of its lease in a row
+// were refused because money ran out, or one because the organization is suspended. It ends the
+// session, which still transcribes and bills the audio it took, so its events close after the
+// last transcript. Money that could not be checked (policy.Transient) counts for nothing.
+func (s *Session) unpaid(lease *routing.Lease) error {
+	err := refusedFor(lease)
+	if err == nil {
+		return nil
+	}
+	if !s.spent.CompareAndSwap(false, true) {
+		return nil
+	}
+	// Off the caller's goroutine, since closing may wait on the vendor for the last words.
+	goroutine.Go(s.call, func() { _ = s.Close() })
+	return stack.Wrap(err)
+}
+
+// refusedFor is the refusal of the lease that ends a session, nil while none does.
+func refusedFor(lease *routing.Lease) error {
+	err, refusals, _ := lease.Refusals()
+	if refusals >= maxRefusals || errors.Is(err, policy.ErrSuspended) {
+		return err
+	}
+	return nil
+}
+
+// Unpaid reports whether the session's money ran out: it ended for that (unpaid), or its next
+// audio ends it.
+func (s *Session) Unpaid() bool {
+	s.mu.Lock()
+	lease := s.lease
+	s.mu.Unlock()
+	return s.spent.Load() || refusedFor(lease) != nil
+}
+
+// RefusedSince is when the first of the refusals of the session's lease in a row was, zero when
+// the last it was granted.
+func (s *Session) RefusedSince() time.Time {
+	s.mu.Lock()
+	lease := s.lease
+	s.mu.Unlock()
+	_, _, since := lease.Refusals()
+	return since
 }
 
 // toldOf reports whether the caller hears of provider's failure, or of the next model
@@ -185,7 +261,7 @@ func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		s.mu.Lock()
 		s.closed = true
-		provider := s.provider
+		provider, lease := s.provider, s.lease
 		s.mu.Unlock()
 		err = provider.Close()
 		// After the provider has closed: a provider started under this context may hold its
@@ -193,7 +269,7 @@ func (s *Session) Close() error {
 		if s.cancel != nil {
 			s.cancel()
 		}
-		s.lease.Stop()
+		lease.Stop()
 	})
 	return err
 }
@@ -201,33 +277,44 @@ func (s *Session) Close() error {
 // forward relays provider events and records statistics as they pass. A refusal the next
 // candidate takes over from is not passed on: the caller hears of the Failover instead.
 // When no candidate takes over, the caller hears the refusal, as if none had been asked.
-func (s *Session) forward() {
+func (s *Session) forward(startedAt time.Time) {
 	defer close(s.done)
 	defer close(s.events)
 
-	current := &relay{provider: s.provider, config: s.config}
+	current := &relay{provider: s.provider, config: s.config, startedAt: startedAt}
 	var refused []string
+	attemptedFailover := false
 	for {
 		event, open := s.next(current)
 		if !open {
 			// Before the events close, so whoever waits on them waits for the last row.
 			s.billUnsettled(nil)
+			s.logTiming(current)
 			return
 		}
-		if failure, ok := event.(stt.Error); ok && failure.Fatal && !transportDrop(failure) && s.reopen != nil {
+		if failure, ok := event.(stt.Error); ok && failure.Fatal && !transportDrop(failure) && s.reopen != nil && !attemptedFailover && !s.isClosed() {
+			attemptedFailover = true
 			from := current.config.Name()
 			refused = append(refused, from)
 			if next, nextConfig, err := s.reopenAnswering(refused); err == nil && s.swap(current.provider, next, nextConfig) {
 				routing.CountHandover(routing.STT, current.config, failure.Err)
 				s.billUnsettled(current.provider)
+				s.logTiming(current)
 				// Before the Failover is passed on: a write that fails meanwhile went to next.
-				current = &relay{provider: next, config: nextConfig}
+				current = &relay{provider: next, config: nextConfig, startedAt: time.Now()}
+				attemptedFailover = false
 				s.pass(current, stt.Failover{Provider: nextConfig.Provider, Model: nextConfig.Model, From: from, Err: failure.Err})
 				continue
 			}
 		}
 		s.pass(current, event)
 	}
+}
+
+func (s *Session) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 // reopenAnswering starts the next candidate, and answers a failed write while it does: the
@@ -241,10 +328,18 @@ func (s *Session) reopenAnswering(refused []string) (stt.STT, routing.ProviderCo
 		err      error
 	}
 	result := make(chan opened, 1)
-	go func() {
+	goroutine.Go(s.call, func() {
+		delivered := false
+		defer func() {
+			if !delivered {
+				// goroutine.Go recovers panics; always deliver a result so forward cannot hang.
+				result <- opened{err: errors.New("sttrouter: reopen panicked")}
+			}
+		}()
 		next, config, err := s.reopen(refused)
+		delivered = true
 		result <- opened{provider: next, config: config, err: err}
-	}()
+	})
 	for {
 		select {
 		case opened := <-result:
@@ -262,6 +357,15 @@ type relay struct {
 	// ahead is what was read to answer a failed write and not passed on yet. It stops at a
 	// fatal error, so nothing the provider sends after one is read.
 	ahead []stt.Event
+
+	// What the provider's timing line says, kept by forward alone: when it started serving,
+	// when its first transcript was read, what its turns cost (a failed row bills no audio; its
+	// unsettled audio is streamedAudio's), and the fatal error that ended it.
+	startedAt         time.Time
+	firstTranscriptAt time.Time
+	costMicros        int64
+	errorCode         string
+	errorMessage      string
 }
 
 // next returns the provider's next event, observed, and reads ahead for a failed write
@@ -329,18 +433,36 @@ func (s *Session) swap(refusing, next stt.STT, config routing.ProviderConfig) bo
 		return false
 	}
 	s.provider, s.config = next, config
+	if s.lease == nil {
+		// The model that refused billed nothing, so nothing was held.
+		s.lease = s.leaseOf(config)
+	} else {
+		s.lease.Move(config)
+	}
 	s.mu.Unlock()
 	s.failed.Store(false)
 
 	// Off this goroutine, since closing may wait on the vendor for the last words of the
 	// call: ElevenLabs's Close flushes for up to FlushTimeout (elevenlabs.go, flush).
-	go func() { _ = refusing.Close() }()
+	goroutine.Go(s.call, func() { _ = refusing.Close() })
 	return true
+}
+
+// leaseOf holds a minute of audio on the model, nil when it bills nothing.
+func (s *Session) leaseOf(config routing.ProviderConfig) *routing.Lease {
+	// A vendor the router measures bills the audio it takes, turn or not, so a renewal bills
+	// what it took since the last row first: a stream that settles no turn is refused once its
+	// audio spent the money.
+	return routing.StartLeaseEvery(s.recorder, config, s.owner, "stt", uuid.NewString(), leaseMinute, leaseRenew, 3*leaseRenew,
+		func() { s.billUnsettled(nil) })
 }
 
 func (s *Session) observe(current *relay, event stt.Event) {
 	switch typed := event.(type) {
 	case stt.Transcript:
+		if current.firstTranscriptAt.IsZero() {
+			current.firstTranscriptAt = time.Now()
+		}
 		// Only settled transcripts are billable work; interim ones are revisions of a
 		// turn that has not finished yet.
 		if !typed.Final() {
@@ -367,6 +489,7 @@ func (s *Session) observe(current *relay, event stt.Event) {
 			stat.Estimated()
 		}
 		s.recorder.Record(current.config, stat)
+		current.costMicros += s.recorder.QuoteStat(current.config, stat).CostMicros
 
 	case stt.Error:
 		stat := routing.Stat{
@@ -386,10 +509,43 @@ func (s *Session) observe(current *relay, event stt.Event) {
 			// socket that dropped as a fatal error with the context read or write, and the
 			// next session can still reach the model.
 			stat.Fatal = !transportDrop(typed)
+			// The first is what ended the provider's part of the session.
+			if current.errorCode == "" {
+				current.errorCode, current.errorMessage = stat.ErrorCode, stat.ErrorMessage
+			}
 		}
 		s.recorder.Record(current.config, stat)
 	}
 }
+
+// logTiming writes the "speech transcription timing" line for what one provider served of
+// the session: all of it, or what it served until it refused the session and the next
+// candidate took over, which then has a line of its own. Time to first byte runs from the
+// first audio the provider took to the first transcript read from it, interim ones included.
+func (s *Session) logTiming(current *relay) {
+	var audioMs float64
+	var firstAudioAt time.Time
+	costMicros := current.costMicros
+	s.mu.Lock()
+	if streamed := s.streamed[current.provider]; streamed != nil {
+		audioMs, firstAudioAt = streamed.total, streamed.firstAt
+		costMicros += streamed.unsettledMicros
+	}
+	s.mu.Unlock()
+	logged := append(routing.LoggedCall(s.owner.CallID, s.owner, current.config), "audio_ms", int64(audioMs))
+	// No transcript, or one read before any audio was taken, answers none of it.
+	if !firstAudioAt.IsZero() && !current.firstTranscriptAt.Before(firstAudioAt) {
+		logged = append(logged, "ttfb_ms", milliseconds(current.firstTranscriptAt.Sub(firstAudioAt)))
+	}
+	logged = append(logged, "duration_ms", milliseconds(time.Since(current.startedAt)),
+		"cost_micros", costMicros, "success", current.errorCode == "", "error_code", current.errorCode)
+	if current.errorMessage != "" {
+		logged = append(logged, "error", store.SafeLogText(current.errorMessage))
+	}
+	slog.Info("speech transcription timing", logged...)
+}
+
+func milliseconds(elapsed time.Duration) float64 { return float64(elapsed.Microseconds()) / 1000 }
 
 // took counts audio a provider accepted, against the config it was routed under.
 func (s *Session) took(provider stt.STT, config routing.ProviderConfig, ms float64) {
@@ -397,10 +553,11 @@ func (s *Session) took(provider stt.STT, config routing.ProviderConfig, ms float
 	defer s.mu.Unlock()
 	streamed := s.streamed[provider]
 	if streamed == nil {
-		streamed = &streamedAudio{config: config}
+		streamed = &streamedAudio{config: config, firstAt: time.Now()}
 		s.streamed[provider] = streamed
 	}
 	streamed.ms += ms
+	streamed.total += ms
 }
 
 // claim is the whole milliseconds of audio the provider took since it was last billed, which
@@ -419,10 +576,11 @@ func (s *Session) claim(provider stt.STT) int64 {
 }
 
 // billUnsettled records the audio the providers the router measures took and no turn has
-// billed: what such a vendor heard after its last turn, when it refuses the session or the
-// session ends, which it bills every second of. Nil bills every provider's. A vendor that
-// measures itself reports what it bills on its turns, so what it took after them is not
-// billed. The row is the router's own measure and times nothing the provider did.
+// billed: what such a vendor heard after its last turn, when its lease is renewed, it refuses
+// the session or the session ends, which it bills every second of. Nil bills every provider's.
+// A vendor that measures itself reports what it bills on its turns, so what it took after them
+// is not billed. The row is the router's own measure and times nothing the provider did. What
+// it costs is kept for the provider's timing line.
 func (s *Session) billUnsettled(only stt.STT) {
 	s.mu.Lock()
 	var providers []stt.STT
@@ -446,6 +604,10 @@ func (s *Session) billUnsettled(only stt.STT) {
 		stat := routing.Stat{Owner: s.owner, StartedAt: time.Now().UTC(), Usage: routing.Usage{AudioMs: ms}, Success: true, Unmeasured: true}
 		stat.MeasuredByRouter()
 		s.recorder.Record(config, stat)
+		micros := s.recorder.QuoteStat(config, stat).CostMicros
+		s.mu.Lock()
+		s.streamed[provider].unsettledMicros += micros
+		s.mu.Unlock()
 	}
 }
 

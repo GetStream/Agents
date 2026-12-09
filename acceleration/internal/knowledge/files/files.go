@@ -14,7 +14,8 @@ package files
 import (
 	"bufio"
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -28,18 +29,25 @@ import (
 	"github.com/hibiken/asynq"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/extract"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/files/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 // TaskRead is the task that reads one uploaded file into its knowledge base.
-const TaskRead = "knowledge:file:read"
+const TaskRead = filestasks.TypeReadFile
 
 // MaxBytes is the largest file one upload takes: a manual of a few hundred pages with its
 // pictures in it.
@@ -63,11 +71,10 @@ const (
 	// defaultQueue is a queue of its own: an asynq worker given a task it has no handler for
 	// fails it, so the files and the urls are not read from one queue.
 	defaultQueue = "knowledge-files"
-	// readTimeout is reading the file, then every picture in it four at a time.
-	readTimeout = 30 * time.Minute
-	// maxRetry is how many more times a read that failed for a reason that may pass is tried
-	// before the document is marked failed.
-	maxRetry = 3
+	// overtakenTimeout bounds what a read does with passages of a document that was removed.
+	overtakenTimeout = 30 * time.Second
+	// writeAttempts bounds a read whose passages are met by removals or by older reads.
+	writeAttempts = 3
 	// concurrency is how many files are read at once. A PDF is read in an engine of its own
 	// with up to 512 MiB, so few.
 	concurrency = 2
@@ -78,10 +85,14 @@ type Reader interface {
 	Read(ctx context.Context, request ocrrouter.Request) (ocrrouter.Reading, error)
 }
 
-// Options configures a Service. Everything but OCR is required.
+// Options configures a Service. Either Tasks (preferred, shared internal/tasks runtime)
+// or Redis (standalone test setup) must be set. Everything else but OCR is required.
 type Options struct {
 	Store *store.Store
-	// Redis is the broker the reads are queued on.
+	// Tasks is the shared task manager (preferred). When set, Service owns no private
+	// asynq.Server; the caller registers filestasks.Register on the shared Registry.
+	Tasks tasks.Manager
+	// Redis is the broker used only when Tasks is nil (standalone test setup).
 	Redis asynq.RedisConnOpt
 	// Bucket keeps a file until it is read.
 	Bucket *blob.Bucket
@@ -97,20 +108,18 @@ type Options struct {
 	ChunkSize int
 	// Limits bound how much larger a file's passages can be than the file.
 	Limits ingest.Limits
-	// CheckInterval is how often the worker looks for reads that are due, and how long a
-	// failed one waits before it is tried again. Zero is asynq's defaults.
+	// CheckInterval overrides polling/retry intervals in standalone test mode.
 	CheckInterval time.Duration
-	// Queue is the asynq queue the reads go through, "knowledge-files" when empty.
+	// Queue overrides the queue prefix in standalone test mode.
 	Queue  string
 	Logger *slog.Logger
 }
 
-// Service takes uploads and is the worker that reads them.
+// Service takes uploads and processes ReadFile tasks.
 type Service struct {
 	store     *store.Store
-	queue     *asynq.Client
-	queueName string
-	worker    *asynq.Server
+	tasks     tasks.Manager
+	owned     *asynqbackend.Backend
 	bucket    *blob.Bucket
 	extractor *extract.Extractor
 	knowledge *metered.Knowledge
@@ -120,13 +129,13 @@ type Service struct {
 	logger    *slog.Logger
 }
 
-// New validates the options and returns a Service. Nothing is read until Start.
+// New validates the options and returns a Service.
 func New(options Options) (*Service, error) {
 	switch {
 	case options.Store == nil:
 		return nil, errors.New("files: a store is required")
-	case options.Redis == nil:
-		return nil, errors.New("files: a redis to queue the reads on is required")
+	case options.Tasks == nil && options.Redis == nil:
+		return nil, errors.New("files: a task manager or redis to queue the reads on is required")
 	case options.Bucket == nil:
 		return nil, errors.New("files: a bucket to keep the files in is required")
 	case options.Extractor == nil:
@@ -140,26 +149,10 @@ func New(options Options) (*Service, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	if options.Queue == "" {
-		options.Queue = defaultQueue
-	}
 
-	config := asynq.Config{
-		Concurrency: concurrency,
-		Queues:      map[string]int{options.Queue: 1},
-		LogLevel:    asynq.WarnLevel,
-	}
-	if interval := options.CheckInterval; interval > 0 {
-		config.TaskCheckInterval = interval
-		config.DelayedTaskCheckInterval = interval
-		config.RetryDelayFunc = func(int, error, *asynq.Task) time.Duration { return interval }
-	}
-
-	return &Service{
+	s := &Service{
 		store:     options.Store,
-		queue:     asynq.NewClient(options.Redis),
-		queueName: options.Queue,
-		worker:    asynq.NewServer(options.Redis, config),
+		tasks:     options.Tasks,
 		bucket:    options.Bucket,
 		extractor: options.Extractor,
 		knowledge: options.Knowledge,
@@ -167,20 +160,57 @@ func New(options Options) (*Service, error) {
 		chunkSize: options.ChunkSize,
 		limits:    options.Limits,
 		logger:    options.Logger,
-	}, nil
+	}
+
+	if s.tasks == nil {
+		reg := tasks.NewRegistry()
+		filestasks.Register(reg, filestasks.Deps{Reader: s})
+		cfg := config.Defaults().Async
+		cfg.Backend = config.AsyncBackendAsynq
+		cfg.Scope = config.AsyncScopeShard
+		cfg.Worker.Enabled = true
+		cfg.Worker.Queues = []string{string(tasks.QueueKnowledgeFiles)}
+		cfg.Worker.Concurrency = concurrency
+		cfg.Worker.QueueConcurrency = map[string]int{string(tasks.QueueKnowledgeFiles): concurrency}
+		cfg.Scheduler.Enabled = false
+		prefix := ""
+		if options.Queue != "" && options.Queue != defaultQueue {
+			prefix = options.Queue + ":"
+		}
+		backend, err := asynqbackend.New(asynqbackend.Options{
+			Config:        cfg,
+			Registry:      reg,
+			ShardRedis:    options.Redis,
+			QueuePrefix:   prefix,
+			CheckInterval: options.CheckInterval,
+			Metrics:       tasks.NewMetrics(nil),
+			Logger:        options.Logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.owned = backend
+		s.tasks = tasks.NewManager(backend)
+	}
+	return s, nil
 }
 
-// Start begins reading the files queued, including any left from before a restart.
+// Start begins reading queued files when Service owns a standalone worker (test mode).
+// When wired via Options.Tasks, the shared asynqbackend.Runtime owns worker lifecycle.
 func (s *Service) Start() error {
-	mux := asynq.NewServeMux()
-	mux.HandleFunc(TaskRead, s.process)
-	return s.worker.Start(mux)
+	if s.owned == nil {
+		return nil
+	}
+	return s.owned.Start(context.Background())
 }
 
-// Close lets the reads in flight finish, then stops the worker, the queue and the extractor.
+// Close releases the extractor and any standalone worker owned by Service.
 func (s *Service) Close() error {
-	s.worker.Shutdown()
-	return errors.Join(s.queue.Close(), s.extractor.Close())
+	var err error
+	if s.owned != nil {
+		err = s.owned.Close()
+	}
+	return errors.Join(err, s.extractor.Close())
 }
 
 // Upload is a file sent to a knowledge base.
@@ -216,7 +246,10 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 	}
 
 	key := objectKey(upload.CustomerID, upload.Source)
-	written, err := s.bucket.Write(ctx, key, upload.ContentType, body)
+	// The digest is taken as the file is kept, so a sync can tell the file in its folder from
+	// another one of the same name without the file being sent again.
+	digest := sha256.New()
+	written, err := s.bucket.Write(ctx, key, upload.ContentType, io.TeeReader(body, digest))
 	if err != nil {
 		return store.KnowledgeDocument{}, err
 	}
@@ -226,14 +259,15 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 		Source:      upload.Source,
 		ContentType: upload.ContentType,
 		Bytes:       written,
+		Sha256:      hex.EncodeToString(digest.Sum(nil)),
 		ObjectKey:   key,
 	}
-	if err := s.store.PendKnowledgeFile(ctx, &document); err != nil {
+	if err := s.store.KnowledgeDocuments.Pend(ctx, &document); err != nil {
 		return store.KnowledgeDocument{}, errors.Join(err, s.bucket.Delete(context.WithoutCancel(ctx), key))
 	}
 	if err := s.enqueue(ctx, document); err != nil {
-		_, failErr := s.store.FailKnowledgeFile(context.WithoutCancel(ctx), document.CustomerID, document.ID, key,
-			"The file could not be queued to be read. Upload it again.", true)
+		_, failErr := s.store.KnowledgeDocuments.Fail(context.WithoutCancel(ctx), document.CustomerID, document.ID, key,
+			"The file could not be queued to be read. Upload it again.", errcode.InternalError, true)
 		return store.KnowledgeDocument{}, errors.Join(err, failErr, s.bucket.Delete(context.WithoutCancel(ctx), key))
 	}
 	return document, nil
@@ -242,7 +276,7 @@ func (s *Service) Upload(ctx context.Context, upload Upload) (store.KnowledgeDoc
 // Forget deletes the file of a document removed before it was read. The read finds the
 // document gone and stops; this frees the bucket sooner.
 func (s *Service) Forget(ctx context.Context, document store.KnowledgeDocument) error {
-	if document.ObjectKey == "" {
+	if !document.WaitsForFile() {
 		return nil
 	}
 	return s.bucket.Delete(ctx, document.ObjectKey)
@@ -253,7 +287,7 @@ func (s *Service) Forget(ctx context.Context, document store.KnowledgeDocument) 
 // is a second file and the read of the first can tell it was overtaken.
 func objectKey(customerID, source string) string {
 	name := path.Base(strings.ReplaceAll(source, "\\", "/"))
-	if name == "." || name == "/" || name == "" {
+	if name == "." || name == ".." || name == "/" || name == "" {
 		name = "file"
 	}
 	return customerID + "/" + uuid.NewString() + "/" + name
@@ -262,16 +296,7 @@ func objectKey(customerID, source string) string {
 // uploadOrigin is whose work a read is when no key was carried in the task.
 var uploadOrigin = routing.JobOrigin("upload")
 
-// readPayload names the file a task reads: the document, and the object it was uploaded
-// as, which is how the read knows the document is still waiting for this file.
-type readPayload struct {
-	CustomerID  string               `json:"customer_id"`
-	ID          string               `json:"id"`
-	ObjectKey   string               `json:"object_key"`
-	Attribution *routing.Attribution `json:"attribution,omitempty"`
-}
-
-func (p readPayload) owner() routing.Owner {
+func ownerOf(p filestasks.ReadFile) routing.Owner {
 	owner := routing.Owner{CustomerID: p.CustomerID}
 	if p.Attribution != nil {
 		owner.Attribution = *p.Attribution
@@ -283,21 +308,11 @@ func (p readPayload) owner() routing.Owner {
 }
 
 func (s *Service) enqueue(ctx context.Context, document store.KnowledgeDocument) error {
-	queued := readPayload{CustomerID: document.CustomerID, ID: document.ID, ObjectKey: document.ObjectKey}
+	queued := filestasks.ReadFile{CustomerID: document.CustomerID, ID: document.ID, ObjectKey: document.ObjectKey}
 	if asked := routing.AttributionFrom(ctx); asked.APIKey != "" {
 		queued.Attribution = &asked
 	}
-	payload, err := json.Marshal(queued)
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("files: queue a read of %s: %w", document.Source, err))
-	}
-	_, err = s.queue.EnqueueContext(ctx, asynq.NewTask(TaskRead, payload),
-		asynq.Queue(s.queueName),
-		asynq.TaskID(document.ObjectKey),
-		asynq.MaxRetry(maxRetry),
-		asynq.Timeout(readTimeout),
-	)
-	if err != nil {
+	if _, err := s.tasks.Publish(ctx, queued, tasks.WithTaskID(document.ObjectKey)); err != nil {
 		return stack.Wrap(fmt.Errorf("files: queue a read of %s: %w", document.Source, err))
 	}
 	return nil
@@ -307,8 +322,8 @@ func (s *Service) enqueue(ctx context.Context, document store.KnowledgeDocument)
 // again, while it waited or was read.
 var errOvertaken = errors.New("files: the document no longer waits for this file")
 
-// unreadable is a file no attempt will read, with what its sender is told.
-type unreadable struct{ reason string }
+// unreadable is a file that no attempt can read. It has the reason for its sender and the code.
+type unreadable struct{ reason, code string }
 
 func (u *unreadable) Error() string { return u.reason }
 
@@ -331,18 +346,9 @@ var spendRefusals = []error{
 	policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit,
 }
 
-// process is the worker's half of an upload: it reads the file, writes its passages,
-// records what happened and deletes the file.
-//
-// A read that failed for a reason that may pass, a vendor down or a write refused, is
-// returned to asynq to be tried again, with the reason on the row meanwhile. A file that
-// cannot be read, encrypted or damaged or without text, fails at once. Only a last failure
-// marks the document failed, and either way the file is deleted once nothing will read it.
-func (s *Service) process(ctx context.Context, task *asynq.Task) error {
-	var payload readPayload
-	if err := json.Unmarshal(task.Payload(), &payload); err != nil {
-		return fmt.Errorf("files: read the task: %v: %w", err, asynq.SkipRetry)
-	}
+// ProcessRead is the worker's half of an upload: it reads the file, writes its passages,
+// records what happened and deletes the file. Implements filestasks.FileReader.
+func (s *Service) ProcessRead(ctx context.Context, payload filestasks.ReadFile) error {
 	forget := func() {
 		if err := s.bucket.Delete(context.WithoutCancel(ctx), payload.ObjectKey); err != nil {
 			s.logger.Warn("could not delete an uploaded file", "key", payload.ObjectKey, "error", err)
@@ -358,8 +364,8 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 		return err
 	}
 
-	owned := s.knowledge.For(payload.owner())
-	ctx = routing.WithAttribution(ctx, payload.owner().Attribution)
+	owned := s.knowledge.For(ownerOf(payload))
+	ctx = routing.WithAttribution(ctx, ownerOf(payload).Attribution)
 	err = s.read(ctx, owned, payload, &document)
 	if errors.Is(err, errOvertaken) {
 		forget()
@@ -370,30 +376,33 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 		s.logger.Info("read a file into a knowledge base",
 			"source", document.Source, "namespace", document.Namespace,
 			"pages", document.Pages, "passages", document.Passages)
+		tasks.RecordResult(ctx, document)
 		return nil
 	}
 
-	retried, _ := asynq.GetRetryCount(ctx)
-	limit, _ := asynq.GetMaxRetry(ctx)
+	retried, _ := tasks.RetryCount(ctx)
+	limit, _ := tasks.MaxRetry(ctx)
 	var cannot *unreadable
 	var refused *unpaid
 	last := errors.As(err, &cannot) || retried >= limit
 	// Only the reasons that are the customer's own are written for them: the rest, a
 	// bucket path or a vendor's answer, stay in the log.
-	reason := "The file could not be read yet, and is tried again."
+	reason, code := "The file could not be read yet, and is tried again.", errcode.Unavailable
 	switch {
 	case cannot != nil:
-		reason = cannot.reason
+		reason, code = cannot.reason, cannot.code
 	case errors.As(err, &refused) && last:
 		reason = "The file was not read, as nothing can be spent now: " + refused.why() + ". Upload it again once it can."
+		code = policy.Code(refused.err)
 	case refused != nil:
 		reason = "The file is not read yet, as nothing can be spent now: " + refused.why() + ". It is tried again."
+		code = policy.Code(refused.err)
 	case last:
-		reason = "The file could not be read. Upload it again."
+		reason, code = "The file could not be read. Upload it again.", session.FailureCode(err)
 	}
 	s.logger.Warn("could not read a file into a knowledge base",
 		"source", document.Source, "namespace", document.Namespace, "attempt", retried+1, "last", last, "error", err)
-	if _, failErr := s.store.FailKnowledgeFile(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, reason, last); failErr != nil {
+	if _, failErr := s.store.KnowledgeDocuments.Fail(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, reason, code, last); failErr != nil {
 		return errors.Join(err, failErr)
 	}
 	if !last {
@@ -403,9 +412,9 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 	return nil
 }
 
-// waiting is the document, while it still waits for the payload's file.
-func (s *Service) waiting(ctx context.Context, payload readPayload) (store.KnowledgeDocument, error) {
-	document, err := s.store.KnowledgeDocument(ctx, payload.CustomerID, payload.ID)
+// waiting is the document, with errOvertaken when it no longer waits for the payload's file.
+func (s *Service) waiting(ctx context.Context, payload filestasks.ReadFile) (store.KnowledgeDocument, error) {
+	document, err := s.store.KnowledgeDocuments.Get(ctx, payload.CustomerID, payload.ID)
 	if errors.Is(err, store.ErrNoKnowledgeDocument) {
 		return store.KnowledgeDocument{}, errOvertaken
 	}
@@ -413,7 +422,7 @@ func (s *Service) waiting(ctx context.Context, payload readPayload) (store.Knowl
 		return store.KnowledgeDocument{}, err
 	}
 	if document.ObjectKey != payload.ObjectKey {
-		return store.KnowledgeDocument{}, errOvertaken
+		return document, errOvertaken
 	}
 	return document, nil
 }
@@ -421,7 +430,7 @@ func (s *Service) waiting(ctx context.Context, payload readPayload) (store.Knowl
 // read reads the file, writes its passages, and removes what the document's last version
 // left past the end of this one. Writing first means a lookup landing mid-update reads
 // the new passages or the old ones rather than a gap.
-func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payload readPayload, document *store.KnowledgeDocument) error {
+func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payload filestasks.ReadFile, document *store.KnowledgeDocument) error {
 	// Reading scans and writing passages are paid for, so a customer whose write would be
 	// refused is not read for.
 	if err := owned.Admit(ctx); err != nil {
@@ -437,7 +446,11 @@ func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payloa
 	read, err := s.extractor.Extract(ctx, document.Source, data)
 	if err != nil {
 		if reason, ok := extract.ReasonOf(err); ok {
-			return &unreadable{reason: refusal(reason, err)}
+			code := errcode.DocumentUnreadable
+			if reason == extract.TooLarge {
+				code = errcode.DocumentTooLarge
+			}
+			return &unreadable{reason: refusal(reason, err), code: code}
 		}
 		return err
 	}
@@ -448,52 +461,104 @@ func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payloa
 	markdown := read.Markdown()
 	passages := ingest.Split(document.Source, markdown, s.chunkSize, s.limits)
 	if len(passages) == 0 {
-		return &unreadable{reason: "The file has no text in it."}
+		return &unreadable{reason: "The file has no text in it.", code: errcode.DocumentUnreadable}
 	}
 
+	document.Text = markdown
+	document.Pages = pagesOf(read)
+	for range writeAttempts {
+		finished, err := s.write(ctx, owned, payload, document, passages)
+		if err != nil || finished {
+			return err
+		}
+	}
+	return errWrittenOver
+}
+
+// errWrittenOver ends a read whose passages were met each time it wrote them.
+var errWrittenOver = errors.New("files: the passages were met by other writes each time they were written")
+
+// write writes a document's passages, and is false when the row no longer took them: they are to
+// be written again, unless the next look finds it overtaken.
+func (s *Service) write(
+	ctx context.Context, owned metered.OwnedKnowledge, payload filestasks.ReadFile, document *store.KnowledgeDocument, passages []knowledge.Document,
+) (bool, error) {
 	// A read takes long enough for the document to be removed or replaced meanwhile, and
 	// passages written for it then would bring it back. It is looked for again once
 	// written, since it can go between the look and the write. The look also counts the
 	// passages about to be written, so a write that stops part way is still deleted whole.
-	covered, err := s.store.CoverKnowledgeFile(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, len(passages))
+	covered, err := s.store.KnowledgeDocuments.Cover(ctx, payload.CustomerID, payload.ID, payload.ObjectKey, len(passages))
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !covered {
-		return errOvertaken
+		return false, errOvertaken
 	}
-	if err := owned.Upsert(ctx, document.Namespace, passages); err != nil {
-		return err
-	}
-	current, err := s.waiting(ctx, payload)
+	// A write that failed may have written some of them.
+	failed := owned.Upsert(ctx, document.Namespace, passages)
+	// Looked at whatever ended the write, the read's time running out included: a retry no
+	// longer knows what was written.
+	after, cancel := context.WithTimeout(context.WithoutCancel(ctx), overtakenTimeout)
+	defer cancel()
+	current, err := s.waiting(after, payload)
 	if errors.Is(err, errOvertaken) {
-		if _, gone := s.store.KnowledgeDocument(ctx, payload.CustomerID, payload.ID); errors.Is(gone, store.ErrNoKnowledgeDocument) {
-			if taken := owned.Delete(ctx, document.Namespace, ingest.IDs(document.Source, 0, len(passages))); taken != nil {
-				return fmt.Errorf("files: take back what was read for a document removed meanwhile: %w", taken)
-			}
-		}
-		return err
+		return false, s.overtaken(after, owned, payload, current, document, len(passages))
+	}
+	if failed != nil {
+		return false, failed
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	// A file that got shorter would otherwise leave its old tail behind, still findable
 	// and no longer in the file it claims to come from.
-	if err := owned.Delete(ctx, document.Namespace, ingest.IDs(document.Source, len(passages), current.Passages)); err != nil {
-		return err
+	tail := ingest.IDs(document.Source, len(passages), current.Passages)
+	failed = owned.Delete(ctx, document.Namespace, tail)
+	if failed == nil {
+		document.Passages = len(passages)
+		finished, err := s.store.KnowledgeDocuments.Finish(ctx, document, payload.ObjectKey)
+		if finished {
+			return true, nil
+		}
+		failed = err
 	}
+	// Whoever took the document since the look meets what was written. It does not know what was
+	// deleted, also by a delete that failed.
+	if len(tail) == 0 {
+		return false, failed
+	}
+	last, stop := context.WithTimeout(context.WithoutCancel(ctx), overtakenTimeout)
+	defer stop()
+	if now, err := s.waiting(last, payload); errors.Is(err, errOvertaken) {
+		return false, s.overtaken(last, owned, payload, now, document, len(passages))
+	}
+	return false, failed
+}
 
-	document.Text = markdown
-	document.Passages = len(passages)
-	document.Pages = pagesOf(read)
-	finished, err := s.store.FinishKnowledgeFile(ctx, document, payload.ObjectKey)
-	if err != nil {
-		return err
-	}
-	if !finished {
+// overtaken ends a read that wrote passages and then found the row, seen as now, no longer
+// waits for its file. A removal still holding the row may have deleted the passages before they
+// were written, so it is made to delete them again. With the row gone, or a removal that could
+// not be told, they are taken back here. A newer write of the document, or of one made of its
+// source since, keeps the row, which counts them too, and is written again if it has not finished,
+// also when it began while they were taken back.
+func (s *Service) overtaken(
+	ctx context.Context, owned metered.OwnedKnowledge, payload filestasks.ReadFile, now store.KnowledgeDocument, read *store.KnowledgeDocument, passages int,
+) error {
+	kept, err := s.store.KnowledgeDocuments.Interrupt(ctx, payload.CustomerID, payload.ID, read.Namespace, read.Source, passages)
+	if kept {
 		return errOvertaken
 	}
-	return nil
+	// A base's delete holds documents that are found until the base is dropped.
+	if err != nil && (!now.BeingRemoved() || now.State == store.KnowledgeDocumentIndexed) {
+		return err
+	}
+	if err := owned.Delete(ctx, read.Namespace, ingest.IDs(read.Source, 0, passages)); err != nil {
+		return fmt.Errorf("files: take back what was read for a document removed meanwhile: %w", err)
+	}
+	if _, err := s.store.KnowledgeDocuments.Interrupt(ctx, payload.CustomerID, payload.ID, read.Namespace, read.Source, passages); err != nil {
+		return err
+	}
+	return errOvertaken
 }
 
 // readPictures has every scanned page read for its text and figures, every page with
@@ -506,12 +571,13 @@ func (s *Service) read(ctx context.Context, owned metered.OwnedKnowledge, payloa
 // missing without it. A figure that cannot be read is left out: every model in
 // FiguresTarget failed it, which is more likely the picture than an outage, and reading
 // the file again would only pay for its scans twice.
-func (s *Service) readPictures(ctx context.Context, payload readPayload, read *extract.Document) error {
+func (s *Service) readPictures(ctx context.Context, payload filestasks.ReadFile, read *extract.Document) error {
 	scanned := read.Scanned()
 	if s.ocr == nil {
 		if len(scanned) > 0 && len(scanned) == len(read.Pages) {
 			return &unreadable{reason: "The file has no text in it: its pages are scanned pictures, " +
-				"and reading text from pictures is not available here. Upload a copy with a text layer."}
+				"and reading text from pictures is not available here. Upload a copy with a text layer.",
+				code: errcode.DocumentUnreadable}
 		}
 		return nil
 	}
@@ -525,7 +591,8 @@ func (s *Service) readPictures(ctx context.Context, payload readPayload, read *e
 	switch {
 	case errors.As(err, &tooMany):
 		return &unreadable{reason: fmt.Sprintf("The file has %d scanned pages, more than the %d read from their "+
-			"pictures. Split it, or upload a copy with a text layer.", tooMany.Scanned, tooMany.Limit)}
+			"pictures. Split it, or upload a copy with a text layer.", tooMany.Scanned, tooMany.Limit),
+			code: errcode.DocumentUnreadable}
 	case refusedSpend(err):
 		return &unpaid{err: spentOf(err)}
 	}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -111,6 +112,7 @@ type BranchesSuite struct {
 }
 
 func TestBranchesSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(BranchesSuite))
 }
 
@@ -122,7 +124,7 @@ func (s *BranchesSuite) SetupSuite() {
 	s.ctx = context.Background()
 	db, err := store.Open(testenv.Database(dsn, "session_branches"))
 	s.Require().NoError(err)
-	s.Require().NoError(db.Migrate(s.ctx))
+	s.Require().NoError(migrateSharedOnce(s.ctx, db))
 	s.store = db
 	s.T().Cleanup(func() { s.Require().NoError(db.Close()) })
 }
@@ -256,7 +258,7 @@ func history(session *Session) []string {
 
 // response is a session's response as the store keeps it.
 func (s *BranchesSuite) response(session *Session, id string) store.AgentResponse {
-	response, err := s.store.SessionResponse(s.ctx, s.customer, session.ID(), id)
+	response, err := s.store.Responses.Get(s.ctx, s.customer, session.ID(), id)
 	s.Require().NoError(err)
 	return response
 }
@@ -338,6 +340,49 @@ func (s *BranchesSuite) TestAnEditAsksTheNewQuestionFromTheConversationBeforeIt(
 	s.Equal(map[string]any{"response_id": branched.ResponseID, "parent_response_id": first, "question_response_id": branched.ResponseID,
 		"of": "question", "index": float64(2), "count": float64(2)}, mark(onScreen[2]))
 	s.Nil(mark(onScreen[3])["of"], "the edited question has one answer")
+}
+
+// opensRemembering opens a text session kept in Chat for employee-1, whose turns are handed
+// to memory.
+func (s *BranchesSuite) opensRemembering() *Session {
+	created, err := s.manager.Create(s.ctx, Spec{
+		CustomerID: s.customer, Text: true, PersistConversation: true,
+		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "employee-1"},
+		Memory: MemorySpec{UserID: "employee-1"},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = created.Close() })
+	return created
+}
+
+// rememberedQuestions are the questions of the exchanges memory holds, in the order they
+// were handed over.
+func (s *BranchesSuite) rememberedQuestions() []string {
+	var asked []string
+	for _, exchange := range s.memory.remembered() {
+		for _, said := range exchange {
+			if said.Role == llm.User {
+				asked = append(asked, said.Content)
+			}
+		}
+	}
+	return asked
+}
+
+func (s *BranchesSuite) TestAnEditForgetsWhatTheTurnsItTakesBackTaughtMemory() {
+	session := s.opensRemembering()
+	s.asks(session, "I live in Austin.")
+	second := s.asks(session, "I am vegetarian.")
+	s.asks(session, "I cook every evening.")
+	s.Require().Eventually(func() bool { return len(s.rememberedQuestions()) == 3 }, 5*time.Second, 5*time.Millisecond)
+
+	_, err := session.Edit(s.ctx, uuid.NewString(), second, "I am not vegetarian.", "", options.LLM{})
+	s.Require().NoError(err)
+	s.settled(session)
+
+	s.Require().Eventually(func() bool {
+		return slices.Equal([]string{"I live in Austin.", "I am not vegetarian."}, s.rememberedQuestions())
+	}, 5*time.Second, 5*time.Millisecond, "the edited turn and the one after it are forgotten, the one before is kept: %v", s.rememberedQuestions())
 }
 
 // A regenerated reply brought back is sent again as 1 of 2, not as the 1 of 1 it was hidden
@@ -493,6 +538,33 @@ func (s *BranchesSuite) TestARegenerateChatHasNoRoomForIsRefusedAndTheConversati
 	s.Equal(s.texts(session), history(session))
 }
 
+// A switch Chat refuses is answered in fixed words, so what Chat said is logged.
+func (s *BranchesSuite) TestASwitchChatRefusesLogsWhatChatSaid() {
+	logged := &syncBuffer{}
+	s.manager.logger = slog.New(slog.NewTextHandler(logged, nil))
+	session := s.opens()
+	s.asks(session, "Is it raining?")
+	second := s.asks(session, "And tomorrow?")
+	s.chat.CapRewinds(1)
+	_, err := session.Regenerate(s.ctx, uuid.NewString(), second, options.LLM{})
+	s.Require().NoError(err)
+	s.settled(session)
+	third := s.asks(session, "And Sunday?")
+
+	_, err = session.Regenerate(s.ctx, uuid.NewString(), third, options.LLM{})
+
+	s.Require().ErrorIs(err, persistent.ErrBranchLimit)
+	var lines []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, `msg="a branch switch was refused"`) {
+			lines = append(lines, line)
+		}
+	}
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "session="+session.ID())
+	s.Contains(lines[0], "too many rewound ranges (at most 1)")
+}
+
 func (s *BranchesSuite) TestTruncatingAUsersMemoriesDeletesTheCopiesOfTheirBranches() {
 	session := s.opens()
 	s.asks(session, "Is it raining?")
@@ -500,13 +572,14 @@ func (s *BranchesSuite) TestTruncatingAUsersMemoriesDeletesTheCopiesOfTheirBranc
 	_, err := session.Regenerate(s.ctx, uuid.NewString(), second, options.LLM{})
 	s.Require().NoError(err)
 	s.settled(session)
-	copies, err := s.store.BranchMessages(s.ctx, s.customer, session.ID(), nil)
+	copies, err := s.store.BranchMessages.Select(s.ctx, s.customer, session.ID(), nil)
 	s.Require().NoError(err)
 	s.Require().NotEmpty(copies)
 
-	s.Require().NoError(s.manager.TruncateMemories(s.ctx, s.customer, "employee-1"))
+	_, err = s.manager.TruncateMemories(s.ctx, s.customer, "employee-1")
+	s.Require().NoError(err)
 
-	copies, err = s.store.BranchMessages(s.ctx, s.customer, session.ID(), nil)
+	copies, err = s.store.BranchMessages.Select(s.ctx, s.customer, session.ID(), nil)
 	s.Require().NoError(err)
 	s.Empty(copies)
 }
@@ -545,7 +618,7 @@ func (s *BranchesSuite) asksWithDocument(session *Session, text, name string) st
 	document := agent.Document{ID: store.NewID(), Name: name, Pages: 1, Text: "the text of " + name}
 	responseID := s.asksIn(agent.WithDocument(s.ctx, document), session, text)
 	spec := session.Spec()
-	s.Require().NoError(s.store.AddConversationDocument(s.ctx, &store.ConversationDocument{
+	s.Require().NoError(s.store.ConversationDocuments.Insert(s.ctx, &store.ConversationDocument{
 		ID: document.ID, CustomerID: s.customer, OwnerUserID: spec.Caller.UserID, SessionID: session.ID(),
 		ConversationID: spec.ConversationID, ResponseID: responseID, Name: name, Pages: 1, SHA256: "digest", Markdown: document.Text,
 	}))
@@ -725,6 +798,53 @@ func (s *BranchesSuite) TestTurnsAreRefusedWhileAnUnsettledSwitchCannotBeSettled
 	s.Equal(s.texts(session), history(session))
 }
 
+// A turn refused while a switch cannot be settled answers only that the switch is unfinished,
+// so what kept the switch unfinished is logged, once.
+func (s *BranchesSuite) TestATurnRefusedForAnUnsettledSwitchLogsWhatKeptItUnsettled() {
+	logged := &syncBuffer{}
+	s.manager.logger = slog.New(slog.NewTextHandler(logged, nil))
+	session := s.opens()
+	s.asks(session, "Is it raining?")
+	second := s.asks(session, "And tomorrow?")
+	s.strandedRegenerate(session, uuid.NewString(), second)
+
+	_, _, err := session.RespondCommand(s.ctx, uuid.NewString(), "And Sunday?", "", nil, options.LLM{})
+
+	s.Require().ErrorIs(err, ErrSwitchUnfinished)
+	var lines []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, `msg="could not finish a branch switch before a turn"`) {
+			lines = append(lines, line)
+		}
+	}
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "session="+session.ID())
+	s.Contains(lines[0], "boom")
+	s.NotContains(err.Error(), "boom", "what calls the turn logs the error it is given")
+}
+
+// A switch left unsettled answers only that it is unfinished, so what kept it unsettled is
+// logged, once.
+func (s *BranchesSuite) TestASwitchLeftUnsettledLogsWhatKeptItUnsettled() {
+	logged := &syncBuffer{}
+	s.manager.logger = slog.New(slog.NewTextHandler(logged, nil))
+	session := s.opens()
+	s.asks(session, "Is it raining?")
+	second := s.asks(session, "And tomorrow?")
+
+	s.strandedRegenerate(session, uuid.NewString(), second)
+
+	var lines []string
+	for line := range strings.Lines(logged.String()) {
+		if strings.Contains(line, `msg="could not settle a branch switch"`) {
+			lines = append(lines, line)
+		}
+	}
+	s.Require().Len(lines, 1)
+	s.Contains(lines[0], "session="+session.ID())
+	s.Contains(lines[0], "boom")
+}
+
 // An unsettled switch is left for its own request's retry while nobody asks anything: a
 // switch finished in the background would leave that retry nothing to carry on.
 func (s *BranchesSuite) TestAnUnsettledSwitchIsLeftForItsRequestsRetryWhileNobodyAsks() {
@@ -778,7 +898,7 @@ func (s *BranchesSuite) TestARegeneratedQuestionIsAskedAgainWithItsPhotos() {
 	s.sees = true
 	session := s.opens()
 	s.asks(session, "Is it raining?")
-	photo := llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG fake")}
+	photo := llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\nfake")}
 	_, second, err := session.RespondCommand(s.ctx, uuid.NewString(), "What is in this photo?", "", []llm.ImagePart{photo}, options.LLM{})
 	s.Require().NoError(err)
 	s.settled(session)
@@ -800,7 +920,7 @@ func (s *BranchesSuite) TestARegeneratedQuestionIsAskedAgainWithItsPhotos() {
 func (s *BranchesSuite) TestARegeneratedPhotoSentAloneIsAskedAboutAgain() {
 	s.sees = true
 	session := s.opens()
-	photo := llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG fake")}
+	photo := llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\nfake")}
 	_, first, err := session.RespondCommand(s.ctx, uuid.NewString(), "", "", []llm.ImagePart{photo}, options.LLM{})
 	s.Require().NoError(err)
 	s.settled(session)
@@ -819,7 +939,7 @@ func (s *BranchesSuite) TestARegeneratedPhotoSentAloneIsAskedAboutAgain() {
 func (s *BranchesSuite) TestARegenerateOfAQuestionWithPhotosIsRefusedBeforeAnythingIsHiddenByAModelThatCannotSee() {
 	s.sees = true
 	session := s.opens()
-	photo := llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG fake")}
+	photo := llm.ImagePart{MIME: "image/png", Data: []byte("\x89PNG\r\n\x1a\nfake")}
 	_, first, err := session.RespondCommand(s.ctx, uuid.NewString(), "What is in this photo?", "", []llm.ImagePart{photo}, options.LLM{})
 	s.Require().NoError(err)
 	s.settled(session)
@@ -858,4 +978,49 @@ func (s *BranchesSuite) TestABackendMessageInABranchComesBackUnmarked() {
 	s.Equal(id, onScreen[4].custom[persistent.ResentFromField])
 	s.Nil(onScreen[4].custom[persistent.BranchField], "the backend never marked it")
 	s.Equal("reply", mark(onScreen[3])["of"], "the agent's reply carries its place")
+}
+
+// An activation left unfinished whose copies Stream Chat deleted since is finished on reopen
+// with nothing to send, rather than failing every open of the conversation.
+func (s *BranchesSuite) TestAnUnfinishedActivationWhoseCopiesWereDeletedHasNothingToSend() {
+	session := s.opens()
+	s.asks(session, "Q1")
+	second := s.asks(session, "Q2")
+	_, err := session.Edit(s.ctx, uuid.NewString(), second, "Q2 edited", "", options.LLM{})
+	s.Require().NoError(err)
+	s.settled(session)
+	_, err = s.store.ShardDB().NewDelete().Model((*store.AgentBranchMessage)(nil)).
+		Where("session_id = ?", session.ID()).Exec(s.ctx)
+	s.Require().NoError(err)
+
+	chosen, err := switchHooks(s.store).Chosen(s.ctx, store.AgentBranchSwitch{ID: "sw-activate", Kind: store.SwitchActivate,
+		CustomerID: s.customer, SessionID: session.ID(), TargetResponseID: second})
+
+	s.Require().NoError(err)
+	s.NotNil(chosen, "an empty branch, not one still to be chosen")
+	s.Empty(chosen)
+}
+
+// With only the copies of the response the branch leaves the conversation at deleted, the
+// rest of the branch is still hidden in Chat, and an unfinished activation sends that again.
+func (s *BranchesSuite) TestAnUnfinishedActivationSendsWhatIsStillKeptOfItsBranch() {
+	session := s.opens()
+	s.asks(session, "Q1")
+	second := s.asks(session, "Q2")
+	third := s.asks(session, "Q3")
+	_, err := session.Edit(s.ctx, uuid.NewString(), second, "Q2 edited", "", options.LLM{})
+	s.Require().NoError(err)
+	s.settled(session)
+	_, err = s.store.ShardDB().NewDelete().Model((*store.AgentBranchMessage)(nil)).
+		Where("session_id = ?", session.ID()).Where("response_id = ?", second).Exec(s.ctx)
+	s.Require().NoError(err)
+
+	chosen, err := switchHooks(s.store).Chosen(s.ctx, store.AgentBranchSwitch{ID: "sw-activate", Kind: store.SwitchActivate,
+		CustomerID: s.customer, SessionID: session.ID(), TargetResponseID: second})
+
+	s.Require().NoError(err)
+	s.Require().NotEmpty(chosen)
+	for _, m := range chosen {
+		s.Equal(third, m.ResponseID)
+	}
 }

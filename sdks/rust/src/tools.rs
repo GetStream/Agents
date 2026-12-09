@@ -6,7 +6,10 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::{Error, Result as CrateResult};
@@ -16,9 +19,12 @@ use crate::types;
 type Run =
     Arc<dyn Fn(ToolCallContext, Value) -> BoxFuture<'static, Result<Value, String>> + Send + Sync>;
 
+#[derive(Clone)]
 struct Tool {
     declaration: types::SessionTool,
     run: Run,
+    /// Where it stands in the order the functions were first registered.
+    order: usize,
 }
 
 /// The caller's own functions, which the model is offered and this process runs.
@@ -67,6 +73,30 @@ impl Tools {
         self.register_tool(declaration, run)
     }
 
+    /// [`Tools::register`] for a function whose arguments are a type: the model is offered
+    /// its JSON Schema, doc comments as descriptions, and the function is handed the arguments
+    /// decoded. Arguments that do not decode are sent back as the tool's error, so the model
+    /// can try again.
+    pub fn register_typed<T, F, Fut, O, E>(&self, name: &str, description: &str, run: F) -> &Self
+    where
+        T: DeserializeOwned + JsonSchema + 'static,
+        F: Fn(T) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<O, E>> + Send + 'static,
+        O: Serialize,
+        E: Display,
+    {
+        let parameters = Value::Object(parameters_of::<T>());
+        self.register(name, description, parameters, move |arguments| {
+            let running = serde_json::from_value::<T>(arguments).map(&run);
+            async move {
+                match running {
+                    Ok(running) => running.await.map_err(|error| error.to_string()),
+                    Err(error) => Err(format!("the arguments do not fit the parameters: {error}")),
+                }
+            }
+        })
+    }
+
     /// [`Tools::register`], declared whole: for a `display_title` shown on the reply, or an
     /// `executor` of `client` for a tool a person's device runs, whose call is still answered
     /// here once the device has reported.
@@ -86,7 +116,10 @@ impl Tools {
     /// The declaration's policies are checked first. `interruptible` lets the person
     /// talking over the agent cancel the call, `timeout_ms` bounds how long one call may
     /// take, here as well as at the router, and `approval` asks a person to allow each call,
-    /// with a title whose `{argument}` placeholders must name parameters.
+    /// with a title whose `{argument}` placeholders must name parameters. On a voice call the
+    /// agent asks out loud and waits 15 seconds for a yes; in writing a tool hosted through
+    /// dispatch runs without asking, so declare a tool that must never run unasked there on
+    /// the session, from the app, with an approval.
     pub fn register_with_tool_call_context<F, Fut, O, E>(
         &self,
         declaration: types::SessionTool,
@@ -118,11 +151,35 @@ impl Tools {
                 .boxed()
         });
         let name = declaration.name.clone();
-        self.registered
-            .lock()
-            .expect("tools")
-            .insert(name, Tool { declaration, run });
+        let mut registered = self.registered.lock().expect("tools");
+        let order = match registered.get(&name) {
+            Some(replaced) => replaced.order,
+            None => registered
+                .values()
+                .map(|tool| tool.order + 1)
+                .max()
+                .unwrap_or(0),
+        };
+        registered.insert(
+            name,
+            Tool {
+                declaration,
+                run,
+                order,
+            },
+        );
         self
+    }
+
+    /// The functions' names, in the order they were first registered.
+    pub(crate) fn names(&self) -> Vec<String> {
+        let registered = self.registered.lock().expect("tools");
+        let mut tools: Vec<(&String, usize)> = registered
+            .iter()
+            .map(|(name, tool)| (name, tool.order))
+            .collect();
+        tools.sort_by_key(|(_, order)| *order);
+        tools.into_iter().map(|(name, _)| name.clone()).collect()
     }
 
     /// The functions as the model is offered them.
@@ -138,6 +195,20 @@ impl Tools {
     /// Whether a function is registered under this name.
     pub fn has(&self, name: &str) -> bool {
         self.registered.lock().expect("tools").contains_key(name)
+    }
+
+    /// Copies the functions `keep` names into `into`, each in place of one of its name there.
+    /// The copies are `into`'s own: registering in this registry afterwards leaves them alone.
+    pub(crate) fn copy_into(&self, into: &Tools, keep: impl Fn(&str) -> bool) {
+        let copied: Vec<(String, Tool)> = self
+            .registered
+            .lock()
+            .expect("tools")
+            .iter()
+            .filter(|(name, _)| keep(name))
+            .map(|(name, tool)| (name.clone(), tool.clone()))
+            .collect();
+        into.registered.lock().expect("tools").extend(copied);
     }
 
     /// Runs one function with the arguments the model wrote, as the output to send back.
@@ -182,6 +253,19 @@ impl Tools {
             other => Ok(Value::String(other.to_string())),
         }
     }
+}
+
+/// `T`'s JSON Schema as a plain object, every subschema inline, as the other SDKs send it.
+fn parameters_of<T: JsonSchema>() -> Map<String, Value> {
+    let mut settings = SchemaSettings::draft2020_12();
+    settings.inline_subschemas = true;
+    let schema = settings.into_generator().into_root_schema_for::<T>();
+    let Value::Object(mut parameters) = Value::from(schema) else {
+        return Map::new();
+    };
+    parameters.remove("$schema");
+    parameters.remove("title");
+    parameters
 }
 
 /// Refuses a declaration whose policies cannot work, before any session is offered it.

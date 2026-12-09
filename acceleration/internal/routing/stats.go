@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -94,13 +95,18 @@ type Stat struct {
 	// with what it would have cost in attributes.free_cost_micros.
 	Free bool
 	// VendorTotalTokens is the vendor's own count of every token the work used, where it
-	// sent one. It is not stored: a row whose tokens do not add up to it is counted, since
-	// the difference is a part of the bill the adapter missed.
+	// sent one. It is not stored: a row whose tokens do not add up to it is counted, either
+	// way, since the row is billed wrong and the adapter needs a fix.
 	VendorTotalTokens int64
 	Success           bool
 	// Interrupted is a reply the caller cut off, which served them and so carries no error
 	// code. It is not stored: an estimate for it is counted as a cut, not as usage lost.
-	Interrupted  bool
+	Interrupted bool
+	// HedgeLost marks a timeout that is the first of two hedged requests, still silent when the
+	// other answered. Its row and health are any timeout's: only router_requests_total counts it
+	// as hedge_lost, so a timeout there is a deadline run past, and the row's hedge_lost
+	// attribute (AttributeHedgeLost) keeps its agent log row from reading as a failure.
+	HedgeLost    bool
 	ErrorCode    string
 	ErrorMessage string
 	// Fatal marks a failure that ended the session for a reason the provider gives every
@@ -128,7 +134,7 @@ func (s *Stat) Use(used pricing.Quantities) {
 		case pricing.CachedInputTokens:
 			s.InputTokens += quantity
 			s.CachedInputTokens += quantity
-		case pricing.CacheWriteInputTokens:
+		case pricing.CacheWriteInputTokens, pricing.CacheWrite1hInputTokens:
 			s.InputTokens += quantity
 			s.addMeter(meter, quantity)
 		case pricing.OutputTokens:
@@ -181,12 +187,14 @@ const (
 
 // Work started to cut latency and possibly thrown away is billed like any other, and tagged so
 // it can be found: AttributeSpeculation is the id every speculative reply to one turn of the
-// caller's shares, AttributeHedge the id of a request asked of two providers at once, and
-// AttributeKept "true" on the attempt whose response was used and "false" on one thrown away.
+// caller's shares, AttributeHedge the id of a request asked of two providers at once,
+// AttributeKept "true" on the attempt whose response was used and "false" on one thrown away,
+// and AttributeHedgeLost "true" on a hedge's first attempt that lost it in silence (HedgeLost).
 const (
 	AttributeSpeculation = "speculation"
 	AttributeHedge       = "hedge"
 	AttributeKept        = "kept"
+	AttributeHedgeLost   = store.HedgeLostAttribute
 )
 
 // MeasuredByRouter marks the stat's quantities as the router's own measure, which is the bill
@@ -227,9 +235,10 @@ const ErrorCancelled = store.ErrorCancelled
 
 // ErrorTimeout is the ErrorCode of work that ran past a deadline, its caller's or the router's
 // own limit on a provider, before it finished: the first of two hedged requests that still
-// had said nothing when the other answered included. It failed, and what the provider
-// generated until then is billed.
-const ErrorTimeout = "timeout"
+// had said nothing when the other answered included, which counts against its provider's
+// health as a stall but is counted under its own outcome (Stat.HedgeLost). It failed, and what
+// the provider generated until then is billed.
+const ErrorTimeout = errcode.Timeout
 
 // ErrorRefused is the ErrorCode of a response the prompt injection screen refused. The
 // provider answered as asked, so it is kept out of its health as a cancelled request is.
@@ -238,7 +247,7 @@ const ErrorRefused = store.ErrorRefused
 // ErrorKeyRefused is the ErrorCode of work on a customer's own key (BYOK) that the vendor refused
 // the key for: revoked, mistyped, or without access to the model. It is the customer's to fix,
 // and like every failure on their key it is kept out of the vendor's health.
-const ErrorKeyRefused = "key_refused"
+const ErrorKeyRefused = errcode.KeyRefused
 
 // Recorder prices stats and hands them to a Writer, which writes them to Postgres and Redis
 // off the request path. A conversation must never wait on a database, so recording only
@@ -328,7 +337,7 @@ func (r *Recorder) Record(config ProviderConfig, entry Stat) {
 	}
 
 	r.watch(config, entry, request, priced)
-	countTraffic(request, config.BYOK)
+	countTraffic(request, config.BYOK, entry.HedgeLost)
 	entry.Spent.add(request.CostMicros, entry.Attributes[AttributeUsageEstimated] == "true")
 	// Before the row is queued, so an ack that comes back fast finds the hold it settles.
 	request.LimitGrants = r.spent(entry.Owner, request)
@@ -431,8 +440,15 @@ func (r *Recorder) lose(config ProviderConfig, entry Stat, cause error) {
 // priced is the stat's row priced, and the quote of its quantities. It builds each row Record
 // writes or lose loses once, so a user id left off is counted once per row.
 func (r *Recorder) priced(config ProviderConfig, entry Stat) (store.Request, pricing.Quote) {
-	request := row(r.modality, config, entry)
+	request, priced := r.price(config, entry)
 	request.UserID = userOnRow(entry.CustomerID, entry.UserID)
+	return request, priced
+}
+
+// price is what priced builds, its user id unchecked, for a caller that only reads what the
+// row costs: a user id left off is counted by the row Record writes, not again here.
+func (r *Recorder) price(config ProviderConfig, entry Stat) (store.Request, pricing.Quote) {
+	request := row(r.modality, config, entry)
 	pricedBy := quote
 	if entry.CostMicros != 0 {
 		pricedBy = quoteBesideQuoted

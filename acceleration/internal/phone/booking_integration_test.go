@@ -9,6 +9,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // errShort is the refusal of a booking the credit does not cover.
@@ -86,7 +87,7 @@ func (s *MeteringSuite) TestANumberTheCreditDoesNotCoverIsNotBought() {
 
 	s.Zero(s.vendor.ordered, "the vendor is never asked")
 	s.Empty(money.booked)
-	numbers, err := s.store.CustomerNumbers(s.ctx, s.customer, false)
+	numbers, err := s.store.PhoneNumbers.Select(s.ctx, s.customer, store.PhoneNumberFilter{})
 	s.Require().NoError(err)
 	for _, number := range numbers {
 		s.NotEqual(e164, number.E164)
@@ -117,4 +118,54 @@ func (s *MeteringSuite) TestANumberWithNoQuoteStillNeedsSomeCredit() {
 	_, err = s.service.Buy(s.ctx, Purchase{Vendor: s.vendor.vendor, E164: e164, Owner: s.owner()})
 	s.Require().NoError(err)
 	s.Equal([]int64{0}, money.booked, "no price to book, so only some credit is asked for")
+}
+
+// Only "verified" buys: a KYC value the router does not know, such as a later state or
+// another spelling, is refused like "not-verified".
+func (s *MeteringSuite) TestAnUnverifiedOrganizationBuysNoNumber() {
+	for _, kyc := range []string{"not-verified", "pending", "Not-Verified", "not_verified"} {
+		s.Run(kyc, func() {
+			money, e164 := s.booking(5_000_000)
+			owner := s.owner()
+			owner.OrganizationKYC = kyc
+
+			_, err := s.service.Buy(s.ctx, Purchase{Vendor: s.vendor.vendor, E164: e164, Owner: owner})
+
+			s.Require().ErrorIs(err, ErrVerificationRequired)
+			s.Zero(s.vendor.ordered, "the vendor is never asked")
+			s.Empty(money.booked, "no credit is set aside")
+		})
+	}
+}
+
+func (s *MeteringSuite) TestAVerifiedOrganizationBuysANumber() {
+	_, e164 := s.booking(5_000_000)
+	owner := s.owner()
+	owner.OrganizationKYC = "verified"
+	owner.OrganizationTier = "not-verified"
+
+	_, err := s.service.Buy(s.ctx, Purchase{Vendor: s.vendor.vendor, E164: e164, Owner: owner})
+
+	s.Require().NoError(err, "the tier does not decide who buys a number")
+}
+
+func (s *MeteringSuite) TestAVerifiedTierWithoutKYCBuysNoNumber() {
+	_, e164 := s.booking(5_000_000)
+	owner := s.owner()
+	owner.OrganizationTier = "verified"
+	owner.OrganizationKYC = "not-verified"
+
+	_, err := s.service.Buy(s.ctx, Purchase{Vendor: s.vendor.vendor, E164: e164, Owner: owner})
+
+	s.Require().ErrorIs(err, ErrVerificationRequired)
+}
+
+func (s *MeteringSuite) TestAnOrganizationWithNoKYCBuysANumber() {
+	_, e164 := s.booking(5_000_000)
+	owner := s.owner()
+	owner.OrganizationKYC = ""
+
+	_, err := s.service.Buy(s.ctx, Purchase{Vendor: s.vendor.vendor, E164: e164, Owner: owner})
+
+	s.Require().NoError(err, "a router not behind stream-accelerate names no KYC and is not gated")
 }

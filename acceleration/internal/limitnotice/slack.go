@@ -27,9 +27,14 @@ func NewSlack(token, channel string) *Slack {
 	return &Slack{token: token, channel: channel, baseURL: slackAPI, client: &http.Client{Timeout: 10 * time.Second}}
 }
 
-// Post sends text with chat.postMessage.
+// Post sends text with chat.postMessage. A notice links to dashboard pages, so it asks Slack to
+// unfurl neither the links nor the media in it: Slack unfurls the links in a message from an app
+// unless the message says no (https://docs.slack.dev/reference/methods/chat.postMessage,
+// opened November 29, 2026).
 func (s *Slack) Post(ctx context.Context, text string) error {
-	body, err := json.Marshal(map[string]any{"channel": s.channel, "text": text, "unfurl_links": false})
+	body, err := json.Marshal(map[string]any{
+		"channel": s.channel, "text": text, "unfurl_links": false, "unfurl_media": false,
+	})
 	if err != nil {
 		return err
 	}

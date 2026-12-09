@@ -1,9 +1,12 @@
 package core
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
 	"unicode/utf8"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // DescriptionBytes bounds a provider's error_description on a log line: 256 B, the owner's
@@ -20,7 +23,7 @@ const DescriptionBytes = 256
 // Example: "refresh token rt-1 revoked, see https://idp.example/e?t=rt-1" with secret rt-1 is
 // "refresh token [redacted] revoked, see https://idp.example".
 func LoggedDescription(text string, secrets ...string) string {
-	return CutAtRune(KeepHosts(redactionFrom(secrets).apply(text, true)), DescriptionBytes)
+	return quote.CutAtRune(KeepHosts(redactionFrom(secrets).apply(text, true)), DescriptionBytes)
 }
 
 // MessageBytes bounds provider_message on a log line (LoggedMessage): 1 KiB, the ticket's choice
@@ -30,8 +33,8 @@ const MessageBytes = 1 << 10
 
 // LoggedMessage is what err, the error a failed call returned, says, for its log line: the
 // tool's own words for an MCP isError (ToolError, whose Error is its Message), the SDK's
-// or the JSON-RPC error's text, or the refusal's reason (session's dispatcher.recheck). Empty
-// for nil.
+// or the JSON-RPC error's text, or the refusal's reason (session's dispatcher.recheck), and
+// for an UnreachedError its Message followed by its Err's text. Empty for nil.
 //
 // Every http or https URL in it keeps only its scheme and host, since its userinfo, path or
 // query can carry a token. The text is searched rather than a *url.Error unwrapped: the MCP
@@ -52,18 +55,23 @@ func LoggedMessage(err error, redact func(string) string) string {
 	if err == nil {
 		return ""
 	}
-	text := KeepHosts(err.Error())
+	text := err.Error()
+	// What an UnreachedError hides from the model is what the line is for.
+	if unreached, ok := errors.AsType[*UnreachedError](err); ok && unreached.Err != nil {
+		text += ": " + unreached.Err.Error()
+	}
+	text = KeepHosts(text)
 	if redact != nil {
 		text = redact(text)
 	}
-	return CutAtRune(text, MessageBytes)
+	return quote.CutAtRune(text, MessageBytes)
 }
 
 // LoggedBody is the start of a 4xx's or a 5xx's body (Exchange.ErrorBody, already redacted) as
 // a log line has it: without the UTF-8 sequence its 1 KiB cut may end inside, with every http or
 // https URL kept to its scheme and host (KeepHosts), at most maxErrorExcerpt bytes.
 func LoggedBody(body string) string {
-	return CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
+	return quote.CutAtRune(KeepHosts(wholeRunes(body)), maxErrorExcerpt)
 }
 
 // anyURL is an http or https URL in a text, up to the space or quote that ends it.
@@ -87,21 +95,6 @@ func origin(raw string) string {
 		return "<url>"
 	}
 	return parsed.Scheme + "://" + parsed.Host
-}
-
-// CutAtRune is text cut to at most limit bytes, never splitting a UTF-8 sequence: the cut
-// moves back to the start of the rune it falls in, at most utf8.UTFMax-1 bytes, so text that
-// is not UTF-8 is still cut near limit. CutResult does the same for a result, at
-// MaxResultBytes and with a marker the model reads, so it does not fit a log line.
-func CutAtRune(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	end := limit
-	for end > limit-(utf8.UTFMax-1) && !utf8.RuneStart(text[end]) {
-		end--
-	}
-	return text[:end]
 }
 
 // wholeRunes is text without the UTF-8 sequence its last bytes start and do not finish; text

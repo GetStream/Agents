@@ -326,7 +326,9 @@ module GetStream
         return nil if @memory_filter.nil? || @memory_filter.empty?
 
         narrowing = @memory_filter.except(USER_KEY)
-        { user_id: @memory_filter[USER_KEY], filter: (narrowing unless narrowing.empty?) }.compact
+        user = @memory_filter[USER_KEY].to_s
+        { enabled: !user.empty?, user_id: (user unless user.empty?),
+          filter: (narrowing unless narrowing.empty?) }.compact
       end
 
       def synced_skills
@@ -575,6 +577,33 @@ module GetStream
       # A session's turns, read back without holding the conversation.
       def responses(id)
         Responses.new(@client, id)
+      end
+
+      # What one conversation's models read and wrote, per model, with the prompt split into
+      # instructions, messages, tool definitions, tool use, images and video. Unlike the
+      # session's usage it is answered while the conversation runs. Server side only.
+      #
+      # @return [Hash] the CallTokens.
+      def tokens(id)
+        @client.get("/v1/agents/sessions/{id}/tokens", path: { id: id })
+      end
+
+      # One conversation's exchanges, with what was said in each and how long the answer took
+      # to start, its transcription, model and voice timings kept apart. The timings are kept
+      # for an hour. Server side only.
+      #
+      # @return [Array<Hash>] the TimelineEntry list.
+      def timeline(id)
+        @client.get("/v1/agents/calls/{id}/timeline", path: { id: id })
+      end
+
+      # What one conversation decided, oldest first: why the agent waited rather than
+      # answering, why it read something as not meant for it, why it stopped mid-sentence.
+      # They are kept for an hour. Server side only.
+      #
+      # @return [Array<Hash>] the CallEvent list.
+      def decisions(id)
+        @client.get("/v1/agents/calls/{id}/events", path: { id: id })
       end
 
       private

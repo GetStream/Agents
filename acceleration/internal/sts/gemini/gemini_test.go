@@ -330,6 +330,30 @@ func (s *GeminiSuite) TestWhatTheModelSaidIsForwardedAsDeltas() {
 	s.Equal(started.ResponseID, said.ResponseID)
 }
 
+func (s *GeminiSuite) TestTheCallsOfOneToolCallMessageAreOneRound() {
+	// Gemini keeps one reply open while the model chains calls, so each toolCall message is
+	// a round of its own even though all of them belong to that reply.
+	provider := s.newProvider()
+
+	provider.handleMessage(serverMessage{ToolCall: &toolCall{FunctionCalls: []functionCall{
+		{ID: "call_1", Name: "get_weather"},
+		{ID: "call_2", Name: "get_time"},
+	}}})
+	provider.handleMessage(serverMessage{ToolCall: &toolCall{FunctionCalls: []functionCall{{ID: "call_3", Name: "get_weather"}}}})
+
+	var calls []sts.ToolCall
+	for _, event := range s.drain(provider) {
+		if typed, ok := event.(sts.ToolCall); ok {
+			calls = append(calls, typed)
+		}
+	}
+	s.Require().Len(calls, 3)
+	s.Equal(calls[0].ResponseID, calls[2].ResponseID, "all three calls are of one reply")
+	s.NotEmpty(calls[0].Round)
+	s.Equal(calls[0].Round, calls[1].Round, "the calls of one message are one round")
+	s.NotEqual(calls[1].Round, calls[2].Round, "the next message is the next round")
+}
+
 func (s *GeminiSuite) TestAToolCallRemembersTheNameItsAnswerNeeds() {
 	provider := s.newProvider()
 
@@ -606,6 +630,7 @@ func (s *GeminiSuite) TestAModelThatWillNotOpenWithoutAThinkingLevelIsGivenItsFl
 		"gemini-3.8-live-extended-thinking": "LOW",
 		"gemini-3.8-live":                   "",
 		"gemini-3.1-flash-live-preview":     "",
+		"gemini-4-live":                     "",
 	} {
 		provider, err := New(Options{APIKey: "test-key", Model: model})
 		s.Require().NoError(err)
@@ -621,6 +646,17 @@ func (s *GeminiSuite) TestAModelThatWillNotOpenWithoutAThinkingLevelIsGivenItsFl
 	provider, err := New(Options{APIKey: "test-key", Model: "gemini-3.8-live-extended-thinking", ThinkingLevel: "HIGH"})
 	s.Require().NoError(err)
 	s.Equal("HIGH", provider.setup("").GenerationConfig.ThinkingConfig.ThinkingLevel, "a level the caller asked for is kept")
+}
+
+// TestFourLiveTakesNonBlockingToolsOnlyAtItsFastDefault: thinking at LOW or above, 4 Live
+// closes the socket on the scheduling a NON_BLOCKING answer carries (probed 2026-12-02).
+func (s *GeminiSuite) TestFourLiveTakesNonBlockingToolsOnlyAtItsFastDefault() {
+	s.True(TakesNonBlocking("gemini-4-live", ""))
+	s.True(TakesNonBlocking("gemini-4-live", "minimal"), "the level is read whatever its case")
+	for _, level := range []string{"LOW", "medium", "HIGH"} {
+		s.False(TakesNonBlocking("gemini-4-live", level), level)
+	}
+	s.False(TakesNonBlocking("gemini-3.8-live-extended-thinking", ""))
 }
 
 func (s *GeminiSuite) TestTheServerWarnsBeforeItHangsUpAndLeavesAHandle() {
@@ -747,3 +783,148 @@ func (s *GeminiSuite) TestAStopHeardDuringAReplyIsNotKeptForTheNext() {
 	s.Require().Len(completes, 2)
 	s.Zero(completes[1].TimeToFirstByteMs, "nobody was waiting on the next reply")
 }
+
+func (s *GeminiSuite) TestHandleReadErrorIsIgnoredWhileClosing() {
+	provider := s.newProvider()
+	provider.state = stateClosing
+
+	s.Nil(provider.handleReadError(errors.New("connection reset")))
+	s.Equal(stateClosing, provider.state)
+	s.Empty(s.drain(provider))
+}
+
+func (s *GeminiSuite) TestVoiceActivityStartEmitsSpeechStartedBeforeTranscript() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverMessage{VoiceActivity: &voiceActivity{Type: activityStart, AudioOffset: "0.200s"}})
+	provider.handleMessage(heard("hello"))
+
+	events := s.drain(provider)
+	s.Require().Len(events, 2, "inputTranscription must not emit a duplicate SpeechStarted after ACTIVITY_START")
+	started, ok := events[0].(sts.SpeechStarted)
+	s.Require().True(ok)
+	s.Require().NotNil(started.AudioStartMs)
+	s.EqualValues(200, *started.AudioStartMs)
+	_, ok = events[1].(sts.InputTranscript)
+	s.Require().True(ok)
+}
+
+func (s *GeminiSuite) TestCoOccurringBargeInWithInterruptedAndTurnCompleteDoesNotCloseFreshSpeech() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(spoke(240))
+	s.drain(provider)
+
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		InputTranscription: &transcription{Text: "hold on"},
+		Interrupted:        true,
+		TurnComplete:       true,
+	}})
+
+	var finals []sts.InputTranscript
+	var completes []sts.ResponseComplete
+	for _, ev := range s.drain(provider) {
+		switch typed := ev.(type) {
+		case sts.InputTranscript:
+			if typed.Mode == stt.ModeFinal {
+				finals = append(finals, typed)
+			}
+		case sts.ResponseComplete:
+			completes = append(completes, typed)
+		}
+	}
+	s.Empty(finals, "barge-in input must stay open when Interrupted and TurnComplete arrive together")
+	s.Require().Len(completes, 1)
+	s.True(completes[0].Interrupted)
+}
+
+func (s *GeminiSuite) TestThoughtOnlyModelTurnDoesNotEndCallerSpeech() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(heard("hi there"))
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		ModelTurn: &content{Role: "model", Parts: []part{{Text: "thinking...", Thought: true}}},
+	}})
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			s.NotEqual(stt.ModeFinal, typed.Mode, "thought-only modelTurn must not finalize caller speech")
+		}
+	}
+}
+
+func (s *GeminiSuite) TestGenerationCompleteClosesOutputOnlyWhenNotInProgress() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	// An IN_PROGRESS extended-thinking filler must keep the turn open for the real answer.
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		OutputTranscription: &transcription{Text: "One moment... "},
+		GenerationComplete:  true,
+		TurnComplete:        true,
+		InteractionStatus:   interactionInProgress,
+	}})
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		OutputTranscription: &transcription{Text: "Done."},
+		GenerationComplete:  true,
+	}})
+
+	var finals []sts.OutputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.OutputTranscript); ok && typed.Mode == stt.ModeFinal {
+			finals = append(finals, typed)
+		}
+	}
+	s.Require().Len(finals, 1, "only the final generationComplete must close the output transcript")
+	s.Equal("One moment... Done.", finals[0].Text)
+	s.True(finals[0].GroupClosed)
+	s.Equal(sts.FinalityFinal, finals[0].ProviderFinality)
+}
+
+func (s *GeminiSuite) TestInterimOnlyTurnEmitsEmptyProvisionalFinalToCloseSegment() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		InterimInputTranscription: &transcription{Text: "uh"},
+	}})
+	provider.handleMessage(turnComplete())
+
+	var finals []sts.InputTranscript
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok && typed.Mode == stt.ModeFinal {
+			finals = append(finals, typed)
+		}
+	}
+	s.Require().Len(finals, 1)
+	s.Empty(finals[0].Text)
+	s.Equal(sts.FinalityProvisional, finals[0].ProviderFinality)
+	s.True(finals[0].GroupClosed)
+}
+
+func (s *GeminiSuite) TestFirstCommittedDeltaAfterInterimReplacesInsteadOfAppending() {
+	provider := s.newProvider()
+	provider.participant = sts.Participant{ID: "alice"}
+
+	provider.handleMessage(serverMessage{ServerContent: &serverContent{
+		InterimInputTranscription: &transcription{Text: "uh"},
+	}})
+	provider.handleMessage(heard("hello "))
+	provider.handleMessage(heard("world"))
+
+	asm := sts.NewTranscriptAssembler()
+	var snapshots []string
+	for _, ev := range s.drain(provider) {
+		if typed, ok := ev.(sts.InputTranscript); ok {
+			out, kept := asm.ObserveInput(typed)
+			s.Require().True(kept)
+			snapshots = append(snapshots, out.Snapshot)
+		}
+	}
+	s.Equal([]string{"uh", "hello ", "hello world"}, snapshots)
+}
+
+
+

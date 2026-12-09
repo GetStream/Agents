@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -22,7 +23,7 @@ var (
 
 // AgentUserRequest is what the customer's backend knows about one of its users.
 type AgentUserRequest struct {
-	Phone               *string    `json:"phone" nullable:"true" example:"+15551234567" doc:"The user's phone number in E.164, with its plus. From then on, their SMS, WhatsApp messages, iMessages and calls from it share one omni-channel with their app chat, under each agent of the app: the agent's episode cards of one are read by the other. What the number said before the link is not the user's, unless include_phone_history or phone_history_since says otherwise: the user reads none of its earlier cards, whether the agent had episode_cards on at the link or turns them on later, and a session on the number's SMS, WhatsApp or iMessage thread is handed none of the thread's earlier messages. null unlinks the number the user had, and that number then reads none of the user's cards. A new number takes the place of the old one, which reads none of the user's cards from then on. A number linked to another user of the app is refused (409 phone_taken)."`
+	Phone               *string    `json:"phone" nullable:"true" example:"+15551234567" doc:"The user's phone number in E.164, with its plus. From then on, their SMS, WhatsApp messages and iMessages from it share one omni-channel with their app chat, under each agent of the app: the agent's episode cards of one are read by the other. A call from the number reads only the number's own episode cards, and the app chat reads none of its calls. What the number said before the link is not the user's, unless include_phone_history or phone_history_since says otherwise: the user reads none of its earlier cards, whether the agent had episode_cards on at the link or turns them on later, and a session on the number's SMS, WhatsApp or iMessage thread is handed none of the thread's earlier messages. null unlinks the number the user had, and that number then reads none of the user's cards. A new number takes the place of the old one, which reads none of the user's cards from then on. A number linked to another user of the app is refused (409 phone_taken)."`
 	IncludePhoneHistory *bool      `json:"include_phone_history,omitempty" doc:"How much of what the number said before this request the user reads. true: all of it, ever. false: none of it, from this request on. Left out with phone_history_since left out too: from the link on for a number new to the user, and what was stored for the number the user has. true with phone_history_since is refused (400); false with it, phone_history_since applies."`
 	PhoneHistorySince   *time.Time `json:"phone_history_since,omitempty" doc:"The user reads what the number said from this time on, in RFC 3339, such as 2026-11-02T00:00:00Z: a conversation that started before it is left out whole. A time in the future is refused (400)."`
 }
@@ -46,19 +47,17 @@ type getUserRequest struct {
 }
 
 type putUserRequest struct {
-	UserID string            `path:"user_id" minLength:"1" doc:"The Stream user id the app chat knows the user by: the id the app's own token signs."`
-	Body   *AgentUserRequest `required:"true"`
+	UserID string `path:"user_id" minLength:"1" doc:"The Stream user id the app chat knows the user by: the id the app's own token signs."`
+	Body   AgentUserRequest
 }
 
 type putUserResponse struct {
 	Body AgentUser
 }
 
-func (s *Server) registerUserPhones(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerUserPhones(route *apirouting.Router) {
+	route.Put("/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUser",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/users/{user_id}",
 		Summary:     "Link a user to a phone number",
 		Description: "Says that a user of the app and a phone number are one person, so the person's " +
 			"app chat and what they text and call from that number from then on share one omni-channel " +
@@ -77,11 +76,9 @@ func (s *Server) registerUserPhones(api huma.API) {
 		Responses: map[string]*huma.Response{"200": {Description: "The user as the router now holds it"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.putUser)
-	huma.Register(api, huma.Operation{
+	}, s.putUser))
+	route.Get("/agents/users/{user_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUser",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/users/{user_id}",
 		Summary:     "Get a user's phone link",
 		Description: "The number linked to a user of the app, and how much of what it said before the link " +
 			"the user reads. A user with no number linked has a null phone.\n\n" +
@@ -89,7 +86,7 @@ func (s *Server) registerUserPhones(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The user as the router holds it"}},
 		Errors:    []int{http.StatusUnauthorized, http.StatusForbidden},
-	}, s.getUser)
+	}, s.getUser))
 }
 
 // getUser is one of the caller's users as their link is stored.
@@ -112,7 +109,7 @@ func (s *Server) getUser(ctx context.Context, request *getUserRequest) (*putUser
 // one of the two fields.
 func (s *Server) storedUser(ctx context.Context, customerID string, app int64, userID string) (*putUserResponse, error) {
 	answer := &putUserResponse{Body: AgentUser{UserID: userID}}
-	phone, since, linked, err := s.store.LinkedPhone(ctx, customerID, app, userID)
+	phone, since, linked, err := s.store.UserPhones.Linked(ctx, customerID, app, userID)
 	if err != nil || !linked {
 		return answer, err
 	}
@@ -135,8 +132,8 @@ func (s *Server) userApp(ctx context.Context, customerID string) (int64, error) 
 	return s.stream.Pin(ctx, customerID)
 }
 
-// phoneHistoryOf is how much of the number's past a PUT gives the user, nil for no word on it.
-func phoneHistoryOf(request *AgentUserRequest) (*store.PhoneHistory, error) {
+// parsePhoneHistory is how much of the number's past a PUT gives the user, nil for no word on it.
+func parsePhoneHistory(request AgentUserRequest) (*store.PhoneHistory, error) {
 	include, since := request.IncludePhoneHistory, request.PhoneHistorySince
 	if request.Phone == nil && (include != nil || since != nil) {
 		return nil, invalidRequest("include_phone_history and phone_history_since need a phone")
@@ -165,7 +162,7 @@ func (s *Server) putUser(ctx context.Context, request *putUserRequest) (*putUser
 	if s.store == nil {
 		return nil, errNoUserLinks
 	}
-	history, err := phoneHistoryOf(request.Body)
+	history, err := parsePhoneHistory(request.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -174,13 +171,17 @@ func (s *Server) putUser(ctx context.Context, request *putUserRequest) (*putUser
 		return nil, err
 	}
 	if request.Body.Phone == nil {
-		return &putUserResponse{Body: AgentUser{UserID: request.UserID}}, s.store.UnlinkUserPhone(ctx, customerID, app, request.UserID)
+		return &putUserResponse{Body: AgentUser{UserID: request.UserID}}, s.store.UserPhones.Unlink(ctx, customerID, app, request.UserID)
+	}
+	// Unlinking stays open above, so a number kept under such an id before can still be let go.
+	if failure, refused := refuseReservedUserID("user_id", request.UserID); refused {
+		return nil, failure
 	}
 	person, err := omnichannel.Phone(*request.Body.Phone)
 	if err != nil {
 		return nil, invalidRequest("phone is not a number in E.164, such as +15551234567")
 	}
-	err = s.store.LinkUserPhone(ctx, &store.UserPhone{CustomerID: customerID, StreamAppPK: app,
+	err = s.store.UserPhones.Link(ctx, &store.UserPhone{CustomerID: customerID, StreamAppPK: app,
 		UserID: request.UserID, Phone: person.Address, History: history})
 	if errors.Is(err, store.ErrPhoneTaken) {
 		return nil, errPhoneTaken

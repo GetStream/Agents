@@ -39,6 +39,14 @@ const OutputCut = "\n[output cut: the code printed more than 1 MiB; print less, 
 // MaxTimeout is the longest one run of code may be allowed.
 const MaxTimeout = 30 * time.Minute
 
+// MaxCheckTimeout is the longest the checks a provider runs before a run's code may take
+// together: the egress record's lifetime (egress.runMargin) counts on it, so a provider bounds
+// them by it.
+const MaxCheckTimeout = time.Minute
+
+// DefaultRunTimeout is how long one run of code may take when its config names no timeout.
+const DefaultRunTimeout = 30 * time.Second
+
 // Result is what running a piece of code produced.
 type Result struct {
 	// Output is everything the code printed. A sandbox runs it the way a shell would, so
@@ -62,6 +70,19 @@ type Result struct {
 	// the session opened on a connection whose revision gives it no access. No run of this
 	// session gets their token, even after the user reconnects it; the next session does.
 	Reconnect []Grant
+	// Refused is set when the code's output suggests its sandbox's proxy answered a CONNECT
+	// with 403. It is for the developer's agent log, never for the model: it names hosts.
+	Refused *Refusal
+}
+
+// Refusal is what is known of a connection the sandbox's proxy refused. Neither proxy's 403
+// names the host or the port, so neither does this.
+type Refusal struct {
+	// Reachable are the hosts the proxy lets code reach.
+	Reachable []string
+	// Router is the router's egress proxy refusing, which also refuses a port other than 443 and
+	// an IP address; otherwise it is Daytona's own, which refuses a host outside its allow list.
+	Router bool
 }
 
 // File is something the code wrote that is wanted outside the sandbox.
@@ -123,6 +144,15 @@ func (c Config) Built() bool {
 // Timeout is how long one run of code may take, or zero for the provider's default.
 func (c Config) Timeout() time.Duration {
 	return min(time.Duration(c.TimeoutMs)*time.Millisecond, MaxTimeout)
+}
+
+// RunTimeout is how long one run of code may take: the config's own timeout, else
+// DefaultRunTimeout.
+func (c Config) RunTimeout() time.Duration {
+	if timeout := c.Timeout(); timeout > 0 {
+		return timeout
+	}
+	return DefaultRunTimeout
 }
 
 // Lifecycle is when a provider stops a sandbox nothing runs in, and deletes one that has

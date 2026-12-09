@@ -3,6 +3,7 @@ package speechify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
 
@@ -260,6 +262,47 @@ func (s *SpeechifySocketSuite) TestARefusedRequestIsReportedAndStillSettles() {
 	s.Zero(complete.AudioDurationMs)
 }
 
+// Defect: a connection that Speechify drops is reported as a failure of the router.
+func (s *SpeechifySocketSuite) TestAConnectionSpeechifyDropsIsAProviderFailure() {
+	fake := &fakeSpeechify{server: httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = connection.Close()
+		}
+	}))}
+	defer fake.server.Close()
+	provider := s.start(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "hello", Final: true}))
+
+	failure := first[tts.Error](s, s.settle(provider))
+	_, vendor := errors.AsType[*providerfailure.Error](failure.Err)
+	s.True(vendor, "the error is %v", failure.Err)
+}
+
+// Defect: a barge-in before Speechify answers is reported as a failure.
+func (s *SpeechifySocketSuite) TestAnInterruptBeforeTheAnswerIsABargeInNotAFailure() {
+	arrived := make(chan struct{})
+	fake := &fakeSpeechify{server: httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		// The server sees the client go only after the body is read.
+		_, _ = io.ReadAll(r.Body)
+		close(arrived)
+		<-r.Context().Done()
+	}))}
+	defer fake.server.Close()
+	provider := s.start(fake, Options{})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "hello", Final: true}))
+	<-arrived
+	s.Require().NoError(provider.Interrupt())
+
+	events := s.settle(provider)
+	for _, event := range events {
+		_, failed := event.(tts.Error)
+		s.False(failed, "the event is %#v", event)
+	}
+	s.True(events[len(events)-1].(tts.SynthesisComplete).Interrupted)
+}
+
 func (s *SpeechifySocketSuite) TestInterruptStopsTheAudioMidResponse() {
 	fake := newFakeSpeechify()
 	defer fake.server.Close()
@@ -279,4 +322,23 @@ func (s *SpeechifySocketSuite) TestInterruptStopsTheAudioMidResponse() {
 	complete := events[len(events)-1].(tts.SynthesisComplete)
 	s.True(complete.Interrupted)
 	s.Less(complete.AudioDurationMs, 10_000.0, "barge-in should not bill the whole utterance")
+}
+
+func (s *SpeechifySocketSuite) TestAResponseThatOutlivesTheTimeoutIsAFailureNotABargeIn() {
+	fake := newFakeSpeechify()
+	defer fake.server.Close()
+	fake.samples, fake.samplesPerWrite = 240_000, 2400
+	fake.pause = 20 * time.Millisecond
+	provider := s.start(fake, Options{Timeout: 150 * time.Millisecond})
+
+	s.Require().NoError(provider.Synthesize(tts.Request{Text: "a very long sentence", Final: true}))
+
+	var failures []tts.Error
+	for _, event := range s.settle(provider) {
+		if failure, ok := event.(tts.Error); ok {
+			failures = append(failures, failure)
+		}
+	}
+	s.Require().Len(failures, 1, "nobody cut in: the provider ran out of time")
+	s.ErrorIs(failures[0].Err, context.DeadlineExceeded)
 }

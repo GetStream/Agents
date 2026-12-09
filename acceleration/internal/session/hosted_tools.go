@@ -2,6 +2,9 @@ package session
 
 import (
 	"context"
+	"errors"
+	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -22,15 +25,22 @@ type ToolHosts interface {
 func (m *Manager) HostTools(hosts ToolHosts) { m.hosts = hosts }
 
 // hostedTools adds what workers run for the session's agent to what the caller declared,
-// and returns the runner that sends those calls to them. A name the caller declared stays
+// and returns the runner that sends those calls to them, and the sorted names of the tools a
+// worker hosts that it left out because no group names them. A name the caller declared stays
 // the caller's: whoever opened the session is the one it asked to run it.
 //
 // The agent is the session's agent id, or failing that the name its config was opened by,
 // since a session opened by name carries an agent id of its own. The worker running a call
-// reaches the session through conversation.
-func (m *Manager) hostedTools(spec Spec, sessionID string, conversation dispatch.Progress, declared []harness.Tool, next agent.ToolRunner) ([]harness.Tool, agent.ToolRunner) {
+// reaches the session through conversation. A tool no group of the session's config names
+// is left out: the worker connected before the session opened, so there is nobody to refuse.
+//
+// Tools hosted for every agent (dispatch.EveryAgent) come after the agent's own, and only
+// where a group of the session's config names them: registered once for the app, each agent
+// takes the ones its agent.yaml enables, so the others are not worth a warning. They are still
+// among the names left out, which the session's tools list tells whoever set the agent up.
+func (m *Manager) hostedTools(spec Spec, loading toolLoading, sessionID string, conversation dispatch.Progress, declared []harness.Tool, next agent.ToolRunner) ([]harness.Tool, agent.ToolRunner, []string) {
 	if m.hosts == nil {
-		return declared, next
+		return declared, next, nil
 	}
 	var offered []dispatch.Tool
 	hostedAs := ""
@@ -47,28 +57,59 @@ func (m *Manager) hostedTools(spec Spec, sessionID string, conversation dispatch
 	for _, tool := range declared {
 		taken[tool.Name] = true
 	}
-	hosted := map[string]bool{}
+	// hosted is the agent id each offered tool is hosted under, which its calls go to.
+	hosted := map[string]string{}
+	offer := func(agentID string, tool dispatch.Tool) {
+		taken[tool.Name] = true
+		hosted[tool.Name] = agentID
+		offered := harness.Tool{
+			Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters,
+			DisplayTitle: tool.DisplayTitle, Interruptible: tool.Interruptible, Timeout: tool.Timeout,
+		}
+		if tool.Approval != "" {
+			offered.Approval = &harness.ToolApproval{Title: tool.Approval}
+		}
+		declared = append(declared, offered)
+	}
+	var ungrouped []string
 	for _, tool := range offered {
 		if taken[tool.Name] {
 			continue
 		}
-		hosted[tool.Name] = true
-		offer := harness.Tool{
-			Name: tool.Name, Description: tool.Description, Parameters: tool.Parameters,
-			Interruptible: tool.Interruptible, Timeout: tool.Timeout,
+		if !loading.grouped(tool.Name) {
+			ungrouped = append(ungrouped, tool.Name)
+			continue
 		}
-		if tool.Approval != "" {
-			offer.Approval = &harness.ToolApproval{Title: tool.Approval}
+		offer(hostedAs, tool)
+	}
+	leftOut := slices.Clone(ungrouped)
+	if loading.configured {
+		everyAgent, _ := m.hosts.HostedTools(spec.CustomerID, dispatch.EveryAgent)
+		for _, tool := range everyAgent {
+			switch {
+			case taken[tool.Name]:
+			case loading.grouped(tool.Name):
+				offer(dispatch.EveryAgent, tool)
+			default:
+				leftOut = append(leftOut, tool.Name)
+			}
 		}
-		declared = append(declared, offer)
+	}
+	// A name hosted for the agent and for every agent alike is left out once.
+	slices.Sort(leftOut)
+	leftOut = slices.Compact(leftOut)
+	if len(ungrouped) > 0 {
+		m.logger.Warn("not offering tools a worker hosts that no tool group of the agent's config names",
+			"session", sessionID, "agent", hostedAs, "tools", ungrouped)
 	}
 	if len(hosted) == 0 {
-		return declared, next
+		return declared, next, leftOut
 	}
 	m.logger.Info("offering tools a worker hosts", "session", sessionID, "agent", hostedAs, "tools", len(hosted))
 	return declared, &hostedRunner{
-		hosts: m.hosts, spec: spec, agentID: hostedAs, sessionID: sessionID, conversation: conversation, names: hosted, next: next,
-	}
+		hosts: m.hosts, spec: spec, sessionID: sessionID, conversation: conversation, hostedAs: hosted, next: next,
+		logger: m.logger,
+	}, leftOut
 }
 
 // hostedRunner runs the tools a worker hosts through that worker, and hands the rest on.
@@ -79,15 +120,17 @@ func (m *Manager) hostedTools(spec Spec, sessionID string, conversation dispatch
 type hostedRunner struct {
 	hosts        ToolHosts
 	spec         Spec
-	agentID      string
 	sessionID    string
 	conversation dispatch.Progress
-	names        map[string]bool
-	next         agent.ToolRunner
+	// hostedAs is the agent id each hosted tool's calls go to.
+	hostedAs map[string]string
+	next     agent.ToolRunner
+	logger   *slog.Logger
 }
 
 func (r *hostedRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error) {
-	if !r.names[call.Name] {
+	agentID, ok := r.hostedAs[call.Name]
+	if !ok {
 		return r.next.Run(ctx, call)
 	}
 	hosted := dispatch.ToolCall{
@@ -101,7 +144,12 @@ func (r *hostedRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Conten
 	} else if r.spec.Caller.UserID != "" {
 		hosted.User = &dispatch.User{ID: r.spec.Caller.UserID}
 	}
-	return r.hosts.RunHosted(ctx, r.spec.CustomerID, r.agentID, hosted)
+	parts, err := r.hosts.RunHosted(ctx, r.spec.CustomerID, agentID, hosted)
+	if gone := (dispatch.NoWorkerError{}); errors.As(err, &gone) {
+		r.logger.Warn("a tool a worker hosted when the session opened has no worker running it now; the agent carries on without it",
+			"session", r.sessionID, "agent", agentID, "tool", call.Name, "tool_call", call.ID)
+	}
+	return parts, err
 }
 
 // hostedProgress is a session as the worker running one of its hosted calls reaches it. The
@@ -110,6 +158,6 @@ type hostedProgress struct{ session *Session }
 
 func (p hostedProgress) HoldTool(id string) bool { return p.session.current().HoldTool(id) }
 
-func (p hostedProgress) ToolUpdate(id, text string, verbatim bool) {
-	p.session.current().ToolUpdate(id, text, verbatim)
+func (p hostedProgress) ToolUpdate(id, text string, verbatim bool, custom map[string]any) {
+	p.session.current().ToolUpdate(id, text, verbatim, custom)
 }

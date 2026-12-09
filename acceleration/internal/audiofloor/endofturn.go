@@ -244,12 +244,29 @@ func (p Policy) presetNames() string {
 }
 
 // Bar is what p_eot must reach, by bars, at a check paused into the pause: the last of the
-// bars to have begun by then, raised on the turn's first pause.
+// bars to have begun by then (or smoothly interpolated in log-odds space when p.Interpolate
+// is set), raised on the turn's first pause.
 func (p Policy) Bar(bars []PolicyBar, paused time.Duration, firstPause bool) float64 {
 	var bar float64
-	for _, b := range bars {
-		if paused >= time.Duration(b.FromMs)*time.Millisecond {
-			bar = b.Bar
+	if p.Interpolate && len(bars) > 0 {
+		bar = bars[0].Bar
+		for i := 0; i < len(bars); i++ {
+			from := time.Duration(bars[i].FromMs) * time.Millisecond
+			if paused < from {
+				if i > 0 {
+					prevFrom := time.Duration(bars[i-1].FromMs) * time.Millisecond
+					t := float64(paused-prevFrom) / float64(from-prevFrom)
+					bar = interpolateBar(bars[i-1].Bar, bars[i].Bar, t)
+				}
+				break
+			}
+			bar = bars[i].Bar
+		}
+	} else {
+		for _, b := range bars {
+			if paused >= time.Duration(b.FromMs)*time.Millisecond {
+				bar = b.Bar
+			}
 		}
 	}
 	if firstPause {

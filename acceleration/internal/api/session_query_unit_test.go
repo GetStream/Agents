@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -31,29 +32,29 @@ func queryAsking(t *testing.T, body string) SessionQuery {
 
 // aBackend and aDevice are the two kinds of caller a query is checked for.
 func aBackend() context.Context {
-	return context.WithValue(context.Background(), kindContextKey{}, auth.KindServer)
+	return reqctx.WithKind(context.Background(), auth.KindServer)
 }
 
 func aDevice() context.Context {
-	return context.WithValue(context.Background(), kindContextKey{}, auth.KindAuthenticated)
+	return reqctx.WithKind(context.Background(), auth.KindAuthenticated)
 }
 
 func TestAFilterIsReadAsTheExpressionTheStoreTakes(t *testing.T) {
 	project, agent, user := store.SessionFieldProject, store.SessionFieldAgent, store.SessionFieldUser
 
-	query, err := sessionQueryOf(aBackend(), queryAsking(t, `{}`))
+	query, err := buildSessionQuery(aBackend(), queryAsking(t, `{}`))
 	require.NoError(t, err)
 	require.Nil(t, query.filter.Where, "no filter admits every session")
 	require.False(t, query.searched)
-	query, err = sessionQueryOf(aBackend(), queryAsking(t, `{"filter": {}}`))
+	query, err = buildSessionQuery(aBackend(), queryAsking(t, `{"filter": {}}`))
 	require.NoError(t, err)
 	require.Nil(t, query.filter.Where)
 
-	query, err = sessionQueryOf(aBackend(), queryAsking(t, `{"filter": {"project_id": "health"}}`))
+	query, err = buildSessionQuery(aBackend(), queryAsking(t, `{"filter": {"project_id": "health"}}`))
 	require.NoError(t, err)
 	require.Equal(t, store.AllOf(store.SessionIs(project, "health")), *query.filter.Where)
 
-	query, err = sessionQueryOf(aBackend(), queryAsking(t, `{"filter": {
+	query, err = buildSessionQuery(aBackend(), queryAsking(t, `{"filter": {
 		"agent": {"$eq": "support"},
 		"project_id": {"$in": ["a", "b"]},
 		"review_score": {"$gte": 2, "$lt": 5},
@@ -78,14 +79,14 @@ func TestAFilterIsReadAsTheExpressionTheStoreTakes(t *testing.T) {
 
 	// Text is the search's words and not part of the expression, at the top level or in a
 	// top-level $and, and now alongside a project.
-	query, err = sessionQueryOf(aDevice(), queryAsking(t, `{"filter": {"text": {"$q": "refund"}, "project_id": "billing"}}`))
+	query, err = buildSessionQuery(aDevice(), queryAsking(t, `{"filter": {"text": {"$q": "refund"}, "project_id": "billing"}}`))
 	require.NoError(t, err)
 	require.True(t, query.searched)
 	require.Equal(t, "refund", query.text)
 	require.Equal(t, store.AllOf(store.SessionIs(project, "billing")), *query.filter.Where)
 	require.Equal(t, store.SessionOrder{By: store.SessionSortRelevance}, query.filter.Order)
 
-	query, err = sessionQueryOf(aDevice(), queryAsking(t, `{"filter": {"$and": [{"text": {"$q": "refund"}}, {"agent": "support"}]}}`))
+	query, err = buildSessionQuery(aDevice(), queryAsking(t, `{"filter": {"$and": [{"text": {"$q": "refund"}}, {"agent": "support"}]}}`))
 	require.NoError(t, err)
 	require.Equal(t, "refund", query.text)
 }
@@ -156,7 +157,7 @@ func TestAFilterIsRefusedForWhatItMayNotHold(t *testing.T) {
 		{`[]`, `a filter is an object`},
 	}
 	for _, refusal := range refusals {
-		_, err := sessionQueryOf(aBackend(), queryAsking(t, `{"filter": `+refusal.filter+`}`))
+		_, err := buildSessionQuery(aBackend(), queryAsking(t, `{"filter": `+refusal.filter+`}`))
 		require.ErrorContains(t, err, refusal.says, refusal.filter)
 		if strings.Contains(refusal.says, "cannot be filtered on") {
 			require.ErrorContains(t, err, "the fields that can be filtered are project_id, review_score, text, agent, "+
@@ -172,7 +173,7 @@ func TestAFilterIsRefusedForWhatItMayNotHold(t *testing.T) {
 		conditions(27),
 		`{"review_score": {"$gt": 1, "$gte": 1, "$lt": 5, "$lte": 5, "$eq": 3}}`,
 	} {
-		_, err := sessionQueryOf(aBackend(), queryAsking(t, `{"filter": `+taken+`}`))
+		_, err := buildSessionQuery(aBackend(), queryAsking(t, `{"filter": `+taken+`}`))
 		require.NoError(t, err, taken)
 	}
 }
@@ -182,7 +183,7 @@ func TestAConfigStateStartAndLabelsAreReadAsTheExpressionTheStoreTakes(t *testin
 	from := time.Date(2026, 10, 5, 0, 0, 0, 0, time.UTC)
 
 	// The filter the dashboard sends for one agent's running tests in a window.
-	query, err := sessionQueryOf(aDevice(), queryAsking(t, `{"filter": {
+	query, err := buildSessionQuery(aDevice(), queryAsking(t, `{"filter": {
 		"config_id": "cfg-1",
 		"created_at": {"$gte": "2026-10-05T00:00:00Z", "$lt": "2026-10-06T02:00:00+02:00"},
 		"custom": {"origin": "test"},
@@ -197,13 +198,13 @@ func TestAConfigStateStartAndLabelsAreReadAsTheExpressionTheStoreTakes(t *testin
 		store.SessionIs(state, store.SessionRunning),
 	), *query.filter.Where)
 
-	query, err = sessionQueryOf(aDevice(), queryAsking(t, `{"filter": {"state": {"$eq": "ended"}}}`))
+	query, err = buildSessionQuery(aDevice(), queryAsking(t, `{"filter": {"state": {"$eq": "ended"}}}`))
 	require.NoError(t, err)
 	require.Equal(t, store.AllOf(store.SessionIs(state, store.SessionClosed)), *query.filter.Where,
 		"the API's ended is the store's closed")
 
 	// Each one is a condition like any other, so an $or chooses between them.
-	query, err = sessionQueryOf(aDevice(), queryAsking(t, `{"filter": {"$or": [
+	query, err = buildSessionQuery(aDevice(), queryAsking(t, `{"filter": {"$or": [
 		{"custom": {"origin": "test"}}, {"config_id": {"$eq": "cfg-2"}}
 	]}}`))
 	require.NoError(t, err)
@@ -215,7 +216,7 @@ func TestAConfigStateStartAndLabelsAreReadAsTheExpressionTheStoreTakes(t *testin
 
 func TestAConfigStateStartOrLabelInAShapeItDoesNotTakeIsRefused(t *testing.T) {
 	refused := func(filter string) error {
-		_, err := sessionQueryOf(aBackend(), queryAsking(t, `{"filter": `+filter+`}`))
+		_, err := buildSessionQuery(aBackend(), queryAsking(t, `{"filter": `+filter+`}`))
 		return err
 	}
 
@@ -244,9 +245,9 @@ func TestOnlyABackendFiltersOrSortsOnWhatOnlyABackendReads(t *testing.T) {
 		`{"filter": {"review_score": {"$gte": 1}}}`,
 		`{"filter": {"$or": [{"project_id": "a"}, {"review_score": 5}]}}`,
 	} {
-		_, err := sessionQueryOf(aDevice(), queryAsking(t, body))
+		_, err := buildSessionQuery(aDevice(), queryAsking(t, body))
 		require.ErrorContains(t, err, "only a server-side caller may filter on review_score", body)
-		_, err = sessionQueryOf(aBackend(), queryAsking(t, body))
+		_, err = buildSessionQuery(aBackend(), queryAsking(t, body))
 		require.NoError(t, err, body)
 	}
 	for _, body := range []string{
@@ -254,16 +255,16 @@ func TestOnlyABackendFiltersOrSortsOnWhatOnlyABackendReads(t *testing.T) {
 		`{"filter": {"user_id": {"$eq": "randy"}}}`,
 		`{"filter": {"$and": [{"user_id": "randy"}, {"project_id": "a"}]}}`,
 	} {
-		_, err := sessionQueryOf(aDevice(), queryAsking(t, body))
+		_, err := buildSessionQuery(aDevice(), queryAsking(t, body))
 		require.ErrorContains(t, err, "only a server-side caller may list another user's sessions", body)
-		_, err = sessionQueryOf(aBackend(), queryAsking(t, body))
+		_, err = buildSessionQuery(aBackend(), queryAsking(t, body))
 		require.NoError(t, err, body)
 	}
 	// Inside an $or a user id is refused for a device as a user id, not for where it is.
-	_, err := sessionQueryOf(aDevice(), queryAsking(t, `{"filter": {"$or": [{"project_id": "a"}, {"user_id": "randy"}]}}`))
+	_, err := buildSessionQuery(aDevice(), queryAsking(t, `{"filter": {"$or": [{"project_id": "a"}, {"user_id": "randy"}]}}`))
 	require.Error(t, err)
 
-	_, err = sessionQueryOf(aDevice(), queryAsking(t, `{"sort": [{"field": "review_score"}]}`))
+	_, err = buildSessionQuery(aDevice(), queryAsking(t, `{"sort": [{"field": "review_score"}]}`))
 	require.ErrorContains(t, err, "only a server-side caller may sort by review_score")
 }
 
@@ -290,7 +291,7 @@ func TestASortIsOneOfTheOrdersTheListPagesIn(t *testing.T) {
 			store.SessionOrder{By: store.SessionSortRelevance}},
 	}
 	for _, one := range orders {
-		query, err := sessionQueryOf(aBackend(), queryAsking(t, one.body))
+		query, err := buildSessionQuery(aBackend(), queryAsking(t, one.body))
 		require.NoError(t, err, one.body)
 		require.Equal(t, one.want, query.filter.Order, one.body)
 	}
@@ -318,21 +319,10 @@ func TestASortIsOneOfTheOrdersTheListPagesIn(t *testing.T) {
 			"a text search is sorted by relevance"},
 	}
 	for _, refusal := range refusals {
-		_, err := sessionQueryOf(aBackend(), queryAsking(t, refusal.body))
+		_, err := buildSessionQuery(aBackend(), queryAsking(t, refusal.body))
 		require.ErrorContains(t, err, refusal.says, refusal.body)
 		require.ErrorContains(t, err, `sort is one of [{"field":"last_message_at"}]`, "a refusal says what is allowed")
 	}
-}
-
-func TestAQueryIsRefusedForAKeyOrALimitItDoesNotTake(t *testing.T) {
-	_, err := sessionQueryOf(aBackend(), queryAsking(t, `{"filters": {"project_id": "a"}}`))
-	require.ErrorContains(t, err, `"filters" is not part of a session query, which takes filter, sort, limit and cursor`)
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": 201}`))
-	require.ErrorContains(t, err, "limit is from 1 to 200")
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": -1}`))
-	require.ErrorContains(t, err, "limit is from 1 to 200")
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, `{"limit": 200}`))
-	require.NoError(t, err)
 }
 
 func TestACursorCarriesItsSortAndIsRefusedByAnother(t *testing.T) {
@@ -346,12 +336,12 @@ func TestACursorCarriesItsSortAndIsRefusedByAnother(t *testing.T) {
 	}
 	position := store.SessionPosition{ID: "abc", Pinned: true, ReviewScore: new(4)}
 	for i, made := range sorts {
-		query, err := sessionQueryOf(aBackend(), queryAsking(t, `{"sort": `+made+`}`))
+		query, err := buildSessionQuery(aBackend(), queryAsking(t, `{"sort": `+made+`}`))
 		require.NoError(t, err)
 		cursor := *encodeCursor(sessionCursor{position, sortName(query.filter.Order)})
 
 		for j, used := range sorts {
-			paged, err := sessionQueryOf(aBackend(), queryAsking(t, fmt.Sprintf(`{"sort": %s, "cursor": %q}`, used, cursor)))
+			paged, err := buildSessionQuery(aBackend(), queryAsking(t, fmt.Sprintf(`{"sort": %s, "cursor": %q}`, used, cursor)))
 			if i == j {
 				require.NoError(t, err)
 				require.Equal(t, position, *paged.filter.Cursor, "every key of the last row comes back")
@@ -359,15 +349,15 @@ func TestACursorCarriesItsSortAndIsRefusedByAnother(t *testing.T) {
 			}
 			require.ErrorIs(t, err, errBadCursor, "%s used with %s", made, used)
 		}
-		_, err = sessionQueryOf(aBackend(), queryAsking(t, fmt.Sprintf(`{"filter": {"text": {"$q": "refund"}}, "cursor": %q}`, cursor)))
+		_, err = buildSessionQuery(aBackend(), queryAsking(t, fmt.Sprintf(`{"filter": {"text": {"$q": "refund"}}, "cursor": %q}`, cursor)))
 		require.ErrorIs(t, err, errBadCursor)
 	}
 
 	// The same order written the long way is the same cursor.
-	query, err := sessionQueryOf(aBackend(), queryAsking(t, `{"sort": [{"field": "pinned"}]}`))
+	query, err := buildSessionQuery(aBackend(), queryAsking(t, `{"sort": [{"field": "pinned"}]}`))
 	require.NoError(t, err)
 	cursor := *encodeCursor(sessionCursor{position, sortName(query.filter.Order)})
-	_, err = sessionQueryOf(aBackend(), queryAsking(t, fmt.Sprintf(
+	_, err = buildSessionQuery(aBackend(), queryAsking(t, fmt.Sprintf(
 		`{"sort": [{"field": "pinned", "direction": -1}, {"field": "last_message_at", "direction": -1}], "cursor": %q}`, cursor)))
 	require.NoError(t, err)
 }

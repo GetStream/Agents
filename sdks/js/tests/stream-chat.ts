@@ -1,8 +1,9 @@
 import * as streamChat from "stream-chat";
 
 /**
- * A real stream-chat client reading Chat from a test router, for the installed major: 9, or 10
- * in CI's js-stream-chat-10 job (`npm install --no-save stream-chat@^10.0.2 && npm test`).
+ * A real stream-chat client reading Chat from a test router, for the installed major: 10, or 9
+ * in the stream-chat 9 pass of CI's sdks job (`npm install --no-save stream-chat@^9 &&
+ * npm test`).
  *
  * Typed by shape rather than by either version's declarations, so the suite compiles against both.
  * What differs between them, and why a 10 client pointed at the router the way a 9 one is reached
@@ -24,6 +25,9 @@ export const CID = "agent:support-1";
 
 /** Where Chat answers the channel's query, which `watch` and a re-read also send. */
 export const QUERY_PATH = chat10 ? "/api/v2/chat/channels/agent/support-1/query" : "/channels/agent/support-1/query";
+
+/** Where Chat takes the channel's events, such as the `ai_indicator.stop` of a stop button. */
+export const EVENT_PATH = chat10 ? "/api/v2/chat/channels/agent/support-1/event" : "/channels/agent/support-1/event";
 
 /** As much of a client as the tests touch. */
 export interface TestChat {
@@ -112,12 +116,13 @@ export function update(chat: TestChat, message: Record<string, unknown>): void {
   chat.dispatchEvent({ type: "message.updated", cid: CID, channel_type: "agent", channel_id: "support-1", message, user: message["user"] });
 }
 
-/** A rewind of the channel to `messageId`, made at `second` seconds into 2026. */
+/** A rewind of the channel to `messageId`, made at `second` seconds into 2026, timed as `chatMessage`. */
 export function rewind(chat: TestChat, messageId: string, inclusive: boolean, second: number, cid = CID): void {
+  const ms = Date.UTC(2026, 0, 1, 0, 0, second);
   chat.dispatchEvent({
     type: "channel.rewound",
     cid,
-    rewind: { id: "rw_1", message_id: messageId, inclusive, created_at: new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString() },
+    rewind: { id: "rw_1", message_id: messageId, inclusive, created_at: chat10 ? ms * 1e6 : new Date(ms).toISOString() },
   });
 }
 

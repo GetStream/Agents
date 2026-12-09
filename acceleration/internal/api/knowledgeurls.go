@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/danielgtaylor/huma/v2"
@@ -16,10 +18,7 @@ var errNoKnowledgeURLs = notConfigured("knowledge urls are not available: no dat
 
 // errUnknownKnowledgeURL is what a caller is told about a page that is not theirs, which is
 // the same thing they are told about one that never existed.
-var errUnknownKnowledgeURL = APIError{
-	Type: ErrorTypeNotFound, Code: codeKnowledgeURLNotFound,
-	Message: "no such knowledge url",
-}
+var errUnknownKnowledgeURL = notFound("no such knowledge url")
 
 // listKnowledgeUrls returns the pages the calling customer's knowledge bases are filled
 // from, newest first.
@@ -44,7 +43,7 @@ func (s *Server) listKnowledgeUrls(ctx context.Context, request *listKnowledgeUr
 
 	listed := make([]KnowledgeUrl, 0, len(stored))
 	for _, page := range stored {
-		listed = append(listed, knowledgeURLOf(page))
+		listed = append(listed, toKnowledgeURL(page))
 	}
 	return &listKnowledgeUrlsResponse{Body: listed}, nil
 }
@@ -62,10 +61,6 @@ func (s *Server) addKnowledgeUrl(ctx context.Context, request *addKnowledgeUrlRe
 	if s.pages == nil {
 		return nil, errNoKnowledgeURLs
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	wanted := urls.Subscription{Namespace: request.Body.Namespace, URL: request.Body.Url}
 	if request.Body.Title != nil {
 		wanted.Title = *request.Body.Title
@@ -78,10 +73,13 @@ func (s *Server) addKnowledgeUrl(ctx context.Context, request *addKnowledgeUrlRe
 	}
 
 	page, err := s.pages.Add(ctx, customerID, wanted)
-	if err != nil {
+	if errors.Is(err, urls.ErrRefused) {
 		return nil, invalidRequest(err.Error())
 	}
-	subscribed := knowledgeURLOf(page)
+	if err != nil {
+		return nil, err
+	}
+	subscribed := toKnowledgeURL(page)
 	s.audit(ctx, auditRecord{
 		ResourceType: store.AuditKnowledgeURL, ResourceID: page.ID, ResourceName: page.URL,
 		AgentID: s.agentOfKnowledge(ctx, customerID, page.Namespace),
@@ -102,9 +100,9 @@ func (s *Server) getKnowledgeUrl(ctx context.Context, request *getKnowledgeUrlRe
 
 	page, err := s.pages.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
-	return &getKnowledgeUrlResponse{Body: knowledgeURLOf(page)}, nil
+	return &getKnowledgeUrlResponse{Body: toKnowledgeURL(page)}, nil
 }
 
 // listKnowledgeUrlPassages reads back what a page was last read into.
@@ -119,7 +117,7 @@ func (s *Server) listKnowledgeUrlPassages(ctx context.Context, request *listKnow
 
 	page, err := s.pages.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
 	passages, err := s.knowledgePassages(ctx, customerID, page.Namespace, page.URL, page.Passages)
 	if err != nil {
@@ -142,17 +140,25 @@ func (s *Server) deleteKnowledgeUrl(ctx context.Context, request *deleteKnowledg
 	// Read before it goes, so the entry recording the deletion can say which page it was.
 	existing, err := s.pages.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
-	if err := s.pages.Remove(ctx, customerID, request.Id); err != nil {
-		return nil, errUnknownKnowledgeURL
+	if err := s.removeKnowledgeURL(ctx, existing); err != nil {
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
+	}
+	return nil, nil
+}
+
+// removeKnowledgeURL unsubscribes a page, passages and all, and records that it went.
+func (s *Server) removeKnowledgeURL(ctx context.Context, page store.KnowledgeURL) error {
+	if err := s.pages.Remove(ctx, page.CustomerID, page.ID); err != nil {
+		return err
 	}
 	s.audit(ctx, auditRecord{
-		ResourceType: store.AuditKnowledgeURL, ResourceID: existing.ID, ResourceName: existing.URL,
-		AgentID: s.agentOfKnowledge(ctx, customerID, existing.Namespace),
-		Action:  store.AuditDeleted, Changes: auditDiff(knowledgeURLOf(existing), nil),
+		ResourceType: store.AuditKnowledgeURL, ResourceID: page.ID, ResourceName: page.URL,
+		AgentID: s.agentOfKnowledge(ctx, page.CustomerID, page.Namespace),
+		Action:  store.AuditDeleted, Changes: auditDiff(toKnowledgeURL(page), nil),
 	})
-	return nil, nil
+	return nil
 }
 
 // indexKnowledgeUrl reads a page again.
@@ -167,13 +173,13 @@ func (s *Server) indexKnowledgeUrl(ctx context.Context, request *indexKnowledgeU
 
 	page, err := s.pages.Reindex(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownKnowledgeURL
+		return nil, unknownOr(err, store.ErrNoKnowledgeURL, errUnknownKnowledgeURL)
 	}
-	return &indexKnowledgeUrlResponse{Body: knowledgeURLOf(page)}, nil
+	return &indexKnowledgeUrlResponse{Body: toKnowledgeURL(page)}, nil
 }
 
-// knowledgeURLOf is the stored row as the API describes it.
-func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
+// toKnowledgeURL is the stored row as the API describes it.
+func toKnowledgeURL(page store.KnowledgeURL) KnowledgeUrl {
 	described := KnowledgeUrl{
 		Id:            page.ID,
 		Namespace:     page.Namespace,
@@ -199,6 +205,9 @@ func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
 	if page.Error != "" {
 		described.Error = &page.Error
 	}
+	if page.ErrorCode != "" {
+		described.ErrorCode = &page.ErrorCode
+	}
 	if page.RefreshHours > 0 {
 		described.RefreshHours = &page.RefreshHours
 	}
@@ -206,21 +215,17 @@ func knowledgeURLOf(page store.KnowledgeURL) KnowledgeUrl {
 }
 
 // registerKnowledgeurls declares the operations served in knowledgeurls.go.
-func (s *Server) registerKnowledgeurls(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerKnowledgeurls(route *apirouting.Router) {
+	route.Get("/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeUrls",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/urls",
 		Summary:     "The pages a knowledge base is kept filled from",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The customer's pages, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listKnowledgeUrls)
-	huma.Register(api, huma.Operation{
+	}, s.listKnowledgeUrls))
+	route.Post("/agents/knowledge/urls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "addKnowledgeUrl",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/knowledge/urls",
 		Summary:     "Keep a knowledge base filled from a page",
 		Description: "Posting a document is a thing that happens once; a url is a subscription, because the " +
 			"page behind it changes and nobody re-posts it. The page is fetched, turned into " +
@@ -241,21 +246,17 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"201": {Description: "The page was stored and its read queued"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.addKnowledgeUrl)
-	huma.Register(api, huma.Operation{
+	}, s.addKnowledgeUrl))
+	route.Get("/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getKnowledgeUrl",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/urls/{id}",
 		Summary:     "One page, and when it was last read",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The page"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getKnowledgeUrl)
-	huma.Register(api, huma.Operation{
+	}, s.getKnowledgeUrl))
+	route.Delete("/agents/knowledge/urls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteKnowledgeUrl",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/knowledge/urls/{id}",
 		Summary:     "Stop filling a knowledge base from a page",
 		Description: "The passages the page wrote are removed too. Leaving them would have the agent go on " +
 			"answering out of a page nobody subscribes to any more, which is worse than it saying it " +
@@ -267,11 +268,9 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"204": {Description: "The page and its passages are gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteKnowledgeUrl)
-	huma.Register(api, huma.Operation{
+	}, s.deleteKnowledgeUrl))
+	route.Get("/agents/knowledge/urls/{id}/passages", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listKnowledgeUrlPassages",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/knowledge/urls/{id}/passages",
 		Summary:     "What a page was last read into, in order",
 		Description: "Empty until the page has been read.\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an end " +
@@ -280,11 +279,9 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"200": {Description: "The passages"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.listKnowledgeUrlPassages)
-	huma.Register(api, huma.Operation{
+	}, s.listKnowledgeUrlPassages))
+	route.Post("/agents/knowledge/urls/{id}/index", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "indexKnowledgeUrl",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/knowledge/urls/{id}/index",
 		Summary:     "Read a page again",
 		Description: "Nothing re-reads a page on its own, so this is what a caller with its own schedule " +
 			"calls. The read is queued, the same as adding the page; last_indexed_at moves once it " +
@@ -296,7 +293,7 @@ func (s *Server) registerKnowledgeurls(api huma.API) {
 			"200": {Description: "The page as it is while the read is queued"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.indexKnowledgeUrl)
+	}, s.indexKnowledgeUrl))
 }
 
 type listKnowledgeUrlsRequest struct {
@@ -308,7 +305,7 @@ type listKnowledgeUrlsResponse struct {
 }
 
 type addKnowledgeUrlRequest struct {
-	Body *KnowledgeUrlRequest `required:"true"`
+	Body KnowledgeUrlRequest
 }
 
 type addKnowledgeUrlResponse struct {
@@ -348,6 +345,7 @@ type KnowledgeUrl struct {
 	CreatedAt     time.Time         `json:"created_at"`
 	Description   *string           `json:"description,omitempty" doc:"What the page was subscribed as being. Empty unless it was given one."`
 	Error         *string           `json:"error,omitempty" doc:"Why the last read failed. Empty otherwise."`
+	ErrorCode     *string           `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example document_unreadable, insufficient_credits, invalid_request or unavailable. invalid_request means that the router cannot reach the URL of the page. unavailable means that the router could not read the page. The router tries again. After the last try, the router reads the page again at the next refresh. When refresh_hours is 0, it does not read the page again. The field is absent when error is absent. An older page can have error and no error_code."`
 	Id            string            `json:"id"`
 	LastIndexedAt *time.Time        `json:"last_indexed_at,omitempty" doc:"When it was last read successfully. Absent means never, which is what separates a page that has never worked from one that worked and has since broken." nullable:"true"`
 	Namespace     string            `json:"namespace"`

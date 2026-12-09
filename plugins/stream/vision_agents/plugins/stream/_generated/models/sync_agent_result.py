@@ -11,6 +11,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.agent_config import AgentConfig
+    from ..models.sync_change import SyncChange
 
 
 T = TypeVar("T", bound="SyncAgentResult")
@@ -24,11 +25,19 @@ class SyncAgentResult:
         unchanged (bool): True when the hash matched and nothing was written.
         warnings (list[str] | None | Unset): What was stored but will not work yet, such as a channel line the app has
             not connected.
+        changes (list[SyncChange] | Unset): What the sync added, changed or removed, sorted by kind and then name. A
+            first sync adds each part of the directory. Empty when unchanged is true.
+        knowledge_files_to_upload (list[str] | Unset): Sent when the sync declared knowledge_files: the sources of those
+            the knowledge base does not hold with the declared content, to upload with POST /v1/agents/knowledge/files under
+            the same source. Until they are uploaded the sync is not recorded as done, so the next one with the same hash is
+            not answered unchanged.
     """
 
     config: AgentConfig
     unchanged: bool
     warnings: list[str] | None | Unset = UNSET
+    changes: list[SyncChange] | Unset = UNSET
+    knowledge_files_to_upload: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -45,6 +54,17 @@ class SyncAgentResult:
         else:
             warnings = self.warnings
 
+        changes: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.changes, Unset):
+            changes = []
+            for changes_item_data in self.changes:
+                changes_item = changes_item_data.to_dict()
+                changes.append(changes_item)
+
+        knowledge_files_to_upload: list[str] | Unset = UNSET
+        if not isinstance(self.knowledge_files_to_upload, Unset):
+            knowledge_files_to_upload = self.knowledge_files_to_upload
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -55,12 +75,17 @@ class SyncAgentResult:
         )
         if warnings is not UNSET:
             field_dict["warnings"] = warnings
+        if changes is not UNSET:
+            field_dict["changes"] = changes
+        if knowledge_files_to_upload is not UNSET:
+            field_dict["knowledge_files_to_upload"] = knowledge_files_to_upload
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.agent_config import AgentConfig
+        from ..models.sync_change import SyncChange
 
         d = dict(src_dict)
         config = AgentConfig.from_dict(d.pop("config"))
@@ -84,10 +109,25 @@ class SyncAgentResult:
 
         warnings = _parse_warnings(d.pop("warnings", UNSET))
 
+        _changes = d.pop("changes", UNSET)
+        changes: list[SyncChange] | Unset = UNSET
+        if _changes is not UNSET:
+            changes = []
+            for changes_item_data in _changes:
+                changes_item = SyncChange.from_dict(changes_item_data)
+
+                changes.append(changes_item)
+
+        knowledge_files_to_upload = cast(
+            list[str], d.pop("knowledge_files_to_upload", UNSET)
+        )
+
         sync_agent_result = cls(
             config=config,
             unchanged=unchanged,
             warnings=warnings,
+            changes=changes,
+            knowledge_files_to_upload=knowledge_files_to_upload,
         )
 
         sync_agent_result.additional_properties = d

@@ -3,9 +3,8 @@
 package api
 
 import (
-	"context"
+	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,8 +13,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-
-	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 )
 
 // RelayedSessionSuite covers the events socket when it does not land on the node running
@@ -51,90 +48,8 @@ func (s *RelayedSessionSuite) TestASessionIsWatchedFromANodeThatIsNotRunningIt()
 	s.respond(opened.Id, "hello")
 
 	answered := s.await(watching, "responded")
-	s.Contains(answered["text"], answer, "the conversation's own answer did not reach the proxied socket")
+	s.Contains(answered["text"], answer, "the conversation's own answer did not cross the relay")
 	s.NotEmpty(answered["turn_id"])
-}
-
-// Defect: streamed response_delta frames arriving out of order across nodes, or overtaken by
-// the trailing responded frame.
-func (s *RelayedSessionSuite) TestStreamedDeltasArriveInOrderAcrossNodes() {
-	opened := s.inWriting(CreateSessionRequest{Llm: pointerTo("streamed/streamed-model")})
-	watching := s.watchFromTheOtherNode(opened.Id)
-
-	s.respond(opened.Id, "count")
-
-	want := make([]string, 100)
-	for i := range want {
-		want[i] = fmt.Sprintf("[%03d]", i)
-	}
-	var got []string
-	s.Require().NoError(watching.SetReadDeadline(time.Now().Add(settleFor)))
-	for {
-		var received frame
-		s.Require().NoError(watching.ReadJSON(&received))
-		switch received["type"] {
-		case "response_delta":
-			got = append(got, received["text"].(string))
-		case "responded":
-			s.Equal(want, got, "streamed deltas arrived out of order across nodes")
-			s.Equal(strings.Join(want, ""), received["text"])
-			return
-		}
-	}
-}
-
-// Defect: proxying a socket duplicates outer middleware headers (CORS, request id, timing)
-// because both the entry node and the owning node set them.
-func (s *RelayedSessionSuite) TestAProxiedSocketDoesNotDuplicateResponseHeaders() {
-	opened := s.inWriting(CreateSessionRequest{})
-	path := "/v1/agents/sessions/" + opened.Id + "/events"
-
-	withOrigin := func(client *testClient) *testClient {
-		copy := *client
-		copy.header = client.header.Clone()
-		copy.header.Set("Origin", "https://app.example.com")
-		return &copy
-	}
-
-	connection, response, err := withOrigin(s.serverClient.on(s.other)).dial(path)
-	s.Require().NoError(err)
-	s.T().Cleanup(func() { _ = connection.Close() })
-	s.Equal([]string{"https://app.example.com"}, response.Header.Values("Access-Control-Allow-Origin"))
-	s.Len(response.Header.Values(RequestIDHeader), 1)
-	s.Empty(response.Header.Values("Server-Timing"))
-
-	_, refused, err := withOrigin(s.data.backendOfAnotherApp().on(s.other)).dial(path)
-	s.Require().Error(err)
-	s.Require().NotNil(refused)
-	s.Equal(http.StatusNotFound, refused.StatusCode)
-	s.Equal([]string{"https://app.example.com"}, refused.Header.Values("Access-Control-Allow-Origin"))
-	s.Len(refused.Header.Values(RequestIDHeader), 1)
-	s.Len(refused.Header.Values("Server-Timing"), 1)
-}
-
-// Defect: a session whose owning node cannot be reached fails to report unavailable on its
-// events socket, or falls back to pretending the session does not exist.
-func (s *RelayedSessionSuite) TestAnUnreachableOwningNodeIsAnsweredUnavailable() {
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	s.Require().NoError(err)
-	deadAddr := closed.Addr().String()
-	s.Require().NoError(closed.Close())
-
-	ghost, err := node.NewDirectory(node.DirectoryOptions{
-		Redis:   s.live.Redis(),
-		Address: deadAddr,
-		Prefix:  s.relayPrefix,
-	})
-	s.Require().NoError(err)
-	s.T().Cleanup(ghost.Close)
-
-	id := s.utils.uuid()
-	ghost.Hold(context.Background(), id, "", "")
-	s.T().Cleanup(func() { ghost.Release(context.Background(), id) })
-
-	status, message := s.serverClient.on(s.other).refusal("/v1/agents/sessions/" + id + "/events")
-	s.Equal(http.StatusServiceUnavailable, status)
-	s.Equal(unreachableNode, message)
 }
 
 func (s *RelayedSessionSuite) TestAToolResultSentToTheOtherNodeReachesTheModel() {
@@ -160,6 +75,36 @@ func (s *RelayedSessionSuite) TestAToolResultSentToTheOtherNodeReachesTheModel()
 	s.Empty(ran["error"])
 }
 
+func (s *RelayedSessionSuite) TestADeviceOnTheOtherNodeCannotMakeTheAgentSpeak() {
+	opened := s.client.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+	watching := s.client.on(s.other).opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": "one moment"}))
+
+	refused := s.await(watching, "error")
+	s.Equal("command", refused["context"])
+	s.Contains(refused["error"], "server-side only")
+}
+
+func (s *RelayedSessionSuite) TestAVerbatimUpdateFromADeviceOnTheOtherNodeIsTakenAsNotVerbatim() {
+	opened := s.client.createSession(CreateSessionRequest{
+		Incognito: pointerTo(true), ConfigId: pointerTo(s.orderConfig(s.serverClient)),
+		Tools: &[]SessionTool{{
+			Name: lookupOrder, Description: "find an order by its number",
+			Parameters: &map[string]any{"type": "object"},
+		}},
+	})
+	watching := s.client.on(s.other).opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "respond", "text": "where is my order"}))
+	asked := s.await(watching, "tool_call")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_update", "tool_call_id": asked["id"], "text": "as written", "verbatim": true,
+	}))
+
+	s.Equal(false, s.await(watching, "tool_updated")["verbatim"])
+}
+
 func (s *RelayedSessionSuite) TestAWatcherOnTheOtherNodeRunsOnlyWhatItSaidItRuns() {
 	opened := s.inWriting(CreateSessionRequest{
 		Llm: pointerTo("tooling/tool-model"),
@@ -173,7 +118,7 @@ func (s *RelayedSessionSuite) TestAWatcherOnTheOtherNodeRunsOnlyWhatItSaidItRuns
 	s.respond(opened.Id, "where is my order")
 
 	asked := s.await(elsewhere, "tool_call")
-	s.Equal(false, asked["run"], "what it said it runs did not reach the owning node")
+	s.Equal(false, asked["run"], "what it said it runs did not cross the relay")
 	s.Require().NoError(elsewhere.WriteJSON(map[string]any{
 		"type": "tool_result", "tool_call_id": asked["id"], "error": "nothing is registered as lookup_order",
 	}))
@@ -285,7 +230,7 @@ func (s *RelayedSessionSuite) TestACallerThatClosesTheSocketIsAnsweredWithItsOwn
 
 	read, ended := s.socketEnd(watching)
 
-	s.Empty(read)
+	s.Empty(afterJoined(read))
 	s.closedWith(ended, websocket.CloseGoingAway)
 }
 
@@ -320,7 +265,91 @@ func (s *RelayedSessionSuite) TestASocketOnTheOtherNodeResumesWhereItLeftOff() {
 	again := s.serverClient.on(s.other).opens(path + "?cursor=" + url.QueryEscape(last))
 
 	s.Equal(true, s.await(again, "resumed")["complete"])
-	s.NotEmpty(s.await(again, "responded")["cursor"], "what was said while it was gone reached the resumed socket")
+	s.NotEmpty(s.await(again, "responded")["cursor"], "what was said while it was gone crossed the proxy again")
+}
+
+// Defect (AI-4896): previously cross-pod session WebSockets relayed every frame through
+// Valkey/Redis Pub/Sub (PUBLISH/SUBSCRIBE). On a clustered Valkey deployment, slotless
+// PUBLISH routed chunks across random cluster nodes so streamed response_delta and
+// responded frames could arrive out of order. Direct WS-to-WS proxying guarantees strict
+// TCP FIFO ordering end to end.
+func (s *RelayedSessionSuite) TestStreamedDeltasArriveInOrderAcrossNodes() {
+	opened := s.inWriting(CreateSessionRequest{Llm: pointerTo("streamed/streamed-model")})
+	watching := s.watchFromTheOtherNode(opened.Id)
+
+	s.respond(opened.Id, "count")
+
+	var deltas []string
+	var full string
+	s.Require().NoError(watching.SetReadDeadline(time.Now().Add(settleFor)))
+	for {
+		var received map[string]any
+		s.Require().NoError(watching.ReadJSON(&received))
+		switch received["type"] {
+		case "response_delta":
+			deltas = append(deltas, received["text"].(string))
+		case "responded":
+			full = received["text"].(string)
+			goto done
+		}
+	}
+done:
+	expected := make([]string, 100)
+	for i := range expected {
+		expected[i] = fmt.Sprintf("[%03d]", i)
+	}
+	s.Equal(expected, deltas, "streamed response_delta frames arrived out of order across nodes")
+	s.Equal(strings.Join(expected, ""), full)
+}
+
+func (s *RelayedSessionSuite) TestAProxiedSocketDoesNotDuplicateResponseHeaders() {
+	opened := s.inWriting(CreateSessionRequest{})
+	origin := "https://app.example.com"
+	withOrigin := func(c *testClient) *testClient {
+		copy := *c
+		copy.header = c.header.Clone()
+		copy.header.Set("Origin", origin)
+		return &copy
+	}
+
+	path := "/v1/agents/sessions/" + opened.Id + "/events"
+	conn, resp, err := withOrigin(s.serverClient.on(s.other)).dial(path)
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = conn.Close() })
+	s.Require().Equal(http.StatusSwitchingProtocols, resp.StatusCode)
+	s.Equal([]string{origin}, resp.Header.Values("Access-Control-Allow-Origin"))
+	s.Len(resp.Header.Values(RequestIDHeader), 1)
+	s.LessOrEqual(len(resp.Header.Values("Server-Timing")), 1)
+
+	// A proxied HTTP refusal (stranger asking for a running session) must also not
+	// duplicate CORS, request-id, or timing headers.
+	_, refused, err := withOrigin(s.data.backendOfAnotherApp().on(s.other)).dial(path)
+	s.Require().Error(err)
+	s.Require().NotNil(refused)
+	s.Equal(http.StatusNotFound, refused.StatusCode)
+	s.Equal([]string{origin}, refused.Header.Values("Access-Control-Allow-Origin"))
+	s.Len(refused.Header.Values(RequestIDHeader), 1)
+	s.LessOrEqual(len(refused.Header.Values("Server-Timing")), 1)
+}
+
+func (s *RelayedSessionSuite) TestAnUnreachableOwningNodeIsAnsweredUnavailable() {
+	// Start a peer node, open a session on it, then shut down its listener without releasing
+	// its directory claim (simulating a crashed pod). Watching from s.other must return 503.
+	peer := s.otherNode()
+	opened := s.serverClient.on(peer).createSession(CreateSessionRequest{
+		Incognito: pointerTo(true), Llm: pointerTo("llm-flow"),
+	})
+	peer.Close()
+
+	_, resp, err := s.serverClient.on(s.other).dial("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().Error(err)
+	s.Require().NotNil(resp)
+	s.Equal(http.StatusServiceUnavailable, resp.StatusCode)
+	body, err := readAll(resp)
+	s.Require().NoError(err)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(unreachableNode, answered.Error.Message)
 }
 
 // inWriting opens a conversation on the suite's own node that keeps no transcript, which

@@ -2,8 +2,9 @@ import type { BackendOptions } from "./backend.js";
 import { Client, type Schemas } from "./client.js";
 import { Dispatch } from "./dispatch.js";
 import { DEFAULT_CALL_TYPE, Edge } from "./edge.js";
-import { ConfigurationError, RouterError, SocketClosedError } from "./errors.js";
-import { Session, type ResumeOptions, type SessionOptions } from "./session.js";
+import { ConfigurationError, EventsOverrunError, RouterError, SocketClosedError } from "./errors/index.js";
+import { Session, type AttachOptions, type SessionOptions } from "./session.js";
+import { isLive } from "./session-state.js";
 import { Tools } from "./tools.js";
 import type { UIDeclaration } from "./ui-catalog.js";
 import type { InboundCall, InboundMessage } from "./inbound.js";
@@ -128,6 +129,11 @@ export interface Declaration {
    * An empty string turns drawing off; left out, the stored one stays.
    */
   image?: string;
+  /**
+   * How long the model keeps the agent's tools and instructions cached between requests,
+   * `5m` or `1h`. Left out, the stored one stays.
+   */
+  promptCacheTtl?: Schemas["PromptCacheTtl"];
   greeting?: Schemas["Greeting"];
   sandbox?: Schemas["Sandbox"];
   /**
@@ -149,6 +155,13 @@ export interface Declaration {
    * which leaves the stored bindings; empty when it lists none, which removes them.
    */
   connectors?: ConnectorDeclaration[];
+  /**
+   * The groups of functions this process registers that the agent may offer, each with how its
+   * tools are offered (`loading`) and how long their arguments and results are kept
+   * (`output_retention`). A function no group names is never offered. Undefined when agent.yaml
+   * says nothing, which leaves the stored groups; empty when it lists none, which removes them.
+   */
+  tools?: Schemas["ToolGroup"][];
   /**
    * The lines the agent answers on besides its Stream Chat channel, each a number the app
    * connected on the router.
@@ -212,6 +225,12 @@ export interface Folder {
   /** What agent.yaml declares. */
   settings?: Declaration;
   instructions: string;
+  /**
+   * agent.yaml's `ui:` compiled into what teaches the model to answer with UI. Undefined
+   * without one. It is synced apart from `instructions`, so a session opened with `ui: false`
+   * is not told it.
+   */
+  uiInstructions?: string;
   guardrail: string;
   skills: Skill[];
   knowledge: { source: string; text: string }[];
@@ -229,7 +248,11 @@ export interface Folder {
 export interface AgentOptions {
   /** What the agent is called. It names the stored config and is who it appears as. */
   name?: string;
-  /** The system prompt. It reaches the backend with `sync`: a session runs on the stored config's. */
+  /**
+   * The system prompt. It reaches the backend with `sync`: a session runs on the stored config's.
+   * It takes the place of the folder's instructions.md only: what the folder's agent.yaml `ui:`
+   * teaches is synced apart from it, as `ui_instructions`, whatever is given here.
+   */
   instructions?: string;
   /**
    * A guardrail.md: frontmatter saying how a turn is screened, then the policy in prose.
@@ -295,6 +318,7 @@ export interface ChatOptions extends CallOptions {
  */
 export class Agent {
   readonly name: string;
+  /** The system prompt, without the UI agent.yaml's `ui:` teaches, which syncs apart. */
   readonly instructions: string;
   readonly userId: string;
   readonly tools: Tools;
@@ -365,7 +389,7 @@ export class Agent {
    * two people in the call instead of taking the first one's place.
    */
   async monitorURL(session: Session): Promise<string> {
-    if (!session.voice.started) {
+    if (!session.state.getLatestValue().isOnCall) {
       throw new ConfigurationError("a conversation held in writing has no call to watch");
     }
     return this.edge.monitorURLFor(
@@ -391,8 +415,13 @@ export class Agent {
    * Carries on a conversation held in writing, by the id of the session it was held in, and
    * starts watching it. One that ended is reopened with what was said in it.
    */
-  resume(id: string, options: ResumeOptions = {}): Promise<Session> {
-    return this.client.agent(this.name).sessions.resume(id, { tools: this.tools, ...options });
+  attach(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.client.agent(this.name).sessions.attach(id, { tools: this.tools, ...options });
+  }
+
+  /** `attach`, under the name the Swift and Kotlin SDKs give it. */
+  resume(id: string, options: AttachOptions = {}): Promise<Session> {
+    return this.attach(id, options);
   }
 
   /**
@@ -448,7 +477,9 @@ export class Agent {
       },
     });
     if (!placed.session_id) {
-      throw new RouterError(0, "startCall", "the router placed the call for no session");
+      // Answered, and the call placed: not the status 0 of a request that never arrived, which a
+      // caller would retry, ringing the person a second time.
+      throw new RouterError(200, "startCall", "the router placed the call for no session", { code: "no_session" });
     }
 
     return this.open(
@@ -513,9 +544,24 @@ export class Agent {
     await running;
 
     const session = await this.answer(call, options);
-    for await (const event of session.events()) {
-      if (event.kind === "heard") {
-        return session;
+    // A reader that fell behind may have missed the caller's first words, which the session's
+    // own transcript keeps; while they have not spoken, it reads again from now.
+    const spoke = () => session.state.getLatestValue().turns.some((turn) => turn.speaker === "participant");
+    while (isLive(session.state.getLatestValue())) {
+      try {
+        for await (const event of session.events()) {
+          if (event.kind === "heard") {
+            return session;
+          }
+        }
+        break;
+      } catch (cause) {
+        if (!(cause instanceof EventsOverrunError)) {
+          throw cause;
+        }
+        if (spoke()) {
+          return session;
+        }
       }
     }
     await session.close();
@@ -548,10 +594,14 @@ export class Agent {
     const simulations = this.folder?.simulations;
     const tags = { ...declared.tags, ...this.options.costTracking };
     const pages = this.folder?.knowledgeURLs ?? [];
+    const uiInstructions = this.folder?.uiInstructions;
 
     const body: Omit<Schemas["SyncAgentRequest"], "hash"> = {
       name: this.name,
       ...(this.instructions ? { instructions: this.instructions } : {}),
+      // Left out without a ui:, so a directory with none keeps the fingerprint it had before
+      // the UI was synced apart from the instructions.
+      ...(uiInstructions ? { ui_instructions: uiInstructions } : {}),
       ...(this.guardrail ? { guardrail: this.guardrail } : {}),
       // config_id is the config these belong to, and the config is written by this same
       // request, so the router fills it in from what it just stored.
@@ -587,8 +637,14 @@ export class Agent {
       const [stored] = await this.client.get("/v1/agents/configs", {
         query: { name: this.name },
       });
-      // A config deleted since the stamp was written is synced again rather than trusted.
-      if (stored?.name === this.name && stored.sync_hash === hash) {
+      // A config deleted since the stamp was written is synced again rather than trusted. So
+      // is one missing the UI the stamp covers: a router older than ui_instructions takes the
+      // sync and drops them, which the stamp cannot tell.
+      if (
+        stored?.name === this.name &&
+        stored.sync_hash === hash &&
+        (!uiInstructions || Boolean(stored.ui_instructions))
+      ) {
         return { unchanged: true, config: stored };
       }
     }
@@ -597,6 +653,23 @@ export class Agent {
     const result = await this.client.post("/v1/agents/sync", {
       body: { ...body, ...(connectors ? { connectors } : {}), hash },
     });
+    if (uiInstructions && !result.config.ui_instructions) {
+      // A router older than ui_instructions took the sync and dropped them. The UI is synced
+      // in the instructions instead, as it was before, so the agent keeps it. Its own
+      // fingerprint, and no stamp, so the next sync asks again and moves the UI apart once
+      // the router knows the field.
+      const { ui_instructions: _dropped, ...rest } = body;
+      const joined = {
+        ...rest,
+        instructions: rest.instructions ? `${rest.instructions}\n\n${uiInstructions}` : uiInstructions,
+      };
+      const joinedHash = await fingerprint(
+        declared.connectors ? { ...joined, connectors: declared.connectors } : joined,
+      );
+      return await this.client.post("/v1/agents/sync", {
+        body: { ...joined, ...(connectors ? { connectors } : {}), hash: joinedHash },
+      });
+    }
     await stamp?.write(hash);
     return result;
   }
@@ -728,6 +801,7 @@ export class Agent {
     }
     return {
       memory: {
+        enabled: userId !== "",
         ...(userId ? { user_id: userId } : {}),
         ...(Object.keys(narrowing).length > 0 ? { filter: narrowing } : {}),
       },
@@ -779,7 +853,10 @@ function declaredRequest(declared: Declaration): Partial<Schemas["SyncAgentReque
     ...(declared.harness ? { harness: declared.harness } : {}),
     ...(declared.search ? { search: declared.search } : {}),
     ...(declared.image === undefined ? {} : { image: declared.image }),
+    ...(declared.promptCacheTtl ? { prompt_cache_ttl: declared.promptCacheTtl } : {}),
     ...(declared.greeting ? { greeting: declared.greeting } : {}),
+    // An empty list is sent, since that is how a file removes the stored groups.
+    ...(declared.tools ? { tools: declared.tools } : {}),
     ...(declared.channels ? { channels: declared.channels } : {}),
     ...(declared.scheduling ? { scheduling: declared.scheduling } : {}),
     ...(declared.floorControl ? { floor_control: declared.floorControl } : {}),

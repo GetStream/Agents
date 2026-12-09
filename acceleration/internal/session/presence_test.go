@@ -13,18 +13,6 @@ var (
 	visitor = stt.Participant{ID: "visitor-1", UserID: "visitor", Name: "Visitor"}
 )
 
-// shortensPhoneTimeouts makes the phone timeouts short enough to wait out, each a different
-// length so a test can tell which one ended a session.
-func (s *SessionSuite) shortensPhoneTimeouts() {
-	hangup, answered, placed := hangupTimeout, inboundStartTimeout, outboundStartTimeout
-	hangupTimeout = 4 * testTimeout
-	inboundStartTimeout = 6 * testTimeout
-	outboundStartTimeout = 8 * testTimeout
-	s.T().Cleanup(func() {
-		hangupTimeout, inboundStartTimeout, outboundStartTimeout = hangup, answered, placed
-	})
-}
-
 // inbound and outbound leave the number out: a number needs telephony the suite does not
 // have, and only whether the session has a phone, and a vendor call, decides its timeout.
 func inbound() Spec {
@@ -95,7 +83,7 @@ func (s *SessionSuite) settles(created *Session) {
 func (s *SessionSuite) outlivesPhoneTimeouts(created *Session) {
 	time.Sleep(outboundStartTimeout + testTimeout)
 	s.Equal(Live, created.State(), "the session ended")
-	s.True(s.manager.Running(created.ID()), "the session was taken off")
+	s.True(s.manager.Running(created.Spec().CustomerID, created.ID()), "the session was taken off")
 }
 
 func (s *SessionSuite) TestAPhoneSessionEndsAfterTheLastPersonLeaves() {
@@ -352,7 +340,7 @@ func (s *SessionSuite) TestASocketSessionWithPhoneGetsNoTimeout() {
 // stillRuns checks the session was left running.
 func (s *SessionSuite) stillRuns(created *Session) {
 	s.Equal(Live, created.State(), "the session ended")
-	s.True(s.manager.Running(created.ID()), "the session was taken off")
+	s.True(s.manager.Running(created.Spec().CustomerID, created.ID()), "the session was taken off")
 }
 
 func (s *SessionSuite) TestAnUnansweredOutboundSessionEndsAtOnce() {
@@ -363,7 +351,7 @@ func (s *SessionSuite) TestAnUnansweredOutboundSessionEndsAtOnce() {
 	s.True(s.manager.EndUnanswered("acme", created.ID()))
 
 	s.Equal(Ended, created.State(), "the session waits for its start timeout")
-	s.False(s.manager.Running(created.ID()), "the session is still held")
+	s.False(s.manager.Running(created.Spec().CustomerID, created.ID()), "the session is still held")
 }
 
 func (s *SessionSuite) TestAnUnansweredOutcomeLeavesASessionWhoseCallerJoined() {

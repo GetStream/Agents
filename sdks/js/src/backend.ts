@@ -1,16 +1,36 @@
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 
-/** Stream's hosted router, which is where a client goes when nothing says otherwise. */
-export const DEFAULT_URL = "https://accelerate-us-east4.gcp.stream-io-api.com";
+/** Stream's hosted router in the nearest healthy region, which is where a client goes when nothing says otherwise. */
+export const DEFAULT_URL = "https://accelerate.gcp.stream-io-api.com";
 
 /** The environment the same variables are read from as in the Go and Python clients. */
 export const URL_ENV = "STREAM_ACCELERATION_URL";
 /** Holds this SDK to the hosted router in one region, such as us-east4. */
 export const REGION_ENV = "STREAM_ACCELERATION_REGION";
+/** Local noauth app identifier. */
+export const APP_ENV = "STREAM_ACCELERATION_APP_ID";
+/** Local noauth organization identifier. */
+export const ORGANIZATION_ENV = "STREAM_ACCELERATION_ORGANIZATION_ID";
+/** Alias for APP_ENV kept for local development scripts. */
 export const CUSTOMER_ENV = "STREAM_ACCELERATION_CUSTOMER_ID";
 export const API_KEY_ENV = "STREAM_API_KEY";
 export const API_SECRET_ENV = "STREAM_API_SECRET";
 export const AUTHENTICATE_ENV = "STREAM_ACCELERATION_AUTHENTICATE";
+/** Query parameter carrying the public API key id on HTTP and WebSockets. */
+export const API_KEY_PARAM = "api_key";
+/** WebSocket subprotocol negotiated with the router. */
+export const WS_PROTOCOL = "stream-agents.v1";
+/** WebSocket subprotocol prefix carrying the JWT. */
+export const WS_AUTH_PROTOCOL_PREFIX = "stream-auth.";
+
+/**
+ * Written in by the build, `vite.config.ts`, from package.json. Undefined where the source runs
+ * without it, as in the tests.
+ */
+declare const __SDK_VERSION__: string | undefined;
+
+/** This SDK's release, the version npm published. */
+export const VERSION: string = typeof __SDK_VERSION__ === "string" ? __SDK_VERSION__ : "0.0.0-development";
 
 /** How long a token minted here lasts. */
 const TOKEN_VALIDITY_SECONDS = 60 * 60;
@@ -21,12 +41,11 @@ const MINTED_LIMIT = 64;
 /** How many times a request safe to send twice is retried when nothing says. */
 const DEFAULT_MAX_RETRIES = 2;
 
-/**
- * Where a router with no proxy in front of it reads the team and usage categories, the team
- * as team:<name>, joined with commas. Behind the proxy they are claims on the token instead,
- * and the proxy deletes this header.
- */
-export const USAGE_CATEGORIES_HEADER = "X-Stream-Usage-Categories";
+/** How long a request waits for the router to start answering when nothing says. */
+const DEFAULT_TIMEOUT_MS = 60_000;
+
+/** The longest delay a timer takes, 2^31 - 1 milliseconds; a longer one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 /**
  * The rule the router and the proxy hold usage categories to. A team is a category of its
@@ -94,6 +113,14 @@ function categoryClaims(team: string | undefined, categories: readonly string[])
   };
 }
 
+/** The claims of a token `verifyUserToken` found this app signed, and still valid. */
+export interface VerifiedToken {
+  readonly user_id: string;
+  /** When it stops working, in seconds since 1970. */
+  readonly exp: number;
+  readonly [claim: string]: unknown;
+}
+
 /** What a user token is minted with beside the user it names. */
 export interface UserTokenOptions {
   /** The team the user's work is counted under, such as `finance`. */
@@ -124,8 +151,11 @@ export function regionUrl(name: string): string {
   return REGION_PREFIX + name + REGION_SUFFIX;
 }
 
-/** Whether url is the hosted router in some region, which is always behind the proxy. */
+/** Whether url is the hosted router, nearest or in some region, which is always behind the proxy. */
 function hosted(url: string): boolean {
+  if (url === DEFAULT_URL) {
+    return true;
+  }
   if (!url.startsWith(REGION_PREFIX) || !url.endsWith(REGION_SUFFIX)) {
     return false;
   }
@@ -162,7 +192,19 @@ export type WebSocketLike = Pick<
   "send" | "close" | "addEventListener" | "removeEventListener" | "readyState"
 > & { binaryType: string };
 
-export type WebSocketConstructor = new (url: string) => WebSocketLike;
+/**
+ * A WebSocket class, as a page passes one: called with the URL and optional subprotocols, so
+ * the browser's own `WebSocket` is one.
+ */
+export type WebSocketConstructor = new (url: string, protocols?: string | string[]) => WebSocketLike;
+
+/**
+ * Node's own WebSocket, which also takes headers beside the subprotocols as its second argument.
+ */
+type NodeWebSocketConstructor = new (
+  url: string,
+  init: { headers: Record<string, string>; protocols?: string[] },
+) => WebSocketLike;
 
 export interface BackendOptions {
   /**
@@ -177,11 +219,17 @@ export interface BackendOptions {
    */
   region?: string;
   /**
-   * Who the work is billed to, taken at face value.
-   *
-   * This is what a router running without keys in front of it reads, which is a laptop or
-   * a deployment behind a proxy that has already decided who the caller is. Falls back to
-   * `STREAM_ACCELERATION_CUSTOMER_ID`.
+   * App identifier placed in unsigned noauth JWTs for a local router (`ROUTER_AUTH_MODE=noauth`).
+   * Falls back to `customerId`, `STREAM_ACCELERATION_APP_ID`, then `STREAM_ACCELERATION_CUSTOMER_ID`.
+   */
+  appId?: string;
+  /**
+   * Organization identifier placed in unsigned noauth JWTs. Falls back to
+   * `STREAM_ACCELERATION_ORGANIZATION_ID`.
+   */
+  organizationId?: string;
+  /**
+   * Alias for `appId` in noauth mode. Falls back to `STREAM_ACCELERATION_CUSTOMER_ID`.
    */
   customerId?: string;
   /**
@@ -218,15 +266,11 @@ export interface BackendOptions {
    */
   userId?: string;
   /**
-   * Whether the router is reached through Stream's authenticating proxy, which is what
-   * every hosted deployment sits behind.
+   * Whether the router is reached with the app's key and a signed token, as the hosted
+   * router and a self-hosted one in `api_key` mode are, rather than by customer id.
    *
-   * The proxy wants the credential spelled Stream's own way: an `api_key` header rather
-   * than the `X-Api-Key` of the spec, and `stream-auth-type: jwt` whoever the token is
-   * for. Both spellings cannot be sent at once, which is why this is a switch rather than
-   * a belt-and-braces header set: `Stream-Auth-Type: server` is what a router reached
-   * directly needs before it admits a backend, and it is the one thing the proxy refuses
-   * outright.
+   * Off, a router reached by customer id is told the app in an unsigned token. On, every
+   * request carries `?api_key=` and a token signed with the secret, or the user's own token.
    *
    * On for the hosted router, which is always behind the proxy. Anywhere else it is opt-in
    * rather than inferred from holding a credential, because a Stream key and secret are in
@@ -238,8 +282,7 @@ export interface BackendOptions {
    * The customer's team the work is counted under, such as `finance`: its spend and its spend
    * limits. 1 to 59 characters of A-Z, a-z, 0-9, _ . and -.
    *
-   * Signed into every token minted here, and sent in `X-Stream-Usage-Categories` to a router
-   * with no proxy in front of it. A token handed in carries whatever it was signed with, so
+   * Signed into every token minted here. A token handed in carries whatever it was signed with, so
    * neither this nor `usageCategories` can be passed beside one: mint it with
    * `createUserToken` instead.
    */
@@ -256,9 +299,20 @@ export interface BackendOptions {
    * 0 reports the first failure.
    */
   maxRetries?: number;
+  /**
+   * How long a request waits for the router to start answering, in milliseconds, before it is
+   * given up as one that never arrived: a connection that went quiet without closing, as one
+   * does across a network change, would otherwise leave the call pending for good. Once the
+   * answer has begun it is not timed, so an event stream or a long download runs on. Defaults to
+   * 60 seconds; 0 waits as long as it takes.
+   */
+  timeoutMs?: number;
   /** Used for every request. Defaults to the global fetch. */
   fetch?: typeof fetch;
-  /** Used for every socket. Defaults to the global WebSocket. */
+  /**
+   * Used for every socket. Defaults to the global WebSocket. It is called the way a browser's is,
+   * with the URL and the subprotocols that carry the credential.
+   */
   webSocket?: WebSocketConstructor;
 }
 
@@ -271,6 +325,8 @@ export interface BackendOptions {
  */
 export class Backend {
   readonly url: string;
+  readonly appId: string;
+  readonly organizationId: string;
   readonly customerId: string;
   readonly apiKey: string;
   /** Whether the credential is spelled for Stream's proxy rather than for the router. */
@@ -281,6 +337,8 @@ export class Backend {
   readonly usageCategories: readonly string[];
   /** How many times a transient failure of a request safe to send twice is retried. */
   readonly maxRetries: number;
+  /** How long a request waits for the router to start answering, or 0 for as long as it takes. */
+  readonly timeoutMs: number;
   /** Whether the router is told the customer rather than shown a credential. */
   private readonly byCustomer: boolean;
   /**
@@ -299,6 +357,11 @@ export class Backend {
   private userIdValue: string;
   private token: TokenSource | undefined;
   /**
+   * Whether the token is a guest's that renews through their store, whose renewal goes with the
+   * key alone: carrying the token it is renewing, it would wait on itself.
+   */
+  private renewsGuest = false;
+  /**
    * What a token function last answered, kept until the router refuses it or it is about
    * to expire. Fetching one per request would put the app's own backend on the path of
    * every call this SDK makes.
@@ -307,6 +370,8 @@ export class Backend {
   /** The fetch in flight, shared by every request that needs a token while it runs. */
   private fetching: Promise<string> | undefined;
   private user: StreamUser | undefined;
+  /** Told when `setUser` or `clearUser` changes who this acts for: see `onUserChange`. */
+  private userListeners = new Set<() => void>();
   /** The end user `actingFor` named, sent beside this backend's own credential. */
   private actingForValue = "";
   /**
@@ -324,17 +389,12 @@ export class Backend {
       throw new ConfigurationError(CATEGORIES_BESIDE_TOKEN);
     }
     this.url = routerUrl(options).replace(/\/+$/, "");
-    this.customerId = options.customerId ?? env(CUSTOMER_ENV) ?? "";
-    // The same reasoning as the secret below: naming a customer is choosing the way a
-    // router with nothing in front of it is reached, and a key that happens to be in the
-    // environment does not overrule the choice. Otherwise pointing a client at a local
-    // router from a shell that has a Stream key in it sends the credential that router
-    // does not read, and it answers that the customer header is missing.
-    this.apiKey = options.apiKey ?? (options.customerId ? "" : env(API_KEY_ENV) ?? "");
-    // A token that was handed in is the caller's answer to who they are, so an ambient
-    // secret does not overrule it. Without this a client built the way a browser builds
-    // one turns into a backend as soon as it runs in a process that happens to have the
-    // secret in its environment, which is most of them and every test.
+    this.appId =
+      options.appId ?? options.customerId ?? env(APP_ENV) ?? env(CUSTOMER_ENV) ?? "";
+    this.organizationId = options.organizationId ?? env(ORGANIZATION_ENV) ?? "";
+    this.customerId = this.appId;
+    const explicitLocal = Boolean(options.appId || options.customerId);
+    this.apiKey = options.apiKey ?? (explicitLocal ? "" : env(API_KEY_ENV) ?? "");
     this.apiSecret = options.apiSecret ?? (options.token ? "" : env(API_SECRET_ENV) ?? "");
     this.declaredSecret = Boolean(options.apiSecret);
     this.token = options.token;
@@ -343,12 +403,16 @@ export class Backend {
     if (!Number.isInteger(this.maxRetries) || this.maxRetries < 0) {
       throw new ConfigurationError(`maxRetries is a count of retries, not ${String(options.maxRetries)}`);
     }
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    if (!Number.isFinite(this.timeoutMs) || this.timeoutMs < 0 || this.timeoutMs > MAX_TIMER_MS) {
+      throw new ConfigurationError(
+        `timeoutMs is a number of milliseconds up to ${MAX_TIMER_MS}, or 0 for no limit, not ${String(options.timeoutMs)}`,
+      );
+    }
     this.authenticate =
       options.authenticate ?? (boolean(env(AUTHENTICATE_ENV)) || hosted(this.url));
-    // A customer that was named is chosen over a key that was also passed, because the key
-    // is then there for Stream's own clients. The proxy reads no customer, so it never is.
     this.byCustomer =
-      !this.authenticate && Boolean(this.customerId) && (Boolean(options.customerId) || !this.apiKey);
+      !this.authenticate && Boolean(this.appId) && (explicitLocal || !this.apiKey);
     this.webSocketImpl = options.webSocket ?? globalWebSocket();
 
     // Bound, because a browser only lets fetch be called on the window: kept as a field and
@@ -361,13 +425,15 @@ export class Backend {
     }
     this.fetchImpl = chosen;
 
-    // Falling back to the customer header would send a request the proxy refuses, and
-    // report it as whatever the proxy says rather than as what it is. This one is checked
+    // Falling back to the unsigned token of a router in noauth mode would send a request the
+    // router refuses, and report it as whatever the router says rather than as what it is. This one is checked
     // here rather than at first use because it is a contradiction in what was passed, not a
     // credential that has yet to arrive.
     if (this.authenticate && !this.apiKey) {
       throw new ConfigurationError(
-        `a router behind the proxy is reached with a credential; pass apiKey, or ${API_KEY_ENV}`,
+        options.apiKey === undefined && explicitLocal && env(API_KEY_ENV)
+          ? `${API_KEY_ENV} is not read when appId or customerId is passed: pass apiKey`
+          : `${API_KEY_ENV} is not set: pass apiKey or set the ${API_KEY_ENV} environment variable`,
       );
     }
   }
@@ -398,7 +464,7 @@ export class Backend {
    * fetched here, but `await client.setUser(...)` is the line that reads as "from here on
    * this is Jim", and making it synchronous would invite requests that raced it.
    */
-  async setUser(user: StreamUser | string, token: TokenSource): Promise<void> {
+  async setUser(user: StreamUser | string, token: TokenSource, options: { renewsGuest?: boolean } = {}): Promise<void> {
     const named = typeof user === "string" ? { id: user } : user;
     if (!named.id) {
       throw new ConfigurationError("a user needs an id");
@@ -412,6 +478,7 @@ export class Backend {
     this.user = named;
     this.userIdValue = named.id;
     this.token = token;
+    this.renewsGuest = options.renewsGuest === true;
     this.forgetToken();
     // The same reasoning as the constructor's, and it has to be here as well because this
     // is the shape a page is written in: the token arrives after the client was built, so
@@ -422,6 +489,7 @@ export class Backend {
     if (!this.declaredSecret) {
       this.apiSecret = "";
     }
+    this.userChanged();
   }
 
   /**
@@ -432,7 +500,27 @@ export class Backend {
     this.user = undefined;
     this.userIdValue = "";
     this.token = undefined;
+    this.renewsGuest = false;
     this.forgetToken();
+    this.userChanged();
+  }
+
+  /**
+   * @internal Calls `listener` after each `setUser` and `clearUser`, here or through a client,
+   * until the returned function is called. How a `Client` hears of a user changed on its
+   * backend rather than through it.
+   */
+  onUserChange(listener: () => void): () => void {
+    this.userListeners.add(listener);
+    return () => {
+      this.userListeners.delete(listener);
+    };
+  }
+
+  private userChanged(): void {
+    for (const listener of [...this.userListeners]) {
+      listener();
+    }
   }
 
   /**
@@ -449,9 +537,19 @@ export class Backend {
    * is the only one there is, nor when requests carry no user token at all: a router
    * reached by customer id is never shown it, and a backend holding the secret mints its
    * own. The client calls this when the router answers 401, and retries once if it says so.
+   *
+   * `sentFor` is the id of the user the refused request was sent for, read before its token
+   * was. A request is written for whoever sent it, so once another user is set, or none, its
+   * 401 is final and nothing is dropped: sent again, it would go out as somebody else. The
+   * same user set again with a new token is still them.
+   *
+   * @internal
    */
-  expireToken(refused?: string): boolean {
+  expireToken(refused?: string, sentFor?: string): boolean {
     if (typeof this.token !== "function" || !this.presentsUserToken) {
+      return false;
+    }
+    if (sentFor !== undefined && sentFor !== this.userIdValue) {
       return false;
     }
     const newer =
@@ -465,15 +563,6 @@ export class Backend {
 
   private get carriesCategories(): boolean {
     return this.team !== undefined || this.usageCategories.length > 0;
-  }
-
-  /** The team and categories as a router with no proxy in front of it reads them. */
-  private categoryHeader(): Record<string, string> {
-    if (this.authenticate || !this.carriesCategories) {
-      return {};
-    }
-    const named = [...this.usageCategories, ...(this.team ? [TEAM_PREFIX + this.team] : [])];
-    return { [USAGE_CATEGORIES_HEADER]: named.sort().join(",") };
   }
 
   /**
@@ -493,12 +582,31 @@ export class Backend {
       throw new ConfigurationError("a user token needs the user's id");
     }
     const validity = options.validitySeconds ?? TOKEN_VALIDITY_SECONDS;
-    if (!(validity > 0)) {
-      throw new ConfigurationError("a user token has to be valid for some seconds");
+    if (!(validity > 0) || !Number.isFinite(validity)) {
+      throw new ConfigurationError("a user token has to be valid for some seconds, and not for ever");
     }
     const team = options.team || undefined;
     const categories = checkedCategories(team, options.usageCategories ?? []);
-    return signToken({ user_id: userId, ...categoryClaims(team, categories) }, this.apiSecret, validity);
+    return signToken(
+      { kind: "authenticated", user_id: userId, ...categoryClaims(team, categories) },
+      this.apiSecret,
+      validity,
+    );
+  }
+
+  /**
+   * The claims of a token this app signed, such as a guest's from `guestUser` or one from
+   * `createUserToken`, or undefined when it is not one: signed with another secret, expired,
+   * or not a token at all. Server side only, because it is checked with the secret.
+   *
+   * What a backend reads before it acts on a token a page sent it, such as claiming the guest
+   * it names for the account that just signed in: a guest id on its own is no proof.
+   */
+  async verifyUserToken(token: string): Promise<VerifiedToken | undefined> {
+    if (!this.apiSecret) {
+      throw new ConfigurationError("a user token is checked with the app's secret, which only a backend holds");
+    }
+    return verifyToken(token, this.apiSecret);
   }
 
   /** Whether requests and sockets carry the end user's token, rather than none or a minted one. */
@@ -511,18 +619,15 @@ export class Backend {
    *
    * Unlike `userId` it never mints a token for that user, so the request is still the
    * server's: what it writes is answered by the model rather than handed back to a dispatch
-   * worker, and no daily limit is counted. The user goes in `X-Stream-User-Id`.
+   * worker, and no daily limit is counted. The user goes in the `user_id` claim of the token
+   * this backend signs.
+   *
+   * @deprecated Name the user on the call instead, with its optional `userId`, such as
+   * `api.connections.create("linear", { userId })`. A dispatch worker's `answer`
+   * already speaks for whoever wrote the message.
    */
   actingFor(userId: string): Backend {
-    const acting = Object.assign(Object.create(Backend.prototype) as Backend, this);
-    acting.userIdValue = "";
-    acting.user = undefined;
-    // A cache of its own: a fetch the original started settles into the original's fields,
-    // so a copied one would be held here forever.
-    acting.fetched = undefined;
-    acting.fetching = undefined;
-    acting.actingForValue = userId;
-    return acting;
+    return speakingFor(this, userId);
   }
 
   /**
@@ -540,8 +645,12 @@ export class Backend {
       );
     }
     if (!this.byCustomer && !this.apiSecret && !this.token) {
+      // A page has no environment, and a secret there is a secret published (see apiSecret).
       throw new ConfigurationError(
-        "apiKey needs the secret it belongs to, a token minted with it, or a setUser call",
+        hasEnvironment()
+          ? `${API_SECRET_ENV} is not set: pass apiSecret or set the ${API_SECRET_ENV} environment ` +
+              "variable, or pass a token minted with apiKey, or call setUser"
+          : "there is no token for apiKey: call setUser, or pass a token minted with apiKey",
       );
     }
   }
@@ -562,7 +671,7 @@ export class Backend {
   /**
    * Whether this is a page reaching a router by customer id: `setUser` named its user and
    * handed over their token. Such a router takes a caller that says nothing for the app's
-   * backend, which reaches every user's sessions, so a page says `stream-auth-type=jwt` and is
+   * backend, which reaches every user's sessions, so a page is
    * read as the end user it is. The token itself is for Stream's clients; this router is not
    * shown it.
    */
@@ -572,10 +681,11 @@ export class Backend {
 
   /**
    * Whether this holds the app's key and nothing to prove who is calling yet, which is how a
-   * guest is asked for before there is one: `stream-auth-type: anonymous` and no token.
+   * guest is asked for before there is one: the key alone, with no token. Also
+   * while acting for a guest from a store, whose renewal the refresh secret proves.
    */
   get anonymous(): boolean {
-    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && !this.token;
+    return Boolean(this.apiKey) && !this.byCustomer && !this.apiSecret && (!this.token || this.renewsGuest);
   }
 
   /**
@@ -585,56 +695,63 @@ export class Backend {
    * client left idle longer than a token lasts does not wake up holding an expired one. A token function's answer is kept instead, and
    * asked for again after a 401 (see `userToken`). `anonymously` sends the key alone, for a
    * guest asked for by nobody yet.
+   *
+   * @internal
    */
   async headers(anonymously = false): Promise<Record<string, string>> {
+    return { ...clientHeaders(), ...(await this.credentials(anonymously)) };
+  }
+
+  /** Who is calling, as `headers` sends it. */
+  private async credentials(anonymously: boolean): Promise<Record<string, string>> {
     if (anonymously) {
-      return this.authenticate
-        ? { api_key: this.apiKey, "stream-auth-type": "anonymous" }
-        : { "X-Api-Key": this.apiKey, "Stream-Auth-Type": "anonymous" };
+      return {};
     }
     this.assertCredentialed();
-    const beside: Record<string, string> = {
-      ...(this.actingForValue ? { "X-Stream-User-Id": this.actingForValue } : {}),
-      ...this.categoryHeader(),
-    };
-    if (this.byCustomer) {
-      return { "X-Customer-Id": this.customerId, ...beside };
-    }
-
-    if (this.authenticate) {
-      // `jwt` whoever the token is for. The proxy works out the caller from the token it
-      // verified and rewrites who the router is told is calling, so saying `server` here
-      // would be claiming what the proxy is there to decide — and it refuses it.
-      return {
-        api_key: this.apiKey,
-        "stream-auth-type": "jwt",
-        Authorization: `Bearer ${await this.proxyToken()}`,
-        ...beside,
-      };
-    }
-
-    const headers: Record<string, string> = { "X-Api-Key": this.apiKey, ...beside };
-    if (this.apiSecret) {
-      headers["Authorization"] = `Bearer ${await this.serverToken()}`;
-      headers["Stream-Auth-Type"] = "server";
-      if (this.userId) {
-        headers["X-Stream-User-Id"] = this.userId;
-      }
-      return headers;
-    }
-
-    headers["Authorization"] = `Bearer ${await this.userToken()}`;
-    headers["Stream-Auth-Type"] = "jwt";
-    return headers;
+    return { Authorization: `Bearer ${await this.requestToken()}` };
   }
 
   /**
-   * The WebSocket URL for a path on the router, credentials included.
-   *
-   * They go in the query string because a browser WebSocket carries no headers of its own.
-   * A socket never says it is a backend: `Stream-Auth-Type: server` has no query counterpart
-   * on purpose, and the proxy is only ever told `stream-auth-type=jwt`, which is what it
-   * reads for a user whoever the token is for.
+   * The kind a token this backend signs has: a server naming the user it acts for, the user a
+   * backend was built for, or the app itself. The router hands an end user's message to the
+   * app's dispatch worker and answers a server's with the model.
+   */
+  private get userKind(): "server" | "authenticated" {
+    return !this.actingForValue && this.userId ? "authenticated" : "server";
+  }
+
+  /**
+   * The JWT carried in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol:
+   * stream-agents.v1, stream-auth.<jwt> (WS).
+   */
+  private async requestToken(): Promise<string> {
+    if (this.byCustomer) {
+      const userId = this.actingForValue || this.userId;
+      const kind = this.userKind;
+      return unsignedToken({
+        kind,
+        app_id: this.appId,
+        ...(this.organizationId ? { organization_id: this.organizationId } : {}),
+        ...(userId ? { user_id: userId } : {}),
+        ...this.categoryClaims(),
+      });
+    }
+    if (this.token) {
+      return this.userToken();
+    }
+    if (this.apiSecret) {
+      const userId = this.actingForValue || this.userId;
+      return this.mint({
+        kind: this.userKind,
+        ...(userId ? { user_id: userId } : {}),
+        ...this.categoryClaims(),
+      });
+    }
+    throw new ConfigurationError("there is no token to authenticate with");
+  }
+
+  /**
+   * The WebSocket URL for a path on the router, including `?api_key=` when authenticated.
    */
   async socketURL(path: string, query: Record<string, string> = {}): Promise<string> {
     this.assertCredentialed();
@@ -642,62 +759,122 @@ export class Backend {
     for (const [name, value] of Object.entries(query)) {
       url.searchParams.set(name, value);
     }
-
-    if (!this.byCustomer) {
-      const token = this.authenticate
-        ? await this.proxyToken()
-        : this.apiSecret
-          ? await this.serverToken()
-          : await this.userToken();
-      url.searchParams.set("api_key", this.apiKey);
-      url.searchParams.set("token", token);
-      if (this.authenticate) {
-        // The proxy reads a socket's credential the way it reads a request's, as
-        // `authorization` and `stream-auth-type`, and refuses one carrying only `token`.
-        url.searchParams.set("authorization", token);
-        url.searchParams.set("stream-auth-type", "jwt");
-      }
-      if (this.userId) {
-        url.searchParams.set("user_id", this.userId);
-      }
-    } else {
-      url.searchParams.set("customer_id", this.customerId);
-      if (this.userId) {
-        url.searchParams.set("user_id", this.userId);
-      }
-      if (this.isPage) {
-        url.searchParams.set("stream-auth-type", "jwt");
-      }
+    if (!this.byCustomer && this.apiKey) {
+      url.searchParams.set(API_KEY_PARAM, this.apiKey);
     }
     return url.toString();
   }
 
-  /** Opens a socket with the runtime's WebSocket, or the one that was passed in. */
-  openSocket(url: string): WebSocketLike {
+  /**
+   * The WebSocket subprotocols carrying the router protocol and caller JWT:
+   * `["stream-agents.v1", "stream-auth.<jwt>"]`.
+   *
+   * @internal
+   */
+  async socketProtocols(): Promise<string[]> {
+    this.assertCredentialed();
+    return [WS_PROTOCOL, `${WS_AUTH_PROTOCOL_PREFIX}${await this.requestToken()}`];
+  }
+
+  /**
+   * Optional HTTP headers sent on Node WebSocket upgrades (such as proxy mode's
+   * Authorization header). Browsers rely on `socketProtocols()` instead.
+   *
+   * @internal
+   */
+  async socketHeaders(): Promise<Record<string, string> | undefined> {
+    if (!this.socketCarriesHeaders) {
+      return undefined;
+    }
+    this.assertCredentialed();
+    return {
+      Authorization: `Bearer ${await this.requestToken()}`,
+    };
+  }
+
+  /** Whether sockets carry the credential as headers in addition to subprotocols. */
+  private get socketCarriesHeaders(): boolean {
+    return !this.byCustomer && Boolean(this.apiSecret);
+  }
+
+  /**
+   * What this backend shows when it is logged or serialised: where it goes and who it is acting
+   * for, never the secret, a token handed in or one minted from the secret. Those are held in
+   * fields TypeScript calls private, which `JSON.stringify` and Node's `console.log` print all the
+   * same, and a logged client is the commonest way a credential ends up in a log. A browser's
+   * devtools show fields whatever this says, but a page holds no secret.
+   */
+  toJSON(): Record<string, unknown> {
+    return {
+      url: this.url,
+      ...(this.customerId ? { customerId: this.customerId } : {}),
+      ...(this.apiKey ? { apiKey: this.apiKey } : {}),
+      authenticate: this.authenticate,
+      serverSide: this.serverSide,
+      ...(this.userId ? { userId: this.userId } : {}),
+      ...(this.actsFor ? { actsFor: this.actsFor } : {}),
+      ...(this.team ? { team: this.team } : {}),
+      ...(this.usageCategories.length > 0 ? { usageCategories: [...this.usageCategories] } : {}),
+      ...(this.apiSecret ? { apiSecret: REDACTED } : {}),
+      ...(this.token ? { token: REDACTED } : {}),
+    };
+  }
+
+  /** What Node's `console.log` and `util.inspect` show: the same as `toJSON`. */
+  [Symbol.for("nodejs.util.inspect.custom")](): Record<string, unknown> {
+    return this.toJSON();
+  }
+
+  /**
+   * Opens a socket with the runtime's WebSocket, or the one that was passed in. Only Node's own
+   * WebSocket is sent `headers`; every other one carries the credential in `protocols` alone.
+   *
+   * @internal
+   */
+  openSocket(
+    url: string,
+    headers?: Record<string, string>,
+    protocols?: string[],
+  ): WebSocketLike {
     if (!this.webSocketImpl) {
       throw new ConfigurationError(
         "there is no WebSocket here; pass one as the webSocket option or run on Node 22 or newer",
       );
     }
-    return new this.webSocketImpl(url);
+    const isGlobal = this.webSocketImpl === globalWebSocket();
+    if (isGlobal && runsOnNode()) {
+      return new (this.webSocketImpl as unknown as NodeWebSocketConstructor)(url, {
+        headers: { ...clientHeaders(), ...headers },
+        ...(protocols ? { protocols } : {}),
+      });
+    }
+    if (isGlobal) {
+      const named = new URL(url);
+      named.searchParams.set("X-Stream-Client", clientName());
+      return protocols
+        ? new (this.webSocketImpl as WebSocketConstructor)(named.toString(), protocols)
+        : new (this.webSocketImpl as WebSocketConstructor)(named.toString());
+    }
+    return protocols
+      ? new (this.webSocketImpl as WebSocketConstructor)(url, protocols)
+      : new (this.webSocketImpl as WebSocketConstructor)(url);
   }
 
   /**
-   * What a request carries in its query rather than its headers.
+   * What a request carries in its query rather than its headers: `?api_key=` when authenticated.
    *
-   * A router reached by customer id is told the end user as `user_id`: a header would do on
-   * a server, but a page cannot send one the router's CORS does not admit, and the query is
-   * read the same way. A page says `stream-auth-type=jwt` there too, for the reason `isPage`
-   * gives.
+   * @internal
    */
   query(): Record<string, string> {
-    if (!this.byCustomer || !this.userId) {
-      return {};
+    if (!this.byCustomer && this.apiKey) {
+      return { [API_KEY_PARAM]: this.apiKey };
     }
-    return this.isPage ? { user_id: this.userId, "stream-auth-type": "jwt" } : { user_id: this.userId };
+    return {};
   }
 
-  /** Sends one request. Exposed so the client and the sockets share one fetch. */
+  /** Sends one request. Exposed so the client and the sockets share one fetch. *
+   * @internal
+   */
   request(url: string, init: RequestInit): Promise<Response> {
     return this.fetchImpl(url, init);
   }
@@ -738,16 +915,6 @@ export class Backend {
   }
 
   /**
-   * A token that speaks for the app itself, which is Stream's `server: true`.
-   *
-   * It names no user by definition: one that named a user would be a token minted for that
-   * user to hold. Which of its users a backend is acting for goes in a header instead.
-   */
-  private serverToken(): Promise<string> {
-    return this.mint({ server: true, ...this.categoryClaims() });
-  }
-
-  /**
    * A token signed with this backend's secret, the same one for the same claims until it is
    * within a minute of expiring.
    */
@@ -771,22 +938,6 @@ export class Backend {
       }
     });
     return token;
-  }
-
-  /**
-   * The token the proxy is given, which names a user where there is one.
-   *
-   * A token handed in is used as it is. Otherwise it is minted here, and `userId` is what
-   * decides whose it is: the proxy has no header to read a backend's choice of user from,
-   * so with a user named the token has to be that user's.
-   */
-  private proxyToken(): Promise<string> {
-    if (this.token) {
-      return this.userToken();
-    }
-    return this.userId
-      ? this.mint({ user_id: this.userId, ...this.categoryClaims() })
-      : this.serverToken();
   }
 
   /**
@@ -840,9 +991,16 @@ export class Backend {
   }
 }
 
+/** What a credential is shown as where it is held but must not be printed. */
+export const REDACTED = "[redacted]";
+
 const CATEGORIES_BESIDE_TOKEN =
   "a token handed in carries the team and usage categories it was signed with; " +
   "mint it with createUserToken(userId, { team, usageCategories })";
+
+const TOKEN_BESIDE_ACTING_FOR =
+  "a token handed in is sent as it is, so it cannot act for another user; " +
+  "mint the token for that user with createUserToken, or hold the secret and leave the token off";
 
 /** How long before the expiry a token carries it is fetched again rather than sent. */
 const EXPIRY_MARGIN_MS = 60_000;
@@ -872,11 +1030,37 @@ function expiresSoon(token: string, now = Date.now()): boolean {
 }
 
 /**
- * Signs a Stream token.
- *
- * HS256 through Web Crypto rather than a JWT library, because Web Crypto is in every
- * runtime this package supports and a dependency here would be one in every browser bundle
- * that imports the package for something else.
+ * A copy of `backend` that sends `userId` beside its own credential, for the calls that take
+ * the user as a parameter: what `actingFor` does. A function of its own rather than a method
+ * so that it stays out of `Backend`'s published type: the package exports no path to this
+ * module, and the private fields are reached by name for the same reason.
+ */
+export function speakingFor(backend: Backend, userId: string): Backend {
+  if (userId && backend["token"] && !backend["byCustomer"]) {
+    throw new ConfigurationError(TOKEN_BESIDE_ACTING_FOR);
+  }
+  const acting = Object.assign(Object.create(Backend.prototype) as Backend, backend);
+  acting["userIdValue"] = "";
+  acting["user"] = undefined;
+  // Nobody following the original is told of this one, which names no user of its own.
+  acting["userListeners"] = new Set();
+  // A cache of its own: a fetch the original started settles into the original's fields,
+  // so a copied one would be held here forever.
+  acting["fetched"] = undefined;
+  acting["fetching"] = undefined;
+  acting["actingForValue"] = userId;
+  return acting;
+}
+
+/**
+ * Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+ */
+export function unsignedToken(claims: Record<string, unknown>): string {
+  return `${base64url(JSON.stringify({ typ: "JWT" }))}.${base64url(JSON.stringify(claims))}.`;
+}
+
+/**
+ * Signs an HS256 JWT through Web Crypto.
  */
 export async function signToken(
   claims: Record<string, unknown>,
@@ -886,9 +1070,14 @@ export async function signToken(
   if (!secret) {
     throw new ConfigurationError("a token cannot be signed without a secret");
   }
+  // Infinity would be written as `"exp": null`, a token that never expires.
+  if (!(validitySeconds > 0) || !Number.isFinite(validitySeconds)) {
+    throw new ConfigurationError("a token has to be valid for some seconds, and not for ever");
+  }
 
   const issued = Math.floor(Date.now() / 1000);
   const payload = { iat: issued, exp: issued + validitySeconds, ...claims };
+
   const signing = `${base64url(JSON.stringify({ alg: "HS256", typ: "JWT" }))}.${base64url(
     JSON.stringify(payload),
   )}`;
@@ -904,6 +1093,59 @@ export async function signToken(
   return `${signing}.${base64urlBytes(new Uint8Array(mac))}`;
 }
 
+/**
+ * The claims of an HS256 token signed with `secret` whose `exp` has not passed, or undefined.
+ * A token with no `exp` is refused: one that never expires is not one this package signs.
+ */
+async function verifyToken(token: string, secret: string): Promise<VerifiedToken | undefined> {
+  const [header, payload, mac, ...rest] = token.split(".");
+  if (!header || !payload || !mac || rest.length > 0) {
+    return undefined;
+  }
+  let claims: Record<string, unknown>;
+  try {
+    const algorithm = (JSON.parse(fromBase64url(header)) as { alg?: unknown }).alg;
+    if (algorithm !== "HS256") {
+      return undefined;
+    }
+    const parsed: unknown = JSON.parse(fromBase64url(payload));
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return undefined;
+    }
+    claims = parsed as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  let signature: Uint8Array<ArrayBuffer>;
+  try {
+    signature = Uint8Array.from(fromBase64url(mac), (char) => char.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+  const valid = await crypto.subtle.verify("HMAC", key, signature, new TextEncoder().encode(`${header}.${payload}`));
+  const exp = claims["exp"];
+  if (!valid || typeof exp !== "number" || exp <= Date.now() / 1000) {
+    return undefined;
+  }
+  if (typeof claims["user_id"] !== "string" || !claims["user_id"]) {
+    return undefined;
+  }
+  return claims as unknown as VerifiedToken;
+}
+
+/** The text a base64url part holds, as `atob` gives it: one character per byte. */
+function fromBase64url(part: string): string {
+  const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+  return atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+}
+
 function base64url(text: string): string {
   return base64urlBytes(new TextEncoder().encode(text));
 }
@@ -914,6 +1156,36 @@ function base64urlBytes(bytes: Uint8Array): string {
     binary += String.fromCharCode(byte);
   }
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function runsOnNode(): boolean {
+  return Boolean((globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node);
+}
+
+/**
+ * What every request says this SDK is: `X-Stream-Client` names the SDK, its release and where it
+ * runs, in the shape stream-chat-js sends (`stream-chat-js-v<version>-<node|browser>`). The router
+ * counts a client starting `stream-agents-` as the SDK's rather than the API's, and logs both
+ * headers with the release that made the call.
+ *
+ * A browser sends `X-Stream-Client` alone. It names its own User-Agent, and both the router's
+ * and the proxy's CORS lists allow `X-Stream-Client` and not `User-Agent`, so a page that set
+ * one would have its requests refused at the preflight.
+ */
+function clientHeaders(): Record<string, string> {
+  return runsOnNode()
+    ? { "X-Stream-Client": clientName(), "User-Agent": `stream-agents-js/${VERSION}` }
+    : { "X-Stream-Client": clientName() };
+}
+
+/** The value of `X-Stream-Client`: see `clientHeaders`. */
+function clientName(): string {
+  return `stream-agents-js-v${VERSION}-${runsOnNode() ? "node" : "browser"}`;
+}
+
+/** Whether this runs where there are environment variables to read, which a page does not. */
+function hasEnvironment(): boolean {
+  return Boolean((globalThis as { process?: { env?: unknown } }).process?.env);
 }
 
 /**

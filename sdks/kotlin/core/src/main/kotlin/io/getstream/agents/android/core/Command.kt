@@ -12,17 +12,15 @@ import kotlinx.serialization.json.putJsonObject
  * One thing a client can do to a running conversation over its socket.
  *
  * These are the commands `readCommands` in the router accepts, but `respond`: asking is
- * [Responses.create]. Everything else a caller might want is a request rather than a frame.
+ * [Responses.create]. Nor `say`, which the router takes only from a backend, never from an end
+ * user's device. Everything else a caller might want is a request rather than a frame.
  */
-public sealed interface Command {
-    /** Speak this without going through the model. */
-    public data class Say(val text: String) : Command
-
+internal sealed interface Command {
     /**
      * Abandon the reply in flight, or the request named, which is how a request is
      * stopped wherever it got to.
      */
-    public data class Interrupt(val requestId: String = "") : Command
+    data class Interrupt(val requestId: String = "") : Command
 
     /**
      * Answer a tool call. One of [output] or [error] says how it went, and [images] are pictures
@@ -31,7 +29,7 @@ public sealed interface Command {
      * [requestId] and [turnId] repeat the call's own, so the router can tell which request or
      * turn the answer belongs to.
      */
-    public data class ToolResult(
+    data class ToolResult(
         val id: String,
         val output: String = "",
         val error: String = "",
@@ -44,7 +42,7 @@ public sealed interface Command {
      * A person's answer to a tool call that waited for them. A declined call's step shows
      * [summary]. The call is still answered with [ToolResult] either way.
      */
-    public data class ToolApproval(
+    data class ToolApproval(
         val id: String,
         val allowed: Boolean,
         val summary: String = "",
@@ -53,17 +51,13 @@ public sealed interface Command {
     ) : Command
 
     /** End the session. */
-    public data object Close : Command
+    data object Close : Command
 
     /** The frame as the router reads it. */
-    public fun encode(): String = frame().toString()
+    fun encode(): String = frame().toString()
 }
 
 private fun Command.frame(): JsonObject = when (this) {
-    is Command.Say -> buildJsonObject {
-        put("type", "say")
-        put("text", text)
-    }
     Command.Close -> buildJsonObject { put("type", "close") }
     is Command.Interrupt -> buildJsonObject {
         put("type", "interrupt")

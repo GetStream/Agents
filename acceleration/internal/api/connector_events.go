@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
@@ -18,16 +21,21 @@ import (
 // followed by its id: the per-connector route the architecture doc decided on October 5
 // («AI-816: keep, change, add» → Add, item 4 on connectors/planning). The per-provider-app
 // route (T38) is a second route into the same handling, receiveEvent.
-const connectorEventsPath = "/v1/agents/connectors/events/"
+const connectorEventsPath = routes.Version + routes.ConnectorEventsPath
 
 // providerAppEventsPath is where a provider delivers the events of one customer's provider app,
 // followed by the connector id and the app's id, such as a customer's Slack app's Request URL
 // (T38, AI-878; channels.md on connectors/planning, «Integration modes: one Slack app for each
 // customer»). The URL names the app, and with it the customer and the signing secret, so no
 // lookup by account picks the customer. It names the connector too, because an app id is
-// unique only among one connector's records (connector_oauth_clients_provider_app,
-// 20261006195500).
-const providerAppEventsPath = "/v1/connectors/events/"
+// unique only among one connector's records (connector_oauth_clients_provider_app).
+const providerAppEventsPath = routes.Version + routes.ProviderAppEventsPath
+
+// providerAppEventsURLPrefix is the URL a connector's provider apps deliver to, without the
+// app's id: the public URL, providerAppEventsPath and the connector id, ending in "/".
+func providerAppEventsURLPrefix(publicURL, connectorID string) string {
+	return strings.TrimRight(publicURL, "/") + providerAppEventsPath + connectorID + "/"
+}
 
 // maxConnectorEventBytes caps the body read before it is verified. Slack's pages name no
 // largest event (the Events API and request verification pages, opened October 6, 2026), so
@@ -73,24 +81,20 @@ func ConnectorEventSecrets(getenv func(string) string) EventSecretLookup {
 	}
 }
 
-// ChannelBridge moves messages between external threads and their thread channels (T57,
-// internal/channelbridge). Deliver takes the messages a verified inbound request carried, for
-// the provider app the request's route named: the zero record on a connector's own route,
-// which names no customer. An error makes the endpoint answer 500, so the provider delivers
-// again; a bridge drops a retried message by its ProviderMessageID. answered is whether an
-// agent answers at least one of the messages; a delivery none of whose messages is answered is
-// one the router did not handle, which the customer's event destinations may take. An answer
-// is counted before the message is written into its thread channel, after the ack; unanswered,
-// when not nil, is the delivery the bridge forwards to the destinations of unhandled events
-// when a message of it is never written, on whichever router gives it up. Replies do not pass here: the conversation
-// on a thread channel hands its finished replies to the bridge itself
-// (conversation.Service.OnFinishedReply). Reachable says whether a reply on a thread would go
-// out now, before a turn nobody in the thread asked for, such as a scheduled task's, is run.
-// Hold keeps the reply to a command from being sent, for the caller to Send and learn whether
-// it went out.
+// ChannelBridge moves messages between external threads and their thread channels
+// (internal/channelbridge, whose AGENTS.md has the rules).
+// Deliver takes the messages a verified inbound request carried, and says whether an agent answers
+// at least one of them. It also takes the messages the request carried that the manifest does not
+// read, and records that their person wrote.
+// Reachable says whether a reply on a thread would go out now, and whether only a template would.
+// It calls bindings only when it needs the agent's bindings to decide.
+// Hold keeps the reply to a command from being sent, so the caller sends it itself.
+// Send sends a reply on the caller and returns why it did not go out.
+// Replies do not pass here: the conversation on a thread channel hands its finished replies to the
+// bridge itself (conversation.Service.OnFinishedReply).
 type ChannelBridge interface {
-	Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error)
-	Reachable(ctx context.Context, thread store.ChannelThread) error
+	Deliver(ctx context.Context, app store.ConnectorOAuthClient, messages, unread []core.InboundMessage, unanswered *eventforward.Event) (answered bool, err error)
+	Reachable(ctx context.Context, thread store.ChannelThread, bindings func(context.Context) ([]store.ConnectorBinding, error)) (templateOnly bool, err error)
 	Hold(commandID string) (<-chan conversation.FinishedReply, func())
 	Send(reply conversation.FinishedReply) error
 }
@@ -101,7 +105,7 @@ type droppingBridge struct {
 	logger *slog.Logger
 }
 
-func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient, messages []core.InboundMessage, _ *eventforward.Event) (bool, error) {
+func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient, messages, _ []core.InboundMessage, _ *eventforward.Event) (bool, error) {
 	if len(messages) > 0 {
 		b.logger.Info("dropped inbound connector messages: no channel bridge",
 			"connector", messages[0].ConnectorID, "messages", len(messages))
@@ -109,8 +113,8 @@ func (b droppingBridge) Deliver(_ context.Context, _ store.ConnectorOAuthClient,
 	return false, nil
 }
 
-func (b droppingBridge) Reachable(context.Context, store.ChannelThread) error {
-	return errors.New("this router has no channel bridge to reply on a thread with")
+func (b droppingBridge) Reachable(context.Context, store.ChannelThread, func(context.Context) ([]store.ConnectorBinding, error)) (bool, error) {
+	return false, errors.New("this router has no channel bridge, so it cannot tell whether a reply on a thread would go out")
 }
 
 func (b droppingBridge) Hold(string) (<-chan conversation.FinishedReply, func()) {
@@ -140,7 +144,7 @@ func (s *Server) receiveConnectorEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	connectorID := r.PathValue("connector_id")
-	definition, err := s.store.LatestBuiltinConnectorDefinition(r.Context(), connectorID)
+	definition, err := s.store.ConnectorDefinitions.LatestBuiltin(r.Context(), connectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		writeError(w, errNoConnectorEvents)
 		return
@@ -186,7 +190,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, secret, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, connectorID, appID)
+	app, secret, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		s.logger.Info("dropped a provider app's event: no customer holds the provider app with a signing secret",
 			"connector", connectorID, "provider_app", appID)
@@ -197,7 +201,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		writeFailure(w, r, err)
 		return
 	}
-	definition, err := s.store.LatestConnectorDefinition(r.Context(), app.CustomerID, connectorID)
+	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		writeError(w, errNoConnectorEvents)
 		return
@@ -209,7 +213,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	manifest := definition.Manifest
 	if !readsProviderAppEvents(manifest) {
 		s.logger.Info("dropped a provider app's event: the connector has no channel verified with the app's own secret",
-			"connector", connectorID, "provider_app", appID, "customer", app.CustomerID)
+			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
 		countEvent(manifest.ID, eventRefused)
 		writeError(w, errNoConnectorEvents)
 		return
@@ -241,7 +245,7 @@ func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, _, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, connectorID, appID)
+	app, _, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
 	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
 		methodNotAllowed(w, r)
 		return
@@ -250,7 +254,7 @@ func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Reque
 		writeFailure(w, r, err)
 		return
 	}
-	definition, err := s.store.LatestConnectorDefinition(r.Context(), app.CustomerID, connectorID)
+	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		methodNotAllowed(w, r)
 		return
@@ -309,9 +313,10 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //	a challenge                                     200 text/plain, the challenge
 //	each message the manifest skipped -> a debug line naming the rule
 //	each signal -> the connections of its account -> Resolver.Revoke, with when it ended
-//	the messages -> ChannelBridge.Deliver, with app
+//	the messages, and the ones the manifest does not read -> ChannelBridge.Deliver, with app: it queues
+//	  the messages, then records that their people wrote (the unread ones and the ones it drops)
 //	  none, none skipped and no signal -> an info line
-//	a provider app's delivery -> eventforward.Forward, queued for the customer's event
+//	a provider app's delivery -> eventforward.Forwarder.Enqueue, queued for the customer's event
 //	  destinations, handled when a signal or an answered message was in it
 //	                                                200, or 500 so the provider retries
 //
@@ -336,6 +341,11 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 		writeError(w, errUnsigned)
 		return
 	}
+	if app.ProviderAppID != "" {
+		resealSigningSecret(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, app, string(secret))
+	}
+	// A connector's own route is the operator's app's, whose events are no one customer's.
+	activity.NoteCustomer(r.Context(), app.CustomerID, activity.AreaHooksIn)
 	if event.Challenge != "" {
 		outcome = eventChallenge
 		writeChallenge(w, event.Challenge)
@@ -356,8 +366,8 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	handled := len(event.Signals) > 0
 	// Only a provider app's delivery is forwarded: its route names the customer whose
 	// destinations take it. A connector's own route is the operator's app, whose events are
-	// no one customer's. Forward queues and returns, so the ack does not wait on a customer.
-	forwarding := s.eventForwarder != nil && app.CustomerID != ""
+	// no one customer's. Enqueue queues and returns, so the ack does not wait on a customer.
+	forwarding := s.connectorEvents != nil && app.CustomerID != ""
 	var forward eventforward.Event
 	if forwarding {
 		forward = eventforward.ProviderEvent(manifest, r.Header, body)
@@ -367,14 +377,14 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	// delivery report, is one the manifest reads nothing from. Answered 200 like any other.
 	if len(event.Messages) == 0 && len(event.Skipped) == 0 && len(event.Signals) == 0 {
 		s.logger.Info("a connector event carried no message", "connector", manifest.ID,
-			"provider_app", app.ProviderAppID, "customer", app.CustomerID)
+			"provider_app", app.ProviderAppID, "app_id", app.CustomerID)
 	}
-	if len(event.Messages) > 0 {
+	if len(event.Messages) > 0 || len(event.Unread) > 0 {
 		var unanswered *eventforward.Event
 		if forwarding && !handled {
 			unanswered = &forward
 		}
-		answered, err := s.channelBridge.Deliver(r.Context(), app, event.Messages, unanswered)
+		answered, err := s.channelBridge.Deliver(r.Context(), app, event.Messages, event.Unread, unanswered)
 		if err != nil {
 			writeFailure(w, r, err)
 			return
@@ -383,7 +393,7 @@ func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byt
 	}
 	if forwarding {
 		forward.Handled = handled
-		if err := s.eventForwarder.Forward(r.Context(), forward); err != nil {
+		if err := s.connectorEvents.Enqueue(r.Context(), forward); err != nil {
 			writeFailure(w, r, err)
 			return
 		}
@@ -411,7 +421,7 @@ func (s *Server) revokeAccount(ctx context.Context, m core.Manifest, signal core
 			metadata[name] = value
 		}
 	}
-	refs, err := s.store.ConnectionsByIdentity(ctx, m.ID, inputs, metadata)
+	refs, err := s.store.ConnectorConnections.SelectByIdentity(ctx, m.ID, inputs, metadata)
 	if err != nil {
 		return err
 	}

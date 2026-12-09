@@ -191,8 +191,33 @@ func ReasonOf(err error) (Reason, bool) {
 	return "", false
 }
 
+// PageLimit is the error of a file with more pages than are allowed, among the TooLarge ones.
+type PageLimit struct{ error }
+
+func (p PageLimit) Unwrap() error { return p.error }
+
 func fail(reason Reason, format Format, err error) error {
 	return stack.Wrap(&Error{Reason: reason, Format: format, Err: err})
+}
+
+// unreadable turns an error from reading a file's content into an extract error: the deadline
+// when reading was stopped by it, TooLarge when the file went past a limit such as nesting,
+// and Corrupt otherwise.
+func unreadable(ctx context.Context, format Format, err error) error {
+	if ctx.Err() != nil {
+		return stack.Wrap(fmt.Errorf("extract: read the %s: %w", format, ctx.Err()))
+	}
+	return xmlFailure(format, err)
+}
+
+// xmlFailure turns an error from reading the XML of a file into an extract error: TooLarge when
+// the XML is nested too deep or has a tag too long or of too many attributes, Corrupt otherwise.
+func xmlFailure(format Format, err error) error {
+	var over overLimit
+	if errors.As(err, &over) {
+		return fail(TooLarge, format, err)
+	}
+	return fail(Corrupt, format, err)
 }
 
 // DefaultMaxPages is the most pages one file is read for: more than any manual somebody
@@ -206,6 +231,9 @@ const DefaultTimeout = 2 * time.Minute
 // unpacked. Zip compresses repeated XML by a thousand times or more, so a small file can
 // unpack to more memory than the process has.
 const maxUnzipped = 64 << 20
+
+// maxMedia is the most the pictures of one Word or OpenDocument file may unpack to in all.
+const maxMedia = 4 * maxUnzipped
 
 // Options configures an Extractor.
 type Options struct {
@@ -264,7 +292,7 @@ func (e *Extractor) Extract(ctx context.Context, name string, data []byte) (Docu
 	ctx, cancel := context.WithTimeout(ctx, e.options.Timeout)
 	defer cancel()
 
-	format, err := detect(data)
+	format, err := Detect(data)
 	if err != nil {
 		return Document{}, err
 	}
@@ -275,21 +303,21 @@ func (e *Extractor) Extract(ctx context.Context, name string, data []byte) (Docu
 	case PDF:
 		document, err = e.readPDF(ctx, data)
 	case DOCX:
-		document, err = readDOCX(data)
+		document, err = readDOCX(ctx, data)
 	case DOC:
-		document, err = readDOC(data)
+		document, err = readDOC(ctx, data)
 	case XLSX:
-		document, err = readXLSX(data)
+		document, err = readXLSX(ctx, data)
 	case ODT:
-		document, err = readODT(data)
+		document, err = readODT(ctx, data)
 	case RTF:
-		document, err = readRTF(data)
+		document, err = readRTF(ctx, data)
 	}
 	if err != nil {
 		return Document{}, err
 	}
 	if len(document.Pages) > e.options.MaxPages {
-		return Document{}, fail(TooLarge, format, fmt.Errorf("%s has %d pages, more than the %d allowed", name, len(document.Pages), e.options.MaxPages))
+		return Document{}, fail(TooLarge, format, PageLimit{fmt.Errorf("%s has %d pages, more than the %d allowed", name, len(document.Pages), e.options.MaxPages)})
 	}
 	document.Format = format
 	return document, nil
@@ -303,9 +331,10 @@ var (
 	utf8BOM  = []byte{0xEF, 0xBB, 0xBF}
 )
 
-// detect reads what a file is from its first bytes and, for the formats that are zip or
-// OLE containers, from what the container holds.
-func detect(data []byte) (Format, error) {
+// Detect reads what a file is from its first bytes and, for the formats that are zip or
+// OLE containers, from what the container holds. Extract reads it the same way, so a caller
+// that takes only some formats can refuse the rest before any of them is read.
+func Detect(data []byte) (Format, error) {
 	// A PDF may carry junk before its header, and readers accept one within the first
 	// kilobyte of the file.
 	if bytes.Contains(data[:min(len(data), 1024)], pdfMagic) {
@@ -403,4 +432,32 @@ func zipFile(archive *zip.Reader, name string) ([]byte, error) {
 		}
 	}
 	return nil, nil
+}
+
+// media reads the pictures a document's body names, from its archive. A small body can name
+// one large part millions of times, so each part is unpacked once, and no more than
+// maxMedia is unpacked in all.
+type media struct {
+	archive *zip.Reader
+	read    map[string]bool
+	left    int
+}
+
+func newMedia(archive *zip.Reader) *media {
+	return &media{archive: archive, read: map[string]bool{}, left: maxMedia}
+}
+
+// part is the picture at name. It is nil when the archive holds none there, when it was
+// read before, which pictures.keep would pass over anyway, and once maxMedia is spent.
+func (m *media) part(name string) []byte {
+	if m.read[name] || m.left <= 0 {
+		return nil
+	}
+	m.read[name] = true
+	data, _ := zipFile(m.archive, name)
+	m.left -= len(data)
+	if m.left < 0 {
+		return nil
+	}
+	return data
 }

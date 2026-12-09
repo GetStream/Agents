@@ -20,7 +20,9 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -191,11 +193,11 @@ func (t *TTS) Synthesize(request tts.Request) error {
 	t.mu.Unlock()
 
 	t.running.Add(1)
-	go func() {
+	goroutine.Go(ctx, func() {
 		defer t.running.Done()
 		defer cancel()
 		t.synthesize(ctx, synthesis, text, request)
-	}()
+	})
 	return nil
 }
 
@@ -326,6 +328,10 @@ func (t *TTS) synthesize(
 
 	response, err := t.post(ctx, text, request)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			t.emitter.Send(synthesis.Complete(ProviderName, t.options.Model, true))
+			return
+		}
 		t.fail(synthesis, err, "request")
 		return
 	}
@@ -333,7 +339,7 @@ func (t *TTS) synthesize(
 
 	if response.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 2048))
-		t.fail(synthesis, fmt.Errorf("http %d: %s", response.StatusCode, strings.TrimSpace(string(body))), "request")
+		t.fail(synthesis, providerfailure.Wrap(fmt.Errorf("http %d: %s", response.StatusCode, strings.TrimSpace(string(body)))), "request")
 		return
 	}
 
@@ -368,15 +374,16 @@ func (t *TTS) stream(synthesis *tts.Synthesis, body io.Reader) bool {
 			if errors.Is(err, io.EOF) {
 				return false
 			}
-			// A cancelled context is barge-in or teardown, not a provider failure.
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// A cancelled context is barge-in or teardown, not a provider failure. A deadline
+			// is the synthesis's Timeout running out on a provider that stopped sending.
+			if errors.Is(err, context.Canceled) {
 				return true
 			}
 			t.emitter.Send(tts.Error{
 				Provider:    ProviderName,
 				Model:       t.options.Model,
 				SynthesisID: synthesis.ID,
-				Err:         err,
+				Err:         providerfailure.Wrap(fmt.Errorf("speechify: %w", err)),
 				Context:     "audio",
 			})
 			return true
@@ -405,7 +412,12 @@ func (t *TTS) post(ctx context.Context, text string, request tts.Request) (*http
 	httpRequest.Header.Set("Accept", "audio/pcm")
 	httpRequest.Header.Set("Speechify-Caller", caller)
 
-	return t.client.Do(httpRequest)
+	response, err := t.client.Do(httpRequest)
+	// A request that the router cancelled or that ran out of time is not Speechify's failure.
+	if err != nil && ctx.Err() == nil {
+		return nil, providerfailure.Wrap(err)
+	}
+	return response, err
 }
 
 // voiceFor lets a request override the session's voice, which Speechify allows because

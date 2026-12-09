@@ -43,13 +43,13 @@ The tools also need (`Manager.schedulingRunner`, `internal/session/schedule_tool
 
 - a router with a database;
 - a session that is not incognito, opened on a config;
-- a caller that is a verified user or a backend acting for one (`X-Stream-User-Id`), or the
+- a caller that is a verified user or a backend acting for one (`user_id` claim in the server JWT), or the
   person who wrote in an SMS (Telnyx) or WhatsApp thread or a 1:1 iMessage (Linq) chat, and
   only when that person writes, not someone else in the thread (the task is theirs and keeps
   the thread). A Linq chat is 1:1 only while its latest message says `data.chat.is_group`
   `false`: the bridge then records the sender as the chat's person
-  (`channel_thread_people`). A group chat, a chat whose message does not say, a thread
-  linked before that table, and a Slack thread get no tools. A guest or an anonymous caller
+  (`channel_threads.chat_person`). A group chat, a chat whose message does not say, a thread
+  linked before that column, and a Slack thread get no tools. A guest or an anonymous caller
   gets no tools.
 
 A task made in an SMS or WhatsApp thread or a 1:1 iMessage chat comes back in that thread:
@@ -62,27 +62,45 @@ final (`internal/api/scheduled_thread_delivery.go`); a Linq chat that became a g
 `thread_gone`, final, too. Such a task's `deliver_to` reads `sms`, `whatsapp` or `imessage`
 and cannot be changed.
 
+On WhatsApp, a task that comes due more than 24 hours after the person last wrote runs only when
+the line can send a template: the config's `whatsapp` binding of the thread's connection lists
+`templates`, and the connection has a `waba_id`. The turn is told that the window is closed and
+that only `send_whatsapp_template` reaches the person. Its text is not sent, since Meta refuses
+free text past the window. The run is `delivered_to` `whatsapp` when the turn sent a template.
+A turn that sent none fails with `outside_window`. The reply's message is marked in Stream before
+each template send (`support_template_unconfirmed`) and again once Meta took it
+(`support_template_sent`). So a turn cut off by a router that stopped, or by a delivery that gave
+up, is never run again once it started a send, inside the window too. A retried attempt reads the
+marks back, and the run is delivered when Meta took the template. When the outcome of the send is
+not known, the run fails for good, since Meta may have sent and billed the template: with
+`outside_window` past the window, and with `reply_failed` inside it. A line that cannot
+send a template is refused with `outside_window` before the turn, so nothing is paid for. So is a
+task whose turn would run in a session your backend keeps open on the thread, since that session
+is not offered `send_whatsapp_template`. A tool your backend declares under that name does not
+count, because the router cannot see whether it reached the person.
+
 The REST create does not need `scheduling.enabled` (`internal/api/scheduled_tasks.go:752`).
 
-A follow-up needs a kept conversation. A router without Stream Chat credentials keeps none
-and logs `not keeping the conversation in Stream Chat` (`internal/session/manager.go:340`);
-its tasks cannot be delivered into a conversation.
+A follow-up needs a kept conversation, and a conversation is kept only in Stream Chat. A
+router without a usable Stream app refuses every session that is not incognito with 400
+`not_configured` (`session.ErrNoStreamKeys`, `ErrStreamKeysRejected` in
+`internal/session/stream_keys.go`), so it has no conversation to deliver a task into.
 
 ## Schedule one locally
 
-1. Run the router per the repo-root `AGENTS.md` (Local dev) with `ROUTER_AUTH_MODE=proxy`
-   (the Volt override sets it, `.claude/skills/dashboard/SKILL.md`). The commands below name
-   the app with `X-Customer-Id`, which only `proxy` mode reads; in `api_key` mode send the
-   credentials of "Schedule one on staging" instead. In `noauth` mode the router reads no `X-Stream-User-Id`
-   (`internal/auth/auth.go:89`), so a create is refused ("name the user the task is for
-   with X-Stream-User-Id") and no session gets the tools.
-2. Make a config with scheduling on. In `proxy` mode without `proxy_declares_kind`, a request
-   naming its app with `X-Customer-Id` and no `Stream-Auth-Type` is a backend
-   (`internal/auth/auth.go:291`):
+1. Run the router per the repo-root `AGENTS.md` (Local dev) with `ROUTER_AUTH_MODE=noauth` and
+   `DEVELOPMENT=true` (or `ROUTER_AUTH_MODE=api_key` using the credentials in "Schedule one on
+   staging"). In `noauth` mode, pass an unsigned JWT (`{"typ":"JWT"}`, `alg` unset, trailing `.`)
+   with `kind: "server"`, `app_id`, and `organization_id` (plus `user_id` when acting for a user).
+2. Make a config with scheduling on:
 
    ```bash
    R=http://localhost:8080
-   H=(-H 'X-Customer-Id: examples' -H 'Content-Type: application/json')
+   b64u() { printf '%s' "$1" | openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+   HDR=$(b64u '{"typ":"JWT"}')
+   SRV_TOK="${HDR}.$(b64u '{"kind":"server","app_id":"examples","organization_id":"local-org"}')."
+   ALICE_TOK="${HDR}.$(b64u '{"kind":"server","app_id":"examples","organization_id":"local-org","user_id":"alice"}')."
+   H=(-H "Authorization: Bearer $SRV_TOK" -H 'Content-Type: application/json')
    curl -s "$R/v1/agents/configs" "${H[@]}" -d '{
      "name": "reminders",
      "instructions": "You are a helpful assistant.",
@@ -95,12 +113,12 @@ its tasks cannot be delivered into a conversation.
 3. Schedule through the agent: open a session for a user, then write to it.
 
    ```bash
-   U=(-H 'X-Stream-User-Id: alice')
-   SID=$(curl -s "$R/v1/agents/sessions" "${H[@]}" "${U[@]}" \
+   U=(-H "Authorization: Bearer $ALICE_TOK" -H 'Content-Type: application/json')
+   SID=$(curl -s "$R/v1/agents/sessions" "${U[@]}" \
      -d '{"agent": "reminders", "timezone": "Europe/Amsterdam"}' | jq -r .id)
-   curl -s "$R/v1/agents/sessions/$SID/respond" "${H[@]}" "${U[@]}" \
+   curl -s "$R/v1/agents/sessions/$SID/respond" "${U[@]}" \
      -d '{"text": "remind me to stretch in 20 minutes", "request_id": "remind-1"}'
-   curl -s "$R/v1/agents/sessions/$SID/commands/remind-1" "${H[@]}" "${U[@]}"   # state: thinking, then completed
+   curl -s "$R/v1/agents/sessions/$SID/commands/remind-1" "${U[@]}"   # state: thinking, then completed
    ```
 
    A text session with a named user needs a durable command, so `respond` takes a
@@ -114,7 +132,7 @@ its tasks cannot be delivered into a conversation.
    agent with `agent`, `config_id` or `session_id`:
 
    ```bash
-   TASK=$(curl -s "$R/v1/agents/scheduled-tasks" "${H[@]}" "${U[@]}" -d '{
+   TASK=$(curl -s "$R/v1/agents/scheduled-tasks" "${U[@]}" -d '{
      "agent": "reminders", "title": "Stretch",
      "instructions": "Remind Alice to stretch and ask how her back is.",
      "schedule": {"at": "09:00", "repeat": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"}
@@ -128,9 +146,9 @@ its tasks cannot be delivered into a conversation.
 4. Watch it. Fire it now without moving the schedule, then read its runs:
 
    ```bash
-   curl -s "$R/v1/agents/scheduled-tasks?state=active" "${H[@]}" "${U[@]}" | jq '.items[] | {id, title, next_run_at, last_run_at}'
-   curl -s -X POST "$R/v1/agents/scheduled-tasks/$TASK/run" "${H[@]}" "${U[@]}"   # 202, the run
-   curl -s "$R/v1/agents/scheduled-tasks/$TASK/runs" "${H[@]}" "${U[@]}" | jq '.items[] | {scheduled_for, trigger, state, delivered_to, error}'
+   curl -s "$R/v1/agents/scheduled-tasks?state=active" "${U[@]}" | jq '.items[] | {id, title, next_run_at, last_run_at}'
+   curl -s -X POST "$R/v1/agents/scheduled-tasks/$TASK/run" "${U[@]}"   # 202, the run
+   curl -s "$R/v1/agents/scheduled-tasks/$TASK/runs" "${U[@]}" | jq '.items[] | {scheduled_for, trigger, state, delivered_to, error}'
    docker compose logs -f router | grep -i 'scheduled task' | grep -v 'Failed to forward'
    ```
 
@@ -140,10 +158,9 @@ its tasks cannot be delivered into a conversation.
 
 ## Schedule one on staging
 
-Staging is `https://accelerate-staging.gcp.stream-io-api.com`, behind Stream's proxy. The proxy
-wants `api_key` and `stream-auth-type: jwt` for any token, and a server token is HS256
-`{"server": true}` signed with the app's secret (`sdks/js/src/backend.ts:318`,
-`signToken` at `:486`). Never print the secret or the token.
+Staging is `https://accelerate-staging.gcp.stream-io-api.com`. Send `?api_key=$STREAM_API_KEY`
+and a server HS256 JWT (`{"kind": "server", "user_id": "alice", "iat": ..., "exp": ...}`) signed
+with `STREAM_API_SECRET`. Never print the secret or the token.
 
 ```bash
 set -a; . ./.env; set +a          # STREAM_API_KEY, STREAM_API_SECRET; prints nothing
@@ -152,16 +169,16 @@ TOKEN=$(node -e '
 const c = require("node:crypto");
 const b = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
 const now = Math.floor(Date.now() / 1000);
-const input = b({ alg: "HS256", typ: "JWT" }) + "." + b({ server: true, iat: now, exp: now + 3600 });
+const input = b({ alg: "HS256", typ: "JWT" }) + "." + b({ kind: "server", user_id: "alice", iat: now, exp: now + 3600 });
 process.stdout.write(input + "." + c.createHmac("sha256", process.env.STREAM_API_SECRET).update(input).digest("base64url"));
 ')
 R=https://accelerate-staging.gcp.stream-io-api.com
-A=(-H "Authorization: Bearer $TOKEN" -H 'stream-auth-type: jwt' -H 'Content-Type: application/json' -H 'X-Stream-User-Id: alice')
+A=(-H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json')
 curl -s "$R/v1/agents/scheduled-tasks?api_key=$STREAM_API_KEY" "${A[@]}" | jq '.items | length'
 ```
 
 Every call from "Schedule one locally" works with `"${A[@]}"` in place of
-`"${H[@]}" "${U[@]}"` and `api_key=$STREAM_API_KEY` on the URL: after `?` when the URL has no
+`"${U[@]}"` and `api_key=$STREAM_API_KEY` on the URL: after `?` when the URL has no
 query yet, after `&` when it has one (`...?state=active&api_key=$STREAM_API_KEY`). Staging logs: the `deploy`
 skill.
 
@@ -171,17 +188,23 @@ Read the task, then its runs, then the logs, in that order.
 
 | Check | How | What it means |
 | --- | --- | --- |
-| Task `state` | `GET /v1/agents/scheduled-tasks/{id}` | `paused`: a pause, or its config was deleted (`internal/api/configs.go:308`). `failed`: five failed occurrences in a row (`maxConsecutiveFailures`), or a last occurrence that failed; resume clears it. A failed task with no occurrence left, or a paused one that did not sleep through its time, answers resume with 400 `schedule_in_past`: PATCH a new schedule first. A paused one-shot whose time passed while paused is completed with a `missed` run (`task_paused`). `completed`: a one-shot ran, or the repeat has nothing left |
+| Task `state` | `GET /v1/agents/scheduled-tasks/{id}` | `paused`: a pause, or its config was deleted (`internal/api/configs.go:308`). `failed`: five failed occurrences in a row (`maxConsecutiveFailures`), or a last occurrence that failed; resume clears it. A failed task with no occurrence left, or a paused one that did not sleep through its time, answers resume with 400 `schedule_in_past`: PATCH a new schedule first, 15 min out at the soonest. A paused one-shot whose time passed while paused is completed with a `missed` run (`task_paused`). `completed`: a one-shot ran, or the repeat has nothing left |
 | `next_run_at`, `upcoming` | same | In the task's zone. Wrong hour: the zone (below) |
-| `schedule.timezone` | same | Resolved at create from the call, the session, `users.timezone`, then `default_timezone`. A session opened with a zone moves `users.timezone` (`internal/api/session_create.go:76`) |
+| `schedule.timezone` | same | Resolved at create from the call, the session, `users.timezone`, then `default_timezone`. A session opened with a zone moves `users.timezone` (`RememberTimezone` in `internal/api/sessions/controller/create_session.go`) |
 | `quiet_hours` | same | An occurrence due inside them is held to their end: its run stays `running` with nothing sent. A run by hand is never held |
-| The runs | `GET /v1/agents/scheduled-tasks/{id}/runs` | No run at all: the occurrence was never claimed (worker logs). `running` long after `scheduled_for`: held, or a worker is on it |
+| The runs | `GET /v1/agents/scheduled-tasks/{id}/runs` | No run at all: the occurrence was never claimed (worker logs). `running` long after `scheduled_for`: held, or a worker is on it; a run by hand whose router stopped stays `running` until the daily prune writes it `missed`, a day after it started |
 | Run `state` `missed` | same | Too late: a one-shot over 24 h, a repeat over 1 h (`scheduler.go:51`), a call over 15 min (a run by hand too), or with under 11.5 min of the occurrence left. Or `error` `task_paused`: a one-shot resumed after its time, or an occurrence a move's cut-over skipped whose run the source had started |
 | Run `error` | same | See the reason table below |
-| Limit | create answers 409 `too_many_tasks` | The user holds `max_tasks_per_user` active tasks on this config |
+| Limit | create or resume answers 409 `too_many_tasks` | The user holds `max_tasks_per_user` active tasks on this config |
+| Edit refused | update, pause or resume answers 409 `task_changed` | The task changed between the request's read and its save (another edit or pause, or a worker's claim, hold, finish or session write; a lease renewal is not a change): nothing was saved, so read it again and retry. The agent's `update_scheduled_task` is refused the same way |
 | The tools | the model never calls `schedule_task` | `scheduling.enabled` off, incognito, a guest or anonymous caller, or a `noauth` router |
-| Old history gone | a completed or failed task 404, or old runs missing | A daily job deletes runs finished over 90 days ago, and completed or failed tasks over 90 days old (`ScheduledTasksKept`); active and paused tasks stay |
-| Session deleted | task 404 | Deleting a session deletes the tasks made in it or following up in it (`internal/api/session_delete.go:47`) |
+| Said, not made | the agent says a task is scheduled, and no task exists | The model copied an earlier confirmation instead of calling `schedule_task`. A thread session gets its earlier replies back with their tool calls (`Manager.restoring`), unless a level sets `resume_history.include_tools: false`: then each earlier confirmation reads as text with no call before it. Check `resume_history` on the config and on the app's and organization's policies |
+| Device PATCH refused | `PATCH /v1/agents/scheduled-tasks/{id}` answers 400 `interval_too_short` | A device moves `next` only to or past the run still pending (`scheduling.CheckLater`), and a `schedule` whose first run is earlier than a pending one. While that run is due or in flight, the `schedule` starts no earlier than the stored schedule's next occurrence after it (`owedRun`); with none after it, an active task is refused, and so is a paused one whose due run already ran (a pause over a run in flight settles it). A paused task that slept through its time, or a failed one, keeps the floor. With no run pending, `next` has nothing to move. A backend key keeps the 15 min floor (`scheduling.CheckMove`) |
+| Tool refused | `schedule_task` answers `interval_too_short` or `scheduled_turn` | The agent's first run is 15 min from now at the soonest (`scheduling.MinMove`). A turn a task fired cannot schedule a task, nor reschedule, snooze or resume one; it may list, pause, skip and cancel |
+| Old history gone | a completed or failed task 404, or old runs missing | A daily job deletes runs finished over 90 days ago, and completed or failed tasks over 90 days old (`ScheduledTasksKept`); active and paused tasks stay. It redacts the changes recorded of what it deletes (`ScheduledTasks.Prune`), and deleting a task redacts those of it and its runs (`ScheduledTasks.Delete`) |
+| Session deleted | task 404 | Deleting a session deletes the tasks made in it or following up in it, with their runs, and redacts the changes recorded of them (`DeleteForSession`) |
+| User forgotten | task 404, its runs gone | `router usage forget-user` deleted every task of that user in the app, with its runs, and redacted the changes recorded of them (`ForgetUserTasks`) |
+| Team left | a device's task 404, missing from its list | In an app with `agent_teams`, a task on a config of a team the user is no longer in is not there to their device, nor one on a deleted config, except to pause or delete it; their backend still reaches it. A router holds a user's teams for 30 s, so a removal is seen within that; held teams that refuse ask Stream again first, at most once a second, and stand while it cannot be asked |
 
 Run `error` codes (`internal/scheduling/scheduler.go:105`):
 
@@ -192,24 +215,25 @@ Run `error` codes (`internal/scheduling/scheduler.go:105`):
 | `schedule_unreadable` | The stored schedule no longer parses; the task is paused | no |
 | `user_on_call` | The user stayed on a call through the 10 min window | yes |
 | `channel_unreachable` | SMS, WhatsApp or iMessage would refuse: never wrote on it, opted out, outside WhatsApp's 24 h window, no line. On a thread task: opted out (before the turn or by the time the reply is sent), or the sandbox gate holds it back (a thread task's text refused for money is not this: it has the money codes below) | yes; not for a thread task's opted-out person |
-| `outside_window` | A WhatsApp thread task whose person last wrote over 24 h ago, with no template to send after the window | no |
+| `outside_window` | A WhatsApp thread task whose person last wrote over 24 h ago: the line cannot send a template, or the session on the thread is not offered the tool (both refused before the turn), or the turn sent none, or a turn that was cut off may have sent one | no |
 | `thread_gone` | A thread task's thread no longer exists, or is not its user's thread of its customer | no |
 | `connection_removed` | A thread task's line (its connection) was removed | no |
+| `not_in_team` | In an app that keeps each team's agent configs to its own users (`agent_teams`), the end user the task is for is no longer in its config's team: one they made (`caller_kind` not `server`), or one the agent made talking with them (`created_by` `agent`, outside a thread), whoever opened that chat. The agent is not run and no session is opened. A task the backend made through the API, or the agent made on an SMS, WhatsApp or iMessage thread, is not checked; teams Stream could not read fail the attempt as `delivery_failed`, retried | no |
 | `no_reply` | The agent said nothing and made no file to carry | yes |
-| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a thread task's first cut-off also gives it, and the retry runs it again) | yes |
+| `reply_failed` | The reply failed, or was cancelled or interrupted and, when run once more under `st_<run>_r1`, was cut off again (a text channel's or a thread task's first cut-off also gives it, and the retry runs it again). Inside WhatsApp's window, a thread task whose cut-off turn may have sent a template also gives it, final | yes, except that WhatsApp case |
 | `no_phone_number` | The user never texted this agent by SMS; a number used only on WhatsApp is not rung | yes |
 | `no_agent_number` | The config has no SMS line to ring from | yes |
 | `not_answered` | Nobody picked up within the 90 s ring | no |
 | `already_called` | A call was placed for this occurrence already, and its end is not recorded; no channel after `phone` is tried. That call may have carried the task out, so the run leaves the failure streak as it is and the task moves on as after a run that did not fail (a one-shot is `completed`) | no |
-| `account_suspended`, `insufficient_credits`, `system_limit_reached`, `spend_limit_reached`, `user_limit_reached` | A step the organization may not pay for was refused for money (suspended, no credit left, or a spent limit): an SMS, WhatsApp or iMessage text or a thread task's reply (`dlc.ErrUnpaid`, or its reservation), the task's session opening or being carried on, a turn the model refuses, on a text channel (an `agent.Error` in `captureReply`, which ends the walk over the channels, `refusedTurn`) or on a thread task (`deliverOnThread` reads it from the session's events), or its call. The run records the refusal's own code (`deliveryReason`, `scheduled_delivery.go:334`), never `channel_unreachable` or `delivery_failed`, and the router warns, naming the task | no (`unpaid`, `scheduled_delivery.go:355`) |
-| `spend_check_unavailable` | The router could not check what the organization has spent, so it refused the step for now (`policy.Transient`) | yes (`unpaid` leaves it retryable) |
+| `account_suspended`, `insufficient_credits`, `system_limit_reached`, `spend_limit_reached`, `user_limit_reached` | A step the organization may not pay for was refused for money (suspended, no credit left, or a spent limit): an SMS, WhatsApp or iMessage text or a thread task's reply (`dlc.ErrUnpaid`, or its reservation), the task's session opening or being carried on, a turn the model refuses, on a text channel (`captureReply`, which ends the walk over the channels, `refusedTurn`), in the conversation (`followUpInConversation` waits for the turn to end; a turn that ends any other way is still `delivered`) or on a thread task (`deliverOnThread`), or its call, placed or not: a placed call whose session cannot open fails under the refusal's code (`carryOutOnCall`); on an answered call, a turn refused before the agent answered anything hangs up (`carryOutAnswered`), the task's turn cut off by the caller included, and a refusal after that is a later turn's, still `delivered`: a refusal for money names no turn, so a call's session keeps it (`Session.UnansweredRefusal`, which `carryOutAnswered` reads) and gives it to the conversation, transcript or not, only while the agent has not answered since the task's turn was typed (`Session.refusedUnanswered`). The other steps read how the turn ended from the conversation, which keeps the error that failed the reply (`Session.FollowUpFailure`, `turnRefusal`), never from the session's events alone, which a watcher that falls behind loses; a text channel carries only its own follow-up's reply, read back once its turn ends (`readBackReply`). A turn that ended while no attempt watched it, such as one an attempt cut short left running, fails the same way while the session that ran it is still open. A refusal for money is kept on the failed reply's message in Chat (`support_money_refusal`, read back by `commandsIn`), so it survives the conversation being opened again (a restart, a drain, or the end of the session's unwatched grace): the retry ends under the same code, as before the reopen. The run records the refusal's own code (`deliveryReason`, `scheduled_delivery.go:356`), never `channel_unreachable` or `delivery_failed`, and the router warns, naming the task | no (`unpaid`, `scheduled_delivery.go:400`) |
+| `spend_check_unavailable` | The router could not check what the organization has spent, so it refused the step for now (`policy.Transient`). A turn it refused runs once more on the retry, under `st_<run>_r1`: the scheduler hands the next attempt the reason this one failed under (`deliverWithRetries`) and records it on the run, so a router that takes the run over after a crash or a lost lease reruns the turn too, a hand-off to the router holding the session carries it (`scheduledHandOff.Earlier`), and `replyCommand` reruns a failed reply after a money code. A conversation rerun refused as well fails the attempt under the same code (`followUpInConversation`), so the run fails once its retries are spent. A reply that failed for any other reason is read back as it was. A placed call is rung once: refused this way, its session or its answered turn fails the run under this code, final, with the call kept on the run (`callEnded`), so the user is not rung again | yes (`unpaid` leaves it retryable) |
 | `task_paused` | On a `missed` run: a one-shot whose time came while it was paused, or an occurrence the cut-over of a move skipped whose run the source had started | — |
 
-A failure is retried after 30 s, 2 min and 10 min (`DeliveryRetries`) only when the failure
+A failure is retried after 30 s, 2 min and 10 min (`deliveryRetries`) only when the failure
 is not final; with several channels, it is final only when every channel's failure is.
 
-Worker log lines, as the code writes them (`grep -i 'scheduled task'` finds all but the
-last; it also finds the job queue's `Failed to forward scheduled tasks`, which is noise):
+Worker log lines, as the code writes them (`grep -i 'scheduled task'` finds all of them;
+it also finds the job queue's `Failed to forward scheduled tasks`, which is noise):
 
 | Line | Level | Where |
 | --- | --- | --- |
@@ -224,6 +248,7 @@ last; it also finds the job queue's `Failed to forward scheduled tasks`, which i
 | `a scheduled task changed under its run; the hold was left alone` | info | `scheduler.go:471` |
 | `a scheduled task is held` (with `until`) | info | `scheduler.go:473` |
 | `could not renew a scheduled task's lease` | error | `scheduler.go:497` |
+| `could not record why a scheduled task's attempt failed` | error | `scheduler.go` (`keepReason`) |
 | `could not record a scheduled task run` | error | `scheduler.go:563` |
 | `a scheduled task changed under its run; the schedule was left alone` | info | `scheduler.go:565` |
 | `could not hand a scheduled task to the node holding its session` | warn | `internal/api/scheduled_delivery.go:577` |
@@ -237,7 +262,6 @@ last; it also finds the job queue's `Failed to forward scheduled tasks`, which i
 | `could not record a scheduled task run by hand` | error | `scheduled_tasks.go:578` |
 | `could not read when a scheduled task last ran` | error | `scheduled_tasks.go:637` |
 | `could not pause a deleted config's scheduled tasks` | error | `internal/api/configs.go:309` |
-| `not keeping the conversation in Stream Chat` | warn | `internal/session/manager.go:340` |
 
-Each line carries `task`, `run` and `customer` where it has them; the `error` field holds the
+Each line carries `task`, `run` and `app_id` where it has them; the `error` field holds the
 whole story the run's code leaves out.

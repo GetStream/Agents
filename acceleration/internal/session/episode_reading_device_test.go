@@ -30,8 +30,8 @@ type opener struct {
 	kind   auth.Kind
 }
 
-// signedIn is a user's own device, holding a token signed for them (server.go withCustomer:
-// Verified for a kind that is).
+// signedIn is a user's own device. It holds a token signed for that user. wrapAppHTTP in
+// server.go sets Verified when the kind is verified.
 func signedIn(user string) opener {
 	return opener{routing.Caller{UserID: user, Verified: true}, auth.KindAuthenticated}
 }
@@ -137,6 +137,7 @@ func (s *EpisodeReadingSuite) TestOnlyThePersonsOwnVerifiedTokenReadsTheirCards(
 		"a scheduled task of hers":   {routing.Caller{UserID: "anya_123", ServerSide: true}, auth.KindAuthenticated},
 		"an anonymous caller as her": {routing.Caller{UserID: "anya_123"}, auth.KindAnonymous},
 		"a guest as her":             {routing.Caller{UserID: "anya_123", Verified: true}, auth.KindGuest},
+		"a minted guest as her":      {routing.Caller{UserID: "anya_123", Verified: true, Guest: true}, auth.KindAuthenticated},
 		"a token naming nobody":      {routing.Caller{Verified: true}, auth.KindAuthenticated},
 	} {
 		text, params := s.deviceSession(by, "", true, "when is my appointment? "+uuid.NewString())

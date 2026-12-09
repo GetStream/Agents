@@ -11,14 +11,17 @@ import (
 	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
+	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
 )
 
 // How the closer runs (T55, AI-884). The design sets none of these; each is a choice.
@@ -77,6 +80,8 @@ type CloserOptions struct {
 	Every          time.Duration
 	Lease          time.Duration
 	SummaryTimeout time.Duration
+	// Tasks enqueues episode summarization onto the shared async runtime (QueueMaintenance).
+	Tasks tasks.Manager
 	// Logger is slog.Default when nil.
 	Logger *slog.Logger
 }
@@ -92,7 +97,7 @@ type CloserOptions struct {
 // message.updated «when a message is updated» and message.new only «when a new message is
 // added on a channel» (https://getstream.io/chat/docs/go-golang/event_object/); the message
 // hook and Chat delivery carry message.new only, so no update of a card reaches it. Several routers close and summarize each episode once: the store closes each
-// in one transaction that one of them wins (store.CloseIdleEpisodes, store.EndCallEpisodes),
+// in one transaction that one of them wins (store.Episodes.CloseIdle, store.Episodes.EndCall),
 // and leases its summary to the winner.
 type Closer struct {
 	store  *store.Store
@@ -101,8 +106,11 @@ type Closer struct {
 	idle   time.Duration
 	every  time.Duration
 	lease  time.Duration
+	// holder is this closer, which the episodes it leases name.
+	holder string
 	// timeout bounds one summary.
 	timeout time.Duration
+	tasks   tasks.Manager
 	logger  *slog.Logger
 
 	ctx     context.Context
@@ -135,7 +143,8 @@ func NewCloser(options CloserOptions) (*Closer, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Closer{
 		store: options.Store, stream: options.Stream, llm: options.LLM, idle: options.IdleAfter,
-		every: every, lease: lease, timeout: timeout, logger: logger, ctx: ctx, cancel: cancel,
+		every: every, lease: lease, holder: uuid.NewString(), timeout: timeout, tasks: options.Tasks,
+		logger: logger, ctx: ctx, cancel: cancel,
 	}, nil
 }
 
@@ -173,11 +182,11 @@ func (c *Closer) Sweep(ctx context.Context) error {
 	// What a sweep summarizes, no key and no hook started.
 	ctx = routing.WithAttribution(ctx, routing.Attribution{APIKey: routing.JobOrigin("episode_summary")})
 	now := time.Now()
-	closed, err := c.store.CloseIdleEpisodes(ctx, now.Add(-c.idle), now, sweepBatch, now.Add(c.lease))
+	closed, err := c.store.Episodes.CloseIdle(ctx, now.Add(-c.idle), now, sweepBatch, c.lease, c.holder)
 	if err != nil {
 		return err
 	}
-	left, err := c.store.ClaimEpisodeSummaries(ctx, now, sweepBatch, now.Add(c.lease))
+	left, err := c.store.Episodes.ClaimSummaries(ctx, sweepBatch, c.lease, c.holder)
 	if err != nil {
 		return err
 	}
@@ -191,7 +200,7 @@ func (c *Closer) Sweep(ctx context.Context) error {
 // agent config without episode_cards is, changes nothing and reaches no Stream.
 func (c *Closer) EndCall(ctx context.Context, scope store.AppScope, callID string) error {
 	now := time.Now()
-	closed, err := c.store.EndCallEpisodes(ctx, scope, callID, now, now.Add(c.lease))
+	closed, err := c.store.Episodes.EndCall(ctx, scope, callID, now, c.lease, c.holder)
 	if err != nil || len(closed) == 0 {
 		return err
 	}
@@ -220,7 +229,7 @@ func (c *Closer) finish(ctx context.Context, closed, left []store.ClosedEpisode)
 					return
 				}
 				c.logger.Error("could not read an episode's card", "episode", episode.ID, "error", err)
-				if err := c.store.FinishEpisodeSummary(ctx, episode.CustomerID, episode.ID, store.EpisodeSummaryFailed); err != nil {
+				if err := c.store.Episodes.FinishSummary(ctx, episode.CustomerID, episode.ID, store.EpisodeSummaryFailed); err != nil {
 					c.logger.Error("could not record an episode's summary", "episode", episode.ID, "error", err)
 				}
 				return
@@ -230,10 +239,28 @@ func (c *Closer) finish(ctx context.Context, closed, left []store.ClosedEpisode)
 					c.logger.Error("could not set an episode's card ended", "episode", episode.ID, "error", err)
 				}
 			}
+			if c.tasks != nil {
+				if _, err := c.tasks.Publish(ctx, omnitasks.SummarizeEpisode{
+					Episode:     episode,
+					Author:      author,
+					Attribution: routing.AttributionFrom(ctx),
+				}, tasks.WithTaskID("omnichannel:summarize:"+episode.ID)); err != nil &&
+					!errors.Is(err, tasks.ErrTaskIDConflict) && !errors.Is(err, tasks.ErrDuplicateTask) {
+					c.logger.Warn("could not enqueue episode summary; falling back inline", "episode", episode.ID, "error", err)
+					c.summarize(ctx, episode, author)
+				}
+				return
+			}
 			c.summarize(ctx, episode, author)
 		}()
 	}
 	summaries.Wait()
+}
+
+// SummarizeAsyncEpisode runs an omnichannel:summarize_episode task on the shared async worker.
+func (c *Closer) SummarizeAsyncEpisode(ctx context.Context, episode store.ClosedEpisode, author string) error {
+	c.summarize(ctx, episode, author)
+	return nil
 }
 
 // summarize writes an ended episode's summary into its card, as author, and sets it
@@ -250,12 +277,12 @@ func (c *Closer) summarize(parent context.Context, episode store.ClosedEpisode, 
 	// summary that took too long has used up.
 	if err != nil {
 		status = store.EpisodeSummaryFailed
-		c.logger.Error("could not summarize an episode", "episode", episode.ID, "customer", episode.CustomerID, "error", err)
+		c.logger.Error("could not summarize an episode", "episode", episode.ID, "app_id", episode.CustomerID, "error", err)
 		if err := c.mark(parent, episode, author, map[string]any{statusField: status}); err != nil {
 			c.logger.Error("could not set an episode's card summary_failed", "episode", episode.ID, "error", err)
 		}
 	}
-	if err := c.store.FinishEpisodeSummary(parent, episode.CustomerID, episode.ID, status); err != nil {
+	if err := c.store.Episodes.FinishSummary(parent, episode.CustomerID, episode.ID, status); err != nil {
 		c.logger.Error("could not record an episode's summary", "episode", episode.ID, "error", err)
 	}
 }
@@ -263,7 +290,7 @@ func (c *Closer) summarize(parent context.Context, episode store.ClosedEpisode, 
 // write asks the agent config's own LLM for the summary of the episode's lines and writes it
 // into the card as its text, with the status summarized, as author.
 func (c *Closer) write(ctx context.Context, episode store.ClosedEpisode, author string) error {
-	config, err := c.store.AgentConfig(ctx, episode.CustomerID, episode.AgentConfigID)
+	config, err := c.store.AgentConfigs.Get(ctx, episode.CustomerID, episode.ConfigID)
 	if err != nil {
 		return err
 	}
@@ -273,7 +300,7 @@ func (c *Closer) write(ctx context.Context, episode store.ClosedEpisode, author 
 	}
 	card := store.EpisodeCard{
 		Episode: episode.Episode, Until: episode.EndedAt,
-		ContactKind: episode.ContactKind, ContactAddress: episode.ContactAddress, AgentConfigID: episode.AgentConfigID,
+		ContactKind: episode.ContactKind, ContactAddress: episode.ContactAddress, ConfigID: episode.ConfigID,
 	}
 	lines, err := linesOf(ctx, bound, card, conversation.MaxHistoryMessages)
 	if err != nil {
@@ -292,7 +319,7 @@ func (c *Closer) write(ctx context.Context, episode store.ClosedEpisode, author 
 
 // ask is the summary of the episode's lines, from the agent config's own LLM in its region.
 func (c *Closer) ask(ctx context.Context, config store.AgentConfig, episode store.ClosedEpisode, said told) (string, error) {
-	target := config.LLM
+	target := config.Models.LLM
 	if target == "" {
 		target = defaultSummaryTarget
 	}
@@ -328,7 +355,7 @@ func (c *Closer) ask(ctx context.Context, config store.AgentConfig, episode stor
 // authorOf is who an episode's card is updated as: its author, the agent user of the
 // omni-channel it was written in (Write). A message that is not a card as Write writes it has
 // no such author, as one that cannot be read has none: it is never updated as whoever wrote it. Not the omni-channel the person's row points at now:
-// an unlink gives the number's row a new one (store.UnlinkUserPhone), whose agent user is made
+// an unlink gives the number's row a new one (store.UserPhones.Unlink), whose agent user is made
 // only with its first card, and Stream refuses an update by a user it does not have («the user
 // omni-… does not exist», staging, AI-2771).
 func (c *Closer) authorOf(ctx context.Context, episode store.ClosedEpisode) (string, error) {
@@ -358,7 +385,7 @@ func (c *Closer) mark(ctx context.Context, episode store.ClosedEpisode, author s
 		return err
 	}
 	_, err = bound.Client.Chat().UpdateMessagePartial(ctx, episode.CardMessageID, &getstream.UpdateMessagePartialRequest{
-		UserID: &author, Set: set,
+		UserID: &author, Set: set, SkipEnrichUrl: new(true),
 	})
 	if err != nil {
 		return stack.Wrap(fmt.Errorf("omnichannel: update the card of episode %s: %w", episode.ID, err))

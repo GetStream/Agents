@@ -19,10 +19,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /**
  * Where the router is, where this app's own backend is, and the tools it answers itself.
  *
- * There is no sign-in. The router is running in the mode where it trusts the customer and user
- * ids it is given, `ROUTER_AUTH_MODE=proxy`, so these are the whole of the configuration. In
- * front of a real deployment the router is reached by the key and the same token, and nothing
- * else here would change.
+ * There is no sign-in. The router is running in the mode where it trusts the unsigned token naming
+ * the app and user it is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these are
+ * the whole of the configuration. In front of a real deployment the router is reached by the key
+ * and the same token, and nothing else here would change.
  */
 object Demo {
     /** The router. The addresses and the key come from `local.properties`; see the README. */
@@ -35,9 +35,8 @@ object Demo {
     val backendUrl: String = BuildConfig.BACKEND_URL
 
     /**
-     * Whichever customer id you started the router with. `compose.yaml` builds the dashboard
-     * with `examples`, and a config belongs to one customer, so anything else here works but
-     * will not appear on the dashboard.
+     * Whichever customer id you stored the agent under: a config belongs to one customer.
+     * The Volt dashboard shows a numeric app id's configs, not those under `examples`.
      */
     const val CUSTOMER_ID: String = "examples"
 

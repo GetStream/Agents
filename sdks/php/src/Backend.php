@@ -20,8 +20,8 @@ use GetStream\VisionAgents\Exception\ConfigurationException;
  */
 final readonly class Backend
 {
-    /** Stream's hosted router, which is where a client goes when nothing says otherwise. */
-    public const string DEFAULT_URL = 'https://accelerate-us-east4.gcp.stream-io-api.com';
+    /** Stream's hosted router in the nearest healthy region, which is where a client goes when nothing says otherwise. */
+    public const string DEFAULT_URL = 'https://accelerate.gcp.stream-io-api.com';
     public const string URL_ENV = 'STREAM_ACCELERATION_URL';
     /** Holds this SDK to the hosted router in one region, such as us-east4. */
     public const string REGION_ENV = 'STREAM_ACCELERATION_REGION';
@@ -29,6 +29,9 @@ final readonly class Backend
     public const string API_KEY_ENV = 'STREAM_API_KEY';
     public const string API_SECRET_ENV = 'STREAM_API_SECRET';
     public const string AUTHENTICATE_ENV = 'STREAM_ACCELERATION_AUTHENTICATE';
+    public const string API_KEY_PARAM = 'api_key';
+    public const string WS_PROTOCOL = 'stream-agents.v1';
+    public const string WS_AUTH_PROTOCOL_PREFIX = 'stream-auth.';
 
     /** Short, because a token is minted per request. */
     private const int TOKEN_VALIDITY_SECONDS = 3600;
@@ -67,7 +70,7 @@ final readonly class Backend
      * @param string $token a token minted for `$userId` to hold, in place of the secret
      * @param string $userId the end user this is acting for, if it is acting for one
      * @param ?bool $authenticate whether the router sits behind Stream's authenticating proxy,
-     *     which wants the credential spelled `api_key` and `stream-auth-type: jwt`. On for the
+     *     which wants the key as `api_key` and a signed token. On for the
      *     hosted router, in any region; anywhere else `STREAM_ACCELERATION_AUTHENTICATE`
      * @param string $onBehalfOf the end user a server-side caller speaks for, keeping its own credential
      * @param ?string $region holds this to the hosted router in one region, such as us-east4;
@@ -78,8 +81,7 @@ final readonly class Backend
      *     against, such as `project:onboarding`: at most 10 together with the team, each 1 to 64
      *     characters of A-Z, a-z, 0-9, _ . : and -, and none starting `team:`
      *
-     * The team and the categories are signed into every token minted here, and sent in
-     * `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+     * The team and the categories are signed into every token minted here. A token handed in
      * carries whatever it was signed with, so neither can be passed beside one.
      */
     public function __construct(
@@ -115,7 +117,9 @@ final readonly class Backend
             ?? (self::flag(self::env(self::AUTHENTICATE_ENV)) || self::hosted($this->url));
 
         if ($this->authenticate && $this->apiKey === '') {
-            throw new ConfigurationException('a router behind the proxy is reached with a credential; pass apiKey, or ' . self::API_KEY_ENV);
+            throw new ConfigurationException($apiKey === null && $customerId !== null && self::env(self::API_KEY_ENV) !== null
+                ? self::API_KEY_ENV . ' is not read when customerId is passed: pass apiKey'
+                : self::API_KEY_ENV . ' is not set: pass apiKey or set the ' . self::API_KEY_ENV . ' environment variable');
         }
     }
 
@@ -160,13 +164,42 @@ final readonly class Backend
      * acts for. Unlike `actingFor`, nothing is signed for that user in any mode, so what it
      * writes is the server's: the router answers it with the model rather than handing it to a
      * dispatch worker.
+     *
+     * @deprecated pass the user to the call instead, as its optional `userId` parameter, such as
+     *     `$client->connections->get($id, userId: 'ada')`
      */
     public function onBehalfOf(string $userId): self
+    {
+        return $this->writingFor($userId);
+    }
+
+    /**
+     * What `onBehalfOf` did before it was deprecated, for the dispatch worker: the backend's own
+     * user stays when `$userId` is empty.
+     *
+     * @internal
+     */
+    public function writingFor(string $userId): self
     {
         if (!$this->serverSide()) {
             throw new ConfigurationException('only a server-side backend can act on behalf of a user');
         }
         return new self($this->url, $this->apiKey === '' ? $this->customerId : '', $this->apiKey, $this->apiSecret, $this->token, $this->userId, $this->authenticate, $userId, team: $this->team, usageCategories: $this->usageCategories);
+    }
+
+    /**
+     * The same server credential, naming `$userId` in the JWT `user_id` claim, or nobody when it is
+     * empty, whoever this backend otherwise acts for. What a call with a `userId` parameter is
+     * sent with.
+     *
+     * @internal
+     */
+    public function speakingFor(string $userId): self
+    {
+        if (!$this->serverSide()) {
+            throw new ConfigurationException('only a server-side backend can act on behalf of a user');
+        }
+        return new self($this->url, $this->apiKey === '' ? $this->customerId : '', $this->apiKey, $this->apiSecret, $this->token, '', $this->authenticate, $userId, team: $this->team, usageCategories: $this->usageCategories);
     }
 
     /**
@@ -189,18 +222,23 @@ final readonly class Backend
             throw new ConfigurationException('a user token has to be valid for some seconds');
         }
         $team = $team === '' ? null : $team;
-        return self::sign(['user_id' => $userId, ...UsageCategories::claims($team, UsageCategories::checked($team, $usageCategories))], $this->apiSecret, $validitySeconds);
+        return self::sign(['kind' => 'authenticated', 'user_id' => $userId, ...UsageCategories::claims($team, UsageCategories::checked($team, $usageCategories))], $this->apiSecret, $validitySeconds);
     }
 
     /**
-     * What every request and every socket handshake carries.
-     *
-     * Minted per call, so a worker idle longer than a token lasts does not wake up holding an
-     * expired one.
+     * What every request and every socket handshake carries (`Authorization: Bearer <jwt>`).
      *
      * @return array<string, string>
      */
     public function headers(): array
+    {
+        return ['Authorization' => 'Bearer ' . $this->requestToken()];
+    }
+
+    /**
+     * The JWT sent in `Authorization: Bearer <jwt>` (HTTP) and `Sec-WebSocket-Protocol` (WS).
+     */
+    public function requestToken(): string
     {
         if ($this->apiKey === '') {
             if ($this->customerId === '') {
@@ -209,43 +247,57 @@ final readonly class Backend
                     . ' for a router that trusts one, or apiKey with apiSecret or a token',
                 );
             }
-            return ['X-Customer-Id' => $this->customerId, ...$this->userHeader(), ...$this->categoryHeader()];
+            return self::unsigned([...$this->userClaims(), 'app_id' => $this->customerId, ...$this->categoryClaims()]);
         }
         if ($this->apiSecret === '' && $this->token === '') {
-            throw new ConfigurationException('apiKey needs the secret it belongs to, or a token minted with it');
+            throw new ConfigurationException(self::API_SECRET_ENV . ' is not set: pass apiSecret or set the '
+                . self::API_SECRET_ENV . ' environment variable, or pass a token minted with apiKey');
         }
-
-        if ($this->authenticate) {
-            // `jwt` whoever the token is for: the proxy works out the caller from the token it
-            // verified, and refuses a request that claims to be `server`.
-            return [
-                'api_key' => $this->apiKey,
-                'stream-auth-type' => 'jwt',
-                'Authorization' => 'Bearer ' . $this->proxyToken(),
-                ...($this->onBehalfOf !== '' ? ['X-Stream-User-Id' => $this->onBehalfOf] : []),
-            ];
+        if ($this->token !== '') {
+            return $this->token;
         }
-
-        $headers = ['X-Api-Key' => $this->apiKey];
-        if ($this->apiSecret !== '') {
-            $headers['Authorization'] = 'Bearer ' . self::sign(['server' => true, ...$this->categoryClaims()], $this->apiSecret);
-            $headers['Stream-Auth-Type'] = 'server';
-            return [...$headers, ...$this->userHeader(), ...$this->categoryHeader()];
-        }
-        $headers['Authorization'] = 'Bearer ' . $this->token;
-        $headers['Stream-Auth-Type'] = 'jwt';
-        return $headers;
+        return self::sign([...$this->userClaims(), ...$this->categoryClaims()], $this->apiSecret);
     }
 
     /**
-     * The WebSocket URL for a path. The credentials are in the headers, not here: a server
-     * can send headers on a handshake, which the query string only exists to work around.
+     * The kind and user a request is made as: the app acting for a user is a server naming the
+     * user, a backend built for a user is that user, and neither is the app. The router hands an
+     * end user's message to the app's dispatch worker and answers a server's with the model.
+     *
+     * @return array<string, string>
+     */
+    private function userClaims(): array
+    {
+        if ($this->onBehalfOf !== '') {
+            return ['kind' => 'server', 'user_id' => $this->onBehalfOf];
+        }
+        if ($this->userId !== '') {
+            return ['kind' => 'authenticated', 'user_id' => $this->userId];
+        }
+        return ['kind' => 'server'];
+    }
+
+    /**
+     * Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+     *
+     * @param array<string, mixed> $claims
+     */
+    public static function unsigned(array $claims): string
+    {
+        return self::base64url(Json::encode(['typ' => 'JWT'])) . '.' . self::base64url(Json::encode($claims)) . '.';
+    }
+
+    /**
+     * The WebSocket URL for a path, including `?api_key=` when using an API key.
      *
      * @param array<string, string> $query
      */
     public function socketUrl(string $path, array $query = []): string
     {
         $url = preg_replace('#^http#', 'ws', $this->url) . $path;
+        if ($this->apiKey !== '') {
+            $query[self::API_KEY_PARAM] = $this->apiKey;
+        }
         return $query === [] ? $url : $url . '?' . http_build_query($query);
     }
 
@@ -287,42 +339,11 @@ final readonly class Backend
     }
 
     /**
-     * The proxy has no header to read a backend's choice of user from, so with a user named
-     * the token has to be that user's.
-     */
-    private function proxyToken(): string
-    {
-        if ($this->token !== '') {
-            return $this->token;
-        }
-        return $this->userId !== '' && $this->onBehalfOf === ''
-            ? self::sign(['user_id' => $this->userId, ...$this->categoryClaims()], $this->apiSecret)
-            : self::sign(['server' => true, ...$this->categoryClaims()], $this->apiSecret);
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function userHeader(): array
-    {
-        $user = $this->onBehalfOf !== '' ? $this->onBehalfOf : $this->userId;
-        return $user === '' ? [] : ['X-Stream-User-Id' => $user];
-    }
-
-    /**
      * @return array<string, string|list<string>>
      */
     private function categoryClaims(): array
     {
         return UsageCategories::claims($this->team, $this->usageCategories);
-    }
-
-    /**
-     * @return array<string, string>
-     */
-    private function categoryHeader(): array
-    {
-        return UsageCategories::header($this->team, $this->usageCategories);
     }
 
     /**
@@ -349,11 +370,14 @@ final readonly class Backend
     }
 
     /**
-     * Whether `$url` is the hosted router in some region, which is always behind the
+     * Whether `$url` is the hosted router, nearest or in some region, which is always behind the
      * proxy.
      */
     private static function hosted(string $url): bool
     {
+        if ($url === self::DEFAULT_URL) {
+            return true;
+        }
         $prefix = 'https://accelerate-';
         $suffix = '.gcp.stream-io-api.com';
         if (!str_starts_with($url, $prefix) || !str_ends_with($url, $suffix)) {

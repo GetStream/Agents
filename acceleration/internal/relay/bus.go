@@ -1,4 +1,5 @@
-// Package relay carries pub/sub messages between the nodes of a deployment over Redis.
+// Package relay carries pub/sub messages between the nodes of a deployment over Redis
+// (used by node.Workers for cross-node dispatch work).
 package relay
 
 import (
@@ -11,12 +12,12 @@ import (
 	"github.com/redis/rueidis"
 )
 
-// publishTimeout bounds one publish so a slow Redis does not stall its caller indefinitely.
+// publishTimeout bounds one publish.
 const publishTimeout = 2 * time.Second
 
 // resubscribeAfter is how long a broken subscription waits before trying again, which is
-// long enough not to spin against a Redis that is down and short enough that a node
-// recovers promptly once Redis returns.
+// long enough not to spin against a Redis that is down and short enough that a peer
+// reconnects promptly once Redis recovers.
 const resubscribeAfter = time.Second
 
 // Options configures a Bus.
@@ -26,7 +27,7 @@ type Options struct {
 	Logger *slog.Logger
 }
 
-// Bus publishes and subscribes to Redis pub/sub channels shared by the deployment's nodes.
+// Bus publishes and subscribes to Redis pub/sub channels.
 type Bus struct {
 	redis  rueidis.Client
 	logger *slog.Logger
@@ -63,17 +64,22 @@ func (b *Bus) Publish(ctx context.Context, channel string, message any) error {
 // subscription is live so that whatever the caller publishes next is heard by its peers.
 //
 // It goes on delivering until the context is done, resubscribing if the connection
-// breaks. Messages arrive on a goroutine of the client's, one at a time, so deliver has
-// to hand anything slow to somebody else.
-func (b *Bus) Subscribe(ctx context.Context, channel string, deliver func([]byte)) error {
+// breaks, and closes the channel it returns once it has stopped. Messages arrive on a
+// goroutine of the client's, one at a time, so deliver has to hand anything slow to
+// somebody else.
+func (b *Bus) Subscribe(ctx context.Context, channel string, deliver func([]byte)) (<-chan struct{}, error) {
 	live := make(chan error, 1)
-	go b.subscribe(ctx, channel, deliver, live)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		b.subscribe(ctx, channel, deliver, live)
+	}()
 
 	select {
 	case err := <-live:
-		return err
+		return stopped, err
 	case <-ctx.Done():
-		return ctx.Err()
+		return stopped, ctx.Err()
 	}
 }
 

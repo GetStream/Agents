@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 )
@@ -100,6 +101,19 @@ func (s *ConfigSuite) TestTheTestingFileWinsOverTheEnvironment() {
 	s.Contains(config.Postgres.DSN, "model_router_test")
 }
 
+func (s *ConfigSuite) TestTestingPortOverridesKeepTheTestDatabase() {
+	s.T().Setenv(EnvVar, Testing)
+	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://prod.example:5432/model_router")
+	s.T().Setenv("ROUTER_TEST_POSTGRES_PORT", "45432")
+	s.T().Setenv("ROUTER_TEST_REDIS_PORT", "46379")
+
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Equal("postgres://postgres:postgres@localhost:45432/model_router_test?sslmode=disable", config.Postgres.DSN)
+	s.Equal("localhost:46379", config.Redis.Addr)
+}
+
 func (s *ConfigSuite) TestAFileOfYourOwn() {
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
 	s.Require().NoError(os.WriteFile(path, []byte(`
@@ -110,7 +124,6 @@ redis:
   addr: redis:6379
 auth:
   mode: api_key
-  kek: a-passphrase
 data_move:
   retention: 48h
 `), 0o600))
@@ -125,6 +138,16 @@ data_move:
 	s.Equal("api_key", config.Auth.Mode)
 	s.Equal(48*time.Hour, config.DataMove.Retention)
 	s.EqualValues(200, config.RateLimit.MessagesPerDay, "a file that says nothing keeps the default")
+}
+
+func (s *ConfigSuite) TestAFileThatStillHoldsAPlainKEKIsRefused() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("auth:\n  mode: api_key\n  kek: a-passphrase\n"), 0o600))
+
+	_, _, err := Load(path)
+	s.EqualError(err, "config: "+path+": auth.kek is no longer read: set ROUTER_DEV_KEK on a laptop or in CI, "+
+		"or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key on a hosted router")
+	s.NotContains(err.Error(), "a-passphrase")
 }
 
 func (s *ConfigSuite) TestAFileIsFoundThroughTheEnvironmentToo() {
@@ -640,6 +663,95 @@ func (s *ConfigSuite) TestAnEpisodeIsIdleAfterAnHourUnlessAskedFor() {
 	s.Equal(30*time.Minute, config.Episodes.IdleAfter)
 }
 
+func (s *ConfigSuite) TestAPlacedCallWaitsTenSecondsForAnAgentUnlessAskedFor() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(10*time.Second, config.Phone.AgentJoinTimeout)
+
+	s.T().Setenv("ROUTER_PHONE_AGENT_JOIN_TIMEOUT", "25s")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.Equal(25*time.Second, config.Phone.AgentJoinTimeout)
+}
+
+func (s *ConfigSuite) TestPhoneCallsHaveTheirEchoCancelledOnlyWhenTurnedOn() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.False(config.Phone.EchoCancellation)
+
+	s.T().Setenv("ROUTER_PHONE_ECHO_CANCELLATION", "true")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.True(config.Phone.EchoCancellation)
+}
+
+func (s *ConfigSuite) TestAnEchoIsLookedForASecondLateUnlessAskedFor() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(time.Second, config.Phone.EchoMaxDelay)
+
+	s.T().Setenv("ROUTER_PHONE_ECHO_MAX_DELAY", "600ms")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.Equal(600*time.Millisecond, config.Phone.EchoMaxDelay)
+}
+
+// The other commands in this repository read the settings from the environment, so echo
+// cancellation set in a file has to reach it.
+func (s *ConfigSuite) TestPhoneEchoSettingsFromTheFileAreExported() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("phone:\n  echo_cancellation: true\n  echo_max_delay: 600ms\n"), 0o600))
+
+	_, _, err := Load(path)
+	s.Require().NoError(err)
+
+	s.Equal("true", os.Getenv("ROUTER_PHONE_ECHO_CANCELLATION"))
+	s.Equal("600ms", os.Getenv("ROUTER_PHONE_ECHO_MAX_DELAY"))
+}
+
+// refusesEchoMaxDelay checks a phone.echo_max_delay of delay is refused for being out of bounds.
+func (s *ConfigSuite) refusesEchoMaxDelay(delay string) {
+	s.T().Setenv("ROUTER_PHONE_ECHO_MAX_DELAY", delay)
+	parsed, err := time.ParseDuration(delay)
+	s.Require().NoError(err)
+
+	_, _, err = Load("")
+
+	s.ErrorIs(err, echodelay.ErrOutOfBounds)
+	s.ErrorContains(err, "phone.echo_max_delay "+parsed.String())
+}
+
+// Under one of AEC3's matched filters there is nothing to look with; zero would otherwise read
+// as the default and be exported as 0s.
+func (s *ConfigSuite) TestAnEchoLookedForLessThanOneMatchedFilterIsRefused() {
+	s.refusesEchoMaxDelay("0s")
+	s.refusesEchoMaxDelay("100ms")
+	s.refusesEchoMaxDelay("-1s")
+}
+
+// 1.2 s is half again the longest a voice takes to come back as echo.
+func (s *ConfigSuite) TestAnEchoLookedForLaterThanOnePointTwoSecondsIsRefused() {
+	s.refusesEchoMaxDelay("1500ms")
+}
+
+// Zero is how a deployment turns the agent check off.
+func (s *ConfigSuite) TestAWaitForAnAgentOfZeroIsAccepted() {
+	s.T().Setenv("ROUTER_PHONE_AGENT_JOIN_TIMEOUT", "0s")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Zero(config.Phone.AgentJoinTimeout)
+}
+
+func (s *ConfigSuite) TestANegativeWaitForAnAgentIsRefused() {
+	s.T().Setenv("ROUTER_PHONE_AGENT_JOIN_TIMEOUT", "-1s")
+
+	_, _, err := Load("")
+
+	s.ErrorContains(err, "phone.agent_join_timeout", "-1s")
+}
+
 // WhatsApp's window is 24 hours from the person's last message, so an episode closes inside
 // it; and an episode that closes at once would summarize every message alone.
 func (s *ConfigSuite) TestAnEpisodeIdlePeriodOfADayOrOfNothingIsRefused() {
@@ -653,36 +765,85 @@ func (s *ConfigSuite) TestAnEpisodeIdlePeriodOfADayOrOfNothingIsRefused() {
 	s.NoError(err)
 }
 
-func (s *ConfigSuite) TestTheProxyDeclaresNoKindUnlessAskedFor() {
-	config, _, err := Load("")
-	s.Require().NoError(err)
-	s.False(config.Auth.ProxyDeclaresKind)
-
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "true")
-	config, _, err = Load("")
-	s.Require().NoError(err)
-	s.True(config.Auth.ProxyDeclaresKind)
-}
-
-func (s *ConfigSuite) TestTheManageKeyIsNeverTheOpsKey() {
-	s.T().Setenv("ROUTER_AUTH_OPS_KEY", "one-staff-key")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", "one-staff-key")
-
+func (s *ConfigSuite) TestNoAuthRequiresDevelopment() {
+	s.T().Setenv("ROUTER_AUTH_MODE", "noauth")
 	_, _, err := Load("")
+	s.Require().ErrorContains(err, "DEVELOPMENT")
 
-	s.Require().ErrorContains(err, "auth.manage_key")
-	s.ErrorContains(err, "auth.ops_key")
-	s.NotContains(err.Error(), "one-staff-key", "the error names the settings, never the key")
+	s.T().Setenv("DEVELOPMENT", "true")
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.True(config.Development)
 }
 
-func (s *ConfigSuite) TestAManageKeyOfItsOwnIsTaken() {
-	s.T().Setenv("ROUTER_AUTH_OPS_KEY", "the-ops-key")
-	s.T().Setenv("ROUTER_AUTH_MANAGE_KEY", "the-manage-key")
+func (s *ConfigSuite) TestSigningKeysAndManageKeysAreValidated() {
+	sign1 := "signing-key-one-at-least-32-bytes-long"
+	sign2 := "signing-key-two-at-least-32-bytes-long"
+	manage1 := "manage-key-one-at-least-32-bytes-long!"
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "k1:"+sign1+",k2:"+sign2)
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+manage1)
 
 	config, _, err := Load("")
-
 	s.Require().NoError(err)
-	s.Equal("the-manage-key", config.Auth.ManageKey)
+	s.Equal("k1:"+sign1+",k2:"+sign2, config.Auth.SigningKeys)
+	s.Equal("m1:"+manage1, config.Auth.ManageKeys)
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "broken-no-colon")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:too-short")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+
+	// Sharing a secret between signing_keys and manage_keys is refused.
+	s.T().Setenv("ROUTER_AUTH_MANAGE_KEYS", "m1:"+sign1)
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.manage_keys")
+}
+
+// A setting the router stopped reading is refused, not ignored, so a deployment that still sets it
+// fails at start and is told what to set instead. A variable set empty, as a compose file passes
+// one through from an .env that lacks it, holds nothing to refuse.
+func (s *ConfigSuite) TestARetiredAuthSettingRefusesTheStart() {
+	for _, row := range []struct{ env, key, instead string }{
+		{"ROUTER_AUTH_MANAGE_KEY", "auth.manage_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_OPS_KEY", "auth.ops_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY", "auth.activity_key", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", "auth.activity_key_previous", "ROUTER_AUTH_MANAGE_KEYS"},
+		{"ROUTER_AUTH_PROXY_DECLARES_KIND", "auth.proxy_declares_kind", "ROUTER_AUTH_SIGNING_KEYS"},
+	} {
+		s.Run(row.env, func() {
+			s.T().Setenv(row.env, "")
+			_, _, err := Load("")
+			s.Require().NoError(err, "set empty")
+
+			s.T().Setenv(row.env, "an-old-value-that-must-not-be-echoed")
+			_, _, err = Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, row.key+" ("+row.env+") is no longer read")
+			s.ErrorContains(err, row.instead)
+			s.NotContains(err.Error(), "an-old-value-that-must-not-be-echoed")
+		})
+	}
+}
+
+// Load's refusal of a key set is what the router logs when it stops, so a secret pasted without
+// its key id must not be in it.
+func (s *ConfigSuite) TestAKeySetRefusalNamesNoSecret() {
+	const secret = "PROBE-SECRET-0123456789abcdefghijklmnop"
+	for _, name := range []string{"ROUTER_AUTH_SIGNING_KEYS", "ROUTER_AUTH_MANAGE_KEYS"} {
+		s.Run(name, func() {
+			s.T().Setenv(name, secret)
+
+			_, _, err := Load("")
+
+			s.Require().Error(err)
+			s.ErrorContains(err, name)
+			s.NotContains(err.Error(), secret)
+		})
+	}
 }
 
 func (s *ConfigSuite) TestTheInboundKeysAreACommaSeparatedListAndExported() {
@@ -818,6 +979,71 @@ func (s *ConfigSuite) TestTheKMSKeyIsReadFromTheEnvironment() {
 	config, _, err = Load("")
 	s.Require().NoError(err)
 	s.Equal("projects/p/locations/l/keyRings/r/cryptoKeys/k", config.Auth.KMSKey)
+}
+
+func (s *ConfigSuite) TestTheAppKeysKMSKeyIsReadFromTheEnvironmentAndExported() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Empty(config.Auth.AppKeysKMSKey, "no data keys unless a KMS key for them is named")
+
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("auth:\n  app_keys_kms_key: projects/p/locations/l/keyRings/r/cryptoKeys/data\n"), 0o600))
+	config, _, err = Load(path)
+	s.Require().NoError(err)
+	s.Equal("projects/p/locations/l/keyRings/r/cryptoKeys/data", config.Auth.AppKeysKMSKey)
+	s.Equal("projects/p/locations/l/keyRings/r/cryptoKeys/data", os.Getenv("ROUTER_AUTH_APP_KEYS_KMS_KEY"))
+}
+
+// TestSealingUnderDataKeysIsOffUnlessTurnedOnAndNeedsTheirKMSKey: the KMS key alone only
+// opens, so a build that can open runs everywhere before any row is sealed.
+func (s *ConfigSuite) TestSealingUnderDataKeysIsOffUnlessTurnedOnAndNeedsTheirKMSKey() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.False(config.Auth.AppKeysSeal)
+
+	s.T().Setenv("ROUTER_AUTH_APP_KEYS_SEAL", "true")
+	_, _, err = Load("")
+	s.ErrorContains(err, "auth.app_keys_seal (ROUTER_AUTH_APP_KEYS_SEAL) is on, and auth.app_keys_kms_key")
+
+	s.T().Setenv("ROUTER_AUTH_APP_KEYS_KMS_KEY", "projects/p/locations/l/keyRings/r/cryptoKeys/data")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.True(config.Auth.AppKeysSeal)
+}
+
+func (s *ConfigSuite) TestAnAppsDataKeyIsKeptTenMinutesAndUsedAnHourWhileKMSFailsUnlessAskedFor() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(10*time.Minute, config.Auth.AppKeysTTL)
+	s.Equal(time.Hour, config.Auth.AppKeysStaleLimit)
+	s.Equal(3*time.Second, config.Auth.AppKeysKMSTimeout)
+
+	s.T().Setenv("ROUTER_AUTH_APP_KEYS_TTL", "5m")
+	s.T().Setenv("ROUTER_AUTH_APP_KEYS_STALE_LIMIT", "5m")
+	s.T().Setenv("ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT", "1500ms")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.Equal(5*time.Minute, config.Auth.AppKeysTTL)
+	s.Equal(5*time.Minute, config.Auth.AppKeysStaleLimit, "a stale limit equal to the time limit is accepted")
+	s.Equal(1500*time.Millisecond, config.Auth.AppKeysKMSTimeout)
+}
+
+func (s *ConfigSuite) TestANoTimeLimitOrNoKMSDeadlineForDataKeysIsRefused() {
+	for _, variable := range []string{"ROUTER_AUTH_APP_KEYS_TTL", "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT"} {
+		s.Run(variable, func() {
+			s.T().Setenv(variable, "0s")
+			_, _, err := Load("")
+			s.ErrorContains(err, variable+") must be more than zero, got 0s")
+		})
+	}
+}
+
+func (s *ConfigSuite) TestADataKeyStaleLimitShorterThanItsTimeLimitIsRefused() {
+	s.T().Setenv("ROUTER_AUTH_APP_KEYS_STALE_LIMIT", "9m59s")
+
+	_, _, err := Load("")
+
+	s.ErrorContains(err, "auth.app_keys_stale_limit (ROUTER_AUTH_APP_KEYS_STALE_LIMIT) is 9m59s, shorter than auth.app_keys_ttl (10m0s)")
 }
 
 func (s *ConfigSuite) TestAKMSKeyFromAFileIsExported() {
@@ -982,13 +1208,13 @@ func (s *ConfigSuite) TestAppModeIsRefusedWithoutPostgres() {
 	s.ErrorContains(err, "postgres.dsn")
 }
 
-// behindTheGateway sets what app mode needs: Postgres, a proxy that declares kinds, and the
+// behindTheGateway sets what app mode needs: Postgres, proxy mode, and the
 // gateway's mint endpoint.
 func (s *ConfigSuite) behindTheGateway() {
 	s.T().Setenv("ROUTER_STREAM_TENANCY", TenancyApp)
 	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://localhost/router")
 	s.T().Setenv("ROUTER_AUTH_MODE", "proxy")
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "true")
+	s.T().Setenv("ROUTER_AUTH_SIGNING_KEYS", "v1:test-signing-key-at-least-32-bytes")
 	s.T().Setenv("ROUTER_STREAM_MINT_URL", "http://gateway-internal:8082")
 	s.T().Setenv("ROUTER_STREAM_MINT_TOKEN", "the-routers-bearer")
 }
@@ -1017,6 +1243,7 @@ func (s *ConfigSuite) TestAppModeRefusesAnythingButAProxy() {
 	for _, mode := range []string{"noauth", "api_key"} {
 		s.Run(mode, func() {
 			s.behindTheGateway()
+			s.T().Setenv("DEVELOPMENT", "true")
 			s.T().Setenv("ROUTER_AUTH_MODE", mode)
 
 			_, _, err := Load("")
@@ -1024,15 +1251,6 @@ func (s *ConfigSuite) TestAppModeRefusesAnythingButAProxy() {
 			s.ErrorContains(err, "auth.mode=proxy")
 		})
 	}
-}
-
-func (s *ConfigSuite) TestAppModeRefusesAProxyThatDeclaresNoKind() {
-	s.behindTheGateway()
-	s.T().Setenv("ROUTER_AUTH_PROXY_DECLARES_KIND", "false")
-
-	_, _, err := Load("")
-
-	s.ErrorContains(err, "auth.proxy_declares_kind")
 }
 
 func (s *ConfigSuite) TestAppModeRefusesToStartWithoutTheMintEndpoint() {
@@ -1195,13 +1413,37 @@ func (s *ConfigSuite) TestTheTwilioWebhookAuthTokenInAFileReachesTheEnvironment(
 	s.Equal("token-from-file", os.Getenv("TWILIO_WEBHOOK_AUTH_TOKEN"))
 }
 
+func (s *ConfigSuite) TestTheTwilioAccountSIDIsReadFromTheEnvironment() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Empty(config.Twilio.AccountSID, "unset, no Twilio call is answered")
+
+	s.T().Setenv("TWILIO_ACCOUNT_SID", "AC-from-env")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+
+	s.Equal("AC-from-env", config.Twilio.AccountSID)
+}
+
+// The Twilio provider reads TWILIO_ACCOUNT_SID itself, so the setting in a file has to reach it.
+func (s *ConfigSuite) TestTheTwilioAccountSIDInAFileReachesTheEnvironment() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("twilio:\n  account_sid: AC-from-file\n"), 0o600))
+
+	config, _, err := Load(path)
+	s.Require().NoError(err)
+
+	s.Equal("AC-from-file", config.Twilio.AccountSID)
+	s.Equal("AC-from-file", os.Getenv("TWILIO_ACCOUNT_SID"))
+}
+
 func (s *ConfigSuite) TestASingleNodeSetsNoShard() {
 	config, _, err := Load("")
 	s.Require().NoError(err)
 
 	s.Empty(config.Shard)
 	s.Empty(config.Postgres.ShardDSN)
-	s.Empty(config.Postgres.Shards)
+	s.Empty(config.Shards)
 	s.Empty(config.Redis.Shard.Addr)
 }
 
@@ -1209,16 +1451,17 @@ func (s *ConfigSuite) TestAShardIsReadFromAFile() {
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
 	s.Require().NoError(os.WriteFile(path, []byte(`
 shard: us-west1
+shards: [us-east4, us-west1]
 postgres:
   dsn: postgres://global/router
   shard_dsn: postgres://usw/router
-  shards:
-    us-east4: postgres://use/router
-    us-west1: postgres://usw/router
 redis:
   addr: global:6379
   shard:
     addr: usw:6379
+usage:
+  url: http://usage:8070
+  token: ingest
 `), 0o600))
 
 	config, _, err := Load(path)
@@ -1226,7 +1469,7 @@ redis:
 
 	s.Equal("us-west1", config.Shard)
 	s.Equal("postgres://usw/router", config.Postgres.ShardDSN)
-	s.Equal(map[string]string{"us-east4": "postgres://use/router", "us-west1": "postgres://usw/router"}, config.Postgres.Shards)
+	s.Equal([]string{"us-east4", "us-west1"}, config.Shards)
 	s.Equal("usw:6379", config.Redis.Shard.Addr)
 }
 
@@ -1234,16 +1477,51 @@ func (s *ConfigSuite) TestAShardIsReadFromTheEnvironment() {
 	s.T().Setenv("ROUTER_SHARD", "us-west1")
 	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://global/router")
 	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
-	s.T().Setenv("ROUTER_POSTGRES_SHARDS", "us-east4=postgres://use/router, us-west1=postgres://usw/router")
+	s.T().Setenv("ROUTER_SHARDS", "us-east4, us-west1")
 	s.T().Setenv("ROUTER_REDIS_SHARD_ADDR", "usw:6379")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8070")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest")
 
 	config, _, err := Load("")
 	s.Require().NoError(err)
 
-	s.Equal(map[string]string{"us-east4": "postgres://use/router", "us-west1": "postgres://usw/router"}, config.Postgres.Shards)
+	s.Equal([]string{"us-east4", "us-west1"}, config.Shards)
 	s.Equal("usw:6379", config.Redis.Shard.Addr)
-	s.Equal("us-east4=postgres://use/router,us-west1=postgres://usw/router", os.Getenv("ROUTER_POSTGRES_SHARDS"),
-		"written back the way it is read")
+	s.Equal("us-east4,us-west1", os.Getenv("ROUTER_SHARDS"), "written back the way it is read")
+}
+
+// A router upgraded with the list of every shard's DSN still set would otherwise start without
+// knowing the other shards, and queue no work for them.
+func (s *ConfigSuite) TestTheOldListOfShardDatabasesIsRefusedFromTheEnvironment() {
+	s.T().Setenv("ROUTER_SHARD", "us-west1")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
+	s.T().Setenv("ROUTER_POSTGRES_SHARDS", "us-east4=postgres://use/router,us-west1=postgres://usw/router")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8070")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, "postgres.shards (ROUTER_POSTGRES_SHARDS) is no longer read")
+	s.ErrorContains(err, "set shards (ROUTER_SHARDS)")
+}
+
+func (s *ConfigSuite) TestTheOldListOfShardDatabasesIsRefusedFromAFile() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte(`
+shard: us-west1
+shards: [us-east4, us-west1]
+postgres:
+  dsn: postgres://global/router
+  shard_dsn: postgres://usw/router
+  shards:
+    us-east4: postgres://use/router
+    us-west1: postgres://usw/router
+usage:
+  url: http://usage:8070
+  token: ingest
+`), 0o600))
+
+	_, _, err := Load(path)
+	s.ErrorContains(err, "postgres.shards (ROUTER_POSTGRES_SHARDS) is no longer read")
 }
 
 func (s *ConfigSuite) TestKnowledgeAndSandboxRegionsAreReadFromAFile() {
@@ -1284,6 +1562,162 @@ func (s *ConfigSuite) TestADeploymentThatSaysNothingKeepsKnowledgeAndSandboxesAs
 	s.Empty(config.CodeSandbox.Targets)
 }
 
+func (s *ConfigSuite) TestShardRoutingIsReadFromAFile() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte(`
+shard_routing:
+  default: us-east4
+  countries:
+    DE: europe-west4
+    NL: europe-west4
+  regions:
+    eu: europe-west4
+`), 0o600))
+
+	config, _, err := Load(path)
+	s.Require().NoError(err)
+
+	s.Equal(ShardRouting{
+		Default:   "us-east4",
+		Countries: map[string]string{"DE": "europe-west4", "NL": "europe-west4"},
+		Regions:   map[string]string{"eu": "europe-west4"},
+	}, config.ShardRouting)
+}
+
+func (s *ConfigSuite) TestShardRoutingIsReadFromTheEnvironmentAndWrittenBack() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_DEFAULT", "us-east4")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_COUNTRIES", "NL=europe-west4, DE=europe-west4")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_REGIONS", "eu=europe-west4")
+
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Equal(map[string]string{"DE": "europe-west4", "NL": "europe-west4"}, config.ShardRouting.Countries)
+	s.Equal(map[string]string{"eu": "europe-west4"}, config.ShardRouting.Regions)
+	s.Equal("us-east4", config.ShardRouting.Default)
+	s.Equal("DE=europe-west4,NL=europe-west4", os.Getenv("ROUTER_SHARD_ROUTING_COUNTRIES"), "written back the way it is read")
+}
+
+func (s *ConfigSuite) TestTheHomeAndResidencyAreReadFromAFile() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte(`
+shard_routing:
+  home: us-east4
+  residency:
+    us: [us-east4, us-west1]
+    ca: [northamerica-northeast1]
+`), 0o600))
+
+	config, _, err := Load(path)
+	s.Require().NoError(err)
+
+	s.Equal("us-east4", config.ShardRouting.Home)
+	s.Equal(map[string][]string{"us": {"us-east4", "us-west1"}, "ca": {"northamerica-northeast1"}},
+		config.ShardRouting.Residency)
+}
+
+func (s *ConfigSuite) TestTheHomeAndResidencyAreReadFromTheEnvironmentInOrderAndWrittenBack() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_HOME", "us-east4")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "us=us-west1 | us-east4, eu=europe-west4,ca=northamerica-northeast1")
+
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Equal("us-east4", config.ShardRouting.Home)
+	s.Equal(map[string][]string{"us": {"us-west1", "us-east4"}, "eu": {"europe-west4"}, "ca": {"northamerica-northeast1"}},
+		config.ShardRouting.Residency)
+	s.Equal("ca=northamerica-northeast1,eu=europe-west4,us=us-west1|us-east4", os.Getenv("ROUTER_SHARD_ROUTING_RESIDENCY"),
+		"written back the way it is read")
+}
+
+func (s *ConfigSuite) TestAResidencyOfAGeographyOtherThanUSEUOrCanadaIsRefused() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "asia=asia-east1")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.residency (ROUTER_SHARD_ROUTING_RESIDENCY)`)
+	s.ErrorContains(err, `got asia="asia-east1"`)
+}
+
+func (s *ConfigSuite) TestAResidencyOfNoShardIsRefused() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "eu=")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.residency (ROUTER_SHARD_ROUTING_RESIDENCY)`)
+}
+
+func (s *ConfigSuite) TestAResidencyShardThatCannotBeAShardNameIsRefused() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "eu=europe-west4|Europe West")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.residency (ROUTER_SHARD_ROUTING_RESIDENCY)`)
+}
+
+// Work kept in one geography would be done in the other.
+func (s *ConfigSuite) TestAResidencyShardInTwoGeographiesIsRefused() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "us=northamerica-northeast1,ca=northamerica-northeast1")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.residency (ROUTER_SHARD_ROUTING_RESIDENCY)`)
+	s.ErrorContains(err, `"northamerica-northeast1" in both ca and us`)
+}
+
+func (s *ConfigSuite) TestAHomeThatCannotBeAShardNameIsRefused() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_HOME", "US East")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.home (ROUTER_SHARD_ROUTING_HOME)`)
+}
+
+func (s *ConfigSuite) TestAResidencyShardTheShardsDoNotListIsRefused() {
+	s.T().Setenv("ROUTER_SHARD", "us-east4")
+	s.T().Setenv("ROUTER_SHARDS", "us-east4,europe-west4")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8070")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_HOME", "us-east4")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "eu=europe-west4,ca=northamerica-northeast1")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `does not list "northamerica-northeast1"`)
+}
+
+func (s *ConfigSuite) TestAHomeTheShardsDoNotListIsRefused() {
+	s.T().Setenv("ROUTER_SHARD", "us-west1")
+	s.T().Setenv("ROUTER_SHARDS", "us-west1")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8070")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_HOME", "us-east4")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `does not list "us-east4"`)
+}
+
+func (s *ConfigSuite) TestAHomeAndResidencyTheShardsListAreTaken() {
+	s.T().Setenv("ROUTER_SHARD", "us-east4")
+	s.T().Setenv("ROUTER_SHARDS", "us-east4,europe-west4")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8070")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_HOME", "us-east4")
+	s.T().Setenv("ROUTER_SHARD_ROUTING_RESIDENCY", "us=us-east4,eu=europe-west4")
+
+	_, _, err := Load("")
+	s.NoError(err)
+}
+
+func (s *ConfigSuite) TestACountryThatIsNoCountryCodeIsRefusedAShard() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_COUNTRIES", "Germany=europe-west4")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.countries (ROUTER_SHARD_ROUTING_COUNTRIES)`)
+}
+
+// The default region's agents follow their users, so a shard for it would pin every agent.
+func (s *ConfigSuite) TestTheDefaultRegionIsRefusedAShard() {
+	s.T().Setenv("ROUTER_SHARD_ROUTING_REGIONS", "us=us-east4")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, `shard_routing.regions (ROUTER_SHARD_ROUTING_REGIONS)`)
+}
+
 func (s *ConfigSuite) TestARegionMappedToNothingIsRefused() {
 	s.T().Setenv("ROUTER_KNOWLEDGE_REGIONS", "eu=")
 
@@ -1307,6 +1741,112 @@ func (s *ConfigSuite) TestAShardDatabaseWithoutTheSharedOneIsRefused() {
 	s.ErrorContains(err, "set postgres.dsn")
 }
 
+func (s *ConfigSuite) TestNoMigrateDSNIsSetByDefault() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Empty(config.Postgres.MigrateDSN)
+	s.Empty(config.Postgres.ShardMigrateDSN)
+}
+
+func (s *ConfigSuite) TestTheMigrateDSNsAreReadFromAFileAndExported() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte(`
+shard: us-west1
+shards:
+  - us-west1
+usage:
+  url: http://usage:8080
+  token: ingest-secret
+postgres:
+  dsn: postgres://global/router
+  migrate_dsn: postgres://owner@global/router
+  shard_dsn: postgres://usw/router
+  shard_migrate_dsn: postgres://owner@usw/router
+`), 0o600))
+
+	config, _, err := Load(path)
+	s.Require().NoError(err)
+
+	s.Equal("postgres://owner@global/router", config.Postgres.MigrateDSN)
+	s.Equal("postgres://owner@usw/router", config.Postgres.ShardMigrateDSN)
+	s.Equal("postgres://owner@global/router", os.Getenv("ROUTER_POSTGRES_MIGRATE_DSN"))
+	s.Equal("postgres://owner@usw/router", os.Getenv("ROUTER_POSTGRES_SHARD_MIGRATE_DSN"))
+}
+
+func (s *ConfigSuite) TestTheMigrateDSNsAreReadFromTheEnvironment() {
+	s.T().Setenv("ROUTER_SHARD", "us-west1")
+	s.T().Setenv("ROUTER_SHARDS", "us-west1")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8080")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest-secret")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
+	s.T().Setenv("ROUTER_POSTGRES_MIGRATE_DSN", "postgres://owner@global/router")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_MIGRATE_DSN", "postgres://owner@usw/router")
+
+	config, _, err := Load("")
+	s.Require().NoError(err)
+
+	s.Equal("postgres://owner@global/router", config.Postgres.MigrateDSN)
+	s.Equal("postgres://owner@usw/router", config.Postgres.ShardMigrateDSN)
+}
+
+func (s *ConfigSuite) TestADeploymentOfOneDatabaseNeedsNoShardMigrateDSN() {
+	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://global/router")
+	s.T().Setenv("ROUTER_POSTGRES_MIGRATE_DSN", "postgres://owner@global/router")
+	_, _, err := Load("")
+	s.NoError(err)
+
+	s.T().Setenv("ROUTER_SHARD", "us-west1")
+	s.T().Setenv("ROUTER_SHARDS", "us-west1")
+	s.T().Setenv("ROUTER_USAGE_URL", "http://usage:8080")
+	s.T().Setenv("ROUTER_USAGE_TOKEN", "ingest-secret")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://global/router")
+	_, _, err = Load("")
+	s.NoError(err)
+}
+
+func (s *ConfigSuite) TestAMigrateDSNWithoutTheDatabaseItMigratesIsRefused() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("postgres:\n  dsn: \"\"\n  migrate_dsn: postgres://owner@global/router\n"), 0o600))
+
+	_, _, err := Load(path)
+	s.ErrorContains(err, "postgres.migrate_dsn migrates postgres.dsn's database: set postgres.dsn")
+}
+
+func (s *ConfigSuite) TestAShardWithOnlyTheSharedMigrateDSNIsRefused() {
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
+	s.T().Setenv("ROUTER_POSTGRES_MIGRATE_DSN", "postgres://owner@global/router")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, "set postgres.shard_migrate_dsn too")
+}
+
+func (s *ConfigSuite) TestAShardMigrateDSNWithoutTheSharedOneIsRefused() {
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_MIGRATE_DSN", "postgres://owner@usw/router")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, "set postgres.shard_dsn and postgres.migrate_dsn")
+}
+
+func (s *ConfigSuite) TestAShardMigrateDSNForTheSharedDatabaseIsRefused() {
+	s.T().Setenv("ROUTER_POSTGRES_DSN", "postgres://global/router")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://global/router")
+	s.T().Setenv("ROUTER_POSTGRES_MIGRATE_DSN", "postgres://owner@global/router")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_MIGRATE_DSN", "postgres://owner@global/router")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, "postgres.shard_dsn's own database")
+}
+
+func (s *ConfigSuite) TestAShardMigrateDSNWithoutAShardIsRefused() {
+	s.T().Setenv("ROUTER_POSTGRES_MIGRATE_DSN", "postgres://owner@global/router")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_MIGRATE_DSN", "postgres://owner@usw/router")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, "set postgres.shard_dsn and postgres.migrate_dsn")
+}
+
 func (s *ConfigSuite) TestAShardRedisWithoutTheSharedOneIsRefused() {
 	path := filepath.Join(s.T().TempDir(), "router.yaml")
 	s.Require().NoError(os.WriteFile(path, []byte("redis:\n  addr: \"\"\n  shard:\n    addr: usw:6379\n"), 0o600))
@@ -1315,29 +1855,38 @@ func (s *ConfigSuite) TestAShardRedisWithoutTheSharedOneIsRefused() {
 	s.ErrorContains(err, "set redis.addr")
 }
 
+func (s *ConfigSuite) TestAShardDatabaseWithoutTheShardListIsRefused() {
+	s.T().Setenv("ROUTER_SHARD", "us-west1")
+	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
+
+	_, _, err := Load("")
+	s.ErrorContains(err, "set shards (ROUTER_SHARDS)")
+}
+
 func (s *ConfigSuite) TestShardsThatLeaveThisOneOutAreRefused() {
 	s.T().Setenv("ROUTER_SHARD", "us-west1")
 	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
-	s.T().Setenv("ROUTER_POSTGRES_SHARDS", "us-east4=postgres://use/router")
+	s.T().Setenv("ROUTER_SHARDS", "us-east4")
 
 	_, _, err := Load("")
 	s.ErrorContains(err, `does not list this shard, "us-west1"`)
 }
 
 func (s *ConfigSuite) TestShardsWithoutThisOnesNameAreRefused() {
-	s.T().Setenv("ROUTER_POSTGRES_SHARDS", "us-east4=postgres://use/router")
+	s.T().Setenv("ROUTER_SHARDS", "us-east4")
 
 	_, _, err := Load("")
 	s.ErrorContains(err, "set shard")
 }
 
-func (s *ConfigSuite) TestShardsListingThisOneElsewhereAreRefused() {
+// No shard reads another's requests, so only the usage service sees a customer's spend whole.
+func (s *ConfigSuite) TestShardsWithoutTheUsageServiceAreRefused() {
 	s.T().Setenv("ROUTER_SHARD", "us-west1")
 	s.T().Setenv("ROUTER_POSTGRES_SHARD_DSN", "postgres://usw/router")
-	s.T().Setenv("ROUTER_POSTGRES_SHARDS", "us-west1=postgres://other/router")
+	s.T().Setenv("ROUTER_SHARDS", "us-west1")
 
 	_, _, err := Load("")
-	s.ErrorContains(err, "another DSN")
+	s.ErrorContains(err, "set usage.url")
 }
 
 func (s *ConfigSuite) TestMetricsAreNotServedUnlessAnAddressIsSet() {
@@ -1349,4 +1898,17 @@ func (s *ConfigSuite) TestMetricsAreNotServedUnlessAnAddressIsSet() {
 	config, _, err = Load("")
 	s.Require().NoError(err)
 	s.Equal(":9091", config.MetricsAddr)
+}
+
+// Defect: a router told its metrics address is its own by a supervisor does not read it, so it
+// hands the address over at its drain; or one told nothing reads it as set.
+func (s *ConfigSuite) TestAMetricsAddressIsSharedUnlessItIsSaidToBeTheRoutersOwn() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.False(config.MetricsOwn)
+
+	s.T().Setenv("ROUTER_METRICS_OWN", "true")
+	config, _, err = Load("")
+	s.Require().NoError(err)
+	s.True(config.MetricsOwn)
 }

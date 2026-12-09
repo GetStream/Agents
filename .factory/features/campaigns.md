@@ -27,6 +27,19 @@ Once launched, only the name, the from number and the concurrency can change. Th
 hours are what the customer consented to ring people with. Only a `draft`, `stopped` or
 `completed` campaign can be deleted; its calls stay.
 
+A campaign's `type` is fixed when it is made. A `standard` campaign rings the contacts it was
+given before launch, needs at least one to launch, and completes once it is done with them. An
+`auto_enroll` campaign may launch with nobody on it and takes contacts while it is `scheduled`,
+`running` or `paused`; it never completes on its own and runs until it is stopped. A contact added
+after launch is enrolled in the same transaction, under the campaign row lock, as launch enrolls
+them: an opted-out number is rejected without a call, and the rest start on the first step at the
+later of now and `start_at`. Contacts already in the sequence are left alone.
+
+A draft's contacts can be changed or removed one at a time. A change keeps what it leaves out, is
+read and written under the draft's lock, goes through the same number checks as an add, and
+answers 409 `contact_duplicate` for a number another contact holds. Once launched, a contact is
+stopped rather than changed or removed.
+
 A contact is `enrolled` (waiting for `next_attempt_at`), `in_progress` (claimed, a call
 happening), `awaiting_outcome` (answered, transcript not read yet), `completed`, `failed`,
 `rejected` or `stopped`. The API shows `awaiting_outcome` as `in_progress`. Contacts who opted out
@@ -96,6 +109,19 @@ person's phone joined the Stream call, whatever the vendor said, else the vendor
   no second dial follows.
 - **Invalid number.** A number that cannot be possible is refused when added. One the vendor
   will not dial fails the contact with `invalid_number`.
+- **A dial that can never be placed.** Some dials fail before anything rings, for a reason
+  every later dial meets again. Examples are a number or SIP trunk the app does not hold, or
+  one another app holds, missing Stream credentials, an unconfigured vendor, or disabled SIP
+  trunks. Such a dial fails the contact with `cannot_dial`, on either dial, with no further
+  dial or attempt. This holds even when the cause is the whole setup, so every contact a
+  running campaign dials fails the same way until the setup is fixed. A missing Stream
+  identity is not counted here: a gateway or database blip answers it too. Like any other
+  failure before ringing, it is tried again 5 minutes later without using the attempt, and
+  the attempt is used after 12 such failures.
+  - If a router dies between ending the dial and settling the contact, the router that takes
+    it over reads only the attempt's result, `refused`, and not the reason. A first dial then
+    fails with no reason. A second dial uses the attempt like any refusal, and the next
+    attempt ends as `cannot_dial`.
 - **10DLC refusal.** A limit that resets (`concurrent`, `per_day`, ...) defers the contact: 5
   minutes for `concurrent`, the next local day for the rest. Any other refusal fails it with the
   refusal's code. See [10DLC](10DLC.md).
@@ -111,6 +137,7 @@ and SIP trunks.
 A router shutting down claims nothing new, places no new call, and waits up to 15 minutes for
 the calls it holds. A transcript reading cut off is handed back at once.
 
+A double dial renews the lease before its second call, so the lease covers one call at a time.
 A router that dies leaves its contacts leased. Once the 20-minute lease runs out, another router
 takes each over and settles it from its last dial in `campaign_attempts`. It never dials it again.
 A contact claimed but never dialed goes back to `enrolled`.
@@ -144,9 +171,11 @@ POST   /v1/agents/campaigns/{id}/stop                        end for good
 POST   /v1/agents/campaigns/{id}/duplicate                   a draft with the same settings
 GET    /v1/agents/campaigns/{id}/analytics                   dialed, connected, converted, per day
 GET    /v1/agents/campaigns/{id}/contacts                    contacts, by stage or number
-POST   /v1/agents/campaigns/{id}/contacts                    add up to 1,000 to a draft
+POST   /v1/agents/campaigns/{id}/contacts                    add up to 1,000 to a draft, or a launched auto_enroll campaign
 DELETE /v1/agents/campaigns/{id}/contacts                    remove every contact of a draft
 GET    /v1/agents/campaigns/{id}/contacts/{contact_id}       one contact, every dial made to them
+PATCH  /v1/agents/campaigns/{id}/contacts/{contact_id}       change one contact of a draft
+DELETE /v1/agents/campaigns/{id}/contacts/{contact_id}       remove one contact of a draft
 POST   /v1/agents/campaigns/{id}/contacts/{contact_id}/stop  ring this one no more
 ```
 
@@ -156,9 +185,9 @@ holds at most 100,000 contacts.
 ## Not done
 
 - **One step only.** A route to another step is refused.
-- **`auto_enroll` is reserved.** Nothing creates one, so contacts are only added to a draft.
+- **An `auto_enroll` campaign counts every contact it ever took toward the 100,000 cap.** Nothing
+  is removed after launch, so a long-running one can fill up.
 - **Machine detection at two vendors.** Elsewhere no message is left. The transcript still
   tells a recording from a person, so the attempt counts as not answered.
 - **A leg still ringing when its session fails is not hung up at the vendor.** Only the Stream
   call is ended.
-- **The lease is never renewed.** That is safe only because a call is cut off at 15 minutes.

@@ -12,9 +12,12 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
@@ -137,6 +140,11 @@ func (s *AgentSuite) joinNativeDelegating() *nativePeer { return s.joinNativeWit
 // joinNativeWith joins a native agent over the real OpenAI adapter, with configure changing
 // its options first when given.
 func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
+	return s.joinRealtimeWith(openairealtime.OpenAI, configure)
+}
+
+// joinRealtimeWith is joinNativeWith on vendor's realtime socket.
+func (s *AgentSuite) joinRealtimeWith(vendor openairealtime.Vendor, configure func(*Options)) *nativePeer {
 	handshake := func(conn *websocket.Conn, frames chan map[string]json.RawMessage) bool {
 		if conn.WriteJSON(map[string]any{"type": "session.created", "session": map[string]any{}}) != nil {
 			return false
@@ -150,11 +158,15 @@ func (s *AgentSuite) joinNativeWith(configure func(*Options)) *nativePeer {
 	}
 	adapter := func(url string, spec routing.Spec) (sts.STS, error) {
 		return openairealtime.New(openairealtime.Options{
-			Vendor: openairealtime.OpenAI, URL: url, APIKey: "test",
+			Vendor: vendor, URL: url, APIKey: "test",
 			Model: spec.Model, Tools: spec.Tools, Instructions: spec.STS.Instructions, InputTranscript: true,
 		})
 	}
-	return s.joinNativeOver(handshake, adapter, "openai/gpt-realtime-2", configure)
+	target := "openai/gpt-realtime-2"
+	if vendor.Provider != openairealtime.OpenAI.Provider {
+		target = vendor.Provider + "/" + vendor.Model
+	}
+	return s.joinNativeOver(handshake, adapter, target, configure)
 }
 
 // joinLiveDelegating joins a native agent over the real GPT-Live adapter, whose replies
@@ -216,12 +228,11 @@ func (s *AgentSuite) joinNativeOver(
 	config, err := routing.DefaultConfig()
 	s.Require().NoError(err)
 	speech := stsrouter.NewRegistry()
-	speech.Register("openai", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
-	speech.Register("gemini", func(spec routing.Spec) (sts.STS, error) {
-		return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
-	})
+	for _, provider := range []string{"openai", "gemini", "xai"} {
+		speech.Register(provider, func(spec routing.Spec) (sts.STS, error) {
+			return adapter("ws"+strings.TrimPrefix(server.URL, "http"), spec)
+		})
+	}
 	router, err := stsrouter.New(stsrouter.Options{Config: config[routing.STS], Registry: speech})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -631,6 +642,71 @@ func (s *AgentSuite) TestWorkANativeModelHandsOverInAReplyWithNoIDIsAskedAsSched
 	s.Equal([]bool{true}, s.subagent.askedScheduled())
 }
 
+// joinNativeReportingScheduledCalls joins a native model offered remind_later, whose runs
+// say on the channel returned whether each was asked for in a turn a scheduled task fired.
+func (s *AgentSuite) joinNativeReportingScheduledCalls() (*nativePeer, <-chan bool) {
+	ran := make(chan bool, 1)
+	peer := s.joinNativeWith(func(options *Options) {
+		options.Tools = harness.Tools{Tools: []harness.Tool{{Name: "remind_later", Description: "remind the caller later"}}}
+		options.ToolRunner = &stubToolRunner{run: func(ctx context.Context, _ llm.ToolCall) ([]llm.ContentPart, error) {
+			ran <- ScheduledCall(ctx)
+			return llm.TextParts("{}"), nil
+		}}
+	})
+	return peer, ran
+}
+
+// ranScheduled is whether the one run on ran was a scheduled task's call.
+func (s *AgentSuite) ranScheduled(ran <-chan bool) bool {
+	select {
+	case scheduled := <-ran:
+		return scheduled
+	case <-time.After(settleFor):
+		s.FailNow("the tool never ran")
+		return false
+	}
+}
+
+func (s *AgentSuite) TestAToolAskedInAScheduledNativeTurnRunsAsTheTasksCall() {
+	peer, ran := s.joinNativeReportingScheduledCalls()
+	_, err := s.agent.RespondTo(routing.WithScheduledTurn(s.ctx), "Remind me of my booking", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"remind_later","arguments":"{}"}`)
+
+	s.True(s.ranScheduled(ran), "the scheduled task's reply asked for it")
+}
+
+// The caller cutting in does not make a call the task's reply already asked for theirs.
+func (s *AgentSuite) TestAToolTheTasksNativeReplyAsksForAfterTheCallerCutsInIsStillTheTasksCall() {
+	peer, ran := s.joinNativeReportingScheduledCalls()
+	_, err := s.agent.RespondTo(routing.WithScheduledTurn(s.ctx), "Remind me of my booking", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.heardSpeechStart()
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"remind_later","arguments":"{}"}`)
+
+	s.True(s.ranScheduled(ran), "the scheduled task's reply asked for it")
+}
+
+func (s *AgentSuite) TestAToolAskedInTheCallersOwnNativeReplyIsNotTheTasksCall() {
+	peer, ran := s.joinNativeReportingScheduledCalls()
+	_, err := s.agent.RespondTo(routing.WithScheduledTurn(s.ctx), "Remind me of my booking", nil, options.LLM{})
+	s.Require().NoError(err)
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.heardSpeechStart()
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r2"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r2","call_id":"call2","name":"remind_later","arguments":"{}"}`)
+
+	s.False(s.ranScheduled(ran), "the caller asked for it")
+}
+
 func (s *AgentSuite) TestAToolsPictureInAScheduledNativeTurnIsLookedAtAsScheduledWhenTheCallerCutsInWhileItRuns() {
 	running := make(chan struct{}, 1)
 	release := make(chan struct{})
@@ -717,6 +793,16 @@ func (s *AgentSuite) TestNativeDelegationCancelsWorkWithoutEndingTheCall() {
 	s.Zero(countOf[Left](s.reported()))
 }
 
+func (s *AgentSuite) TestANativeCancelOfAnUnknownSkillTellsTheModelWhichSkill() {
+	peer := s.joinNativeDelegating()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"cancel_skill","arguments":"{\"skill\":\"astrology\"}"}`)
+
+	ran := s.awaitToolRan()
+	s.Equal(`That did not work: harness: skill "astrology" is not available. Tell the caller, in your own words.`, ran.Result)
+}
+
 func (s *AgentSuite) TestNativeDelegationSupersedesOldWorkAndStopsOnClose() {
 	peer := s.joinNativeDelegating()
 	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
@@ -737,6 +823,105 @@ func (s *AgentSuite) TestNativeDelegationSupersedesOldWorkAndStopsOnClose() {
 	s.Zero(countOf[TaskSettled](s.reported()), "cancelled work must not be delivered as an answer")
 }
 
+func (s *AgentSuite) TestANativeCallMadeWhileTheToolsChangeIsRefused() {
+	peer, runner := s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = true
+	s.agent.mu.Unlock()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"lookup_order","arguments":"{\"order\":\"12\"}"}`)
+
+	ran := s.awaitToolRan()
+	s.ErrorContains(ran.Err, "changing")
+	s.Empty(runner.asked(), "a call that may be of either set of tools was run")
+}
+
+func (s *AgentSuite) TestANativeCallOfAnUnofferedToolWhileTheToolsChangeIsToldToCallAgain() {
+	// The tool may be in the set that is coming, so the model is told to call again rather
+	// than that the tool is not one of its own.
+	peer, _ := s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = true
+	s.agent.mu.Unlock()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
+
+	s.ErrorContains(s.awaitToolRan().Err, "changing")
+}
+
+func (s *AgentSuite) TestANativeCallOfAReplyOpenedWhileTheToolsChangedIsRefusedAfter() {
+	peer, runner := s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = true
+	s.agent.mu.Unlock()
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		_, opened := s.agent.nativeResponses["r1"]
+		return opened
+	}, "the reply never opened")
+	s.agent.mu.Lock()
+	s.agent.toolsChanging = false
+	s.agent.mu.Unlock()
+
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"lookup_order","arguments":"{\"order\":\"12\"}"}`)
+
+	ran := s.awaitToolRan()
+	s.ErrorContains(ran.Err, "changing")
+	s.Empty(runner.asked(), "a reply that opened while the tools changed may have been offered the old ones")
+}
+
+func (s *AgentSuite) TestANativeCallOfAToolTheModelIsNotOfferedIsNotRun() {
+	peer, runner := s.joinNativeWithALookup()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"refund_order","arguments":"{}"}`)
+
+	ran := s.awaitToolRan()
+	s.ErrorContains(ran.Err, "not one of your tools")
+	s.Empty(runner.asked(), "a tool the model is not offered, and so asks no approval for, was run")
+}
+
+func (s *AgentSuite) TestAChangeOfToolsGivesWayWhenTheNativeSessionEndedMidReply() {
+	// A session that drops without settling its open reply leaves it generating until
+	// recoverNative replaces the session, which waits for the swap a change of tools holds.
+	s.joinNativeWithALookup()
+	s.agent.mu.Lock()
+	s.agent.generating = true
+	s.agent.nativeResponses = map[string]bool{"r1": true}
+	s.agent.pipe.speechEnded.Store(true)
+	s.agent.mu.Unlock()
+	defer func() {
+		s.agent.mu.Lock()
+		s.agent.generating = false
+		s.agent.mu.Unlock()
+	}()
+	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+
+	err := s.agent.SetTools(ctx, harness.Tools{}, func() {})
+
+	s.ErrorIs(err, ErrSpeechEnded, "the change held the swap the session's recovery waits for")
+}
+
+// joinNativeWithALookup joins a native agent offered the caller's lookup_order, run by the
+// runner returned.
+func (s *AgentSuite) joinNativeWithALookup() (*nativePeer, *stubToolRunner) {
+	runner := &stubToolRunner{result: "it ships tomorrow"}
+	peer := s.joinNativeWith(func(options *Options) {
+		options.ToolRunner = runner
+		options.Tools = harness.Tools{Tools: []harness.Tool{{
+			Name: "lookup_order", Description: "find an order by its number",
+			Parameters: map[string]any{"type": "object"},
+		}}}
+	})
+	s.nativeFrame(peer, "session.update")
+	return peer, runner
+}
+
 func (s *AgentSuite) TestNativeToolCancellationBeforeExecution() {
 	s.joinNativeDelegating()
 	requested := harness.ToolRequested{TurnID: "r1", Call: llm.ToolCall{ID: "cancel-before-run", Name: delegateSkill, Arguments: `{"skill":"think","prompt":"Work out the booking total"}`}}
@@ -747,7 +932,7 @@ func (s *AgentSuite) TestNativeToolCancellationBeforeExecution() {
 	stopped := newPipeline(s.ctx, true)
 	stopped.running.Add(1)
 	s.agent.receiveSTS(stopped, source, make(chan sts.Event, 1))
-	s.agent.executeTool(ctx, cancel, requested)
+	s.agent.executeTool(ctx, cancel, requested, nil)
 	s.Eventually(func() bool { return countOf[ToolRan](s.reported()) == 1 }, time.Second, time.Millisecond)
 	result, _ := firstOf[ToolRan](s.reported())
 	s.ErrorIs(result.Err, context.Canceled)
@@ -1257,6 +1442,48 @@ func (s *AgentSuite) TestAStopHeardDuringANativeReplyIsNotTheNextReplysWait() {
 	s.False(measured, "nobody was waiting on the next reply")
 }
 
+// A session that ends closes the agent once Finish returns, and a reply reported after that
+// is dropped, so the turn it answered would be recorded as cancelled. A reader that is behind
+// keeps the native reply's Responded waiting to be sent, and Finish waits for it.
+func (s *AgentSuite) TestFinishWaitsForAFinishedNativeReplyToBeReported() {
+	agent, err := New(Options{CustomerID: "acme", Edge: newLoopbackEdge(), STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	agent.ctx, agent.cancel = context.WithCancel(s.ctx)
+	seen := collect(agent)
+	ordered := make(chan sts.Event, 8)
+	agent.pipe = newPipeline(agent.ctx, true)
+	agent.pipe.running.Add(1)
+	go agent.consumeSTS(agent.pipe, nil, ordered)
+	ordered <- sts.ResponseStarted{ResponseID: "r1", Generation: 1, At: time.Now()}
+	ordered <- sts.AudioChunk{ResponseID: "r1", Generation: 1, Audio: nativePCM}
+	s.eventually(func() bool { return countOf[Speaking](seen.seen()) == 1 }, "the reply was never heard")
+
+	// The reader stops, and the queue in front of it fills up.
+	seen.mu.Lock()
+	held := true
+	defer func() {
+		if held {
+			seen.mu.Unlock()
+		}
+	}()
+	for agent.emitter.SendWithin(Left{At: time.Now()}, 50*time.Millisecond) {
+	}
+	ordered <- sts.ResponseComplete{ResponseID: "r1", Generation: 1}
+	s.eventually(func() bool { return !agent.Busy() }, "the reply never finished")
+
+	ctx, cancel := context.WithTimeout(s.ctx, 300*time.Millisecond)
+	defer cancel()
+	s.Error(agent.Finish(ctx), "the reply is not reported while the reader is behind, so finishing waits")
+
+	seen.mu.Unlock()
+	held = false
+	s.NoError(agent.Finish(s.ctx))
+	close(ordered)
+	s.Require().NoError(agent.Close())
+	<-seen.done
+	s.Equal(1, countOf[Responded](seen.seen()), "the native reply was dropped when the agent closed")
+}
+
 func (s *AgentSuite) TestANativeAgentHangsUpAfterTheGoodbyeItSpeaksAfterTheTool() {
 	// A speech-to-speech model may call end_call first and only say goodbye once it has the
 	// result: ending the call when the tool runs would leave the caller with silence.
@@ -1443,3 +1670,332 @@ func (s *AgentSuite) TestACallerSpeakingAfterTwoNativeEndCallsKeepsTheCall() {
 	s.never(func() bool { return ender.ends() > 0 }, "the call ended on a caller still talking")
 	s.False(s.left(), "the agent left a caller still talking")
 }
+
+func (s *AgentSuite) TestNativeSpeechAnchorsLineIDAndKeepsAsyncHeardChronological() {
+	peer := s.joinNativeDelegating()
+
+	// Caller starts and stops speaking; model starts AND finishes replying BEFORE OpenAI's
+	// async input transcription arrives.
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-1"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-1"}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.output_audio_transcript.delta","response_id":"r1","delta":"Booked!"}`)
+	s.nativeSend(peer, `{"type":"response.output_audio_transcript.done","response_id":"r1","transcript":"Booked!"}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeSend(peer, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-1","transcript":"Book a table for four."}`)
+
+	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 && countOf[Responded](s.reported()) == 1 }, "async heard and responded never arrived")
+
+	started, ok := firstOf[SpeechStarted](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", started.LineID)
+
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", responding.InReplyTo)
+	s.Empty(responding.Prompt, "must not copy a stale prompt before async transcription finishes")
+
+	heard, ok := firstOf[Heard](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-1", heard.LineID)
+	s.Equal("Book a table for four.", heard.Text)
+
+	s.agent.mu.Lock()
+	history := slices.Clone(s.agent.history)
+	s.agent.mu.Unlock()
+	s.Require().Len(history, 2)
+	s.Equal(llm.User, history[0].Role, "late async user transcript must sit ahead of its assistant reply in history")
+	s.Equal(llm.Assistant, history[1].Role)
+}
+
+func (s *AgentSuite) TestLateAsyncHeardForPriorTurnDoesNotClobberCurrentTurnAnchor() {
+	peer := s.joinNativeDelegating()
+
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-a"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-a"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started","item_id":"item-b"}`)
+	// Late async final for turn A arrives while turn B is active.
+	s.nativeSend(peer, `{"type":"conversation.item.input_audio_transcription.completed","item_id":"item-a","transcript":"Turn A"}`)
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_stopped","item_id":"item-b"}`)
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r-b"}}`)
+
+	s.eventually(func() bool { return countOf[Heard](s.reported()) == 1 && countOf[Responding](s.reported()) == 1 }, "turn A heard and turn B responding never arrived")
+
+	responding, ok := firstOf[Responding](s.reported())
+	s.Require().True(ok)
+	s.Equal("line-item-b", responding.InReplyTo, "late turn A final must not clobber turn B's InReplyTo")
+	s.Empty(responding.Prompt, "late turn A final must not leak turn A's text into turn B's Prompt")
+}
+
+func (s *AgentSuite) TestANativeWarmTransferWaitsForTheHandoverIntroductionBeforeLeaving() {
+	s.onACall()
+	peer := s.joinNativeWith(func(options *Options) {
+		tools, err := harness.DefaultTools()
+		s.Require().NoError(err)
+		options.Instructions = "Hand callers who want a person to +15550001111."
+		options.Tools = tools
+		options.Telephony = s.line
+	})
+	s.edge.holdSpeech(true)
+	s.speak(stt.Participant{ID: "alice"})
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"transfer","arguments":"{\"to\":\"+15550001111\",\"summary\":\"Alice needs a refund on order 12.\"}"}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.eventually(func() bool { return len(s.line.handedOver()) == 1 }, "nobody was dialled")
+
+	// The human answering triggers the handover introduction prompt.
+	s.speak(stt.Participant{ID: "human"})
+	promptFrame := s.nativeFrame(peer, "response.create")
+	s.Contains(string(promptFrame["response"]), "Alice needs a refund on order 12.")
+	s.never(s.left, "the agent left before the native model started its handover introduction")
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r2"}}`)
+	s.nativeSend(peer, `{"type":"response.output_audio.delta","response_id":"r2","delta":"AQACAA=="}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r2","status":"completed"}}`)
+	s.eventually(func() bool {
+		return slices.ContainsFunc(s.reported(), func(event Event) bool {
+			spoke, ok := event.(Spoke)
+			return ok && spoke.TurnID == "r2"
+		})
+	}, "the handover introduction never finished")
+	s.never(s.left, "the agent left while the handover introduction was still playing")
+
+	s.edge.holdSpeech(false)
+	s.eventually(s.left, "the agent stayed after the handover introduction finished")
+}
+
+func (s *AgentSuite) TestANativeEndCallWithNoGoodbyeReplyStillHangsUpAfterGoodbyeWait() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := newLoopbackEdge()
+		edge.holdSpeech(true)
+		ender := &stubEnder{}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, Ender: ender, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		require.NoError(t, err)
+		a.ctx, a.cancel = context.WithCancel(t.Context())
+		defer a.Close()
+
+		bye := &goodbye{call: "call1", started: make(chan struct{}), done: make(chan struct{})}
+		bye.ctx, bye.cancel = context.WithCancel(a.ctx)
+		a.mu.Lock()
+		a.nativeAwaiting = true
+		a.goodbye = bye
+		a.mu.Unlock()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.hangUpAfter(bye)
+		}()
+
+		time.Sleep(goodbyeWait + 100*time.Millisecond)
+		synctest.Wait()
+		require.Zero(t, ender.ends(), "pre-tool speech still held at the edge must finish before hanging up")
+
+		edge.holdSpeech(false)
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		<-done
+
+		require.Equal(t, 1, ender.ends(), "the call never ended after goodbyeWait when the model said nothing more")
+		edge.mu.Lock()
+		left := edge.left
+		edge.mu.Unlock()
+		require.True(t, left, "the agent stayed on a call it ended")
+	})
+}
+
+func (s *AgentSuite) TestASameTurnNativeEndCallStillHangsUpAfterGoodbyeCompletes() {
+	// Providers like Gemini Live continue the same turn after end_call without emitting a
+	// second ResponseStarted: AudioChunk opens the goodbye and ResponseComplete finishes it.
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := newLoopbackEdge()
+		ender := &stubEnder{}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, Ender: ender, STS: &stsrouter.Router{}, STSTarget: "google/gemini-live"})
+		require.NoError(t, err)
+		a.ctx, a.cancel = context.WithCancel(t.Context())
+		defer a.Close()
+
+		a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+		bye := &goodbye{call: "call1", started: make(chan struct{}), done: make(chan struct{})}
+		bye.ctx, bye.cancel = context.WithCancel(a.ctx)
+		a.mu.Lock()
+		a.nativeAwaiting = true
+		a.goodbye = bye
+		a.mu.Unlock()
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.hangUpAfter(bye)
+		}()
+
+		a.goodbyeBegan("r1")
+		a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1})
+		time.Sleep(100 * time.Millisecond)
+		synctest.Wait()
+		<-done
+
+		require.Equal(t, 1, ender.ends(), "same-turn goodbye completion must clear nativeAwaiting and hang up")
+		edge.mu.Lock()
+		left := edge.left
+		edge.mu.Unlock()
+		require.True(t, left, "the agent stayed on a call it ended")
+	})
+}
+
+func (s *AgentSuite) TestANativeEndCallWhoseGoodbyeStallsStillHangsUpAfterGoodbyeLength() {
+	synctest.Test(s.T(), func(t *testing.T) {
+		edge := newLoopbackEdge()
+		ender := &stubEnder{}
+		a, err := New(Options{CustomerID: "acme", Edge: edge, Ender: ender, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+		require.NoError(t, err)
+		a.ctx, a.cancel = context.WithCancel(t.Context())
+		defer a.Close()
+
+		bye := &goodbye{call: "call1", started: make(chan struct{}), done: make(chan struct{})}
+		bye.ctx, bye.cancel = context.WithCancel(a.ctx)
+		a.mu.Lock()
+		a.generating = true
+		a.utterances = 1
+		a.goodbye = bye
+		a.mu.Unlock()
+		a.goodbyeBegan("r2")
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.hangUpAfter(bye)
+		}()
+
+		time.Sleep(goodbyeLength / 2)
+		synctest.Wait()
+		require.Zero(t, ender.ends(), "the call ended before goodbyeLength elapsed")
+
+		time.Sleep(goodbyeLength/2 + 100*time.Millisecond)
+		synctest.Wait()
+		<-done
+
+		require.Equal(t, 1, ender.ends(), "the call never ended after goodbyeLength when the goodbye stalled")
+		edge.mu.Lock()
+		left := edge.left
+		edge.mu.Unlock()
+		require.True(t, left, "the agent stayed on a call it ended")
+	})
+}
+
+func (s *AgentSuite) TestFollowNativeInterruptedBeforeResponseStartedDoesNotWedgeGenerating() {
+	peer := s.joinNativeDelegating()
+
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"r1"}}`)
+	s.nativeSend(peer, `{"type":"response.function_call_arguments.done","response_id":"r1","call_id":"call1","name":"delegate_skill","arguments":"{\"skill\":\"think\",\"prompt\":\"find total\"}"}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"r1","status":"completed"}}`)
+	s.nativeFrame(peer, "conversation.item.create")
+	s.nativeFrame(peer, "response.create")
+	s.nativeSend(peer, `{"type":"response.created","response":{"id":"ack"}}`)
+	s.nativeSend(peer, `{"type":"response.done","response":{"id":"ack","status":"completed"}}`)
+
+	s.Eventually(func() bool { return len(s.subagent.requests()) == 1 }, time.Second, time.Millisecond)
+	request := s.subagent.requests()[0]
+	s.subagent.writes(request.ID, "The total is 42 dollars.")
+	s.subagent.finishes(request.ID)
+
+	// Wait for followNative to prompt the model with the background update.
+	followFrame := s.nativeFrame(peer, "response.create")
+	s.Contains(string(followFrame["response"]), "The total is 42 dollars.")
+
+	// Caller starts talking before the provider opens a response for the follow-up.
+	s.nativeSend(peer, `{"type":"input_audio_buffer.speech_started"}`)
+	s.eventually(func() bool {
+		s.agent.mu.Lock()
+		defer s.agent.mu.Unlock()
+		return s.agent.nativeListening && !s.agent.nativeAwaiting && !s.agent.generating
+	}, "caller SpeechStarted before ResponseStarted must clear awaiting state without wedging generating")
+	s.False(s.agent.Busy())
+}
+
+// unmarkedPlayout records PublishAudioMarked without ever pulling a frame, modelling an
+// edge whose track has not yet played the queued reply when an interruption arrives.
+type unmarkedPlayout struct {
+	*loopbackEdge
+	pullAt time.Time
+}
+
+func (e *unmarkedPlayout) PublishAudioMarked(pcm audio.PcmData, marks PlayoutMarks) error {
+	if err := e.loopbackEdge.PublishAudio(pcm); err != nil {
+		return err
+	}
+	if marks != nil {
+		marks.FirstFrameQueued(time.Now())
+		if !e.pullAt.IsZero() {
+			marks.FirstAudiblePulled(e.pullAt)
+		}
+	}
+	return nil
+}
+
+func (s *AgentSuite) TestAnInterruptedNativeReplyUnheardIsOmittedFromHistory() {
+	edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	a.ctx, a.cancel = context.WithCancel(s.ctx)
+	defer a.Close()
+
+	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "First sentence heard. Second sentence never heard."})
+	a.replyAudio(sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 48_000), SampleRate: 24_000, Channels: 1}})
+	a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 2000})
+
+	s.Empty(a.History(), "an interrupted native reply whose audio was never played must not be written to history")
+}
+
+func (s *AgentSuite) TestAnInterruptedNativeReplyWithNoAudioIsOmittedFromHistory() {
+	edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge()}
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	a.ctx, a.cancel = context.WithCancel(s.ctx)
+	defer a.Close()
+
+	a.replyStarted(sts.ResponseStarted{ResponseID: "r1", Generation: 1})
+	a.saidNative(sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: "Transcript emitted before any audio."})
+	a.replyComplete(sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 0})
+
+	s.Empty(a.History(), "an interrupted native reply with zero audio duration must not be written to history")
+}
+
+func (s *AgentSuite) TestAnInterruptedNativeReplyPartiallyHeardIsTruncatedInHistory() {
+	edge := &unmarkedPlayout{loopbackEdge: newLoopbackEdge(), pullAt: time.Now().Add(-1000 * time.Millisecond)}
+	a, err := New(Options{CustomerID: "acme", Edge: edge, STS: &stsrouter.Router{}, STSTarget: "openai/gpt-realtime-2"})
+	s.Require().NoError(err)
+	a.ctx, a.cancel = context.WithCancel(s.ctx)
+	defer a.Close()
+	seen := collect(a)
+
+	p := &pipeline{}
+	p.ctx, p.cancel = context.WithCancel(a.ctx)
+	source := make(chan sts.Event, 8)
+	ordered := make(chan sts.Event, 8)
+	p.running.Add(2)
+	go a.receiveSTS(p, source, ordered)
+	go a.consumeSTS(p, nil, ordered)
+
+	full := "One two three four five six seven eight nine ten"
+	source <- sts.ResponseStarted{ResponseID: "r1", Generation: 1}
+	source <- sts.OutputTranscript{ResponseID: "r1", Mode: stt.ModeDelta, Text: full}
+	source <- sts.AudioChunk{ResponseID: "r1", Audio: audio.PcmData{Samples: make([]int16, 96_000), SampleRate: 24_000, Channels: 1}}
+	s.eventually(func() bool { return len(edge.heard()) == 1 }, "audio chunk was never published")
+
+	// Deliver Interrupted completion through receiveSTS so receiveSTS records cutAt.
+	source <- sts.ResponseComplete{ResponseID: "r1", Generation: 1, Interrupted: true, AudioDurationMs: 4000}
+	s.eventually(func() bool { return countOf[Responded](seen.seen()) == 1 }, "interrupted response never settled")
+
+	close(source)
+	p.running.Wait()
+
+	history := a.History()
+	s.Require().Len(history, 1)
+	s.Equal(llm.Assistant, history[0].Role)
+	s.True(strings.HasPrefix(history[0].Content, "One two"), "got %q", history[0].Content)
+	s.NotContains(history[0].Content, "nine ten", "unheard tail must not stay in history")
+}
+

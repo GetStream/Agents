@@ -112,7 +112,7 @@ func (s *Session) Activate(ctx context.Context, responseID string) (Activated, e
 		return Activated{}, err
 	}
 	customer := s.spec.CustomerID
-	target, err := s.tree.SessionResponse(ctx, customer, s.id, responseID)
+	target, err := s.tree.Responses.Get(ctx, customer, s.id, responseID)
 	if err != nil {
 		return Activated{}, err
 	}
@@ -209,7 +209,7 @@ func (s *Session) Activate(ctx context.Context, responseID string) (Activated, e
 // alternatives now, as an activation would send them again. A response on the conversation is
 // what the channel shows, so active is set and nothing is returned.
 func BranchShown(ctx context.Context, tree *store.Store, customerID, sessionID, responseID string) (active bool, shown []store.AgentBranchMessage, err error) {
-	target, err := tree.SessionResponse(ctx, customerID, sessionID, responseID)
+	target, err := tree.Responses.Get(ctx, customerID, sessionID, responseID)
 	if err != nil {
 		return false, nil, err
 	}
@@ -269,7 +269,7 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 		return Branched{}, stack.Wrap(err)
 	}
 	customer := s.spec.CustomerID
-	replaced, err := s.tree.SessionResponse(ctx, customer, s.id, responseID)
+	replaced, err := s.tree.Responses.Get(ctx, customer, s.id, responseID)
 	if err != nil {
 		return Branched{}, err
 	}
@@ -303,6 +303,14 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	}
 	if found.Question == "" {
 		return Branched{}, stack.Wrap(&persistent.BranchesUnsupportedError{Reason: persistent.UnsupportedUnmarked})
+	}
+	// What the turns an edit takes back taught the memory store is read while they are still on
+	// the conversation, and forgotten once they are off it.
+	var forgetting []string
+	if edit && s.spec.Memory.UserID != "" {
+		if forgetting, err = s.tree.Responses.TakenBackTurnIDs(ctx, customer, s.id, replaced.ID); err != nil {
+			s.logger.Error("could not read the turns an edit takes back; their memories are kept", "session", s.id, "response", replaced.ID, "error", err)
+		}
 	}
 	if !edit && len(found.QuestionImages) > 0 {
 		// The photos are asked about again: a model that cannot see them is refused before
@@ -364,6 +372,7 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	if err := s.moveActivePath(ctx, replaced.ParentResponseID, outcome.Switch); err != nil {
 		return Branched{}, err
 	}
+	s.current().ForgetTurns(forgetting)
 	s.countRanges(ctx, rewind.Kind)
 
 	var receipt persistent.CommandReceipt
@@ -375,7 +384,7 @@ func (s *Session) branch(ctx context.Context, id, responseID, text, clientID str
 	if err != nil {
 		return Branched{}, stack.Wrap(err)
 	}
-	s.broadcast(receipt)
+	s.events.Publish(receipt)
 
 	branched := Branched{CommandReceipt: receipt, ParentResponseID: turn.ParentResponseID, QuestionResponseID: turn.QuestionResponseID,
 		RewoundTo: RewoundTo{MessageID: rewind.MessageID, Inclusive: rewind.Inclusive}, Rewound: outcome.Rewound}
@@ -419,7 +428,7 @@ func (s *Session) rewindKept(ctx context.Context, keptID string) error {
 		return stack.Wrap(err)
 	}
 	customer := s.spec.CustomerID
-	kept, err := s.tree.SessionResponse(ctx, customer, s.id, keptID)
+	kept, err := s.tree.Responses.Get(ctx, customer, s.id, keptID)
 	if err != nil {
 		return err
 	}
@@ -429,7 +438,7 @@ func (s *Session) rewindKept(ctx context.Context, keptID string) error {
 	if kept.RewoundAt != nil {
 		return stack.Wrap(fmt.Errorf("%w: response %s is not on the conversation; activate its branch first", persistent.ErrBranchConflict, keptID))
 	}
-	next, after, err := s.tree.ActiveChild(ctx, customer, s.id, keptID)
+	next, after, err := s.tree.Responses.ActiveChild(ctx, customer, s.id, keptID)
 	if err != nil {
 		return err
 	}
@@ -523,19 +532,23 @@ func (s *Session) checkSettled(ctx context.Context, switchID string) error {
 
 // heal finishes the unsettled switch as the next open would (CompleteSwitch): the session's
 // responses, model history, leaf and documents then follow what Chat shows. The caller holds
-// commandMu.
+// commandMu. A caller answers only ErrSwitchUnfinished, so heal logs why it could not finish the
+// switch.
 func (s *Session) heal(ctx context.Context) error {
 	reading, err := s.restoring(ctx)
 	if err != nil {
-		return stack.Wrap(errors.Join(ErrSwitchUnfinished, err))
+		s.logger.Warn("could not finish a branch switch before a turn", "session", s.id, "switch", s.unsettled, "error", err)
+		return stack.Wrap(ErrSwitchUnfinished)
 	}
 	outcome, err := s.persisted.CompleteSwitch(reading, s.unsettled)
 	if err != nil {
-		return stack.Wrap(errors.Join(ErrSwitchUnfinished, err))
+		s.logger.Warn("could not finish a branch switch before a turn", "session", s.id, "switch", s.unsettled, "error", err)
+		return stack.Wrap(ErrSwitchUnfinished)
 	}
-	leaf, err := s.tree.ActiveLeaf(ctx, s.spec.CustomerID, s.id)
+	leaf, err := s.tree.Responses.ActiveLeaf(ctx, s.spec.CustomerID, s.id)
 	if err != nil {
-		return stack.Wrap(errors.Join(ErrSwitchUnfinished, err))
+		s.logger.Warn("could not finish a branch switch before a turn", "session", s.id, "switch", s.unsettled, "error", err)
+		return stack.Wrap(ErrSwitchUnfinished)
 	}
 	s.turnsMu.Lock()
 	s.leaf = leaf
@@ -551,20 +564,23 @@ func (s *Session) heal(ctx context.Context) error {
 // it unknown whether Chat rewound: a switch whose rewind landed is carried on, and the switch
 // answers as if it had not failed. One whose rewind never landed changed nothing, and cause is
 // the answer. A switch that cannot be settled now leaves the session refusing other turns
-// until it is (checkSettled). The caller holds commandMu.
+// until it is (checkSettled). A caller answers a refusal and ErrSwitchUnfinished in fixed
+// words, so settle logs their cause. The caller holds commandMu.
 func (s *Session) settle(ctx context.Context, target persistent.RewindTarget, chosen []store.AgentBranchMessage, cause error) (persistent.RewindOutcome, error) {
 	if persistent.Refused(cause) {
+		s.logger.Warn("a branch switch was refused", "session", s.id, "switch", target.SwitchID, "error", cause)
 		return persistent.RewindOutcome{}, cause
 	}
 	outcome, carried, err := s.persisted.SettleSwitch(ctx, target, chosen)
 	if err != nil {
 		s.unsettled = target.SwitchID
-		return persistent.RewindOutcome{}, stack.Wrap(errors.Join(ErrSwitchUnfinished, cause, err))
+		s.logger.Warn("could not settle a branch switch", "session", s.id, "switch", target.SwitchID, "error", errors.Join(cause, err))
+		return persistent.RewindOutcome{}, stack.Wrap(ErrSwitchUnfinished)
 	}
 	if !carried {
 		// A switch still journaled is one whose rewind may land later: the next turn looks
 		// again (checkSettled) rather than answering from a conversation Chat may have cut.
-		if unfinished, err := s.tree.UnfinishedBranchSwitches(ctx, s.spec.CustomerID, s.id); err == nil &&
+		if unfinished, err := s.tree.BranchSwitches.Unfinished(ctx, s.spec.CustomerID, s.id); err == nil &&
 			slices.ContainsFunc(unfinished, func(sw store.AgentBranchSwitch) bool { return sw.ID == target.SwitchID }) {
 			s.unsettled = target.SwitchID
 		}
@@ -584,7 +600,7 @@ func (s *Session) moveActivePath(ctx context.Context, leaf string, sw store.Agen
 	if sw.ID == "" {
 		until = now
 	}
-	if err := s.tree.MoveActivePathUntil(ctx, s.spec.CustomerID, s.id, leaf, now, until); err != nil {
+	if err := s.tree.Responses.MoveActivePathUntil(ctx, s.spec.CustomerID, s.id, leaf, now, until); err != nil {
 		if sw.ID != "" {
 			s.unsettled = sw.ID
 		}
@@ -618,7 +634,7 @@ func (s *Session) branchDocuments(ctx context.Context, replaced store.AgentRespo
 	if edit {
 		until = replaced.ParentResponseID
 	}
-	documents, err := s.tree.ConversationDocuments(ctx, s.spec.CustomerID, s.documentScope(until))
+	documents, err := s.tree.ConversationDocuments.Select(ctx, s.spec.CustomerID, s.documentScope(until))
 	if err != nil || until != "" {
 		return documents, err
 	}
@@ -636,7 +652,7 @@ func (s *Session) branchDocuments(ctx context.Context, replaced store.AgentRespo
 // leaves the turn answered and says so in the log, as keepDocument does.
 func (s *Session) carryQuestionDocuments(ctx context.Context, replacedID, responseID string) {
 	// The turn is running whether or not the caller is still there to hear it started.
-	err := s.tree.CopyResponseDocuments(context.WithoutCancel(ctx), s.spec.CustomerID, s.id, replacedID, responseID)
+	err := s.tree.ConversationDocuments.CopyResponse(context.WithoutCancel(ctx), s.spec.CustomerID, s.id, replacedID, responseID)
 	if err != nil {
 		s.logger.Error("could not keep the files of a regenerated question", "session", s.id, "response", responseID, "error", err)
 	}
@@ -648,7 +664,7 @@ func (s *Session) carryQuestionDocuments(ctx context.Context, replacedID, respon
 // files rather than with the abandoned branch's, and says so in the log, as an opening session
 // does.
 func (s *Session) pinActivatedDocuments(ctx context.Context) {
-	documents, err := s.tree.ConversationDocuments(ctx, s.spec.CustomerID, s.documentScope(""))
+	documents, err := s.tree.ConversationDocuments.Select(ctx, s.spec.CustomerID, s.documentScope(""))
 	if err != nil {
 		s.logger.Error("could not read the documents of an activated branch", "session", s.id, "error", err)
 	}
@@ -685,7 +701,7 @@ func (s *Session) refuseBranches(ctx context.Context) error {
 // point for an edit.
 func (s *Session) replacing(ctx context.Context, replaced store.AgentResponse, edit bool) (persistent.Turn, error) {
 	customer := s.spec.CustomerID
-	questions, err := s.tree.Siblings(ctx, customer, s.id, replaced.ID, store.SiblingsOfQuestion)
+	questions, err := s.tree.Responses.Siblings(ctx, customer, s.id, replaced.ID, store.SiblingsOfQuestion)
 	if err != nil {
 		return persistent.Turn{}, err
 	}
@@ -696,7 +712,7 @@ func (s *Session) replacing(ctx context.Context, replaced store.AgentResponse, e
 		turn.Question = placeOf(len(questions)+1, len(questions)+1)
 		return turn, nil
 	}
-	replies, err := s.tree.Siblings(ctx, customer, s.id, replaced.ID, store.SiblingsOfReply)
+	replies, err := s.tree.Responses.Siblings(ctx, customer, s.id, replaced.ID, store.SiblingsOfReply)
 	if err != nil {
 		return persistent.Turn{}, err
 	}
@@ -731,7 +747,7 @@ func (s *Session) carryOnFrom(history []llm.Message) {
 // countRanges records how many hidden ranges Chat keeps for the conversation now, and warns
 // as it nears the cap. A count that cannot be read costs the metric, not the switch.
 func (s *Session) countRanges(ctx context.Context, kind string) {
-	count, err := s.tree.MergedRangeCount(ctx, s.spec.CustomerID, s.id)
+	count, err := s.tree.BranchSwitches.MergedRangeCount(ctx, s.spec.CustomerID, s.id)
 	if err != nil {
 		s.logger.Warn("could not count the conversation's hidden ranges", "session", s.id, "error", err)
 		return
@@ -757,7 +773,7 @@ const rewindPrefix = "rw"
 // unfinishedRewind is a rewind that hides target and that an earlier try left unfinished; the
 // zero switch for none.
 func (s *Session) unfinishedRewind(ctx context.Context, target string) (store.AgentBranchSwitch, error) {
-	unfinished, err := s.tree.UnfinishedBranchSwitches(ctx, s.spec.CustomerID, s.id)
+	unfinished, err := s.tree.BranchSwitches.Unfinished(ctx, s.spec.CustomerID, s.id)
 	if err != nil {
 		return store.AgentBranchSwitch{}, err
 	}
@@ -777,7 +793,7 @@ const keptQuestionPrefix = "aq"
 // unfinishedSwitch is the switch id an earlier try left unfinished, when it replaces target;
 // the zero switch for none.
 func (s *Session) unfinishedSwitch(ctx context.Context, id, target string) (store.AgentBranchSwitch, error) {
-	unfinished, err := s.tree.UnfinishedBranchSwitches(ctx, s.spec.CustomerID, s.id)
+	unfinished, err := s.tree.BranchSwitches.Unfinished(ctx, s.spec.CustomerID, s.id)
 	if err != nil {
 		return store.AgentBranchSwitch{}, err
 	}
@@ -792,7 +808,7 @@ func (s *Session) unfinishedSwitch(ctx context.Context, id, target string) (stor
 // unfinishedActivation is the activation of target an earlier try left unfinished, so it is
 // finished rather than sent again beside it; the zero switch for none.
 func (s *Session) unfinishedActivation(ctx context.Context, target string) (store.AgentBranchSwitch, error) {
-	unfinished, err := s.tree.UnfinishedBranchSwitches(ctx, s.spec.CustomerID, s.id)
+	unfinished, err := s.tree.BranchSwitches.Unfinished(ctx, s.spec.CustomerID, s.id)
 	if err != nil {
 		return store.AgentBranchSwitch{}, err
 	}
@@ -819,7 +835,7 @@ func branchOf(ctx context.Context, tree *store.Store, target store.AgentResponse
 		if top.ParentResponseID == "" {
 			break
 		}
-		parent, err := tree.SessionResponse(ctx, customer, session, top.ParentResponseID)
+		parent, err := tree.Responses.Get(ctx, customer, session, top.ParentResponseID)
 		if err != nil {
 			return store.AgentResponse{}, nil, err
 		}
@@ -829,7 +845,7 @@ func branchOf(ctx context.Context, tree *store.Store, target store.AgentResponse
 		above = append(above, parent)
 		top = parent
 	}
-	below, err := tree.BranchTail(ctx, customer, session, target.ID)
+	below, err := tree.Responses.BranchTail(ctx, customer, session, target.ID)
 	if err != nil {
 		return store.AgentResponse{}, nil, err
 	}
@@ -843,6 +859,12 @@ func branchOf(ctx context.Context, tree *store.Store, target store.AgentResponse
 // target answers, which the channel still shows. Each carries where it stands among its
 // alternatives now, not where it stood when it was hidden.
 func chosenFor(ctx context.Context, tree *store.Store, target store.AgentResponse, tail []store.AgentResponse, kept bool) ([]store.AgentBranchMessage, error) {
+	return chosenKept(ctx, tree, target, tail, kept, true)
+}
+
+// chosenKept is chosenFor, which with own answers ErrBranchGone when target's own copies are
+// gone; without, it answers what is still kept of the branch, none when nothing is.
+func chosenKept(ctx context.Context, tree *store.Store, target store.AgentResponse, tail []store.AgentResponse, kept, own bool) ([]store.AgentBranchMessage, error) {
 	customer, session := target.CustomerID, target.SessionID
 	rows := map[string]store.AgentResponse{}
 	for _, response := range tail {
@@ -859,7 +881,7 @@ func chosenFor(ctx context.Context, tree *store.Store, target store.AgentRespons
 			ids = append(ids, q)
 		}
 	}
-	copies, err := tree.BranchMessages(ctx, customer, session, ids)
+	copies, err := tree.BranchMessages.Select(ctx, customer, session, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -907,7 +929,7 @@ func chosenFor(ctx context.Context, tree *store.Store, target store.AgentRespons
 			newest[root] = m
 		}
 	}
-	if !ownCopied {
+	if own && !ownCopied {
 		return nil, stack.Wrap(ErrBranchGone)
 	}
 	chosen := make([]store.AgentBranchMessage, 0, len(newest))
@@ -951,7 +973,7 @@ func marksOf(ctx context.Context, tree *store.Store, customer, session string, r
 		}
 		row, ok := rows[m.ResponseID]
 		if !ok {
-			read, err := tree.SessionResponse(ctx, customer, session, m.ResponseID)
+			read, err := tree.Responses.Get(ctx, customer, session, m.ResponseID)
 			if err != nil {
 				return nil, err
 			}
@@ -963,7 +985,7 @@ func marksOf(ctx context.Context, tree *store.Store, customer, session string, r
 		}
 		at, ok := places[group{row.ID, of}]
 		if !ok {
-			siblings, err := tree.Siblings(ctx, customer, session, row.ID, of)
+			siblings, err := tree.Responses.Siblings(ctx, customer, session, row.ID, of)
 			if err != nil {
 				return nil, err
 			}
@@ -1002,7 +1024,7 @@ func resentFromOf(m store.AgentBranchMessage) string {
 func switchHooks(tree *store.Store) persistent.SwitchHooks {
 	return persistent.SwitchHooks{
 		Chosen: func(ctx context.Context, sw store.AgentBranchSwitch) ([]store.AgentBranchMessage, error) {
-			target, err := tree.SessionResponse(ctx, sw.CustomerID, sw.SessionID, sw.TargetResponseID)
+			target, err := tree.Responses.Get(ctx, sw.CustomerID, sw.SessionID, sw.TargetResponseID)
 			if err != nil {
 				return nil, err
 			}
@@ -1012,25 +1034,35 @@ func switchHooks(tree *store.Store) persistent.SwitchHooks {
 			if err != nil {
 				return nil, err
 			}
-			return chosenFor(ctx, tree, top, tail, keptQuestion(sw.ID))
+			// Copies deleted after the switch began, as Stream Chat deleting the messages
+			// deletes them, leave what is still kept to send again: the switch finishes with
+			// that, none when nothing is, rather than failing every later open.
+			chosen, err := chosenKept(ctx, tree, top, tail, keptQuestion(sw.ID), false)
+			if err != nil {
+				return nil, err
+			}
+			if chosen == nil {
+				chosen = []store.AgentBranchMessage{}
+			}
+			return chosen, nil
 		},
 		Switched: func(ctx context.Context, sw store.AgentBranchSwitch) error {
 			leaf := ""
 			if sw.Kind == store.SwitchActivate {
-				tail, err := tree.BranchTail(ctx, sw.CustomerID, sw.SessionID, sw.TargetResponseID)
+				tail, err := tree.Responses.BranchTail(ctx, sw.CustomerID, sw.SessionID, sw.TargetResponseID)
 				if err != nil {
 					return err
 				}
 				leaf = tail[len(tail)-1].ID
 			} else {
-				target, err := tree.SessionResponse(ctx, sw.CustomerID, sw.SessionID, sw.TargetResponseID)
+				target, err := tree.Responses.Get(ctx, sw.CustomerID, sw.SessionID, sw.TargetResponseID)
 				if err != nil {
 					return err
 				}
 				leaf = target.ParentResponseID
 			}
 			// The turns asked after the switch began are on the conversation the person sees.
-			return tree.MoveActivePathUntil(ctx, sw.CustomerID, sw.SessionID, leaf, time.Now().UTC(), sw.CreatedAt)
+			return tree.Responses.MoveActivePathUntil(ctx, sw.CustomerID, sw.SessionID, leaf, time.Now().UTC(), sw.CreatedAt)
 		},
 	}
 }

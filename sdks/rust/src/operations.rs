@@ -319,6 +319,45 @@ impl Client {
         )
         .await
     }
+    /// Change one contact of a draft
+    ///
+    /// `PATCH /v1/agents/campaigns/{id}/contacts/{contact_id}` (`updateCampaignContact`).
+    pub async fn update_campaign_contact(
+        &self,
+        id: &str,
+        contact_id: &str,
+        body: &types::ContactUpdateRequest,
+    ) -> Result<types::Contact> {
+        self.send(
+            Method::PATCH,
+            &format!(
+                "/v1/agents/campaigns/{id}/contacts/{contact_id}",
+                id = segment(id),
+                contact_id = segment(contact_id)
+            ),
+            None::<&()>,
+            Some(body),
+            "updateCampaignContact",
+        )
+        .await
+    }
+    /// Remove one contact of a draft
+    ///
+    /// `DELETE /v1/agents/campaigns/{id}/contacts/{contact_id}` (`deleteCampaignContact`).
+    pub async fn delete_campaign_contact(&self, id: &str, contact_id: &str) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!(
+                "/v1/agents/campaigns/{id}/contacts/{contact_id}",
+                id = segment(id),
+                contact_id = segment(contact_id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "deleteCampaignContact",
+        )
+        .await
+    }
     /// Ring a contact no more
     ///
     /// `POST /v1/agents/campaigns/{id}/contacts/{contact_id}/stop` (`stopCampaignContact`).
@@ -431,13 +470,13 @@ impl Client {
     /// `POST /v1/agents/channels` (`connectChannel`).
     pub async fn connect_channel(
         &self,
-        body: Option<&types::ConnectChannelRequest>,
+        body: &types::ConnectChannelRequest,
     ) -> Result<types::ChannelAccount> {
         self.send(
             Method::POST,
             "/v1/agents/channels",
             None::<&()>,
-            body,
+            Some(body),
             "connectChannel",
         )
         .await
@@ -460,13 +499,13 @@ impl Client {
     /// `POST /v1/agents/channels/links` (`linkChannelNumber`).
     pub async fn link_channel_number(
         &self,
-        body: Option<&types::LinkChannelRequest>,
+        body: &types::LinkChannelRequest,
     ) -> Result<types::ChannelLink> {
         self.send(
             Method::POST,
             "/v1/agents/channels/links",
             None::<&()>,
-            body,
+            Some(body),
             "linkChannelNumber",
         )
         .await
@@ -912,7 +951,7 @@ impl Client {
         )
         .await
     }
-    /// Add a custom MCP connector
+    /// Add a custom connector
     ///
     /// `POST /v1/agents/connectors` (`createConnector`).
     pub async fn create_connector(
@@ -1448,11 +1487,15 @@ impl Client {
     /// Redacted structured log details scoped to the customer
     ///
     /// `GET /v1/agents/logs/{id}` (`getAgentLog`).
-    pub async fn get_agent_log(&self, id: &str) -> Result<types::AgentLog> {
+    pub async fn get_agent_log(
+        &self,
+        id: &str,
+        query: &GetAgentLogQuery,
+    ) -> Result<types::AgentLog> {
         self.send(
             Method::GET,
             &format!("/v1/agents/logs/{id}", id = segment(id)),
-            None::<&()>,
+            Some(query),
             None::<&()>,
             "getAgentLog",
         )
@@ -1876,6 +1919,23 @@ impl Client {
         )
         .await
     }
+    /// What one session taught the memory store
+    ///
+    /// `GET /v1/agents/sessions/{id}/memories` (`listSessionMemories`).
+    pub async fn list_session_memories(
+        &self,
+        id: &str,
+        query: &ListSessionMemoriesQuery,
+    ) -> Result<types::MemoryPage> {
+        self.send(
+            Method::GET,
+            &format!("/v1/agents/sessions/{id}/memories", id = segment(id)),
+            Some(query),
+            None::<&()>,
+            "listSessionMemories",
+        )
+        .await
+    }
     /// Delete what one session remembered
     ///
     /// `DELETE /v1/agents/sessions/{id}/memories` (`deleteSessionMemories`).
@@ -2095,6 +2155,19 @@ impl Client {
         )
         .await
     }
+    /// What a session's models read and wrote, and what their prompts were made of
+    ///
+    /// `GET /v1/agents/sessions/{id}/tokens` (`getSessionTokens`).
+    pub async fn get_session_tokens(&self, id: &str) -> Result<types::CallTokens> {
+        self.send(
+            Method::GET,
+            &format!("/v1/agents/sessions/{id}/tokens", id = segment(id)),
+            None::<&()>,
+            None::<&()>,
+            "getSessionTokens",
+        )
+        .await
+    }
     /// List the tools a session's model is offered
     ///
     /// `GET /v1/agents/sessions/{id}/tools` (`listSessionTools`).
@@ -2105,6 +2178,40 @@ impl Client {
             None::<&()>,
             None::<&()>,
             "listSessionTools",
+        )
+        .await
+    }
+    /// Give a running session more of the caller's tools
+    ///
+    /// `POST /v1/agents/sessions/{id}/tools` (`addSessionTools`).
+    pub async fn add_session_tools(
+        &self,
+        id: &str,
+        body: &types::AddSessionToolsRequest,
+    ) -> Result<()> {
+        self.send(
+            Method::POST,
+            &format!("/v1/agents/sessions/{id}/tools", id = segment(id)),
+            None::<&()>,
+            Some(body),
+            "addSessionTools",
+        )
+        .await
+    }
+    /// Withdraw one of the caller's tools from a running session
+    ///
+    /// `DELETE /v1/agents/sessions/{id}/tools/{name}` (`removeSessionTool`).
+    pub async fn remove_session_tool(&self, id: &str, name: &str) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!(
+                "/v1/agents/sessions/{id}/tools/{name}",
+                id = segment(id),
+                name = segment(name)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "removeSessionTool",
         )
         .await
     }
@@ -2389,6 +2496,26 @@ impl Client {
             None::<&()>,
             None::<&()>,
             "deleteUserConnections",
+        )
+        .await
+    }
+    /// What is remembered about one user
+    ///
+    /// `GET /v1/agents/users/{user_id}/memories` (`listUserMemories`).
+    pub async fn list_user_memories(
+        &self,
+        user_id: &str,
+        query: &ListUserMemoriesQuery,
+    ) -> Result<types::MemoryPage> {
+        self.send(
+            Method::GET,
+            &format!(
+                "/v1/agents/users/{user_id}/memories",
+                user_id = segment(user_id)
+            ),
+            Some(query),
+            None::<&()>,
+            "listUserMemories",
         )
         .await
     }
@@ -2688,6 +2815,149 @@ impl Client {
         )
         .await
     }
+    /// List every organization's Agents activity by day
+    ///
+    /// `GET /v1/manage/activity` (`listActivity`).
+    pub async fn list_activity(&self, query: &ListActivityQuery) -> Result<types::ActivityPage> {
+        self.send(
+            Method::GET,
+            "/v1/manage/activity",
+            Some(query),
+            None::<&()>,
+            "listActivity",
+        )
+        .await
+    }
+    /// Create or update an app
+    ///
+    /// `PUT /v1/manage/apps/{app_id}` (`upsertApp`).
+    pub async fn upsert_app(
+        &self,
+        app_id: &str,
+        body: &types::UpsertAppRequest,
+    ) -> Result<types::ManagedApp> {
+        self.send(
+            Method::PUT,
+            &format!("/v1/manage/apps/{app_id}", app_id = segment(app_id)),
+            None::<&()>,
+            Some(body),
+            "upsertApp",
+        )
+        .await
+    }
+    /// Make Stream's own app a customer's provider app
+    ///
+    /// `PUT /v1/manage/apps/{app_id}/connectors/{id}/provider-app` (`setOperatorProviderApp`).
+    pub async fn set_operator_provider_app(
+        &self,
+        app_id: &str,
+        id: &str,
+    ) -> Result<types::ConnectorProviderApp> {
+        self.send(
+            Method::PUT,
+            &format!(
+                "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+                app_id = segment(app_id),
+                id = segment(id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "setOperatorProviderApp",
+        )
+        .await
+    }
+    /// Stop Stream's own app being a customer's provider app
+    ///
+    /// `DELETE /v1/manage/apps/{app_id}/connectors/{id}/provider-app` (`deleteOperatorProviderApp`).
+    pub async fn delete_operator_provider_app(&self, app_id: &str, id: &str) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!(
+                "/v1/manage/apps/{app_id}/connectors/{id}/provider-app",
+                app_id = segment(app_id),
+                id = segment(id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "deleteOperatorProviderApp",
+        )
+        .await
+    }
+    /// Get why an app's telephony is suspended
+    ///
+    /// `GET /v1/manage/apps/{app_id}/telephony-suspension` (`getTelephonySuspension`).
+    pub async fn get_telephony_suspension(
+        &self,
+        app_id: &str,
+    ) -> Result<types::TelephonySuspension> {
+        self.send(
+            Method::GET,
+            &format!(
+                "/v1/manage/apps/{app_id}/telephony-suspension",
+                app_id = segment(app_id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "getTelephonySuspension",
+        )
+        .await
+    }
+    /// Suspend an app's telephony
+    ///
+    /// `PUT /v1/manage/apps/{app_id}/telephony-suspension` (`suspendTelephony`).
+    pub async fn suspend_telephony(
+        &self,
+        app_id: &str,
+        body: &types::SuspendTelephonyRequest,
+    ) -> Result<types::TelephonySuspension> {
+        self.send(
+            Method::PUT,
+            &format!(
+                "/v1/manage/apps/{app_id}/telephony-suspension",
+                app_id = segment(app_id)
+            ),
+            None::<&()>,
+            Some(body),
+            "suspendTelephony",
+        )
+        .await
+    }
+    /// Lift an app's telephony suspension
+    ///
+    /// `DELETE /v1/manage/apps/{app_id}/telephony-suspension` (`liftTelephonySuspension`).
+    pub async fn lift_telephony_suspension(&self, app_id: &str) -> Result<()> {
+        self.send(
+            Method::DELETE,
+            &format!(
+                "/v1/manage/apps/{app_id}/telephony-suspension",
+                app_id = segment(app_id)
+            ),
+            None::<&()>,
+            None::<&()>,
+            "liftTelephonySuspension",
+        )
+        .await
+    }
+    /// Create or update an organization
+    ///
+    /// `PUT /v1/manage/organizations/{organization_id}` (`upsertOrganization`).
+    pub async fn upsert_organization(
+        &self,
+        organization_id: &str,
+        body: &types::UpsertOrganizationRequest,
+    ) -> Result<types::ManagedOrganization> {
+        self.send(
+            Method::PUT,
+            &format!(
+                "/v1/manage/organizations/{organization_id}",
+                organization_id = segment(organization_id)
+            ),
+            None::<&()>,
+            Some(body),
+            "upsertOrganization",
+        )
+        .await
+    }
     /// Read a customer's policy
     ///
     /// `GET /v1/manage/organizations/{organization_id}/policies/{scope}/{id}` (`getCustomerPolicy`).
@@ -2732,6 +3002,26 @@ impl Client {
             None::<&()>,
             Some(body),
             "updateCustomerPolicy",
+        )
+        .await
+    }
+    /// Get an organization's Agents activity
+    ///
+    /// `GET /v1/manage/orgs/{org_id}/activity` (`getOrganizationActivity`).
+    pub async fn get_organization_activity(
+        &self,
+        org_id: &str,
+        query: &GetOrganizationActivityQuery,
+    ) -> Result<types::OrganizationActivity> {
+        self.send(
+            Method::GET,
+            &format!(
+                "/v1/manage/orgs/{org_id}/activity",
+                org_id = segment(org_id)
+            ),
+            Some(query),
+            None::<&()>,
+            "getOrganizationActivity",
         )
         .await
     }
@@ -3023,6 +3313,19 @@ impl Client {
         )
         .await
     }
+    /// Aggregate request rows into a rollup table
+    ///
+    /// `POST /v1/manage/stats/rollup` (`runRollup`).
+    pub async fn run_rollup(&self, body: &types::RollupRequest) -> Result<types::RollupResult> {
+        self.send(
+            Method::POST,
+            "/v1/manage/stats/rollup",
+            None::<&()>,
+            Some(body),
+            "runRollup",
+        )
+        .await
+    }
     /// Check a management call gets through
     ///
     /// `GET /v1/manage/status` (`getManageStatus`).
@@ -3052,146 +3355,16 @@ impl Client {
         )
         .await
     }
-    /// Read the text of one page, and return it as Markdown
-    ///
-    /// `POST /v1/ocr` (`readPage`).
-    pub async fn read_page(&self, body: &types::OcrRequest) -> Result<types::OcrResult> {
-        self.send(Method::POST, "/v1/ocr", None::<&()>, Some(body), "readPage")
-            .await
-    }
-    /// Make Stream's own app a customer's provider app
-    ///
-    /// `PUT /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` (`setOperatorProviderApp`).
-    pub async fn set_operator_provider_app(
-        &self,
-        customer_id: &str,
-        id: &str,
-    ) -> Result<types::ConnectorProviderApp> {
-        self.send(
-            Method::PUT,
-            &format!(
-                "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
-                customer_id = segment(customer_id),
-                id = segment(id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "setOperatorProviderApp",
-        )
-        .await
-    }
-    /// Stop Stream's own app being a customer's provider app
-    ///
-    /// `DELETE /v1/ops/customers/{customer_id}/connectors/{id}/provider-app` (`deleteOperatorProviderApp`).
-    pub async fn delete_operator_provider_app(&self, customer_id: &str, id: &str) -> Result<()> {
-        self.send(
-            Method::DELETE,
-            &format!(
-                "/v1/ops/customers/{customer_id}/connectors/{id}/provider-app",
-                customer_id = segment(customer_id),
-                id = segment(id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "deleteOperatorProviderApp",
-        )
-        .await
-    }
-    /// Get why an app's telephony is suspended
-    ///
-    /// `GET /v1/ops/customers/{customer_id}/telephony-suspension` (`getTelephonySuspension`).
-    pub async fn get_telephony_suspension(
-        &self,
-        customer_id: &str,
-    ) -> Result<types::TelephonySuspension> {
-        self.send(
-            Method::GET,
-            &format!(
-                "/v1/ops/customers/{customer_id}/telephony-suspension",
-                customer_id = segment(customer_id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "getTelephonySuspension",
-        )
-        .await
-    }
-    /// Suspend an app's telephony
-    ///
-    /// `PUT /v1/ops/customers/{customer_id}/telephony-suspension` (`suspendTelephony`).
-    pub async fn suspend_telephony(
-        &self,
-        customer_id: &str,
-        body: Option<&types::SuspendTelephonyRequest>,
-    ) -> Result<types::TelephonySuspension> {
-        self.send(
-            Method::PUT,
-            &format!(
-                "/v1/ops/customers/{customer_id}/telephony-suspension",
-                customer_id = segment(customer_id)
-            ),
-            None::<&()>,
-            body,
-            "suspendTelephony",
-        )
-        .await
-    }
-    /// Lift an app's telephony suspension
-    ///
-    /// `DELETE /v1/ops/customers/{customer_id}/telephony-suspension` (`liftTelephonySuspension`).
-    pub async fn lift_telephony_suspension(&self, customer_id: &str) -> Result<()> {
-        self.send(
-            Method::DELETE,
-            &format!(
-                "/v1/ops/customers/{customer_id}/telephony-suspension",
-                customer_id = segment(customer_id)
-            ),
-            None::<&()>,
-            None::<&()>,
-            "liftTelephonySuspension",
-        )
-        .await
-    }
-    /// Get an organization's Agents activity
-    ///
-    /// `GET /v1/ops/orgs/{org_id}/activity` (`getOrganizationActivity`).
-    pub async fn get_organization_activity(
-        &self,
-        org_id: &str,
-        query: &GetOrganizationActivityQuery,
-    ) -> Result<types::OrganizationActivity> {
-        self.send(
-            Method::GET,
-            &format!("/v1/ops/orgs/{org_id}/activity", org_id = segment(org_id)),
-            Some(query),
-            None::<&()>,
-            "getOrganizationActivity",
-        )
-        .await
-    }
-    /// Aggregate request rows into a rollup table
-    ///
-    /// `POST /v1/ops/stats/rollup` (`runRollup`).
-    pub async fn run_rollup(&self, body: &types::RollupRequest) -> Result<types::RollupResult> {
-        self.send(
-            Method::POST,
-            "/v1/ops/stats/rollup",
-            None::<&()>,
-            Some(body),
-            "runRollup",
-        )
-        .await
-    }
     /// List use cases waiting on Stream
     ///
-    /// `GET /v1/ops/use-cases` (`listUseCasesForReview`).
+    /// `GET /v1/manage/use-cases` (`listUseCasesForReview`).
     pub async fn list_use_cases_for_review(
         &self,
         query: &ListUseCasesForReviewQuery,
     ) -> Result<types::ReviewQueue> {
         self.send(
             Method::GET,
-            "/v1/ops/use-cases",
+            "/v1/manage/use-cases",
             Some(query),
             None::<&()>,
             "listUseCasesForReview",
@@ -3200,11 +3373,11 @@ impl Client {
     }
     /// Get a use case to review
     ///
-    /// `GET /v1/ops/use-cases/{id}` (`getUseCaseForReview`).
+    /// `GET /v1/manage/use-cases/{id}` (`getUseCaseForReview`).
     pub async fn get_use_case_for_review(&self, id: &str) -> Result<types::UseCaseForReview> {
         self.send(
             Method::GET,
-            &format!("/v1/ops/use-cases/{id}", id = segment(id)),
+            &format!("/v1/manage/use-cases/{id}", id = segment(id)),
             None::<&()>,
             None::<&()>,
             "getUseCaseForReview",
@@ -3213,20 +3386,27 @@ impl Client {
     }
     /// Review a submitted use case
     ///
-    /// `POST /v1/ops/use-cases/{id}/review` (`reviewUseCase`).
+    /// `POST /v1/manage/use-cases/{id}/review` (`reviewUseCase`).
     pub async fn review_use_case(
         &self,
         id: &str,
-        body: Option<&types::ReviewUseCaseRequest>,
+        body: &types::ReviewUseCaseRequest,
     ) -> Result<types::UseCaseForReview> {
         self.send(
             Method::POST,
-            &format!("/v1/ops/use-cases/{id}/review", id = segment(id)),
+            &format!("/v1/manage/use-cases/{id}/review", id = segment(id)),
             None::<&()>,
-            body,
+            Some(body),
             "reviewUseCase",
         )
         .await
+    }
+    /// Read the text of one page, and return it as Markdown
+    ///
+    /// `POST /v1/ocr` (`readPage`).
+    pub async fn read_page(&self, body: &types::OcrRequest) -> Result<types::OcrResult> {
+        self.send(Method::POST, "/v1/ocr", None::<&()>, Some(body), "readPage")
+            .await
     }
     /// Get the business profile
     ///
@@ -3246,13 +3426,13 @@ impl Client {
     /// `PUT /v1/phone/business-profile` (`saveBusinessProfile`).
     pub async fn save_business_profile(
         &self,
-        body: Option<&types::BusinessProfileRequest>,
+        body: &types::BusinessProfileRequest,
     ) -> Result<types::BusinessProfile> {
         self.send(
             Method::PUT,
             "/v1/phone/business-profile",
             None::<&()>,
-            body,
+            Some(body),
             "saveBusinessProfile",
         )
         .await
@@ -3498,15 +3678,12 @@ impl Client {
     /// Record an opt-out
     ///
     /// `POST /v1/phone/opt-outs` (`createOptOut`).
-    pub async fn create_opt_out(
-        &self,
-        body: Option<&types::CreateOptOutRequest>,
-    ) -> Result<types::OptOut> {
+    pub async fn create_opt_out(&self, body: &types::CreateOptOutRequest) -> Result<types::OptOut> {
         self.send(
             Method::POST,
             "/v1/phone/opt-outs",
             None::<&()>,
-            body,
+            Some(body),
             "createOptOut",
         )
         .await
@@ -3542,13 +3719,13 @@ impl Client {
     /// `PUT /v1/phone/sandbox/recipients` (`setSandboxRecipients`).
     pub async fn set_sandbox_recipients(
         &self,
-        body: Option<&types::SetSandboxRecipientsRequest>,
+        body: &types::SetSandboxRecipientsRequest,
     ) -> Result<types::PhoneSandbox> {
         self.send(
             Method::PUT,
             "/v1/phone/sandbox/recipients",
             None::<&()>,
-            body,
+            Some(body),
             "setSandboxRecipients",
         )
         .await
@@ -3671,15 +3848,12 @@ impl Client {
     /// Create a 10DLC use case
     ///
     /// `POST /v1/phone/use-cases` (`createUseCase`).
-    pub async fn create_use_case(
-        &self,
-        body: Option<&types::UseCaseRequest>,
-    ) -> Result<types::UseCase> {
+    pub async fn create_use_case(&self, body: &types::UseCaseRequest) -> Result<types::UseCase> {
         self.send(
             Method::POST,
             "/v1/phone/use-cases",
             None::<&()>,
-            body,
+            Some(body),
             "createUseCase",
         )
         .await
@@ -3703,13 +3877,13 @@ impl Client {
     pub async fn update_use_case(
         &self,
         id: &str,
-        body: Option<&types::UseCaseRequest>,
+        body: &types::UseCaseRequest,
     ) -> Result<types::UseCase> {
         self.send(
             Method::PUT,
             &format!("/v1/phone/use-cases/{id}", id = segment(id)),
             None::<&()>,
-            body,
+            Some(body),
             "updateUseCase",
         )
         .await
@@ -3989,6 +4163,22 @@ impl Client {
             None::<&()>,
             None::<&()>,
             "getAppSettings",
+        )
+        .await
+    }
+    /// Change the calling app's settings
+    ///
+    /// `PATCH /v1/settings/app` (`updateAppSettings`).
+    pub async fn update_app_settings(
+        &self,
+        body: &types::UpdateAppSettings,
+    ) -> Result<types::AppSettings> {
+        self.send(
+            Method::PATCH,
+            "/v1/settings/app",
+            None::<&()>,
+            Some(body),
+            "updateAppSettings",
         )
         .await
     }
@@ -4424,6 +4614,9 @@ pub struct ListCallsQuery {
     /// Narrow to one agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
+    /// Narrow to the calls of one session, which starts a new one each time voice is started or stopped on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// Narrow to the calls one campaign placed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub campaign_id: Option<String>,
@@ -4440,7 +4633,7 @@ pub struct ListCallsQuery {
 /// The query string `getCallEvents` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct GetCallEventsQuery {
-    /// How many to return, oldest first.
+    /// How many to return, oldest first. Up to the 10000 a call keeps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
 }
@@ -4486,7 +4679,7 @@ pub struct ListAgentConfigsQuery {
 /// The query string `listConnections` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ListConnectionsQuery {
-    /// app lists the app's own; user lists those of the user the backend acts for, named by X-Stream-User-Id, or every user's when it names none. Omitted is app.
+    /// app lists the app's own; user lists those of the user named in the backend JWT's user_id claim, or every user's when the claim is omitted. Omitted is app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_type: Option<String>,
     /// Keeps one connector's.
@@ -4515,6 +4708,9 @@ pub struct ListConnectionInvocationsQuery {
     /// The next_cursor of the previous page. Omitted is the first page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    /// The region whose calls to list, as X-Shard or a session's region names it. Each region keeps the calls it ran. Omitted is the region answering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 /// The query string `listConnectorAudit` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -4637,10 +4833,20 @@ pub struct ListAgentLogsQuery {
     pub from: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering; session_id reads the session's region instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
+}
+/// The query string `getAgentLog` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GetAgentLogQuery {
+    /// The region whose logs to read, as X-Shard or a session's region names it. Each region keeps the logs of what ran there. Omitted is the region answering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
 }
 /// The query string `listCustomModels` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -4692,6 +4898,16 @@ pub struct ListScheduledTasksQuery {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ListScheduledTaskRunsQuery {
     /// Up to 200. Omitted is 25.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// The next_cursor of the previous page. Omitted is the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+/// The query string `listSessionMemories` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ListSessionMemoriesQuery {
+    /// Up to 200. Omitted is 50.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
     /// The next_cursor of the previous page. Omitted is the first page.
@@ -4751,6 +4967,7 @@ pub struct ListSimulationRunsQuery {
     pub simulation_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
+    /// Up to 500. Omitted is 50.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<i64>,
 }
@@ -4760,6 +4977,16 @@ pub struct ListSkillsQuery {
     /// Only the skills belonging to this agent config. Omit for every skill the customer has, across all of their agents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_id: Option<String>,
+}
+/// The query string `listUserMemories` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ListUserMemoriesQuery {
+    /// Up to 200. Omitted is 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// The next_cursor of the previous page. Omitted is the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 /// The query string `listLibraryVoices` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -4783,6 +5010,35 @@ pub struct ImportDataQuery {
     /// Write an export's rows over what an app that already has data here holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub full: Option<bool>,
+}
+/// The query string `listActivity` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ListActivityQuery {
+    /// The first UTC day read, YYYY-MM-DD.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The last UTC day read, YYYY-MM-DD, included. At most 400 days from from on, both included, and not before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// Narrow to the rows that name this organization. Empty is no filter. One with no row is an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    /// Narrow to this app's rows. Empty is no filter. One with no row is an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    /// Up to 1000. Omitted is 500.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// The next_cursor of the previous page, sent with the same from, to, org_id and app_id. A cursor sent with others is refused.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+/// The query string `getOrganizationActivity` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct GetOrganizationActivityQuery {
+    /// Read from this on, at most 90 days ago. Omitted is 30 days ago.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
 }
 /// The query string `getActivePriceList` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -4893,13 +5149,6 @@ pub struct ManageListTeamsQuery {
     pub app_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<String>,
-}
-/// The query string `getOrganizationActivity` takes. A field left `None` is left out.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct GetOrganizationActivityQuery {
-    /// Read from this on, at most 90 days ago. Omitted is 30 days ago.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub since: Option<String>,
 }
 /// The query string `listUseCasesForReview` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -5098,6 +5347,9 @@ pub struct GetAgentStatsQuery {
     /// End of the window, exclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The id of an agent config: only its sessions are counted. Omitted is every agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
 }
 /// The query string `getSpend` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -5116,7 +5368,7 @@ pub struct GetSpendQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// Only count requests carrying every one of these cost labels, each written "key:value". Repeat for several.
@@ -5166,7 +5418,7 @@ pub struct GetTurnStatsQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }
@@ -5222,7 +5474,7 @@ pub struct GetStatsQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// Only count requests carrying every one of these cost labels, each written "key:value". Repeat for several. Filtering reads the request rows rather than the rollups, since a rollup bucket no longer knows which labels its requests carried.
@@ -5240,7 +5492,7 @@ pub struct GetTagStatsQuery {
     /// Start of the window, inclusive.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
-    /// End of the window, exclusive.
+    /// End of the window, exclusive. The window is at most 31 days with granularity hourly, and at most 400 days with daily, counted up to now: an end in the future adds nothing to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
 }

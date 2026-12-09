@@ -86,6 +86,7 @@ func (s *Server) hearVoiceNote(ctx context.Context, spec session.Spec, source, h
 	defer cancel()
 	note, err := voiceNoteAt(ctx, s.imageHTTP, source)
 	if err != nil {
+		recordFailure(ctx, withoutURL(err), "")
 		return conversation.VoiceNote{}, invalidRequest(fmt.Sprintf("the voice note could not be used: %v", err))
 	}
 	if heard != "" {
@@ -93,7 +94,7 @@ func (s *Server) hearVoiceNote(ctx context.Context, spec session.Spec, source, h
 		return note, nil
 	}
 
-	held, recording := recordingOf(options.STT{Languages: spec.LanguageHints}, "", note.Audio)
+	held, recording := buildRecording(options.STT{Languages: spec.LanguageHints}, "", note.Audio)
 	transcript, _, failure := s.streams.Transcriptions.Transcribe(routing.WithAttribution(ctx, spec.Attribution),
 		sttrouter.Recording{CustomerID: spec.CustomerID, Tags: spec.Tags, AgentID: spec.AgentID, CallID: spec.CallID, Region: spec.Region,
 			Options: held, Source: recording})
@@ -101,7 +102,7 @@ func (s *Server) hearVoiceNote(ctx context.Context, spec session.Spec, source, h
 		return conversation.VoiceNote{}, answer
 	}
 	if failure != nil {
-		return conversation.VoiceNote{}, modelFailed(failure)
+		return conversation.VoiceNote{}, modelFailed(ctx, failure)
 	}
 	note.Heard = strings.TrimSpace(transcript.Text)
 	if note.Heard == "" {

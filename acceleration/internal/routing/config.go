@@ -193,11 +193,11 @@ type Usage struct {
 	Requests int64
 }
 
-// tagLimit caps how many labels one request may carry, and tagValueLimit how long each
+// TagLimit caps how many labels one request may carry, and tagValueLimit how long each
 // one may be. Every label becomes a row in the tag rollups, so an unbounded map would
 // turn the aggregates back into one row per request.
 const (
-	tagLimit      = 16
+	TagLimit      = 16
 	tagValueLimit = 256
 )
 
@@ -214,8 +214,8 @@ type Tags map[string]string
 
 // Validate reports the first label the rollups could not carry.
 func (t Tags) Validate() error {
-	if len(t) > tagLimit {
-		return stack.Wrap(fmt.Errorf("routing: at most %d tags are allowed, got %d", tagLimit, len(t)))
+	if len(t) > TagLimit {
+		return stack.Wrap(fmt.Errorf("routing: at most %d tags are allowed, got %d", TagLimit, len(t)))
 	}
 	// Sorted so a request with two bad labels always reports the same one.
 	for _, key := range slices.Sorted(maps.Keys(t)) {
@@ -227,6 +227,15 @@ func (t Tags) Validate() error {
 		}
 	}
 	return nil
+}
+
+// ModelVoice is a built-in voice a native speech model accepts by ID.
+type ModelVoice struct {
+	ID          string `yaml:"id"`
+	Name        string `yaml:"name"`
+	Description string `yaml:"description"`
+	Gender      string `yaml:"gender"`
+	Default     bool   `yaml:"default"`
 }
 
 // ProviderConfig declares what one provider and model combination can do.
@@ -242,6 +251,9 @@ type ProviderConfig struct {
 	Description string `yaml:"description"`
 	// Languages are the ISO codes the model handles.
 	Languages []string `yaml:"languages"`
+	// Voices are the built-in voices a native speech model accepts by ID. Empty for
+	// modalities whose voices come from a voice library or that do not speak.
+	Voices []ModelVoice `yaml:"voices"`
 	// Realtime is false for models that only make sense off the live path.
 	Realtime bool `yaml:"realtime"`
 	// Tier is what the model optimises for. It defaults to low-latency, since a model
@@ -278,6 +290,10 @@ type ProviderConfig struct {
 	// Local is a model this deployment runs itself. With no price it is free rather than
 	// unpriced.
 	Local bool `yaml:"local"`
+	// ExplicitOnly keeps a model out of capability shortcuts unless an alias names it
+	// outright in Only, so it can declare its real languages and appear in the provider
+	// list while still being reached only by name.
+	ExplicitOnly bool `yaml:"explicit_only"`
 	// Region is where this instance runs its work, such as pricing.RegionUS, which picks the
 	// entries it is priced by. A parsed config always names one: parsing sets
 	// pricing.DefaultRegion where router.yaml leaves it out. Empty, in a config built in code,
@@ -289,8 +305,8 @@ type ProviderConfig struct {
 	// itself (OverrideRegion). Only a factory that honors OverrideBaseURL takes one.
 	Endpoint string `yaml:"endpoint"`
 	// APIKeyEnv names the environment variable holding this instance's key, in place of the
-	// vendor's own variable. It is read once, when the router starts, which fails when it is
-	// unset or empty. Only a factory that honors OverrideAPIKey takes one.
+	// vendor's own variable. It is read once, when the router starts, which fails when neither
+	// it nor NAME_1, NAME_2 and on holds a key. Only a factory that honors OverrideAPIKey takes one.
 	APIKeyEnv string `yaml:"api_key_env"`
 	// BYOK is an instance built with the customer's own key, whose vendor bills the customer:
 	// its work is priced by the BYOK entries. It is never read from a file.
@@ -399,7 +415,11 @@ type Alias struct {
 
 // matches reports whether a provider satisfies the alias.
 func (a Alias) matches(provider ProviderConfig) bool {
-	if len(a.Only) > 0 && !slices.Contains(a.Only, provider.Name()) {
+	if len(a.Only) > 0 {
+		if !slices.Contains(a.Only, provider.Name()) {
+			return false
+		}
+	} else if provider.ExplicitOnly {
 		return false
 	}
 	if a.RequireRealtime && !provider.Realtime {
@@ -683,6 +703,23 @@ func (c ModalityConfig) validate() error {
 		if provider.APIKeyEnv != "" && !envName.MatchString(provider.APIKeyEnv) {
 			return fmt.Errorf("%s declares api_key_env %q: it names an environment variable, such as ANTHROPIC_EU_API_KEY",
 				instanceOf(provider), provider.APIKeyEnv)
+		}
+		voices := make(map[string]struct{}, len(provider.Voices))
+		defaults := 0
+		for _, voice := range provider.Voices {
+			if voice.ID == "" || voice.Name == "" {
+				return fmt.Errorf("%s declares a voice without both id and name", provider.Name())
+			}
+			if _, duplicate := voices[voice.ID]; duplicate {
+				return fmt.Errorf("%s declares voice %q twice", provider.Name(), voice.ID)
+			}
+			voices[voice.ID] = struct{}{}
+			if voice.Default {
+				defaults++
+			}
+		}
+		if defaults > 1 {
+			return fmt.Errorf("%s declares %d default voices, at most one is allowed", provider.Name(), defaults)
 		}
 		if _, duplicate := seen[instanceOf(provider)]; duplicate {
 			return fmt.Errorf("%s is declared twice", instanceOf(provider))

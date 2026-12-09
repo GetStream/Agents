@@ -17,10 +17,12 @@ import {
   type Folder,
   type GuestStore,
   type Schemas,
+  isLive,
 } from "../src/index.js";
-import { loadFolder, parseDeclaration, parseSkill } from "../src/node.js";
+import { loadFolder } from "../src/node.js";
 import * as stream from "../src/stream.js";
 import { TestRouter } from "./router.js";
+import { parseDeclaration, parseSkill } from "../src/folder.js";
 
 const row: Schemas["Session"] = {
   id: "session-1",
@@ -60,12 +62,12 @@ describe("production hardening", () => {
 
   it("preserves an existing conversation when its watcher cannot connect", async () => {
     router.refuseSockets(() => true);
-    await assert.rejects(() => api.agent("support").sessions.resume(row.id));
+    await assert.rejects(() => api.agent("support").sessions.attach(row.id));
     assert.equal(router.requestsTo("POST", "/v1/agents/sessions/session-1/stop").length, 0);
   });
 
   it("stops a remote conversation even after its watcher was lost", async () => {
-    const session = await Session.open(api, {});
+    const session = await Session.open(api, {}, { reconnect: false });
     const connection = await router.socket();
     connection.socket.close(1011, "router restarting");
     await session.wait();
@@ -86,7 +88,7 @@ describe("production hardening", () => {
       assert.equal(cause.status, 503);
       return true;
     });
-    assert.equal(session.live, true);
+    assert.equal(isLive(session.state.getLatestValue()), true);
     router.serve("POST", "/v1/agents/sessions/session-1/stop", { status: 204 });
     await session.close();
   });
@@ -94,8 +96,8 @@ describe("production hardening", () => {
   it("ends unwatched sessions locally after a successful HTTP shutdown", async () => {
     const session = await Session.open(api, {}, { watch: false });
     await session.close();
-    assert.equal(session.live, false);
-    assert.equal(session.state.get().kind, "ended");
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
     const events = [];
     for await (const event of session.events()) {
       events.push(event);
@@ -107,16 +109,43 @@ describe("production hardening", () => {
     const session = await Session.open(api, {}, { watch: false });
     router.serve("POST", "/v1/agents/sessions/session-1/stop", {
       status: 404,
-      body: { error: { message: "no such session", code: "session_not_found" } },
+      body: { error: { message: "no such session", type: "not_found", code: "not_found" } },
     });
     await session.close();
-    assert.equal(session.live, false);
-    assert.equal(session.state.get().kind, "ended");
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
   });
 
-  it("refuses two hosted agents whose tool names would select the wrong implementation", () => {
-    const first = api.agent("first");
-    const second = api.agent("second");
+  it("accepts shutdown when a router that is not updated already stopped the session", async () => {
+    const session = await Session.open(api, {}, { watch: false });
+    router.serve("POST", "/v1/agents/sessions/session-1/stop", {
+      status: 404,
+      body: { error: { message: "no such session", type: "not_found", code: "session_not_found" } },
+    });
+    await session.close();
+    assert.equal(isLive(session.state.getLatestValue()), false);
+    assert.deepEqual(session.state.getLatestValue().connection, { kind: "disconnected", reason: "closed" });
+  });
+
+  it("does not take a proxy's 404 for the router having stopped the session", async () => {
+    const session = await Session.open(api, {}, { watch: false });
+    router.serve("POST", "/v1/agents/sessions/session-1/stop", {
+      status: 404,
+      headers: { "Content-Type": "text/html" },
+      text: "<html>not found</html>\n",
+    });
+    await assert.rejects(() => session.close(), (cause: unknown) => {
+      assert.ok(cause instanceof RouterError);
+      assert.equal(cause.status, 404);
+      assert.equal(cause.code, undefined);
+      return true;
+    });
+    assert.equal(isLive(session.state.getLatestValue()), true);
+  });
+
+  it("refuses two hosted clients whose tool names would select the wrong implementation", () => {
+    const first = new Client({ url: router.url, customerId: "local" });
+    const second = new Client({ url: router.url, customerId: "local" });
     first.tools.register({ name: "lookup", description: "First lookup", run: () => "first" });
     second.tools.register({ name: "lookup", description: "Second lookup", run: () => "second" });
     const worker = new Dispatch({ client: api }).host(first);
@@ -124,8 +153,8 @@ describe("production hardening", () => {
   });
 
   it("also refuses hosted tool collisions introduced after hosting", async () => {
-    const first = api.agent("first");
-    const second = api.agent("second");
+    const first = new Client({ url: router.url, customerId: "local" });
+    const second = new Client({ url: router.url, customerId: "local" });
     first.tools.register({ name: "lookup", description: "First lookup", run: () => "first" });
     const worker = new Dispatch({ client: api }).host(first).host(second);
     second.tools.register({ name: "lookup", description: "Second lookup", run: () => "second" });
@@ -133,9 +162,8 @@ describe("production hardening", () => {
   });
 
   it("finishes a pending tool hold when the worker is aborted", async () => {
-    const agent = api.agent("support");
     let aborted: boolean | undefined;
-    agent.tools.register({
+    api.tools.register({
       name: "write",
       description: "Write after holding the call",
       run: async (_input, context) => {
@@ -147,7 +175,7 @@ describe("production hardening", () => {
       },
     });
     const stop = new AbortController();
-    const worker = new Dispatch({ client: api }).host(agent);
+    const worker = new Dispatch({ client: api }).host(api);
     const running = worker.run(stop.signal);
     const connection = await router.socket();
     connection.send({ type: "ready" });

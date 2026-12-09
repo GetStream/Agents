@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 )
 
 // maxResponseBytes caps what is read from any discovery, registration or token response.
@@ -69,7 +70,7 @@ func (s *Scheme) discover(ctx context.Context, m core.ResolvedManifest) (server,
 	if d.Issuer == "" && (d.Authorize == "" || d.Token == "" || registers) {
 		mcp := m.Endpoints["mcp"]
 		if mcp == "" {
-			return server{}, errors.New("oauth2code: the manifest has no authorize and token endpoints, and no issuer or mcp endpoint to discover them from")
+			return server{}, &ManifestError{Reason: "the manifest has no authorize and token endpoints, and no issuer or mcp endpoint to discover them from"}
 		}
 		resource, err := s.protectedResource(ctx, mcp)
 		if err != nil {
@@ -101,7 +102,7 @@ func (s *Scheme) discover(ctx context.Context, m core.ResolvedManifest) (server,
 		d.HasMetadata = true
 	}
 	if d.Authorize == "" || d.Token == "" {
-		return server{}, errors.New("oauth2code: no authorize or token endpoint in the manifest or the authorization server metadata")
+		return server{}, &ManifestError{Reason: "no authorize or token endpoint in the manifest or the authorization server metadata"}
 	}
 	// Every endpoint, pinned or discovered, is held to the egress policy before it is used.
 	// The authorize URL goes to the browser, so egress never dials it and this is its only
@@ -136,12 +137,12 @@ func (s *Scheme) discover(ctx context.Context, m core.ResolvedManifest) (server,
 func (s *Scheme) checkEndpoint(ctx context.Context, endpoint string) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return fmt.Errorf("oauth2code: endpoint %q is not an https URL without userinfo or fragment", endpoint)
+		return &ManifestError{Reason: "an authorization server endpoint is not an https URL without userinfo or fragment"}
 	}
 	bare := *u
 	bare.RawQuery, bare.ForceQuery = "", false
 	if err := s.cfg.PublicEndpoint(ctx, bare.String()); err != nil {
-		return fmt.Errorf("oauth2code: endpoint %q: %w", endpoint, err)
+		return fmt.Errorf("oauth2code: %w", &core.EndpointError{Endpoint: endpoint, Err: err})
 	}
 	return nil
 }
@@ -151,11 +152,11 @@ func (d server) checkPKCE() error {
 	switch {
 	case len(d.CodeChallengeMethods) > 0 && !slices.Contains(d.CodeChallengeMethods, "S256"):
 		// RFC 9700 section 2.1.1: S256 is the only method that does not expose the verifier.
-		return errors.New("oauth2code: the authorization server does not support PKCE S256")
+		return &ManifestError{Reason: "the authorization server does not support PKCE S256"}
 	case d.ViaResource && len(d.CodeChallengeMethods) == 0:
 		// MCP 2025-11-25 «Authorization Code Protection»: if code_challenge_methods_supported
 		// is absent, «MCP clients MUST refuse to proceed».
-		return errors.New("oauth2code: the MCP server's authorization server does not advertise PKCE")
+		return &ManifestError{Reason: "the MCP server's authorization server does not advertise PKCE"}
 	}
 	// Otherwise PKCE is sent anyway: RFC 7636 section 5, clients «SHOULD send the
 	// additional parameters ... to all servers», and a server without it ignores them.
@@ -231,8 +232,8 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		var metadata protectedResourceMetadata
 		found, err := s.getJSON(ctx, c.url, &metadata)
 		switch {
-		case ctx.Err() != nil:
-			return protectedResourceMetadata{}, ctx.Err()
+		case err != nil && ctx.Err() != nil:
+			return protectedResourceMetadata{}, &hostsLogged{err}
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -240,14 +241,15 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		case metadata.Resource != c.identifier:
 			// RFC 9728 section 3.3: resource «MUST be identical» to the identifier the
 			// well-known suffix was inserted into, or the document «MUST NOT be used».
-			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, metadata.Resource, c.identifier))
+			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names resource %q, not %q", c.url, sentValue(metadata.Resource), origin(c.identifier)))
 		case len(metadata.AuthorizationServers) == 0:
 			failures = append(failures, fmt.Errorf("oauth2code: protected resource metadata at %s names no authorization server", c.url))
 		default:
 			return metadata, nil
 		}
 	}
-	return protectedResourceMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", endpoint)}, failures...)...)
+	return protectedResourceMetadata{}, &DiscoveryError{URL: endpoint,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable protected resource metadata for %s", origin(endpoint))}, failures...)...)}
 }
 
 type authorizationServerMetadata struct {
@@ -269,7 +271,7 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 	u, err := url.Parse(issuer)
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 		// RFC 8414 section 2: an issuer is an https URL with no query or fragment.
-		return authorizationServerMetadata{}, fmt.Errorf("oauth2code: issuer %q is not an https URL without query or fragment", issuer)
+		return authorizationServerMetadata{}, &ManifestError{Reason: "the issuer is not an https URL without query or fragment"}
 	}
 	root := u.Scheme + "://" + u.Host
 	// RFC 8414 section 3.1: «any terminating "/" MUST be removed».
@@ -287,8 +289,8 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		var metadata authorizationServerMetadata
 		found, err := s.getJSON(ctx, candidate, &metadata)
 		switch {
-		case ctx.Err() != nil:
-			return authorizationServerMetadata{}, ctx.Err()
+		case err != nil && ctx.Err() != nil:
+			return authorizationServerMetadata{}, &hostsLogged{err}
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -296,12 +298,35 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		case metadata.Issuer != issuer:
 			// RFC 8414 section 3.3 and OpenID Connect Discovery 1.0 section 4.3: the issuer
 			// «MUST be identical» to the one the URL was built from, or the metadata is not used.
-			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, metadata.Issuer, issuer))
+			failures = append(failures, fmt.Errorf("oauth2code: metadata at %s names issuer %q, not %q", candidate, sentValue(metadata.Issuer), origin(issuer)))
 		default:
 			return metadata, nil
 		}
 	}
-	return authorizationServerMetadata{}, errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", issuer)}, failures...)...)
+	return authorizationServerMetadata{}, &DiscoveryError{URL: issuer,
+		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", origin(issuer))}, failures...)...)}
+}
+
+// hostsLogged is a discovery that ended with the caller's context. It is no DiscoveryError,
+// which the API refuses as the app's mistake, while the caller's deadline is not; its text
+// still names the well-known URL built from the endpoint's path, so a log line keeps it to its
+// host (core.HostsLogged).
+type hostsLogged struct{ error }
+
+func (e *hostsLogged) Unwrap() error { return e.error }
+
+func (*hostsLogged) LoggedWithHostsOnly() {}
+
+// sentValue is a resource or issuer a server's metadata named, as a discovery error repeats
+// it: its scheme and host cut to quote.Limit, or "<not an absolute URL>". The server writes
+// it, as long as the 1 MiB response, and a path or a value without a scheme, such as
+// host/mcp/s/<token>/mcp, can carry a token core.KeepHosts does not find.
+func sentValue(value string) string {
+	u, err := url.Parse(value)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "<not an absolute URL>"
+	}
+	return quote.Value(u.Scheme + "://" + u.Host)
 }
 
 // getJSON reads one metadata document. found is false for a 404 or 410, which is how a

@@ -2,9 +2,8 @@
 //
 // This is the one provider on the real endpoint rather than the chat completions shim the
 // others share, which is what earns it the things chat completions has nowhere to put: a
-// reasoning effort alongside tools rather than instead of them, a stored response to
-// continue from, and a cache key that lets one agent's instructions be written to the
-// cache once and read back on every turn of every call it takes.
+// reasoning effort alongside tools rather than instead of them, and explicit cache
+// breakpoints on the developer instructions.
 package openai
 
 import (
@@ -55,20 +54,29 @@ const cacheTTL = 30 * time.Minute
 // asked for together. Anything older is offered the smaller set it answers to, which is
 // the whole reason this is a table rather than one list. GPT-6 keeps the 5.6 ladder, except
 // Astra and GPT-6.1 Sol, which answer none with a 400, so the least thinking they can be
-// asked for is low. GPT-6.1 Sol also stops at xhigh and answers max with a 400. Every
-// family here takes a strict JSON Schema (Structured Outputs, which OpenAI documents from
-// GPT-4o on: https://platform.openai.com/docs/guides/structured-outputs).
+// asked for is low. GPT-6.1 Sol also stops at xhigh and answers max with a 400. GPT-6.2 Sol
+// and Astra answer none and minimal with a 400 and take low to max; left to themselves they
+// think at medium, so they are asked for low as well. Every family here takes a strict JSON
+// Schema (Structured Outputs, which OpenAI documents from GPT-4o on:
+// https://platform.openai.com/docs/guides/structured-outputs).
 //
-// None of them reports Store or Conversations, so every turn sends the whole conversation, as
-// it does to every other provider. An organisation with Zero Data Retention answers
-// previous_response_id with a 400, a customer's own key can belong to one, and a continued
-// response is billed for the whole chain anyway.
+// GPT-6.2 places top-level instructions after the input, out of the cached prefix, which
+// input already avoids by sending them as the first, developer, message. It also drops
+// reasoning items when an earlier turn is edited; nothing here replays reasoning, so there
+// is none to lose.
+//
+// None of them reports Store, Conversations, or PromptCacheKey. Every turn sends the whole
+// conversation, as it does to every other provider: an organisation with Zero Data Retention
+// answers previous_response_id with a 400, a customer's own key can belong to one, and a
+// continued response is billed for the whole chain anyway. OpenAI already routes automatic
+// prompt caching by prefix hash across its pool; sending a shared prompt_cache_key across
+// sessions pins every turn for an agent to a single shard and causes queuing latency spikes
+// once traffic exceeds ~15 req/min on that key.
 var modelCapabilities = map[string]llm.Capabilities{
 	"gpt-6": {
 		ReasoningEfforts: []string{"none", "low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "none",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -76,7 +84,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -84,7 +91,20 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh"},
 		DefaultEffort:    "low",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
+		JSONSchema:       true,
+		CacheTTLs:        []time.Duration{cacheTTL},
+	},
+	"gpt-6.2-sol": {
+		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
+		DefaultEffort:    "low",
+		Verbosities:      []string{"low", "medium", "high"},
+		JSONSchema:       true,
+		CacheTTLs:        []time.Duration{cacheTTL},
+	},
+	"gpt-6.2-astra": {
+		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
+		DefaultEffort:    "low",
+		Verbosities:      []string{"low", "medium", "high"},
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -93,7 +113,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		DefaultEffort:    "none",
 		StreamsReasoning: false,
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -101,7 +120,6 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"none", "minimal", "low", "medium", "high", "xhigh"},
 		DefaultEffort:    "none",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		CacheTTLs:        []time.Duration{cacheTTL},
 	},
@@ -109,14 +127,13 @@ var modelCapabilities = map[string]llm.Capabilities{
 		ReasoningEfforts: []string{"minimal", "low", "medium", "high"},
 		DefaultEffort:    "minimal",
 		Verbosities:      []string{"low", "medium", "high"},
-		PromptCacheKey:   true,
 		JSONSchema:       true,
 		InputModalities:  []string{llm.ModalityImage},
 	},
 }
 
 // fallbackCapabilities does not assume image support for unknown model families.
-var fallbackCapabilities = llm.Capabilities{PromptCacheKey: true}
+var fallbackCapabilities = llm.Capabilities{}
 
 // Options configures the provider.
 type Options struct {
@@ -128,6 +145,9 @@ type Options struct {
 	// leaves the model family's own default, which for a conversation is the least
 	// thinking it will do.
 	ReasoningEffort string
+	// SafetyIdentifier is sent as every response's safety_identifier, so OpenAI can block one
+	// end user rather than the whole organization. Empty sends none.
+	SafetyIdentifier string
 	// Timeout bounds one response.
 	Timeout    time.Duration
 	HTTPClient option.HTTPClient
@@ -171,7 +191,7 @@ func New(options Options) (*LLM, error) {
 		options.Logger = slog.Default()
 	}
 
-	capabilities := capabilitiesFor(options.Model)
+	capabilities := CapabilitiesFor(options.Model)
 	if options.ReasoningEffort != "" {
 		if err := capabilities.Validate(
 			llm.ResponseParams{Reasoning: llm.ReasoningParams{Effort: options.ReasoningEffort}},
@@ -196,6 +216,10 @@ func New(options Options) (*LLM, error) {
 	}, nil
 }
 
+// Host is the host requests go to, the default endpoint's included, as openaicompat.LLM.Host
+// says it, so a log line names where a call was served.
+func (l *LLM) Host() string { return llm.HostOf(l.options.BaseURL) }
+
 // Client exposes the underlying SDK client, so anything this package does not standardise
 // is still one call away.
 func (l *LLM) Client() *openai.Client { return &l.client }
@@ -214,7 +238,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 		l.mu.Unlock()
 		return nil, stack.Wrap(errors.New("openai: provider is closed"))
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, l.options.Timeout)
+	requestCtx, cancel := context.WithTimeout(keypool.Sending(ctx), l.options.Timeout)
 	id := l.nextID.Add(1)
 	l.inFlight[id] = cancel
 	l.mu.Unlock()
@@ -232,7 +256,7 @@ func (l *LLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Strea
 			Provider:   ProviderName,
 			Model:      l.options.Model,
 		},
-		&puller{llm: l, id: id, upstream: upstream, cancel: cancel},
+		&puller{llm: l, id: id, upstream: upstream, cancel: cancel, ctx: requestCtx},
 	), nil
 }
 
@@ -272,9 +296,9 @@ func (l *LLM) forget(id uint64) {
 	delete(l.inFlight, id)
 }
 
-// capabilitiesFor looks a model up by the longest family prefix that matches it, so a
+// CapabilitiesFor looks a model up by the longest family prefix that matches it, so a
 // dated snapshot such as gpt-5.6-sol-2026-02-11 is recognised as its family.
-func capabilitiesFor(model string) llm.Capabilities {
+func CapabilitiesFor(model string) llm.Capabilities {
 	best := ""
 	for family := range modelCapabilities {
 		if strings.HasPrefix(model, family) && len(family) > len(best) {
@@ -301,6 +325,8 @@ type puller struct {
 	id       uint64
 	upstream *ssestream.Stream[responses.ResponseStreamEventUnion]
 	cancel   context.CancelFunc
+	// ctx is the request's, which names the key it went out on (keypool.Sending).
+	ctx context.Context
 
 	// names remembers the call each function_call output item belongs to, because the
 	// argument deltas that follow carry only the item id.
@@ -352,7 +378,7 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 		p.settle(w, event.Response)
 
 	case "error":
-		p.err = failure(event.Code, event.Message)
+		p.err = failure(p.ctx, event.Code, event.Message)
 	}
 	return true
 }
@@ -401,7 +427,7 @@ func (p *puller) settle(w *llm.ResponseWriter, response responses.Response) {
 		if response.Error.Message != "" {
 			message = response.Error.Message
 		}
-		p.err = failure(string(response.Error.Code), message)
+		p.err = failure(p.ctx, string(response.Error.Code), message)
 	}
 }
 
@@ -409,14 +435,18 @@ func (p *puller) settle(w *llm.ResponseWriter, response responses.Response) {
 // that name OpenAI's own side are transient: the server failing or overloaded, the request
 // being rate limited, or a lookup it ran on the request's behalf timing out. Every other code
 // it lists (an invalid prompt or image, a policy, a residency mismatch) is the request's own.
-func failure(code, message string) error {
+// A rate limit is counted on the key the request under ctx went out on, as a 429 before the
+// stream began is.
+func failure(ctx context.Context, code, message string) error {
 	if code == "" {
 		return fmt.Errorf("openai: %s", message)
 	}
 	transient := false
 	switch responses.ResponseErrorCode(code) {
-	case responses.ResponseErrorCodeServerError, responses.ResponseErrorCodeRateLimitExceeded,
-		responses.ResponseErrorCodeVectorStoreTimeout, serverOverloaded, slowDown:
+	case responses.ResponseErrorCodeRateLimitExceeded, slowDown:
+		keypool.RateLimitedInStream(ctx)
+		transient = true
+	case responses.ResponseErrorCodeServerError, responses.ResponseErrorCodeVectorStoreTimeout, serverOverloaded:
 		transient = true
 	}
 	return &llm.ProviderFailure{Err: fmt.Errorf("openai: %s: %s", code, message), Transient: transient}
@@ -462,10 +492,15 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	if request.MaxOutputTokens > 0 {
 		params.MaxOutputTokens = param.NewOpt(int64(request.MaxOutputTokens))
 	}
-	if request.Temperature != nil {
+	effort := l.capabilities.Effort(request)
+	// Every model here that reasons answers a temperature with a 400 unless the effort is none
+	// (gpt-5 at minimal, 5.6 and 6 at low, checked 2026-12-03), and the effort is kept: it is
+	// what the answer depends on, such as the thinking given a reply to a tool result, while
+	// OpenAI withdraws temperature on its reasoning models.
+	if request.Temperature != nil && (effort == "" || effort == "none") {
 		params.Temperature = param.NewOpt(*request.Temperature)
 	}
-	if effort := l.capabilities.Effort(request); effort != "" {
+	if effort != "" {
 		params.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	}
 	if request.Text.Verbosity != "" {
@@ -495,14 +530,17 @@ func (l *LLM) params(request llm.ResponseParams) responses.ResponseNewParams {
 	// Nothing continues from a response, and with store left out OpenAI keeps it as
 	// application state for at least 30 days.
 	params.Store = param.NewOpt(false)
-	if request.PromptCacheKey != "" {
-		params.PromptCacheKey = param.NewOpt(request.PromptCacheKey)
-	}
+	// PromptCacheKey is intentionally omitted for OpenAI: automatic prefix caching hashes the
+	// prompt prefix across the serving pool, whereas a shared prompt_cache_key pins all
+	// sessions of an agent to a single shard and introduces severe queuing spikes under load.
 	if options := l.cacheOptions(request.PromptCacheOptions); options != nil {
 		params.PromptCacheOptions = *options
 	}
 	if len(request.Metadata) > 0 {
 		params.Metadata = shared.Metadata(request.Metadata)
+	}
+	if l.options.SafetyIdentifier != "" {
+		params.SafetyIdentifier = param.NewOpt(l.options.SafetyIdentifier)
 	}
 	return params
 }

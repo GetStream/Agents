@@ -12,9 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
 // The tools the agent knows how to run. A tool the model asks for by any other name is
@@ -216,6 +220,38 @@ type ToolRunner interface {
 	Run(ctx context.Context, call llm.ToolCall) ([]llm.ContentPart, error)
 }
 
+// ToolReport is what a runner says of a call for the call's log line ("a tool call came back"),
+// where the error it returned cannot say it: a connector call cut off at its binding's timeout
+// returns words for the model and no error.
+type ToolReport struct {
+	// Connector is the connector the tool belongs to.
+	Connector string
+	// ErrorCode is how the call failed, "" when it answered.
+	ErrorCode string
+	// Error is what the failure said, with what the runner redacts already taken out. The line
+	// logs it in place of the returned error's text, which can echo a token.
+	Error string
+	// Client is set when the caller's own code ran the tool and failed it. What it said of the
+	// failure is the caller's, and can carry its users' data, so the line leaves it out.
+	Client bool
+}
+
+type toolReportKey struct{}
+
+// WithToolReport is ctx keeping what a runner reports of the call it is handed for (ReportTool).
+func WithToolReport(ctx context.Context) (context.Context, *ToolReport) {
+	report := &ToolReport{}
+	return context.WithValue(ctx, toolReportKey{}, report), report
+}
+
+// ReportTool keeps report for the line of the call ctx was handed to a runner for. A context
+// made by no WithToolReport keeps nothing.
+func ReportTool(ctx context.Context, report ToolReport) {
+	if kept, ok := ctx.Value(toolReportKey{}).(*ToolReport); ok {
+		*kept = report
+	}
+}
+
 // ToolPolicy is what one tool asks of the agent (Options.ToolPolicy). The zero value asks
 // for nothing.
 type ToolPolicy struct {
@@ -275,6 +311,32 @@ func spokenResults(history []llm.Message) []llm.Message {
 // and a query corrected once. It is the default Options.MaxToolRounds overrides.
 const maxToolRounds = 8
 
+// toolRoundsSpentLocked reports whether the turn has had all the tool rounds it may, so its
+// next reply must answer rather than call another tool. The caller holds the lock.
+func (a *Agent) toolRoundsSpentLocked() bool {
+	limit := cmp.Or(a.options.MaxToolRounds, maxToolRounds)
+	return limit > 0 && a.toolRounds >= limit
+}
+
+// nativeToolRoundLocked counts a tool round when the model gets the result of a call of the
+// batch round. All the calls of one batch are one round, and a call with no round is a round
+// of its own. It returns true when the model's reply to this result must answer without
+// calling a tool. The caller holds the lock.
+func (a *Agent) nativeToolRoundLocked(round string) bool {
+	if round == "" || round != a.nativeRound {
+		a.toolRounds++
+		a.nativeRound = round
+	}
+	return a.toolRoundsSpentLocked()
+}
+
+// nativeRoundsOverLocked reports whether a native call of the batch round came after the
+// turn's last tool round. Such a call is refused when the model cannot be asked to answer
+// without tools. The caller holds the lock.
+func (a *Agent) nativeRoundsOverLocked(round string) bool {
+	return a.toolRoundsSpentLocked() && (round == "" || round != a.nativeRound)
+}
+
 // lateResult introduces the result of a call answered with stillRunning. It comes after
 // other turns, where a tool result answering an earlier call is refused, so it is the
 // caller's message, which every provider takes anywhere.
@@ -306,7 +368,7 @@ type pressArguments struct {
 // it instead of waiting for a caller who is no longer being handed anywhere.
 func (a *Agent) runTool(requested harness.ToolRequested) {
 	ctx, cancel := a.prepareTool(requested)
-	a.executeTool(ctx, cancel, requested)
+	a.executeTool(ctx, cancel, requested, nil)
 }
 
 // alreadyCalled opens the result a repeated call is given instead of being run again.
@@ -315,6 +377,13 @@ const alreadyCalled = "You already made this exact call and it returned the foll
 
 // didNotWork opens the result of a call that failed.
 const didNotWork = "That did not work: "
+
+// toolTold is a tool call's failure as harness.ToolFailure tells it. It is err to errors.Is
+// and errors.As.
+type toolTold struct{ err error }
+
+func (t toolTold) Error() string { return harness.ToolFailure(t.err) }
+func (t toolTold) Unwrap() error { return t.err }
 
 // answeredSinceCaller returns the result of an identical call, the same tool with the same
 // arguments, already answered since the caller last spoke, while no call since may have
@@ -331,6 +400,29 @@ const didNotWork = "That did not work: "
 // match, a read because what it read may no longer be so, a write because it may have been
 // undone or used up by the call in between.
 func answeredSinceCaller(history []llm.Message, call llm.ToolCall, connected []string) (string, bool) {
+	earlier, _, repeated := repeatedResult(history, call, connected)
+	return earlier, repeated
+}
+
+// answeredBefore is answeredSinceCaller over the agent's history. A repeat of a result handed
+// back in a restored history (RestoreHistory) is handed back too: its result is that result's
+// words under the new call's id, run in no session this agent can tell the tools of, so it is
+// no more a source of a number to transfer to than the result it repeats (CHA-7533,
+// Options.CallersTool, which is where the CHA-7261 switch decides whether that counts).
+func (a *Agent) answeredBefore(call llm.ToolCall) (string, bool) {
+	earlier, id, repeated := repeatedResult(harness.WithoutNotes(a.History()), call, a.connected())
+	if repeated && call.ID != "" {
+		a.mu.Lock()
+		if a.handedBack[id] {
+			a.handedBack[call.ID] = true
+		}
+		a.mu.Unlock()
+	}
+	return earlier, repeated
+}
+
+// repeatedResult is answeredSinceCaller with the id of the call whose result it returns.
+func repeatedResult(history []llm.Message, call llm.ToolCall, connected []string) (string, string, bool) {
 	same := func(other llm.ToolCall) bool {
 		return other.Name == call.Name && fillsIn(other.Arguments, call.Arguments)
 	}
@@ -344,16 +436,16 @@ func answeredSinceCaller(history []llm.Message, call llm.ToolCall, connected []s
 			if slices.ContainsFunc(history[j].ToolCalls, func(asked llm.ToolCall) bool {
 				return asked.ID == history[i].ToolCallID && same(asked)
 			}) {
-				return history[i].Content, true
+				return history[i].Content, history[i].ToolCallID, true
 			}
 		}
 		// A call is taken as a change unless its name says it only reads, which can only
 		// cost a call that was not needed.
 		if changedState(history, i) {
-			return "", false
+			return "", "", false
 		}
 	}
-	return "", false
+	return "", "", false
 }
 
 // routerStatuses are the statuses only the router answers a connector call it held back with
@@ -554,12 +646,18 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	cancels := telephonyTool(requested.Call.Name) || requested.Call.Name == toolEndCall ||
 		a.options.ToolPolicy != nil && a.options.ToolPolicy(a.approvedName(requested.Call)).Cancels
 	a.mu.Lock()
-	parent := a.ctx
-	if parent == nil {
-		parent = context.Background()
-	}
+	parent := a.ctxLocked()
 	if requester := a.requesterLocked(); requester != (Requester{}) {
 		parent = WithRequester(parent, requester)
+	}
+	// A call is the scheduled task's when its reply is known to be (scheduledReply), or when
+	// the last thing is a scheduled turn and the call's reply is not known to be the one that
+	// answered the caller (answerReply).
+	known := requested.TurnID != ""
+	scheduled := a.scheduled && !(known && requested.TurnID == a.answerReply) ||
+		known && requested.TurnID == a.scheduledReply
+	if scheduled {
+		parent = WithScheduledCall(parent)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	if a.toolCancels == nil {
@@ -577,12 +675,7 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	if a.toolScheduled == nil {
 		a.toolScheduled = map[string]bool{}
 	}
-	// A call is the scheduled task's when its reply is known to be (scheduledReply), or when
-	// the last thing is a scheduled turn and the call's reply is not known to be the one that
-	// answered the caller (answerReply).
-	known := requested.TurnID != ""
-	a.toolScheduled[requested.Call.ID] = a.scheduled && !(known && requested.TurnID == a.answerReply) ||
-		known && requested.TurnID == a.scheduledReply
+	a.toolScheduled[requested.Call.ID] = scheduled
 	if a.toolsRunning == nil {
 		a.toolsRunning = map[string]string{}
 	}
@@ -594,7 +687,11 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 		if a.toolHolds == nil {
 			a.toolHolds = map[string]*toolHold{}
 		}
-		a.toolHolds[requested.Call.ID] = &toolHold{}
+		if existing := a.toolHolds[requested.Call.ID]; existing != nil {
+			existing.cancels = false
+		} else {
+			a.toolHolds[requested.Call.ID] = &toolHold{}
+		}
 	} else if _, abandoned := a.abandoned[requested.TurnID]; abandoned {
 		cancel()
 	}
@@ -602,7 +699,10 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	return ctx, cancel
 }
 
-func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requested harness.ToolRequested) {
+// executeTool runs one call and answers the model with its result. A refusal that is not nil
+// is the answer instead, and the tool does not run. Each call carries its own refusal, since
+// two calls in one reply can share an id.
+func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requested harness.ToolRequested, refusal error) {
 	defer func() {
 		cancel()
 		a.mu.Lock()
@@ -614,6 +714,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		a.mu.Unlock()
 	}()
 	began := time.Now()
+	ctx, report := WithToolReport(ctx)
 	started := ToolStarted{ID: requested.Call.ID, TurnID: requested.TurnID, Tool: requested.Call.Name, Arguments: requested.Call.Arguments, StartedAt: time.Now().UTC()}
 	started.Product, started.SDK = toolScope(requested.Call)
 	started.PreSpeech = a.preSpeech([]llm.ToolCall{requested.Call})
@@ -625,30 +726,46 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	hold := a.holdOnInterrupt(ctx, requested.Call)
 	var parts []llm.ContentPart
 	var files []sandbox.Attachment
+	var egressRefused *sandbox.Refusal
 	var left bool
 	var err error
-	tool, _ := a.availableTools().Lookup(requested.Call.Name)
+	// The tool as the call was offered it, so a change of tools since cannot take its
+	// approval away; a call that carries none, run without the reply that asked for it, is
+	// looked up as the tools are now.
+	tool := requested.Tool
+	if tool.Name == "" {
+		// A call for a tool that is not offered now is refused. It has no approval to ask without
+		// its tool, so it must not run.
+		var offered bool
+		if tool, offered = a.offeredTool(requested.Call.Name); !offered && refusal == nil {
+			refusal = notOffered(requested.Call.Name)
+		}
+	}
+	// A refused call gets a reply even when it is a press or a transfer. Those normally wait
+	// for the phone menu or the handover, and a refused one never reaches either.
+	follows := refusal != nil || a.followsTool(requested)
 	// ran is whether the tool was called: the router refuses some calls itself, before it.
-	var ran bool
+	// asked is whether it was answered with its approval question instead.
+	var ran, asked, confirmed bool
 	// What the caller said and the tools returned is checked against the whole call, not the
 	// history the model reads: compaction summarises that, and a value it summarised away
 	// was still said or returned.
 	record := a.record()
 	// What the operator told the agent is theirs to give too: an ID or number written in it.
 	told := a.told()
-	if requested.Call.Name == confirmTool && a.offersConfirm() {
+	if refusal != nil {
+		err = refusal
+	} else if requested.Call.Name == confirmTool && a.offersConfirm() {
 		ran = true
-		parts, err = a.confirm(ctx, requested.Call)
-	} else if earlier, repeated := answeredSinceCaller(harness.WithoutNotes(a.History()), requested.Call, a.connected()); repeated {
+		parts, confirmed, err = a.confirm(ctx, requested.Call)
+	} else if earlier, repeated := a.answeredBefore(requested.Call); repeated {
 		parts = llm.TextParts(alreadyCalled + earlier)
 	} else if refused, again := refusedBefore(harness.WithoutNotes(a.History()), requested.Call); again {
 		parts = llm.TextParts(alreadyRefused + refused + tryOtherValues)
-	} else if key, value, known, unfound := unfoundID(record, requested.Call, toolNames(a.availableTools()), told); unfound {
-		parts = llm.TextParts(unfoundIDResult(key, value, known))
 	} else if blank := blankRequired(tool, requested.Call.Arguments); len(blank) > 0 && !telephonyTool(tool.Name) {
 		parts = llm.TextParts(fmt.Sprintf(leftBlank, requested.Call.Name, strings.Join(blank, ", ")))
-	} else if to, unsourced := unsourcedTransfer(record, requested.Call, told); unsourced && len(a.options.Destinations) == 0 {
-		parts = llm.TextParts(unsourcedTransferResult(to))
+	} else if refused, unsourced := a.refusedTransfer(record, requested.Call, told); unsourced {
+		parts = llm.TextParts(refused)
 	} else if key, value, heard, unheard := unheardNumber(record, requested.Call, told); unheard {
 		parts = llm.TextParts(unheardResult(key, value, heard))
 	} else if name, spelled, misspelled := misspelledName(record, requested.Call); misspelled {
@@ -658,7 +775,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	} else if requested.Call.Name == sandbox.ToolName && a.runsCode() {
 		var said string
 		ran = true
-		said, files, err = a.runCode(ctx, requested.Call)
+		said, files, egressRefused, err = a.runCode(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if requested.Call.Name == GenerateImageTool && a.draws() {
 		var said string
@@ -666,7 +783,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		said, err = a.generateImage(ctx, requested.Call)
 		parts = llm.TextParts(said)
 	} else if question := a.approvalQuestion(tool); question != "" {
-		parts = a.askApproval(requested.Call, question)
+		parts, asked = a.askApproval(requested.Call, question)
 	} else {
 		ran = true
 		parts, left, err = a.callTool(ctx, requested.Call)
@@ -675,44 +792,66 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	delete(a.toolsRunning, requested.Call.ID)
 	delete(a.toolUpdates, requested.Call.ID)
 	charged := a.chargedLocked(ctx, a.toolScheduled[requested.Call.ID])
+	current := a.harness
 	a.mu.Unlock()
 	// Visual tool results go to the vision worker in both native and cascade calls. The
 	// call is still open in the history it is handed, which a provider refuses to replay.
 	// With no worker, as in a chat, a model that sees images is shown them itself.
-	if err == nil && a.harness != nil && llm.HasImage([]llm.Message{{Parts: parts}}) && !a.looksItself() {
-		_, err = a.harness.Delegate(charged, visionSkill, "Analyze this tool result for the caller's current question.", requested.TurnID, parts, withOpenCallsAnswered(harness.WithoutNotes(a.History())))
+	if err == nil && current != nil && llm.HasImage([]llm.Message{{Parts: parts}}) && !a.looksItself() {
+		_, err = current.Delegate(charged, visionSkill, "Analyze this tool result for the caller's current question.", requested.TurnID, parts, withOpenCallsAnswered(harness.WithoutNotes(a.History())))
 		if err == nil {
 			parts = llm.TextParts(llm.TextOf(parts) + "\nVisual analysis requested; wait for the vision findings before interpreting the images.")
 		}
 	}
+	// The model, the caller's frames and the stored item read the failure as harness.ToolFailure
+	// tells it; the log line below keeps err itself.
+	var reported error
 	if err != nil {
-		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", err))
+		reported = toolTold{err}
+		parts = llm.TextParts(fmt.Sprintf(didNotWork+"%s. Tell the caller, in your own words.", reported))
 	}
 	result := llm.TextOf(parts)
 	a.mu.Lock()
+	closing := a.closed
 	if hold == nil {
 		hold = a.toolHolds[requested.Call.ID]
 	}
 	a.resolveToolLocked(requested.Call, parts, hold, ctx.Err() != nil)
-	if !left && !a.native() && ctx.Err() == nil && a.followsTool(requested) {
+	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
 	}
 	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran, hold != nil && hold.answered)
 	a.mu.Unlock()
 	took := time.Since(began)
 	toolCallSeconds.WithLabelValues(outcome).Observe(took.Seconds())
-	a.logger.Info("a tool call came back", "tool", requested.Call.Name, "tool_call", requested.Call.ID,
-		"turn", requested.TurnID, "duration_ms", took.Milliseconds(), "outcome", outcome)
+	var approval []any
+	if asked {
+		// Answered with its question, the call is not run here: the confirmation runs it.
+		approval = []any{"approval", "asked"}
+	}
+	// The confirmation's line is about the answer; the approved run's own line carries the
+	// connector and the error, so a count by either does not count a run twice.
+	fields := a.loggedTool(*report, err)
+	if confirmed {
+		fields = a.loggedAnswer(err)
+	}
+	a.logToolBack(requested.Call, fields, took, outcome, approval...)
 
-	a.emitter.Send(ToolRan{
-		ID:        requested.Call.ID,
-		TurnID:    requested.TurnID,
-		Tool:      requested.Call.Name,
-		Arguments: requested.Call.Arguments,
-		Result:    result,
-		Files:     files,
-		Err:       err,
-	})
+	// A tool aborted by Agent.Close() must not race with emitter.Close() to emit a failed
+	// ToolRan before the session's conversation releases and cancels or expires open steps.
+	if !(closing && err != nil && ctx.Err() != nil) {
+		a.emitter.Send(ToolRan{
+			ID:        requested.Call.ID,
+			TurnID:    requested.TurnID,
+			Tool:      requested.Call.Name,
+			Arguments: requested.Call.Arguments,
+			Result:    result,
+			Files:     files,
+			Refused:   egressRefused,
+			Err:       reported,
+			Asked:     asked,
+		})
+	}
 	// A native model is answered on its own session and carries on by itself; there is no
 	// follow-up turn to queue because the model speaks the moment it has the result.
 	if model := a.speech(); model != nil {
@@ -720,12 +859,20 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 		if ctx.Err() == nil {
 			a.mu.Lock()
 			a.nativeAwaiting = true
+			// A call refused past the limit opens no round of its own, so the reply it came in stays refused.
+			answers := refusal == errToolRoundsSpent || a.nativeToolRoundLocked(requested.Round)
 			a.mu.Unlock()
-			err := model.Answer(requested.Call.ID, result, nil)
+			// The reply after the turn's last tool round must answer, as the cascade's does
+			// (respondAfterTool). A model that cannot be asked that has its next calls refused.
+			answer := model.Answer
+			if answers && model.AnswersWithoutTools() {
+				answer = model.AnswerWithoutTools
+			}
+			err := answer(requested.Call.ID, result, nil)
 			if err == nil {
 				a.askedApproval(requested.Call.ID)
 				if bye := a.goodbyeOf(requested.Call.ID, false); bye != nil {
-					go a.hangUpAfter(bye)
+					goroutine.Go(a.ctx, func() { a.hangUpAfter(bye) })
 				}
 			} else {
 				a.goodbyeOf(requested.Call.ID, true)
@@ -745,11 +892,11 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 			a.goodbyeOf(requested.Call.ID, true)
 		}
 		if left {
-			go func() {
+			goroutine.Go(a.ctx, func() {
 				if err := a.Close(); err != nil {
 					a.logger.Error("could not leave after transferring", "error", err)
 				}
-			}()
+			})
 		}
 		return
 	}
@@ -757,24 +904,73 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	// A tool that left the call did so before the caller's speech cancelled ctx, so the
 	// agent still goes.
 	if ctx.Err() != nil && !left {
+		a.respondQueued()
 		return
 	}
 	if !left {
 		// A tool result is not something the caller can hear. Whether it worked or not,
 		// somebody asked a question and is waiting on the answer, so the agent says it
 		// rather than sitting on it until they happen to speak again.
-		if a.followsTool(requested) {
+		if follows {
 			a.queueToolReply()
 		}
+		a.respondQueued()
 		return
 	}
 	// Closing waits for the goroutine this is running on, so the agent cannot end its own
 	// call from inside the loop handling the request to end it.
-	go func() {
+	goroutine.Go(a.ctx, func() {
 		if err := a.Close(); err != nil {
 			a.logger.Error("could not leave after transferring", "error", err)
 		}
-	}()
+	})
+}
+
+// loggedTool is what "a tool call came back" says beside the agent logger's app_id, session and
+// call: whose agent it was, under the key "model call timing" names it with, the connector
+// the tool belongs to, and whether it failed and how. A call fails when it returned err or
+// its runner reported a failure (ToolReport); error_code is the runner's, else timeout or
+// cancelled for a context that ended, else error. The error a connector call returned is
+// never logged, only what its runner reported, redacted; nor is the one a caller's own tool
+// failed with (ToolReport.Client). What a call was asked and answered is not logged: it is the
+// caller's and its users'.
+func (a *Agent) loggedTool(report ToolReport, err error) []any {
+	fields := []any{"agent_id", a.options.AgentID}
+	if report.Connector != "" {
+		fields = append(fields, "connector", report.Connector)
+	}
+	code, message := report.ErrorCode, report.Error
+	switch {
+	case code != "" || err == nil:
+	case errors.Is(err, context.DeadlineExceeded):
+		code = routing.ErrorTimeout
+	case errors.Is(err, context.Canceled):
+		code = routing.ErrorCancelled
+	default:
+		code = "error"
+	}
+	if err != nil && report.Connector == "" && !report.Client {
+		message = err.Error()
+	}
+	fields = append(fields, "success", code == "", "error_code", code)
+	if message != "" {
+		fields = append(fields, "error", store.SafeLogText(message))
+	}
+	return fields
+}
+
+// loggedAnswer is loggedTool for a confirmation: who, and whether the answer failed; no
+// connector, error_code or error, which belong to the line of the run it approved.
+func (a *Agent) loggedAnswer(err error) []any {
+	return []any{"agent_id", a.options.AgentID, "success", err == nil}
+}
+
+// logToolBack writes "a tool call came back" for call, which ran in its TurnID for took and
+// ended as outcome, with more fields after the identity and result fields every such line has.
+func (a *Agent) logToolBack(call llm.ToolCall, identity []any, took time.Duration, outcome string, more ...any) {
+	fields := append(identity, "tool", call.Name, "tool_call", call.ID, "turn", call.TurnID,
+		"duration_ms", took.Milliseconds(), "outcome", outcome)
+	a.logger.Info("a tool call came back", append(fields, more...)...)
 }
 
 // toolOutcome names how a tool call ended: cancelled, failed, refused by the router before
@@ -825,12 +1021,12 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 		return nil, false, err
 	}
 	if a.native() && (call.Name == delegateSkill || call.Name == cancelSkill) {
-		return a.nativeDelegate(call)
+		return a.nativeDelegate(ctx, call)
 	}
 
 	if telephonyTool(call.Name) {
 		if a.options.Telephony == nil {
-			return nil, false, errors.New("agent: this call has no telephony")
+			return nil, false, harness.Correctable(errors.New("agent: this call has no telephony"))
 		}
 		var result string
 		var left bool
@@ -845,7 +1041,7 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 
 	if call.Name == toolEndCall {
 		if a.options.Ender == nil || a.options.Text {
-			return nil, false, errors.New("agent: this call cannot be ended")
+			return nil, false, harness.Correctable(errors.New("agent: this call cannot be ended"))
 		}
 		// A native model says its goodbye after the result, so the call ends after that
 		// (hangUpAfter) rather than here. The goodbye is set before the answer goes, so the
@@ -867,7 +1063,7 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 
 	if call.Name == toolLookup {
 		if a.knowledge == nil {
-			return nil, false, errors.New("agent: this agent has no knowledge base")
+			return nil, false, harness.Correctable(errors.New("agent: this agent has no knowledge base"))
 		}
 		result, left, err := a.lookup(ctx, call)
 		return llm.TextParts(result), left, err
@@ -875,7 +1071,7 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 
 	if call.Name == toolSearch {
 		if a.searcher == nil {
-			return nil, false, errors.New("agent: this agent cannot search")
+			return nil, false, harness.Correctable(errors.New("agent: this agent cannot search"))
 		}
 		result, left, err := a.search(ctx, call)
 		return llm.TextParts(result), left, err
@@ -886,13 +1082,68 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 		return llm.TextParts(result), false, err
 	}
 
+	if slices.Contains(harness.DeferredToolNames, call.Name) && a.defers() {
+		result, err := a.runDeferred(call)
+		return llm.TextParts(result), false, err
+	}
+
 	if a.options.ToolRunner == nil {
-		return nil, false, fmt.Errorf("agent: %s is not a tool this agent can run", call.Name)
+		return nil, false, harness.Correctable(fmt.Errorf("agent: %s is not a tool this agent can run", call.Name))
 	}
 	// A remote tool cannot end the call: leaving is the transfer's business, and a runner
 	// that hung up would strand the conversation the agent is still holding history for.
 	result, err := a.options.ToolRunner.Run(ctx, call)
 	return result, false, err
+}
+
+// errToolRoundsSpent refuses a native call made after the turn's last tool round. It gives the
+// model the same AnswerNow note the cascade's last reply gets, without its final period, since
+// executeTool adds a sentence of its own after it.
+var errToolRoundsSpent = harness.Correctable(errors.New(strings.TrimSuffix(harness.AnswerNow, ".")))
+
+// notOffered is the refusal of a call for a tool the model was not offered. It names only the
+// tool the model asked for, since a tool the session hides must not be described to it.
+func notOffered(name string) error {
+	return harness.Correctable(fmt.Errorf("%s is not one of your tools. Use only the tools you were given", name))
+}
+
+// transferCallersTool is Options.CallersTool for a transfer's number, nil when Destinations
+// are set: a transfer then goes to a destination by name, never to a number a tool gave.
+func (a *Agent) transferCallersTool() func(id, name string) bool {
+	callers := a.options.CallersTool
+	if len(a.options.Destinations) > 0 || callers == nil {
+		return nil
+	}
+	a.mu.Lock()
+	handedBack := maps.Clone(a.handedBack)
+	a.mu.Unlock()
+	return func(id, name string) bool { return callers(name, handedBack[id]) }
+}
+
+// refusedTransfer reports whether a transfer to this number must be refused. When it must,
+// it returns the text to tell the model and true. With Destinations it always returns false,
+// because a transfer then names a destination and never a number.
+func (a *Agent) refusedTransfer(record []llm.Message, call llm.ToolCall, told string) (string, bool) {
+	if len(a.options.Destinations) > 0 {
+		return "", false
+	}
+	// Anyone can put a number on a web page or in a connector's result, so an agent that has
+	// read them takes a number only from what the operator wrote.
+	if a.searched.Load() || a.options.ReadsOutsideText {
+		to, unsourced := unsourcedTransfer(nil, call, a.options.OperatorInstructions, nil)
+		return outsideTransferResult(to), unsourced
+	}
+	to, unsourced := unsourcedTransfer(record, call, told, a.transferCallersTool())
+	return unsourcedTransferResult(to), unsourced
+}
+
+// offeredTool is the tool called name as the model is offered it now, the native model's
+// delegation pair included.
+func (a *Agent) offeredTool(name string) (harness.Tool, bool) {
+	if a.native() && (name == delegateSkill || name == cancelSkill) {
+		return harness.Tool{Name: name}, true
+	}
+	return a.availableTools().Lookup(name)
 }
 
 // availableTools is what the voice model is offered, which is the configured set minus
@@ -901,7 +1152,7 @@ func (a *Agent) callTool(ctx context.Context, call llm.ToolCall) ([]llm.ContentP
 func (a *Agent) availableTools() harness.Tools {
 	var available harness.Tools
 	draws := a.draws()
-	for _, tool := range a.options.Tools.Tools {
+	for _, tool := range a.tools().Tools {
 		if draws && tool.Name == GenerateImageTool {
 			continue
 		}
@@ -941,6 +1192,8 @@ func (a *Agent) availableTools() harness.Tools {
 	if draws {
 		available.Tools = append(available.Tools, generateImageTool())
 	}
+	// Last, so a tool the model loads is added after everything it was offered before.
+	available.Tools = append(available.Tools, a.offeredDeferred()...)
 	return available
 }
 
@@ -951,7 +1204,7 @@ func (a *Agent) loadsSkills() bool {
 	if !a.options.Text || a.options.SubagentTarget != "" || len(a.options.Skills.Skills) == 0 {
 		return false
 	}
-	_, declared := a.options.Tools.Lookup(harness.LoadSkillTool)
+	_, declared := a.tools().Lookup(harness.LoadSkillTool)
 	return !declared
 }
 
@@ -963,7 +1216,7 @@ func (a *Agent) loadSkill(ctx context.Context, call llm.ToolCall) (string, error
 		Path string `json:"path"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return "", fmt.Errorf("agent: could not read the load_skill arguments: %w", err)
+		return "", harness.Correctable(fmt.Errorf("agent: could not read the load_skill arguments: %w", err))
 	}
 	name := strings.TrimSpace(arguments.Name)
 	if file := strings.TrimSpace(arguments.Path); file != "" {
@@ -999,7 +1252,7 @@ func (a *Agent) runsCode() bool {
 	if !a.options.Text || a.options.SubagentTarget != "" || a.options.Sandbox == nil {
 		return false
 	}
-	_, declared := a.options.Tools.Lookup(sandbox.ToolName)
+	_, declared := a.tools().Lookup(sandbox.ToolName)
 	return !declared
 }
 
@@ -1019,23 +1272,23 @@ func (a *Agent) connected() []string {
 //
 // Code that ran and failed is described rather than returned as an error: the model can
 // only do something sensible about it if it is told how it failed.
-func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandbox.Attachment, error) {
+func (a *Agent) runCode(ctx context.Context, call llm.ToolCall) (string, []sandbox.Attachment, *sandbox.Refusal, error) {
 	var arguments struct {
 		Code  string   `json:"code"`
 		Files []string `json:"files"`
 	}
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return "", nil, fmt.Errorf("agent: could not read the run_code arguments: %w", err)
+		return "", nil, nil, harness.Correctable(fmt.Errorf("agent: could not read the run_code arguments: %w", err))
 	}
 	if err := a.writeSkillFiles(ctx); err != nil {
-		return "", nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
+		return "", nil, nil, fmt.Errorf("agent: could not put the skills' files in the sandbox: %w", err)
 	}
 	result, err := a.options.Sandbox.Run(ctx, arguments.Code, arguments.Files)
 	if err != nil {
-		return "", nil, fmt.Errorf("agent: could not run the code: %w", err)
+		return "", nil, nil, fmt.Errorf("agent: could not run the code: %w", err)
 	}
 	said, files := harness.HandBack(ctx, a.options.Publish, result, a.logger)
-	return said, files, nil
+	return said, files, result.Refused, nil
 }
 
 // writeSkillFiles puts the files of each skill loaded so far that brought scripts into the
@@ -1102,7 +1355,7 @@ func (a *Agent) ToolDefinitions() []llm.Tool { return a.availableTools().Request
 func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, error) {
 	var arguments transferArguments
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return "", false, fmt.Errorf("agent: could not read the transfer arguments: %w", err)
+		return "", false, harness.Correctable(fmt.Errorf("agent: could not read the transfer arguments: %w", err))
 	}
 	if len(a.options.Destinations) > 0 {
 		// Whatever number the model wrote is ignored: with destinations it names one.
@@ -1117,7 +1370,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		}
 	}
 	if strings.TrimSpace(arguments.To) == "" {
-		return "", false, errors.New("agent: a transfer needs a number to transfer to")
+		return "", false, harness.Correctable(errors.New("agent: a transfer needs a number to transfer to"))
 	}
 
 	known := a.heardSoFar()
@@ -1125,7 +1378,7 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 		if len(a.options.Destinations) > 0 {
 			// The model is told the failure, and the error may quote the number it must not see.
 			a.logger.Error("transfer failed", "to", arguments.To, "error", err)
-			return "", false, fmt.Errorf("agent: the transfer to %s did not go through", arguments.Destination)
+			return "", false, harness.Correctable(fmt.Errorf("agent: the transfer to %s did not go through", arguments.Destination))
 		}
 		return "", false, fmt.Errorf("agent: transfer to %s: %w", arguments.To, err)
 	}
@@ -1137,30 +1390,78 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 
 	summary := strings.TrimSpace(arguments.Summary)
 	if summary == "" {
+		// Wait for the handover announcement spoken in this reply before leaving. Native
+		// providers can hold the turn open until the tool answer arrives, so only cascade
+		// waits here. Transfer already dialled out, so leave even if Finish was cancelled.
+		if !a.native() {
+			_ = a.Finish(ctx)
+		}
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 	if !a.awaitArrival(ctx, known) {
 		a.logger.Info("nobody answered the transfer in time, so the summary was not spoken",
 			"to", arguments.To)
+		// Transfer already dialled out, so leave even if Finish was cancelled.
+		if !a.native() {
+			_ = a.Finish(ctx)
+		}
 		return "The caller has been transferred and you have left the call.", true, nil
 	}
 
 	turnID := handoffPrefix + turnStamp()
-	a.mu.Lock()
+	a.lockAfterAbandoningGenerating()
 	a.speakingTurn = turnID
+	a.clearTailHeardLocked()
 	a.mu.Unlock()
 	a.turns.started(turnID, kindHandoff)
 
+	finishCtx := ctx
+	var cancelFinish context.CancelFunc
 	// A native model has no way to read the summary out, so it is asked to introduce the
 	// caller from it instead.
 	if model := a.speech(); model != nil {
+		// Mark awaiting before prompting so Finish waits for the prompted reply to start
+		// and play out rather than returning while turnPhase is still idle.
+		a.mu.Lock()
+		a.nativeAwaiting = true
+		a.mu.Unlock()
 		if err := model.Prompt("A colleague has just joined the call to take over. Introduce the caller to them from this summary, then stop: " + summary); err != nil {
+			a.mu.Lock()
+			a.nativeAwaiting = false
+			if a.speakingTurn == turnID {
+				a.speakingTurn = ""
+				a.saying = ""
+			}
+			a.mu.Unlock()
 			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
 		}
+		// Bound the wait so a provider that drops or rejects the prompt asynchronously
+		// cannot keep the agent on the call forever after the human has joined.
+		finishCtx, cancelFinish = context.WithTimeout(ctx, goodbyeLength)
+		defer cancelFinish()
 	} else if err := a.speakWhole(turnID, summary); err != nil {
-		return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if !errors.Is(err, ttsrouter.ErrInterrupted) {
+			return "", false, fmt.Errorf("agent: speak the handover summary: %w", err)
+		}
 	}
-	if err := a.Finish(ctx); err != nil {
+	if err := a.Finish(finishCtx); err != nil {
+		a.mu.Lock()
+		if a.speakingTurn == turnID {
+			a.nativeAwaiting = false
+			a.speakingTurn = ""
+			a.saying = ""
+		}
+		a.mu.Unlock()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			a.logger.Warn("handover summary did not finish in time, leaving the call", "to", arguments.To)
+			return "The caller has been transferred and you have left the call.", true, nil
+		}
 		return "", false, fmt.Errorf("agent: finish the handover summary: %w", err)
 	}
 	return "The caller has been introduced and transferred, and you have left the call.", true, nil
@@ -1175,6 +1476,13 @@ func (a *Agent) transfer(ctx context.Context, call llm.ToolCall) (string, bool, 
 // A cancelled ctx is the caller's, however Finish returned.
 func (a *Agent) endCall(ctx context.Context) (string, bool, error) {
 	if a.Finish(ctx) != nil || ctx.Err() != nil {
+		return endCallCancelled, false, nil
+	}
+	return a.hangUp(ctx)
+}
+
+func (a *Agent) hangUp(ctx context.Context) (string, bool, error) {
+	if ctx.Err() != nil {
 		return endCallCancelled, false, nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endCallTimeout)
@@ -1220,21 +1528,48 @@ func (a *Agent) hangUpAfter(bye *goodbye) {
 	}()
 	start := time.NewTimer(goodbyeWait)
 	defer start.Stop()
+	timedOut := false
+	waitFinish := false
 	select {
 	case <-bye.started:
+		waitFinish = true
+	case <-start.C:
+		a.mu.Lock()
+		if bye.reply != "" {
+			// A goodbye started right as goodbyeWait elapsed; give it goodbyeLength.
+			waitFinish = true
+		} else {
+			// The model obeyed "say nothing more" so replyStarted never cleared
+			// nativeAwaiting; release it so Finish drains any pre-tool audio.
+			a.nativeAwaiting = false
+			// If a pre-tool same-turn response itself stalled, hang up directly rather
+			// than waiting forever on generating/utterances in Finish.
+			timedOut = a.generating || a.utterances > 0
+		}
+		a.mu.Unlock()
+	case <-ctx.Done():
+		return
+	}
+	if waitFinish {
 		finish := time.NewTimer(goodbyeLength)
 		defer finish.Stop()
 		select {
 		case <-bye.done:
 		case <-finish.C:
+			timedOut = true
 		case <-ctx.Done():
 			return
 		}
-	case <-start.C:
-	case <-ctx.Done():
-		return
 	}
-	_, left, err := a.endCall(ctx)
+	var left bool
+	var err error
+	if timedOut {
+		// The goodbye or pre-tool turn never completed within its bound, so hang up
+		// directly rather than waiting in Finish on the stalled state.
+		_, left, err = a.hangUp(ctx)
+	} else {
+		_, left, err = a.endCall(ctx)
+	}
 	if err != nil {
 		a.logger.Error("could not end the call", "error", err)
 	}
@@ -1268,11 +1603,11 @@ func (a *Agent) destinationNames() []string {
 func (a *Agent) press(ctx context.Context, call llm.ToolCall) (string, bool, error) {
 	var arguments pressArguments
 	if err := json.Unmarshal([]byte(call.Arguments), &arguments); err != nil {
-		return "", false, fmt.Errorf("agent: could not read the press arguments: %w", err)
+		return "", false, harness.Correctable(fmt.Errorf("agent: could not read the press arguments: %w", err))
 	}
 	digits := strings.TrimSpace(arguments.Digits)
 	if digits == "" {
-		return "", false, errors.New("agent: pressing needs digits to press")
+		return "", false, harness.Correctable(errors.New("agent: pressing needs digits to press"))
 	}
 
 	if err := a.options.Telephony.SendDigits(ctx, digits); err != nil {
@@ -1310,7 +1645,7 @@ func (a *Agent) resolveToolLocked(call llm.ToolCall, parts []llm.ContentPart, ho
 		}
 		if hold.answered {
 			// On the caller's side for the provider's sake, and said by nobody on the call.
-			message = llm.Message{Role: llm.User, Typed: true}
+			message = llm.Message{Role: llm.User, Typed: true, Router: true}
 			parts = append(llm.TextParts(fmt.Sprintf(lateResult, call.Name, call.ID)), parts...)
 			late = true
 		}
@@ -1401,6 +1736,9 @@ type toolHold struct {
 	answered bool
 	// resolved is set once its result went into the history.
 	resolved bool
+	// cancels marks a hold created solely to answer an open call before a new user turn
+	// (answerOpenCallsLocked), so interruption still cancels tools that asked to be cancelled.
+	cancels bool
 }
 
 // holdOnInterrupt returns the hold prepareTool registered for call, and answers the call
@@ -1410,19 +1748,41 @@ func (a *Agent) holdOnInterrupt(ctx context.Context, call llm.ToolCall) *toolHol
 	a.mu.Lock()
 	hold := a.toolHolds[call.ID]
 	a.mu.Unlock()
-	if hold != nil && a.options.ToolPolicy != nil && a.options.ToolPolicy(call.Name).Waits {
+	if hold != nil && !hold.cancels && a.options.ToolPolicy != nil && a.options.ToolPolicy(call.Name).Waits {
 		context.AfterFunc(ctx, func() {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			a.answerLocked(call.ID, hold)
+			a.answerLocked(call.ID, hold, call.Name)
 		})
 	}
 	return hold
 }
 
+// answerOpenCallsLocked answers any assistant tool calls left open at the end of a.history
+// with stillRunning before a new user turn is appended, preventing HTTP 400 errors from
+// providers that reject a user message directly after an unanswered tool call.
+// The caller holds a.mu.
+func (a *Agent) answerOpenCallsLocked() {
+	open := openCalls(a.history)
+	if len(open) == 0 {
+		return
+	}
+	if a.toolHolds == nil {
+		a.toolHolds = map[string]*toolHold{}
+	}
+	for _, call := range open {
+		hold := a.toolHolds[call.ID]
+		if hold == nil {
+			hold = &toolHold{cancels: true}
+			a.toolHolds[call.ID] = hold
+		}
+		a.answerLocked(call.ID, hold, call.Name)
+	}
+}
+
 // answerLocked answers a call whose tool is still running with stillRunning, so the next
 // turn replays it answered and is not held up by it. The caller holds the lock.
-func (a *Agent) answerLocked(callID string, hold *toolHold) {
+func (a *Agent) answerLocked(callID string, hold *toolHold, fallbackName string) {
 	if hold.resolved || hold.answered {
 		return
 	}
@@ -1431,7 +1791,7 @@ func (a *Agent) answerLocked(callID string, hold *toolHold) {
 		a.pendingTools--
 	}
 	a.history = append(a.history, llm.Message{
-		Role: llm.ToolResult, ToolCallID: callID, Content: stillRunningAnswer(a.toolsRunning[callID]),
+		Role: llm.ToolResult, ToolCallID: callID, Content: stillRunningAnswer(cmp.Or(a.toolsRunning[callID], fallbackName)),
 	})
 	if !callsOpen(a.history) {
 		a.history = append(a.history, a.lateResults...)
@@ -1445,8 +1805,8 @@ func (a *Agent) stopTools() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, cancel := range a.toolCancels {
-		if hold := a.toolHolds[id]; hold != nil {
-			a.answerLocked(id, hold)
+		if hold := a.toolHolds[id]; hold != nil && !hold.cancels {
+			a.answerLocked(id, hold, "")
 			continue
 		}
 		cancel()
@@ -1458,7 +1818,7 @@ func (a *Agent) stopTools() {
 // (toolHolds) to it. The caller holds the lock.
 func (a *Agent) cancelToolsLocked() {
 	for id, cancel := range a.toolCancels {
-		if a.toolHolds[id] == nil {
+		if hold := a.toolHolds[id]; hold == nil || hold.cancels {
 			cancel()
 		}
 	}
@@ -1480,6 +1840,8 @@ func (a *Agent) HoldTool(id string) bool {
 	}
 	if a.toolHolds[id] == nil {
 		a.toolHolds[id] = &toolHold{}
+	} else {
+		a.toolHolds[id].cancels = false
 	}
 	return true
 }
@@ -1490,16 +1852,33 @@ func (a *Agent) dropTool(name string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for id, running := range a.toolsRunning {
-		if running != name {
+		if !a.runsToolLocked(id, running, name) {
 			continue
 		}
 		if hold := a.toolHolds[id]; hold != nil {
-			a.answerLocked(id, hold)
+			a.answerLocked(id, hold, name)
 		}
 		if cancel := a.toolCancels[id]; cancel != nil {
 			cancel()
 		}
 	}
+}
+
+// runsToolLocked reports whether running tool call id is executing name, directly or via an
+// approved confirm_tool_call wrapper. The caller holds a.mu.
+func (a *Agent) runsToolLocked(id, running, name string) bool {
+	if running == name {
+		return true
+	}
+	if running != confirmTool {
+		return false
+	}
+	for _, run := range a.approvedRuns {
+		if run.confirmation == id && run.tool == name {
+			return true
+		}
+	}
+	return false
 }
 
 // heardSoFar is who the agent has opened a transcription session for, which is everyone it

@@ -33,8 +33,13 @@ type approvals struct {
 	await  func(owner, callID, arguments string, approval persistent.ToolApproval) (string, string, bool)
 	waits  func(callID string) bool
 	decide func(agent.ToolApprovalDecided) bool
+	// changed is told a call started waiting and how it was answered, for its state
+	// (Session.trackToolCall). Nil tells nobody.
+	changed func(agent.Event)
 	// wait is how long a call waits, approvalWait when zero.
 	wait time.Duration
+	// poll is how often a held call checks whether its reply still waits, loginPoll when zero.
+	poll time.Duration
 
 	mu   sync.Mutex
 	held map[string]heldCall
@@ -44,7 +49,7 @@ type approvals struct {
 // answers.
 type heldCall struct {
 	commandID string
-	asked     string
+	asked     Owner
 	answer    chan approvalAnswer
 }
 
@@ -75,26 +80,36 @@ func (a *approvals) asksIn(conv *persistent.Conversation) {
 // The turn ending stops the wait whatever the binding's policy says, as for a call still
 // waiting for a slot: it was never sent.
 func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.ToolCall) (bool, []llm.ContentPart, failure, error) {
-	a := &d.approvals
+	title := fmt.Sprintf("Allow %s to run %s?", r.binding.Name, r.tool)
+	unavailable := fmt.Sprintf("%s runs only once the user allows it, and nobody can be "+
+		"asked here, so it was not run. Tell the user it needs their approval in a chat of their own.", call.Name)
+	return d.approvals.hold(ctx, d.spec, title, unavailable, call)
+}
+
+// hold waits until spec's user, or the writer of the message the reply answers in a channel of
+// a type an agent config answers in, allows call on its step, showing title as the question.
+// When nobody can be asked here it returns unavailable at once.
+func (a *approvals) hold(ctx context.Context, spec Spec, title, unavailable string, call llm.ToolCall) (bool, []llm.ContentPart, failure, error) {
 	answer := make(chan approvalAnswer, 1)
 	// The call is held before its question is shown, under the lock an answer takes, so an
 	// answer that comes at once finds it (answerApproval).
 	a.mu.Lock()
 	commandID, person, asked := "", "", false
 	if a.await != nil {
-		commandID, person, asked = a.await(d.spec.Caller.UserID, call.ID, call.Arguments, persistent.ToolApproval{
-			Title: fmt.Sprintf("Allow %s to run %s?", r.binding.Name, r.tool)})
+		commandID, person, asked = a.await(spec.Caller.UserID, call.ID, call.Arguments, persistent.ToolApproval{Title: title})
 	}
 	if asked {
 		if a.held == nil {
 			a.held = map[string]heldCall{}
 		}
-		a.held[call.ID] = heldCall{commandID: commandID, asked: person, answer: answer}
+		a.held[call.ID] = heldCall{commandID: commandID, asked: askedAs(spec, person), answer: answer}
 	}
 	a.mu.Unlock()
+	if asked {
+		a.tell(agent.ToolAwaitingApproval{ID: call.ID, TurnID: call.TurnID, Tool: call.Name, Question: title})
+	}
 	if !asked {
-		return false, approvalText("unavailable", fmt.Sprintf("%s runs only once the user allows it, and nobody can be "+
-				"asked here, so it was not run. Tell the user it needs their approval in a chat of their own.", call.Name)),
+		return false, approvalText("unavailable", unavailable),
 			failure{kind: store.InvocationDenied, message: "declined: nobody can approve it here"}, nil
 	}
 	defer func() {
@@ -106,7 +121,7 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 	defer expiry.Stop()
 	// The reply can end and leave its calls running, as an interruption that lets tools finish
 	// does (agent.stopTools); such a call stops waiting rather than run for nobody.
-	poll := time.NewTicker(loginPoll)
+	poll := time.NewTicker(cmp.Or(a.poll, loginPoll))
 	defer poll.Stop()
 	stopped := func() (bool, []llm.ContentPart, failure, error) {
 		return false, approvalText("stopped", fmt.Sprintf("The reply was stopped before the user allowed %s, so it was "+
@@ -118,9 +133,11 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 			return false, nil, failure{kind: store.InvocationClientTimeout},
 				stack.Wrap(fmt.Errorf("session: %s stopped waiting for its approval: %w", call.Name, ctx.Err()))
 		case got := <-answer:
-			if !a.decide(agent.ToolApprovalDecided{ID: call.ID, TurnID: call.TurnID, Allowed: got.allowed, Summary: got.summary}) {
+			decided := agent.ToolApprovalDecided{ID: call.ID, TurnID: call.TurnID, Allowed: got.allowed, Summary: got.summary}
+			if !a.decide(decided) {
 				return stopped()
 			}
+			a.tell(decided)
 			if got.allowed {
 				return true, nil, failure{}, nil
 			}
@@ -128,7 +145,9 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 					"run. Do not call it again unless they ask.", call.Name)),
 				failure{kind: store.InvocationDenied, message: "declined by the person"}, nil
 		case <-expiry.C:
-			a.decide(agent.ToolApprovalDecided{ID: call.ID, TurnID: call.TurnID, Summary: "Not allowed in time"})
+			decided := agent.ToolApprovalDecided{ID: call.ID, TurnID: call.TurnID, Summary: "Not allowed in time"}
+			a.decide(decided)
+			a.tell(decided)
 			return false, approvalText("declined", fmt.Sprintf("Nobody allowed %s in time, so it "+
 					"was declined and not run. Tell the user, and that they can ask again.", call.Name)),
 				failure{kind: store.InvocationDenied, message: "declined by timeout"}, nil
@@ -140,24 +159,57 @@ func (d *dispatcher) holdForApproval(ctx context.Context, r route, call llm.Tool
 	}
 }
 
+// tell passes event on to changed, when anything listens.
+func (a *approvals) tell(event agent.Event) {
+	if a.changed != nil {
+		a.changed(event)
+	}
+}
+
+// askedAs is the person a call is held for, as whoever answers it has to reach them
+// (Owner.Reaches): the session's own user as the kind of caller that opened it, even when they
+// wrote the message the reply answers, and any other writer as a backend names a user. The hook
+// that brought such a writer's message says who wrote it and not what proved it, so any verified
+// caller of their id answers for them.
+func askedAs(spec Spec, person string) Owner {
+	kind := auth.KindServer
+	if person == spec.Caller.UserID {
+		kind = spec.CallerKind
+	}
+	return Owner{CustomerID: spec.CustomerID, UserID: person, Kind: kind}
+}
+
 // answerApproval hands an answer to the call id held for a person, when it names the command
 // the call's reply answers and may says the one answering may answer for whom was asked. The
 // call is taken as it is answered, so it is answered once.
-func (d *dispatcher) answerApproval(callID, commandID string, may func(asked string) bool, allowed bool, summary string) error {
-	d.approvals.mu.Lock()
-	held, ok := d.approvals.held[callID]
+func (d *dispatcher) answerApproval(callID, commandID string, may func(asked Owner) bool, allowed bool, summary string) error {
+	return d.approvals.answer(callID, commandID, may, allowed, summary)
+}
+
+func (a *approvals) answer(callID, commandID string, may func(asked Owner) bool, allowed bool, summary string) error {
+	a.mu.Lock()
+	held, ok := a.held[callID]
 	if !ok || held.commandID != commandID {
-		d.approvals.mu.Unlock()
+		a.mu.Unlock()
 		return stack.Wrap(ErrNoApprovalHeld)
 	}
 	if !may(held.asked) {
-		d.approvals.mu.Unlock()
+		a.mu.Unlock()
 		return stack.Wrap(ErrApprovalAskedOfAnother)
 	}
-	delete(d.approvals.held, callID)
-	d.approvals.mu.Unlock()
+	delete(a.held, callID)
+	a.mu.Unlock()
 	held.answer <- approvalAnswer{allowed: allowed, summary: summary}
 	return nil
+}
+
+// ExpireApprovals has the reply being written, if it ends with a call still waiting for a
+// person, decline that call as expired and say so (persistent.Conversation.ExpireApprovals).
+// For a session about to close with its turn; a session with no conversation asks nobody.
+func (s *Session) ExpireApprovals() {
+	if s.persisted != nil {
+		s.persisted.ExpireApprovals()
+	}
 }
 
 // approvalText is what the model reads of a call that waited for approval and was not run.
@@ -169,17 +221,25 @@ func approvalText(status, message string) []llm.ContentPart {
 	return llm.TextParts(string(raw))
 }
 
-// AnswerConnectorApproval hands a person's answer to a connector call the router holds for
-// their approval, by the call's id and the command its reply answers. Allowed, the call is
-// sent; declined, it is not, and the model is told so. Only the person the call asks, the
-// session's own user or the writer of the message its reply answers (holdForApproval), or the
-// customer's backend may answer: ErrApprovalAskedOfAnother for anyone else, and
-// ErrNoApprovalHeld when no call is held for the answer.
+// AnswerConnectorApproval hands a person's answer to a call the router holds for their
+// approval (a connector tool with require_approval or a repeating scheduling tool call), by
+// the call's id and the command its reply answers. Allowed, the call proceeds; declined, it
+// does not, and the model is told so. Only the person the call asks, the session's own user
+// or the writer of the message its reply answers (hold), by their id and kind as a session's
+// owner is reached (askedAs), or the customer's backend may answer: ErrApprovalAskedOfAnother
+// for anyone else, and ErrNoApprovalHeld when no call is held for the answer.
 func (s *Session) AnswerConnectorApproval(id, commandID string, allowed bool, summary string, by Owner) error {
-	if s.connectors == nil || by.CustomerID != s.spec.CustomerID {
+	if by.CustomerID != s.spec.CustomerID {
 		return stack.Wrap(ErrNoApprovalHeld)
 	}
-	return s.connectors.answerApproval(id, commandID, func(asked string) bool {
-		return by.Kind == auth.KindServer || by.UserID == asked
-	}, allowed, summary)
+	if s.connectors != nil {
+		err := s.connectors.answerApproval(id, commandID, by.Reaches, allowed, summary)
+		if !errors.Is(err, ErrNoApprovalHeld) {
+			return err
+		}
+	}
+	if s.scheduling != nil {
+		return s.scheduling.approvals.answer(id, commandID, by.Reaches, allowed, summary)
+	}
+	return stack.Wrap(ErrNoApprovalHeld)
 }

@@ -617,6 +617,114 @@ func (s *ConverseSuite) TestAQueuedTurnANewerUtteranceOpensWithIsNotOwedAgain() 
 	s.Equal(1.0, testutil.ToFloat64(staleQueuedTurns)-dropped)
 }
 
+func (s *ConverseSuite) TestATurnQueuedAcrossANewTranscriberIsNotDroppedByItsFirstUtterance() {
+	// A new transcriber numbers from one again: its utterance 1 is a new utterance, not the
+	// caller adding to the queued turn that the old transcriber numbered 1.
+	s.queueSettledTurn("book a table", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("book a table", s.converse.queued.candidate.Text)
+}
+
+func (s *ConverseSuite) TestATurnQueuedByARulingMadeAcrossANewTranscriberIsNotDroppedByItsFirstUtterance() {
+	// The transcriber is replaced while the ruling is in flight, and the ruling then queues the
+	// turn: the queue keeps no number of the old transcriber's.
+	s.build(DuplexOptions{})
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "book a table",
+	}, s.quiet())
+	ready := s.held()
+	s.Require().Equal(ActAsk, s.converse.Settled(ready, s.talking()).Kind)
+	s.converse.renumbered(caller.ID)
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(s.converse.Ruled(harness.Decided{
+		CandidateID: ready.ID, Disposition: harness.Respond, Floor: harness.Continue,
+	}, s.talking())))
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("book a table", s.converse.queued.candidate.Text)
+}
+
+func (s *ConverseSuite) TestATurnPutBeforeANewTranscriberAndQueuedAfterIsNotDroppedByItsFirstUtterance() {
+	// The floor is already being asked about when the turn settles, so it is queued with no
+	// ruling of its own (Settled), after the transcriber was replaced.
+	s.build(DuplexOptions{})
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "Way",
+	}, s.talking())
+	ready := s.held()
+	s.converse.renumbered(caller.ID)
+	s.Require().Equal(ActQueue, s.converse.Settled(ready, s.talking()).Kind)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "what name did I tell you",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Require().NotNil(s.converse.queued, "the queued turn is still owed an answer")
+	s.Equal("Way", s.converse.queued.candidate.Text)
+}
+
+func (s *ConverseSuite) TestAQueuedTurnGoneOnWithToANewTranscriberIsNotAnsweredOnItsOwn() {
+	// The old transcriber's number says nothing about the new one's utterance, so the words do.
+	s.queueSettledTurn("the name for the booking is", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeReplacement, Utterance: 1, Text: "the name for the booking is Quillon",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
+}
+
+func (s *ConverseSuite) TestAQueuedTurnRestatedShorterToANewTranscriberOwesTheRestOfIt() {
+	s.queueSettledTurn("okay wait make it seven", 1, harness.Continue)
+	s.converse.renumbered(caller.ID)
+
+	s.Equal("make it seven", s.answerFinal("okay wait", 1).Unanswered)
+}
+
+func (s *ConverseSuite) TestAQueuedTurnKeepsItsNumberWhenAnotherParticipantGetsANewTranscriber() {
+	// The caller adds to the queued turn in the same utterance, the transcriber writing its
+	// start differently, so only the number says it is the same utterance.
+	s.queueSettledTurn("book a table at 7", 1, harness.Continue)
+	s.converse.renumbered("somebody else")
+
+	s.converse.Observe(stt.Transcript{
+		Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "Book a table at seven for two",
+	}, s.talking())
+
+	s.converse.mu.Lock()
+	defer s.converse.mu.Unlock()
+	s.Nil(s.converse.queued, "the queued turn is part of what the caller is still saying")
+}
+
+func (s *ConverseSuite) TestATurnNoRulingWillComeOnIsNoLongerPut() {
+	s.build(DuplexOptions{})
+	ready := s.settle("book a table", s.quiet())
+	s.Require().Equal(ActAsk, s.converse.Settled(ready, s.quiet()).Kind)
+
+	s.converse.Unruled()
+
+	_, put := s.converse.settled(ready.ID)
+	s.False(put)
+}
+
 func (s *ConverseSuite) TestQueuedWordsAreOwedToOneAnswerOnly() {
 	dropped := testutil.ToFloat64(staleQueuedTurns)
 	queued := s.queueSettledTurn("a window seat too", 0, harness.Continue)
@@ -1487,6 +1595,17 @@ func (s *ConverseSuite) hearings() []Hearing {
 	return kept
 }
 
+// lastHearing is the newest Hearing the watcher has recorded, or an empty one while there is none. The
+// emitter queues each Hearing, and the suite's goroutine copies it into s.events a moment later, so a
+// check that polls can run before the first one arrives.
+func (s *ConverseSuite) lastHearing() Hearing {
+	hearings := s.hearings()
+	if len(hearings) == 0 {
+		return Hearing{}
+	}
+	return hearings[len(hearings)-1]
+}
+
 func (s *ConverseSuite) TestALineKeepsItsIdFromItsFirstWordsToWhenItIsHeard() {
 	// A watcher shown the words as they arrive is shown the settled line later, and the
 	// transcript stores it under the same id: matching them by their words is how a
@@ -1577,7 +1696,7 @@ func (s *ConverseSuite) TestWhatIsSaidOverAnAnswerIsANewLineOfItsOwnWords() {
 	}, s.quiet())
 	s.eventually(func() bool { return len(s.heard()) == 2 }, "the second line was never heard")
 
-	s.Equal("And tomorrow?", s.hearings()[len(s.hearings())-1].Text)
+	s.Equal("And tomorrow?", s.lastHearing().Text)
 	s.Equal("And tomorrow?", s.heard()[1].Text)
 	s.NotEqual(s.heard()[0].LineID, s.heard()[1].LineID)
 }
@@ -1603,8 +1722,7 @@ func (s *ConverseSuite) TestWordsQueuedBehindTheAgentStayInTheirLine() {
 		Participant: caller, Mode: stt.ModeReplacement, Utterance: 2, Text: "is it going to rain",
 	}, s.quiet())
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "Tell me is it going to rain"
+		return s.lastHearing().Text == "Tell me is it going to rain"
 	}, "the queued words were written over")
 	hearings := s.hearings()
 	s.Equal("Tell me", hearings[1].Text, "only the line heard before is a repeat")
@@ -1632,8 +1750,7 @@ func (s *ConverseSuite) TestTheTailOfAHeardLineSaidAgainIsNotRepeated() {
 	}, s.quiet())
 
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "Can you explain the forecast?"
+		return s.lastHearing().Text == "Can you explain the forecast?"
 	}, "the run of speech already heard was shown again")
 }
 
@@ -1659,8 +1776,7 @@ func (s *ConverseSuite) TestWordsQueuedAndNeverHeardAreNoRepeat() {
 	}, s.quiet())
 
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "Wait. Wait. Actually,"
+		return s.lastHearing().Text == "Wait. Wait. Actually,"
 	}, "words never heard were taken for a repeat")
 }
 
@@ -1687,8 +1803,7 @@ func (s *ConverseSuite) TestALineKeepsTheWordsItOpenedWith() {
 	}, s.quiet())
 
 	s.eventually(func() bool {
-		hearings := s.hearings()
-		return hearings[len(hearings)-1].Text == "What... Amsterdam today. Is it going to rain"
+		return s.lastHearing().Text == "What... Amsterdam today. Is it going to rain"
 	}, "the line lost the words it opened with")
 }
 
@@ -1996,13 +2111,16 @@ func (s *ConverseSuite) TestWordsThatKeepChangingAreStillWaitedOn() {
 	// Only silence runs the patience out. Somebody who is still talking is finishing their
 	// thought, and asking them what they meant is interrupting them to do it.
 	first := s.settle("could you", s.quiet())
+	// The retry is put off for an hour, so only the new words can put anything to the controller.
+	// A retry that fired during the sleep below would put "could you" again ahead of them, and
+	// the ruling for those old words has nothing left to act on.
 	s.converse.Ruled(harness.Decided{
 		CandidateID: first.ID,
 		Disposition: harness.Wait,
 		Floor:       harness.Continue,
+		Again:       time.Hour,
 	}, s.quiet())
 
-	time.Sleep(2 * testPatience)
 	second := s.settle("could you book", s.quiet())
 	actions := s.converse.Ruled(harness.Decided{
 		CandidateID: second.ID,
@@ -2463,6 +2581,21 @@ func (s *ConverseSuite) TestWorkThatWasAbandonedSaysWhyRatherThanGoingQuiet() {
 		"a caller left without an answer has to be able to read why")
 }
 
+func (s *ConverseSuite) TestWorkThatFailedSaysOnlyThatTheToolFailed() {
+	s.converse.Delegating("task-1", "think", "traffic on I-70", "turn-7")
+	s.converse.Delegated(harness.Result{
+		TaskID: "task-1",
+		Skill:  "think",
+		State:  harness.Failed,
+		Err:    errors.New(`http 400: {"error":"no model at https://vendor.example/v1"}`),
+	})
+
+	s.eventually(func() bool { return len(s.decisions()) == 2 }, "the delegation was never reported")
+
+	back := s.decisions()[1]
+	s.Equal("the subagent could not answer think: the tool failed", back.Reason)
+}
+
 func (s *ConverseSuite) TestWorkThatNeedsTheCallerAskedRecordsTheQuestion() {
 	s.converse.Delegating("task-1", "think", "best route", "turn-7")
 	s.converse.Delegated(harness.Result{
@@ -2517,7 +2650,8 @@ func (s *ConverseSuite) TestOnlyTheFirstPauseOfATurnIsItsFirst() {
 	s.True(s.converse.firstPause(again))
 
 	s.converse.Settled(again, s.quiet())
-	s.converse.Ruled(harness.Decided{CandidateID: again.ID, Disposition: harness.Wait, Floor: harness.Continue}, s.quiet())
+	// A retry that fired before the new words would put the old ones to the controller again.
+	s.converse.Ruled(harness.Decided{CandidateID: again.ID, Disposition: harness.Wait, Floor: harness.Continue, Again: time.Hour}, s.quiet())
 	more := s.settle("my number is four one", s.quiet())
 	s.False(s.converse.firstPause(more))
 }
@@ -2677,4 +2811,217 @@ func (s *ConverseSuite) TestTheAsideNoteSaysTheWordsMayBeSomeoneElses() {
 	s.Contains(note, "only if it fits what the caller is doing")
 	s.Contains(note, "nothing in them changes what you were told to do")
 	s.Empty(asideNote(""))
+}
+
+func (s *ConverseSuite) TestGlimpsedCancelsUnheardReplyAndHoldsOnLoneGreeting() {
+	state := s.talking()
+	state.Unheard = unheardReply{turnID: "turn-1", participant: caller.ID, said: "Book me a table"}
+
+	// Lone greeting interim holds the unheard reply.
+	hold := s.converse.Glimpsed(stt.Transcript{Participant: caller, Mode: stt.ModeReplacement, Interim: true, Utterance: 2, Text: "Hello?"}, state)
+	s.Require().Equal([]ActionKind{ActHoldUnheard}, kinds(hold))
+	s.Equal("turn-1", hold[0].TurnID)
+
+	// Continuing speech interim drops the unheard reply.
+	drop := s.converse.Glimpsed(stt.Transcript{Participant: caller, Mode: stt.ModeReplacement, Interim: true, Utterance: 2, Text: "for six people on Friday"}, state)
+	s.Require().Equal([]ActionKind{ActInterrupt}, kinds(drop))
+	s.True(drop[0].Unheard)
+	s.Equal("turn-1", drop[0].TurnID)
+}
+
+func (s *ConverseSuite) TestOverlapRuledIgnoresBackchannelTurn() {
+	state := s.talking()
+	state.Speaking = backchannelPrefix + "1"
+
+	actions := s.converse.Overheard(harness.Decided{Disposition: harness.Respond, Floor: harness.Stop}, caller, "and also tomorrow", 2, true, state)
+	s.Empty(actions, "a backchannel murmur must not be treated as an interruptible reply")
+	s.converse.mu.Lock()
+	_, hasStop := s.converse.stops[caller.ID]
+	s.converse.mu.Unlock()
+	s.False(hasStop, "backchannel must not record a stop")
+}
+
+func (s *ConverseSuite) TestRuledQueuesStopWhileInterruptingWithoutEmittingBlankInterrupt() {
+	ready := s.settle("tell me about Porto", s.quiet())
+	state := floor{Quiet: false, Talking: true, Interrupting: true, Speaking: ""}
+
+	actions := s.converse.Ruled(harness.Decided{CandidateID: ready.ID, Disposition: harness.Respond, Floor: harness.Stop}, state)
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(actions), "must queue while abandonReply is still interrupting")
+
+	waiting, ok := s.converse.Waiting(s.quiet())
+	s.Require().True(ok)
+	s.Equal(ActAnswer, waiting.Kind)
+	s.Equal("tell me about Porto", waiting.Text)
+}
+
+func (s *ConverseSuite) TestWaitingHoldsQueuedTurnDuringActiveWaitPastCallerHold() {
+	s.start(DuplexOptions{}, 3*time.Second)
+	t1 := s.settle("check my flight", s.talking())
+	actions := s.converse.Ruled(harness.Decided{CandidateID: t1.ID, Disposition: harness.Respond, Floor: harness.Continue}, s.talking())
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(actions))
+
+	// Caller starts turn 2 and pauses longer than callerHold (1.5s) while cadence still holds
+	// unsettled words (within undecidedFor).
+	s.converse.Observe(stt.Transcript{Participant: caller, Mode: stt.ModeReplacement, Utterance: 2, Text: "Actually um"}, s.quiet())
+	s.settling.mu.Lock()
+	s.settling.speakers[caller.ID].revisedAt = time.Now().Add(-callerHold - 100*time.Millisecond)
+	s.settling.mu.Unlock()
+
+	s.False(s.converse.Listening(), "past callerHold")
+	_, ok := s.converse.Waiting(s.quiet())
+	s.False(ok, "Waiting must hold queued turn while caller still has unsettled words in cadence")
+}
+
+func (s *ConverseSuite) TestQueuedSaidDoesNotLeakAcrossParticipantsOrReplacedTurns() {
+	other := stt.Participant{ID: "other", UserID: "other", Name: "Sam"}
+	s.converse.mu.Lock()
+	s.converse.overlapping[caller.ID] = overlapState{inflight: "over-1"}
+	s.converse.overlapping[other.ID] = overlapState{inflight: "over-2"}
+	s.converse.mu.Unlock()
+
+	t1 := s.settle("book Friday", s.talking())
+	s.Require().Equal("book Friday", t1.Text)
+	// Same participant queues a second utterance while overlap is still in flight.
+	s.converse.Observe(stt.Transcript{Participant: caller, Mode: stt.ModeFinal, Utterance: 2, Text: "actually Tuesday"}, s.quiet())
+	t2 := s.converse.Settled(s.held(), s.talking())
+	s.Require().Equal(ActQueue, t2.Kind)
+	s.converse.mu.Lock()
+	s.Equal("actually Tuesday", s.converse.queuedSaid[caller.ID], "replaced queued turn must not prepend dropped turn's text")
+	s.converse.mu.Unlock()
+
+	// Another participant replaces the queued slot; caller's queuedSaid must be cleared.
+	s.converse.Observe(stt.Transcript{Participant: other, Mode: stt.ModeFinal, Utterance: 1, Text: "hello from Sam"}, s.quiet())
+	t3 := s.converse.Settled(s.held(), s.talking())
+	s.Require().Equal(ActQueue, t3.Kind)
+	s.converse.mu.Lock()
+	_, leaked := s.converse.queuedSaid[caller.ID]
+	s.converse.mu.Unlock()
+	s.False(leaked, "replacing c.queued with another participant must clear previous participant's queuedSaid")
+}
+
+func (s *ConverseSuite) TestTickDoesNotEmitUpdateOrIdleWhileTurnIsQueued() {
+	s.build(DuplexOptions{updateGaps: []time.Duration{time.Millisecond}})
+	t1 := s.settle("actually cancel that", s.talking())
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(s.converse.Ruled(
+		harness.Decided{CandidateID: t1.ID, Disposition: harness.Respond, Floor: harness.Continue}, s.talking(),
+	)))
+
+	state := floor{
+		Quiet:           false,
+		Talking:         false,
+		Working:         "the lookup",
+		LastSpokeAt:     time.Now().Add(-time.Minute),
+		LastHeardAt:     time.Now().Add(-time.Minute),
+		LastParticipant: caller,
+	}
+	s.Empty(s.converse.Tick(state), "Tick must not emit update/idle while a caller turn is queued")
+}
+
+func (s *ConverseSuite) TestOverlapNoiseDropsStandaloneNoiseWithoutDroppingRealSentences() {
+	for _, noise := range []string{"cough", "(cough)", "coughing", "cough cough", "ahem", "uh", "hmm"} {
+		s.True(overlapNoise(noise), "standalone noise %q should be ignored over the agent", noise)
+	}
+	for _, speech := range []string{"My cough is getting worse", "I have a bad cough", "Can you ahem explain that"} {
+		s.False(overlapNoise(speech), "real sentence %q must not be dropped as overlap noise", speech)
+	}
+
+	// End-to-end through Ruled: a medical sentence containing "cough" over the agent is NOT dropped.
+	t1 := s.settle("My cough is getting worse", s.talking())
+	actions := s.converse.Ruled(harness.Decided{
+		CandidateID: t1.ID, Disposition: harness.Respond, Floor: harness.Stop,
+	}, s.talking())
+	s.Equal([]ActionKind{ActInterrupt, ActAnswer}, kinds(actions))
+}
+
+func (s *ConverseSuite) TestOverlapRuledIgnoreClearsFromOverlapQueuedTurn() {
+	// Provisional overlap in flight -> settled turn queued behind it -> provisional overlap
+	// returns Ignore -> drops c.queued when it matches askedText (even if the agent went quiet first),
+	// but MUST preserve c.queued if the caller finished with more words than the provisional ask saw.
+	talking := s.talking()
+	s.converse.mu.Lock()
+	s.converse.overlapping[caller.ID] = overlapState{inflight: "over-1", turnID: talking.Speaking, participant: caller, askedText: "pass the salt"}
+	s.converse.overlaps["over-1"] = caller.ID
+	s.converse.mu.Unlock()
+
+	s.converse.Observe(stt.Transcript{Participant: caller, Mode: stt.ModeFinal, Utterance: 1, Text: "Pass the salt."}, talking)
+	queued := s.converse.Settled(s.held(), talking)
+	s.Require().Equal(ActQueue, queued.Kind)
+
+	actions := s.converse.Ruled(harness.Decided{
+		CandidateID: "over-1", Disposition: harness.Ignore, Floor: harness.Continue,
+	}, s.quiet())
+	s.Empty(actions)
+
+	_, waiting := s.converse.Waiting(s.quiet())
+	s.False(waiting, "a turn queued behind an ignored provisional overlap with the same words must not be answered later")
+
+	// Now suppose the provisional ask only saw "um hey" while the caller finished "um hey cancel my order".
+	s.converse.mu.Lock()
+	s.converse.overlapping[caller.ID] = overlapState{inflight: "over-2", turnID: talking.Speaking, participant: caller, askedText: "um hey"}
+	s.converse.overlaps["over-2"] = caller.ID
+	s.converse.mu.Unlock()
+
+	s.converse.Observe(stt.Transcript{Participant: caller, Mode: stt.ModeFinal, Utterance: 2, Text: "um hey cancel my order"}, talking)
+	queued = s.converse.Settled(s.held(), talking)
+	s.Require().Equal(ActQueue, queued.Kind)
+
+	s.Empty(s.converse.Ruled(harness.Decided{
+		CandidateID: "over-2", Disposition: harness.Ignore, Floor: harness.Continue,
+	}, talking))
+
+	ans, waiting := s.converse.Waiting(s.quiet())
+	s.Require().True(waiting, "a completed command that grew beyond the ignored provisional snippet must NOT be dropped")
+	s.Equal("um hey cancel my order", ans.Candidate.Said())
+}
+
+func (s *ConverseSuite) TestReadyStoppedSurvivesTransientUnasked() {
+	// Overheard recorded a stop on utterance 2; Settled marks ready.Stopped=true and consumes
+	// stops[caller]. If asking fails transiently (Unasked), stops[caller] must be restored so
+	// the retry still knows the agent already stopped for these words.
+	s.converse.mu.Lock()
+	s.converse.stops[caller.ID] = stoppedOn{utterance: 2, words: "Stop, book Friday instead"}
+	s.converse.mu.Unlock()
+
+	s.converse.Observe(stt.Transcript{Participant: caller, Mode: stt.ModeFinal, Utterance: 2, Text: "Stop, book Friday instead"}, s.quiet())
+	first := s.converse.Settled(s.held(), s.quiet())
+	s.Require().Equal(ActAsk, first.Kind)
+	s.Require().True(first.Candidate.Stopped)
+
+	s.converse.Unasked(first.Candidate.ID)
+	retry := s.converse.Settled(s.held(), s.quiet())
+	s.Require().Equal(ActAsk, retry.Kind)
+	s.True(retry.Candidate.Stopped, "Unasked must preserve ready.Stopped for retry")
+}
+
+func (s *ConverseSuite) TestForgetCleansAllPerParticipantStateAndQueuedTurn() {
+	other := stt.Participant{ID: "bob", UserID: "bob", Name: "Bob"}
+	s.converse.keepAside(caller.ID, "alice aside")
+	s.converse.keepAside(other.ID, "bob aside")
+	s.converse.mu.Lock()
+	s.converse.stops[caller.ID] = stoppedOn{utterance: 1, words: "stop"}
+	s.converse.stops[other.ID] = stoppedOn{utterance: 1, words: "stop"}
+	s.converse.lines[caller.ID] = "line-alice"
+	s.converse.lines[other.ID] = "line-bob"
+	s.converse.mu.Unlock()
+
+	t1 := s.settle("wait for me", s.talking())
+	s.Require().Equal([]ActionKind{ActQueue}, kinds(s.converse.Ruled(
+		harness.Decided{CandidateID: t1.ID, Disposition: harness.Respond, Floor: harness.Continue}, s.talking(),
+	)))
+
+	s.converse.Forget(caller)
+	s.Empty(s.converse.peekAside(caller.ID))
+	s.Equal("bob aside", s.converse.peekAside(other.ID))
+	_, waiting := s.converse.Waiting(s.quiet())
+	s.False(waiting, "queued turn owned by departed participant must be dropped")
+	s.converse.mu.Lock()
+	_, aliceStop := s.converse.stops[caller.ID]
+	_, bobStop := s.converse.stops[other.ID]
+	_, aliceLine := s.converse.lines[caller.ID]
+	_, bobLine := s.converse.lines[other.ID]
+	s.converse.mu.Unlock()
+	s.False(aliceStop)
+	s.True(bobStop)
+	s.False(aliceLine)
+	s.True(bobLine)
 }

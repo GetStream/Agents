@@ -21,6 +21,12 @@ public sealed record DispatchOptions
 
     /// <summary>How often to tell the router how this process is doing.</summary>
     public TimeSpan ReportEvery { get; init; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>
+    /// How often the client's <see cref="VisionAgentsClient.Logger"/> sums up the hosted tool
+    /// calls handled so far, when any arrived since it last did. Defaults to a minute.
+    /// </summary>
+    public TimeSpan LogEvery { get; init; } = TimeSpan.FromMinutes(1);
 }
 
 /// <summary>
@@ -41,8 +47,8 @@ public sealed record DispatchOptions
 /// shared between them.
 /// </para>
 /// <para>
-/// A worker can also <see cref="Host"/> an agent's tools: the router offers them to every
-/// session opened under that agent, and sends each call down this connection.
+/// A worker can also <see cref="Host"/> the app's tools: the router offers them to every
+/// session whose agent names them in a tool group, and sends each call down this connection.
 /// </para>
 /// </remarks>
 public sealed class Dispatch
@@ -57,7 +63,9 @@ public sealed class Dispatch
     private static readonly TimeSpan SteadyAfter = TimeSpan.FromMinutes(1);
 
     private readonly TimeSpan _reportEvery;
-    private readonly List<(string AgentId, Tools Tools, TimeSpan Timeout)> _hosted = [];
+    private readonly TimeSpan _logEvery;
+    private readonly ToolCallStats _toolCalls = new();
+    private readonly List<(Tools Tools, TimeSpan Timeout)> _hosted = [];
     private readonly ConcurrentDictionary<long, Task> _running = new();
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _hostedCalls = new();
     private readonly Holds _holds = new();
@@ -87,6 +95,7 @@ public sealed class Dispatch
         }
         Capacity = options.Capacity;
         _reportEvery = options.ReportEvery;
+        _logEvery = options.LogEvery;
         Client = options.Client ?? new VisionAgentsClient();
     }
 
@@ -142,22 +151,22 @@ public sealed class Dispatch
     }
 
     /// <summary>
-    /// Runs an agent's <see cref="Agent.Tools"/> for every session opened under it, whoever opened it.
+    /// Runs the app's <see cref="VisionAgentsClient.Tools"/> for every session they are offered to, whoever opened it.
     /// </summary>
     /// <remarks>
-    /// A session's own tools run in the process that opened it, which is no use to a
-    /// conversation opened from a browser. Hosting is the other direction: the router offers
-    /// them to each session whose agent id or config name is the agent's
-    /// <see cref="Agent.Name"/>, and sends every call here. Call before <see cref="RunAsync"/>.
+    /// The tools are registered once on the client, for every agent: the router offers one to
+    /// a session only where a tool group of its agent's agent.yaml names it, and sends every
+    /// call here. <see cref="VisionAgentsClient.RunDispatchAsync"/> does this alone, for a
+    /// worker with no calls or messages to answer. Call before <see cref="RunAsync"/>.
     /// </remarks>
-    /// <param name="agent">The agent, usually <see cref="VisionAgentsClient.Agent"/>, whose tools are hosted.</param>
+    /// <param name="client">The client whose tools are hosted.</param>
     /// <param name="toolTimeout">
     /// How long the router waits for one tool call to be answered before telling the model it
     /// failed, not how long the worker runs; null takes the router's default of 30 seconds.
     /// </param>
-    public Dispatch Host(Agent agent, TimeSpan? toolTimeout = null)
+    public Dispatch Host(VisionAgentsClient client, TimeSpan? toolTimeout = null)
     {
-        _hosted.Add((agent.Name, agent.Tools, toolTimeout ?? TimeSpan.Zero));
+        _hosted.Add((client.Tools, toolTimeout ?? TimeSpan.Zero));
         return this;
     }
 
@@ -247,6 +256,11 @@ public sealed class Dispatch
         {
             throw new InvalidOperationException("register a handler with WaitForCall or WaitForMessage, or Host tools, before running");
         }
+        var hostedNames = _hosted.SelectMany(offer => offer.Tools.Names()).ToList();
+        if (hostedNames.Count > 0)
+        {
+            DispatchLog.Started(Client.Logger, string.Join(", ", hostedNames), null);
+        }
 
         Socket socket;
         try
@@ -260,6 +274,7 @@ public sealed class Dispatch
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var reporting = ReportAsync(stop.Token);
+        var summing = hostedNames.Count > 0 ? SumUpAsync(stop.Token) : Task.CompletedTask;
         try
         {
             var retry = FirstRetry;
@@ -302,7 +317,9 @@ public sealed class Dispatch
         {
             await stop.CancelAsync().ConfigureAwait(false);
             await reporting.ConfigureAwait(false);
+            await summing.ConfigureAwait(false);
             await Task.WhenAll(_running.Values).ConfigureAwait(false);
+            _toolCalls.Log(Client.Logger);
             await CloseAgentsAsync().ConfigureAwait(false);
             _socket = null;
             await socket.DisposeAsync().ConfigureAwait(false);
@@ -381,9 +398,9 @@ public sealed class Dispatch
                 break;
             case "ready":
                 WorkerId = frame.Text("worker_id");
-                foreach (var (agentId, tools, timeout) in _hosted)
+                foreach (var (tools, timeout) in _hosted)
                 {
-                    await TellAsync(Frames.Of("host_tools", ("agent_id", agentId), ("tools", tools.Declared()),
+                    await TellAsync(Frames.Of("host_tools", ("every_agent", true), ("tools", tools.Declared()),
                         ("timeout_ms", (long)timeout.TotalMilliseconds))).ConfigureAwait(false);
                 }
                 break;
@@ -403,13 +420,12 @@ public sealed class Dispatch
                 _holds.Answer(key, false);
                 break;
             case "hosting":
-                Trace.TraceInformation("the router sends tools for agent {0} to this worker", frame.Text("agent_id"));
+                Trace.TraceInformation("the router sends the app's tools to this worker");
                 break;
             case "hosting_refused":
                 // A worker whose tools were refused is one nobody will call; saying so beats
                 // sitting connected looking healthy.
-                throw new InvalidOperationException(
-                    $"the router refused to host tools for agent {frame.Text("agent_id")}: {frame.Text("reason")}");
+                throw new InvalidOperationException($"the router refused to host tools: {frame.Text("reason")}");
             case "pong":
                 _latencyMs = (_clock.Elapsed.TotalSeconds - frame.Number("at")) * 1000;
                 _pong.TrySetResult();
@@ -447,6 +463,7 @@ public sealed class Dispatch
         var name = frame.Text("name");
         if (_hosted.Select(offer => offer.Tools).FirstOrDefault(tools => tools.Runs(name)) is not { } tools)
         {
+            DispatchLog.UnknownTool(Client.Logger, name, null);
             await TellAsync(Frames.Of("tool_result", ("tool_call_id", id), ("id", id), ("error", $"this worker does not run {name}"))).ConfigureAwait(false);
             return;
         }
@@ -458,6 +475,8 @@ public sealed class Dispatch
         Track(async () =>
         {
             JsonObject result;
+            Exception? failed = null;
+            var started = Stopwatch.GetTimestamp();
             try
             {
                 result = Frames.Of("tool_result", ("tool_call_id", id), ("id", id),
@@ -466,14 +485,21 @@ public sealed class Dispatch
             catch (Exception failure)
             {
                 // Whatever a tool throws is the model's to hear about, not this loop's.
+                failed = failure;
                 result = Frames.Of("tool_result", ("tool_call_id", id), ("id", id), ("error", failure.Message));
             }
+            var took = Stopwatch.GetElapsedTime(started);
             _holds.Forget(key);
             // Gone from the table means cancelled: the model has moved on without it, and
             // whoever took it out is the one cancelling it.
             if (_hostedCalls.TryRemove(key, out _))
             {
                 cancel.Dispose();
+                if (failed is not null)
+                {
+                    DispatchLog.ToolFailed(Client.Logger, name, failed.Message, failed);
+                }
+                _toolCalls.Add(took, failed is not null);
                 await TellAsync(result).ConfigureAwait(false);
             }
         });
@@ -547,6 +573,23 @@ public sealed class Dispatch
         catch (OperationCanceledException)
         {
             // Stopped with the worker.
+        }
+    }
+
+    /// <summary>Sums up the hosted calls handled so far in the log, on a timer, unless none arrived since the last time.</summary>
+    private async Task SumUpAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(_logEvery, cancellationToken).ConfigureAwait(false);
+                _toolCalls.Log(Client.Logger);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped with the worker, which sums up once more as it ends.
         }
     }
 

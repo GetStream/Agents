@@ -143,6 +143,32 @@ func (s *FishSocketSuite) TestTheKeyAndTheModelTravelInTheHeaders() {
 	s.Equal(DefaultModel, request.Header.Get("model"))
 }
 
+func (s *FishSocketSuite) TestTheSecondModelIsAskedForByName() {
+	fake := newFakeSTT()
+	fake.greeting = frame("session_started_stream_2.json")
+	defer fake.close()
+	provider, _ := s.connect(fake, Options{Model: "transcribe-stream-2"})
+	defer func() { _ = provider.Close() }()
+
+	request := <-fake.requests
+	s.Equal("transcribe-stream-2", request.Header.Get("model"))
+}
+
+// The server opens a model header it does not know on transcribe-stream-1, so a session
+// that opened on another model than the one asked for is refused rather than billed as it.
+func (s *FishSocketSuite) TestASessionOpenedOnAnotherModelIsRefused() {
+	fake := newFakeSTT()
+	defer fake.close()
+
+	provider, err := New(Options{APIKey: "test-key", URL: fake.endpoint(), Model: "transcribe-stream-2"})
+	s.Require().NoError(err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = provider.Start(ctx)
+	s.ErrorContains(err, "asked for transcribe-stream-2 and the session opened on transcribe-stream-1")
+}
+
 func (s *FishSocketSuite) TestACallIsConfiguredForPlainWordsAsTheyAreHeard() {
 	fake := newFakeSTT()
 	defer fake.close()

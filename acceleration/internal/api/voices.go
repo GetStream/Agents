@@ -3,11 +3,16 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -24,10 +29,7 @@ var errNoVoices = notConfigured("voices of your own are not available: this depl
 var errNoLibrary = notConfigured("no speech provider configured here publishes a voice library, so a voice is whatever id the provider knows it by")
 
 // errUnknownVoice is what a caller is told about a voice that is not theirs, or not there.
-var errUnknownVoice = APIError{
-	Type: ErrorTypeNotFound, Code: codeVoiceNotFound,
-	Message: "there is no such voice",
-}
+var errUnknownVoice = notFound("there is no such voice")
 
 // errVoiceNameTaken is a create or a rename to a name another of the customer's voices has.
 var errVoiceNameTaken = APIError{
@@ -48,7 +50,7 @@ func (s *Server) listVoices(ctx context.Context, _ *listVoicesRequest) (*listVoi
 		return nil, errNoVoices
 	}
 
-	stored, err := s.store.CustomerVoices(ctx, customerID)
+	stored, err := s.store.Voices.Select(ctx, customerID)
 	if err != nil {
 		return nil, err
 	}
@@ -73,12 +75,6 @@ func (s *Server) createVoice(ctx context.Context, request *createVoiceRequest) (
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if strings.TrimSpace(request.Body.Name) == "" {
-		return nil, invalidRequest("a voice needs a name")
-	}
 
 	voice, err := s.voices.Create(ctx, customerID, request.Body.Name, text(request.Body.Description))
 	if err != nil {
@@ -102,9 +98,9 @@ func (s *Server) getVoice(ctx context.Context, request *getVoiceRequest) (*getVo
 		return nil, errNoVoices
 	}
 
-	voice, err := s.configs.Voice(ctx, customerID, request.Id)
+	voice, err := s.store.Voices.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownVoice
+		return nil, unknownOr(err, store.ErrNoVoice, errUnknownVoice)
 	}
 
 	described, err := s.describeVoice(ctx, voice)
@@ -123,12 +119,6 @@ func (s *Server) updateVoice(ctx context.Context, request *updateVoiceRequest) (
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	if strings.TrimSpace(request.Body.Name) == "" {
-		return nil, invalidRequest("a voice needs a name")
-	}
 
 	voice := store.Voice{
 		ID:          request.Id,
@@ -136,7 +126,7 @@ func (s *Server) updateVoice(ctx context.Context, request *updateVoiceRequest) (
 		Name:        request.Body.Name,
 		Description: text(request.Body.Description),
 	}
-	if err := s.configs.UpdateVoice(ctx, &voice); err != nil {
+	if err := s.store.Voices.Update(ctx, &voice); err != nil {
 		if errors.Is(err, store.ErrNoVoice) {
 			return nil, errUnknownVoice
 		}
@@ -161,10 +151,7 @@ func (s *Server) deleteVoice(ctx context.Context, request *deleteVoiceRequest) (
 	}
 
 	if err := s.voices.Delete(ctx, customerID, request.Id); err != nil {
-		if errors.Is(err, store.ErrNoVoice) {
-			return nil, errUnknownVoice
-		}
-		return nil, invalidRequest(err.Error())
+		return nil, unknownOr(err, store.ErrNoVoice, errUnknownVoice)
 	}
 	return nil, nil
 }
@@ -178,9 +165,6 @@ func (s *Server) addVoiceSample(ctx context.Context, request *addVoiceSampleRequ
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 
 	sample := voices.Sample{
 		Name:        text(request.Body.Filename),
@@ -189,13 +173,10 @@ func (s *Server) addVoiceSample(ctx context.Context, request *addVoiceSampleRequ
 		Transcript:  text(request.Body.Transcript),
 	}
 	if err := s.voices.AddSample(ctx, customerID, request.Id, sample); err != nil {
-		if errors.Is(err, store.ErrNoVoice) {
-			return nil, errUnknownVoice
-		}
-		return nil, invalidRequest(err.Error())
+		return nil, unknownOr(err, store.ErrNoVoice, errUnknownVoice)
 	}
 
-	voice, err := s.configs.Voice(ctx, customerID, request.Id)
+	voice, err := s.store.Voices.Get(ctx, customerID, request.Id)
 	if err != nil {
 		return nil, err
 	}
@@ -216,22 +197,27 @@ func (s *Server) prepareVoice(ctx context.Context, request *prepareVoiceRequest)
 		return nil, errNoVoices
 	}
 
-	var providers []string
-	if request.Body != nil && request.Body.Providers != nil {
-		providers = *request.Body.Providers
-	}
-
-	if err := s.voices.Prepare(ctx, customerID, request.Id, providers); err != nil {
-		if errors.Is(err, store.ErrNoVoice) {
-			return nil, errUnknownVoice
+	for _, provider := range value(request.Body.Providers) {
+		if !slices.Contains(s.voices.Providers(), provider) {
+			return nil, invalidRequest(provider + " cannot be given a voice of your own")
 		}
-		return nil, invalidRequest(err.Error())
 	}
-
-	voice, err := s.configs.Voice(ctx, customerID, request.Id)
+	voice, err := s.store.Voices.Get(ctx, customerID, request.Id)
+	if err != nil {
+		return nil, unknownOr(err, store.ErrNoVoice, errUnknownVoice)
+	}
+	samples, err := s.voices.Samples(ctx, voice.ID)
 	if err != nil {
 		return nil, err
 	}
+	if len(samples) == 0 {
+		return nil, invalidRequest("add a recording before preparing the voice")
+	}
+
+	if err := s.voices.Prepare(ctx, customerID, request.Id, value(request.Body.Providers)); err != nil {
+		return nil, unknownOr(refusedVoice(err), store.ErrNoVoice, errUnknownVoice)
+	}
+
 	described, err := s.describeVoice(ctx, voice)
 	if err != nil {
 		return nil, err
@@ -251,8 +237,12 @@ func (s *Server) listVoiceProviders(ctx context.Context, _ *listVoiceProvidersRe
 }
 
 // listLibraryVoices returns the voices the speech providers themselves offer.
+//
+// The deployment's provider accounts hold every customer's clones, and a provider lists them
+// all as its account's own, so of those only the caller's are listed.
 func (s *Server) listLibraryVoices(ctx context.Context, request *listLibraryVoicesRequest) (*listLibraryVoicesResponse, error) {
-	if _, ok := CustomerFrom(ctx); !ok {
+	customerID, ok := CustomerFrom(ctx)
+	if !ok {
 		return nil, errMissingCustomer
 	}
 	if s.library == nil {
@@ -262,16 +252,33 @@ func (s *Server) listLibraryVoices(ctx context.Context, request *listLibraryVoic
 	provider := text(request.Provider.ptr())
 	found, err := s.library.List(ctx, provider)
 	// Some providers answering is enough to fill a picker, so a failure only refuses the
-	// request when it left nothing to show.
+	// request when it left nothing to show. The catalogue logs each provider it could not
+	// read.
 	if len(found) == 0 && err != nil {
-		return nil, invalidRequest(err.Error())
+		if provider != "" && !slices.Contains(s.library.Providers(), provider) {
+			// The catalogue's own refusal of a provider that publishes no library here.
+			return nil, invalidRequest(err.Error())
+		}
+		return nil, unavailable("no voice library could be read just now: try again shortly")
 	}
-	if err != nil {
-		s.logger.Warn("a voice library could not be read", "error", err)
+
+	var mine map[string]bool
+	if s.store != nil {
+		bindings, err := s.store.VoiceBindings.SelectByCustomer(ctx, customerID)
+		if err != nil {
+			return nil, err
+		}
+		mine = make(map[string]bool, len(bindings))
+		for _, binding := range bindings {
+			mine[binding.Provider+"/"+binding.ExternalID] = true
+		}
 	}
 
 	listed := make([]LibraryVoice, 0, len(found))
 	for _, voice := range found {
+		if voice.Own && mine != nil && !mine[voice.Provider+"/"+voice.ID] {
+			continue
+		}
 		listed = append(listed, LibraryVoice{
 			Provider:    voice.Provider,
 			Id:          voice.ID,
@@ -303,16 +310,41 @@ func (s *Server) listLibraryVoices(ctx context.Context, request *listLibraryVoic
 
 // previewLibraryVoice hands back the sample a provider published for one of its voices.
 func (s *Server) previewLibraryVoice(ctx context.Context, request *previewLibraryVoiceRequest) (*previewLibraryVoiceResponse, error) {
-	if _, ok := CustomerFrom(ctx); !ok {
+	customerID, ok := CustomerFrom(ctx)
+	if !ok {
 		return nil, errMissingCustomer
 	}
 	if s.library == nil {
 		return nil, errNoLibrary
 	}
-
-	spoken, err := s.library.Preview(ctx, request.Provider, request.Voice)
+	// Refused before the ownership check, so the id it compares is the one sent to the vendor.
+	voice, err := voiceid.Canonical(request.Provider, request.Voice)
 	if err != nil {
+		return nil, invalidRequest(fmt.Sprintf("voice: %q is not shaped like a voice id of %s", request.Voice, request.Provider))
+	}
+	if s.store != nil {
+		elsewhere, err := s.store.VoiceBindings.Elsewhere(ctx, customerID, request.Provider, voice)
+		if err != nil {
+			return nil, err
+		}
+		if elsewhere {
+			return nil, notFound(fmt.Sprintf("voices: %s has no voice %q", request.Provider, request.Voice))
+		}
+	}
+
+	spoken, err := s.library.Preview(ctx, request.Provider, voice)
+	if err != nil && !slices.Contains(s.library.Providers(), request.Provider) {
+		// The catalogue's own refusal of a provider that publishes no library here.
 		return nil, notFound(err.Error())
+	}
+	if errors.Is(err, voices.ErrUnknownVoice) {
+		return nil, notFound(request.Provider + " has no voice " + request.Voice)
+	}
+	if errors.Is(err, voices.ErrNoSample) {
+		return nil, notFound(request.Provider + " has published no sample of " + request.Voice)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return &previewLibraryVoiceResponse{Body: VoicePreview{Provider: request.Provider,
 		ContentType: spoken.ContentType,
@@ -328,14 +360,14 @@ func (s *Server) previewVoice(ctx context.Context, request *previewVoiceRequest)
 	if s.voices == nil {
 		return nil, errNoVoices
 	}
-	if request.Body == nil || strings.TrimSpace(request.Body.Provider) == "" {
-		return nil, invalidRequest("name the provider to hear the voice through")
-	}
-	if _, err := s.configs.Voice(ctx, customerID, request.Id); err != nil {
-		return nil, errUnknownVoice
+	if _, err := s.store.Voices.Get(ctx, customerID, request.Id); err != nil {
+		return nil, unknownOr(err, store.ErrNoVoice, errUnknownVoice)
 	}
 
 	provider := request.Body.Provider
+	if !slices.Contains(s.voices.Providers(), provider) {
+		return nil, invalidRequest(provider + " cannot be given a voice of your own")
+	}
 	line := text(request.Body.Text)
 	if strings.TrimSpace(line) == "" {
 		line = previewLine
@@ -344,12 +376,24 @@ func (s *Server) previewVoice(ctx context.Context, request *previewVoiceRequest)
 	if errors.Is(err, store.ErrNoVoice) {
 		return nil, invalidRequest("the voice is not ready with " + provider + " yet")
 	}
-	if err != nil {
+	if errors.Is(err, voices.ErrLineTooLong) {
 		return nil, invalidRequest(err.Error())
+	}
+	if err != nil {
+		return nil, refusedVoice(err)
 	}
 	return &previewVoiceResponse{Body: VoicePreview{Provider: provider,
 		ContentType: speech.ContentType,
 		Audio:       speech.Audio}}, nil
+}
+
+// refusedVoice is a voice's failure as the caller is told it: what the customer's policies do not
+// allow is theirs to change, and anything else goes on as it is.
+func refusedVoice(err error) error {
+	if errors.Is(err, routing.ErrRequest) || errors.Is(err, routing.ErrModelNotAllowed) {
+		return refusedRequest(err)
+	}
+	return err
 }
 
 // describeVoice reads a voice back with its recordings and bindings, which is what every
@@ -383,6 +427,7 @@ func (s *Server) describeVoice(ctx context.Context, voice store.Voice) (Voice, e
 			ExternalId: optional(binding.ExternalID),
 			State:      VoiceBindingState(binding.State),
 			Error:      optional(binding.Error),
+			ErrorCode:  optional(binding.ErrorCode),
 			UpdatedAt:  &binding.UpdatedAt,
 			SyncedAt:   binding.SyncedAt,
 		})
@@ -416,21 +461,17 @@ func text(value *string) string {
 }
 
 // registerVoices declares the operations served in voices.go.
-func (s *Server) registerVoices(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerVoices(route *apirouting.Router) {
+	route.Get("/agents/voices", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listVoices",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices",
 		Summary:     "The voices the calling customer has brought with them",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The customer's voices, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listVoices)
-	huma.Register(api, huma.Operation{
+	}, s.listVoices))
+	route.Post("/agents/voices", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/voices",
 		Summary:     "Name a voice of the customer's own",
 		Description: "A voice starts empty. Recordings are added to it one at a time, and then it is prepared " +
 			"with the text-to-speech providers that should be able to speak in it. An agent config " +
@@ -444,21 +485,17 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusConflict},
-	}, s.createVoice)
-	huma.Register(api, huma.Operation{
+	}, s.createVoice))
+	route.Get("/agents/voices/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getVoice",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/{id}",
 		Summary:     "One voice, with its recordings and what each provider made of them",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The voice"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getVoice)
-	huma.Register(api, huma.Operation{
+	}, s.getVoice))
+	route.Put("/agents/voices/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateVoice",
-		Method:      http.MethodPut,
-		Path:        "/v1/agents/voices/{id}",
 		Summary:     "Rename a voice",
 		Description: "Only what the voice is called changes. The recordings and the provider bindings are " +
 			"what it sounds like, and renaming it does not make it sound different.\n" +
@@ -469,11 +506,9 @@ func (s *Server) registerVoices(api huma.API) {
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.updateVoice)
-	huma.Register(api, huma.Operation{
+	}, s.updateVoice))
+	route.Delete("/agents/voices/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "deleteVoice",
-		Method:      http.MethodDelete,
-		Path:        "/v1/agents/voices/{id}",
 		Summary:     "Delete a voice",
 		Description: "The voice is taken off every provider it was prepared with, so a deleted voice stops " +
 			"being billed for as well as stops being usable. Calls that spoke in it keep naming it.\n" +
@@ -484,11 +519,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"204": {Description: "The voice is gone"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteVoice)
-	huma.Register(api, huma.Operation{
+	}, s.deleteVoice))
+	route.Post("/agents/voices/{id}/samples", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:     "addVoiceSample",
-		Method:          http.MethodPost,
-		Path:            "/v1/agents/voices/{id}/samples",
 		MaxBodyBytes:    maxVoiceSampleBody,
 		BodyReadTimeout: uploadReadTimeout,
 		Summary:         "Add a recording to a voice",
@@ -502,11 +535,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"201": {Description: "The voice with the recording added"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.addVoiceSample)
-	huma.Register(api, huma.Operation{
+	}, s.addVoiceSample))
+	route.Post("/agents/voices/{id}/prepare", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "prepareVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/voices/{id}/prepare",
 		Summary:     "Teach the text-to-speech providers this voice",
 		Description: "Each provider is sent the recordings and hands back an id of its own, which is " +
 			"remembered so a session can ask for this voice by name. Providers are prepared " +
@@ -518,11 +549,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The voice with a binding per provider"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.prepareVoice)
-	huma.Register(api, huma.Operation{
+	}, s.prepareVoice))
+	route.Post("/agents/voices/{id}/preview", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "previewVoice",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/voices/{id}/preview",
 		Summary:     "Hear a voice through one provider",
 		Description: "Says a short line in the voice with the provider's own copy of it, so what a caller " +
 			"will hear can be checked before an agent speaks in it. The provider must have the voice " +
@@ -533,11 +562,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The line, spoken"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.previewVoice)
-	huma.Register(api, huma.Operation{
+	}, s.previewVoice))
+	route.Get("/agents/voices/providers", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listVoiceProviders",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/providers",
 		Summary:     "The providers a voice can be prepared with",
 		Description: "Only the providers this deployment holds a key for and knows how to clone with. A voice " +
 			"with no binding for one of them has not been prepared there yet.",
@@ -545,11 +572,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The providers, sorted by name"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listVoiceProviders)
-	huma.Register(api, huma.Operation{
+	}, s.listVoiceProviders))
+	route.Get("/agents/voices/library", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listLibraryVoices",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/library",
 		Summary:     "The voices the speech providers offer",
 		Description: "The catalogue each provider publishes, so a voice can be picked by name rather than by " +
 			"pasting an id. Only providers this deployment holds a key for and that publish a " +
@@ -560,11 +585,9 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The voices, by provider and then name"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listLibraryVoices)
-	huma.Register(api, huma.Operation{
+	}, s.listLibraryVoices))
+	route.Get("/agents/voices/library/{provider}/{voice}/preview", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "previewLibraryVoice",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/voices/library/{provider}/{voice}/preview",
 		Summary:     "Hear a voice from a provider's library",
 		Description: "The sample the vendor already published, fetched through the router because two of them " +
 			"want the deployment's key to hand it over. Nothing is synthesised, so browsing a " +
@@ -573,7 +596,7 @@ func (s *Server) registerVoices(api huma.API) {
 			"200": {Description: "The sample"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.previewLibraryVoice)
+	}, s.previewLibraryVoice))
 }
 
 type listVoicesRequest struct{}
@@ -583,7 +606,7 @@ type listVoicesResponse struct {
 }
 
 type createVoiceRequest struct {
-	Body *VoiceRequest `required:"true"`
+	Body VoiceRequest
 }
 
 type createVoiceResponse struct {
@@ -599,8 +622,8 @@ type getVoiceResponse struct {
 }
 
 type updateVoiceRequest struct {
-	Id   string        `path:"id" doc:"The resource, as returned when it was created."`
-	Body *VoiceRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body VoiceRequest
 }
 
 type updateVoiceResponse struct {
@@ -612,8 +635,8 @@ type deleteVoiceRequest struct {
 }
 
 type addVoiceSampleRequest struct {
-	Id   string              `path:"id" doc:"The resource, as returned when it was created."`
-	Body *VoiceSampleRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body VoiceSampleRequest
 }
 
 type addVoiceSampleResponse struct {
@@ -621,8 +644,8 @@ type addVoiceSampleResponse struct {
 }
 
 type prepareVoiceRequest struct {
-	Id   string               `path:"id" doc:"The resource, as returned when it was created."`
-	Body *PrepareVoiceRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body PrepareVoiceRequest
 }
 
 type prepareVoiceResponse struct {
@@ -630,8 +653,8 @@ type prepareVoiceResponse struct {
 }
 
 type previewVoiceRequest struct {
-	Id   string               `path:"id" doc:"The resource, as returned when it was created."`
-	Body *VoicePreviewRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body VoicePreviewRequest
 }
 
 type previewVoiceResponse struct {
@@ -695,6 +718,7 @@ type PrepareVoiceRequest struct {
 // VoiceBinding is the VoiceBinding schema.
 type VoiceBinding struct {
 	Error      *string           `json:"error,omitempty" doc:"Why the provider would not take the recordings, when it would not."`
+	ErrorCode  *string           `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example model_failed or insufficient_credits. The field is absent when error is absent. An older binding can have error and no error_code."`
 	ExternalId *string           `json:"external_id,omitempty" doc:"What this provider calls the voice."`
 	Provider   string            `json:"provider"`
 	State      VoiceBindingState `json:"state" enum:"pending,ready,failed"`
@@ -739,6 +763,14 @@ type VoicePreviewRequest struct {
 	Text     *string `json:"text,omitempty" doc:"What to say. Omitted says a short greeting."`
 }
 
+// Resolve refuses a preview that names no provider.
+func (r *VoicePreviewRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if strings.TrimSpace(r.Provider) == "" {
+		return problems(invalid(prefix, "provider", "name the provider to hear the voice through", nil))
+	}
+	return nil
+}
+
 // VoiceProviders is the VoiceProviders schema.
 type VoiceProviders struct {
 	Providers []string `json:"providers" nullable:"false"`
@@ -748,6 +780,11 @@ type VoiceProviders struct {
 type VoiceRequest struct {
 	Description *string `json:"description,omitempty" doc:"A note for whoever reads the voice back, and for the provider's dashboard."`
 	Name        string  `json:"name" doc:"What an agent config names the voice by, which is unique among the customer's own voices."`
+}
+
+// Resolve refuses a voice with no name.
+func (r *VoiceRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	return problems(blankProblem(prefix, "name", r.Name, "a voice needs a name"))
 }
 
 // VoiceSample is the VoiceSample schema.
@@ -766,4 +803,12 @@ type VoiceSampleRequest struct {
 	ContentType *string `json:"content_type,omitempty"`
 	Filename    *string `json:"filename,omitempty" doc:"What to call the file upstream. The extension is how a provider knows what it was given, so send one."`
 	Transcript  *string `json:"transcript,omitempty" doc:"What is said in the recording. Optional, and the providers that use one clone more faithfully with it."`
+}
+
+// Resolve refuses an empty recording.
+func (r *VoiceSampleRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if len(r.Audio) == 0 {
+		return problems(invalid(prefix, "audio", "a recording with no audio in it is not a recording", nil))
+	}
+	return nil
 }

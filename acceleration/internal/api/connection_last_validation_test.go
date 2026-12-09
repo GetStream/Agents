@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -123,7 +125,8 @@ func (s *ConnectionToolsSuite) TestA429OrA5xxKeepsAStaticTokenConnected() {
 }
 
 // TestAProviderThatDoesNotAnswerKeepsAStaticTokenConnected: no answer at all (a closed port)
-// says nothing about the credential.
+// says nothing about the credential, and the reason kept names none of the addresses the dial
+// failed between (AI-3575).
 func (s *ConnectionToolsSuite) TestAProviderThatDoesNotAnswerKeepsAStaticTokenConnected() {
 	closed := httptest.NewTLSServer(http.NotFoundHandler())
 	closed.Close()
@@ -138,7 +141,8 @@ func (s *ConnectionToolsSuite) TestAProviderThatDoesNotAnswerKeepsAStaticTokenCo
 	s.Require().NotNil(got.LastValidation)
 	s.Equal(validationFailed, string(got.LastValidation.Status))
 	s.Empty(got.LastValidation.Code, "no status to name")
-	s.Equal(validation.Error, got.LastValidation.Error)
+	s.Equal(providerUnreachable, validation.Error)
+	s.Equal(providerUnreachable, got.LastValidation.Error)
 }
 
 // TestTheAnswerAValidateFailedOnDecidesNotTheSessionsDelete: a stateful MCP server answers
@@ -357,6 +361,24 @@ func (s *ConnectionToolsSuite) TestAValidateThatRenewsTheGrantShowsWhatItFound()
 	s.Equal(validationConnected, string(got.LastValidation.Status))
 }
 
+// TestABuiltInsGrantIsRenewedWithTheOperatorsClient is the control for the operator's client
+// being only a built-in's: a grant imported for a built-in that takes it is issued to it, and
+// the resolver renews it with it.
+func (s *ConnectionToolsSuite) TestABuiltInsGrantIsRenewedWithTheOperatorsClient() {
+	access, refresh := s.codeGrant()
+	id := s.connectionTo(s.builtin(oauth2code.Name, 1, ""))
+	grant := s.importedGrant(access, "chat:write")
+	grant["values"].(map[string]string)[oauth2code.SuppliedRefreshToken] = refresh
+	grant["values"].(map[string]string)[oauth2code.SuppliedExpiresAt] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", grant, nil))
+	refreshes := s.provider.Refreshes()
+
+	s.Equal(validationConnected, string(s.validate(id).Status))
+
+	s.Equal(refreshes+1, s.provider.Refreshes(), "the validate renewed the grant")
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+}
+
 // TestAnErrorThatEchoesTheCredentialIsStoredWithoutItAndCut (R1.2 of PR #874): go-sdk puts a
 // non-transient error answer's body in the error, and a provider can echo the request's
 // Authorization header in it, padded to megabytes. The last validation keeps neither the token
@@ -390,7 +412,7 @@ func (s *ConnectionToolsSuite) TestAnErrorThatEchoesTheCredentialIsStoredWithout
 				s.Require().Equal(validationFailed, string(s.validate(id).Status))
 
 				var row string
-				s.Require().NoError(s.store.DB().NewRaw("SELECT error FROM connector_connection_validations WHERE connection_id = ?", id).Scan(s.T().Context(), &row))
+				s.Require().NoError(s.store.GlobalDB().NewRaw("SELECT validation_error FROM connector_connections WHERE id = ?", id).Scan(s.T().Context(), &row))
 				one := s.get(id).LastValidation
 				s.Require().NotNil(one)
 				var page ConnectionPage
@@ -464,7 +486,7 @@ func (s *ConnectionToolsSuite) TestATokenSavedDuringAValidateIsNotStoredFromTheP
 
 	var row, errorText string
 	var revision int
-	s.Require().NoError(s.store.DB().NewRaw("SELECT row_to_json(ccv)::text, ccv.error, ccv.revision FROM connector_connection_validations AS ccv WHERE ccv.connection_id = ?", id).
+	s.Require().NoError(s.store.GlobalDB().NewRaw("SELECT row_to_json(cc)::text, cc.validation_error, cc.validation_revision FROM connector_connections AS cc WHERE cc.id = ?", id).
 		Scan(s.T().Context(), &row, &errorText, &revision))
 	// s.False on strings.Contains, not s.NotContains, so a failure never prints the token.
 	s.False(strings.Contains(row, tokenB), "the row holds the token saved during the validate")
@@ -503,7 +525,7 @@ func (s *ConnectionToolsSuite) TestAnAPIKeyEchoedFromItsNamedHeaderIsNotStored()
 	s.Require().Equal(validationFailed, string(s.validate(id).Status))
 
 	var row string
-	s.Require().NoError(s.store.DB().NewRaw("SELECT error FROM connector_connection_validations WHERE connection_id = ?", id).Scan(s.T().Context(), &row))
+	s.Require().NoError(s.store.GlobalDB().NewRaw("SELECT validation_error FROM connector_connections WHERE id = ?", id).Scan(s.T().Context(), &row))
 	one := s.get(id).LastValidation
 	s.Require().NotNil(one)
 	var page ConnectionPage
@@ -590,6 +612,75 @@ func (s *ConnectionToolsSuite) TestAValidateAnswerCutsACredentialTheProviderEcho
 	}
 }
 
+// TestAnAnswerThatBreaksOffKeepsNoTextOfTheConnection: a provider that resets the connection in
+// the middle of its answer's body did not answer, so the validate says the provider could not be
+// reached. Base d734ca0bb kept the read error, which names the addresses at both ends of the
+// connection (probe: this test on that base). The request log keeps the cause.
+func (s *ConnectionToolsSuite) TestAnAnswerThatBreaksOffKeepsNoTextOfTheConnection() {
+	reset := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "4000")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":1,"result":{`)
+		w.(http.Flusher).Flush()
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		// The TCP connection under TLS is closed with a linger of 0, which sends a reset (RST)
+		// rather than an orderly end of the stream.
+		raw := conn.(*tls.Conn).NetConn().(*net.TCPConn)
+		_ = raw.SetLinger(0)
+		_ = raw.Close()
+	}))
+	s.T().Cleanup(reset.Close)
+	id := s.connectionTo(s.connectorAt(reset.URL + "/mcp"))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+
+	response := s.serverClient.raw(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
+	read, err := io.ReadAll(response.Body)
+	s.Require().NoError(err)
+	var validation ConnectionValidation
+	s.Require().NoError(json.Unmarshal(read, &validation), string(read))
+
+	s.Equal(validationFailed, string(validation.Status))
+	s.Equal(providerUnreachable, validation.Error)
+	s.NotContains(string(read), "127.0.0.1")
+	got := s.get(id)
+	s.Require().NotNil(got.LastValidation)
+	s.Equal(providerUnreachable, got.LastValidation.Error)
+	requestID := response.Header.Get(RequestIDHeader)
+	served := func() string { return lineWith(s.logged, `msg="served a request"`, " request_id="+requestID) }
+	s.Require().Eventually(func() bool { return served() != "" }, 5*time.Second, 20*time.Millisecond)
+	s.Contains(served(), "connection reset by peer", "the log keeps the cause")
+}
+
+// TestAJSONRPCErrorKeepsTheProvidersWords is the control for an answer that breaks off: a
+// server that answers initialize with a JSON-RPC error, whole, gave its answer, so the validate
+// keeps its words as base d734ca0bb did (probe: this test on that base).
+func (s *ConnectionToolsSuite) TestAJSONRPCErrorKeepsTheProvidersWords() {
+	refusing := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var call struct {
+			ID json.RawMessage `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&call)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+string(call.ID)+`,"error":{"code":-32603,"message":"the workspace is archived"}}`)
+	}))
+	s.T().Cleanup(refusing.Close)
+	connector := s.connectorAt(refusing.URL + "/mcp")
+	id := s.connectionTo(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationFailed, string(validation.Status))
+	said := "mcp: connect to " + connector + `: calling "initialize": the workspace is archived`
+	s.Equal(said, validation.Error)
+	s.Equal(said, s.get(id).LastValidation.Error)
+}
+
 // echoCredential validates a connection of scheme whose provider answers status with a body
 // that echoes the header the credential is sent in, padded past maxStoredErrorBytes.
 // listed is the list page's last-validation error.
@@ -638,8 +729,11 @@ func (s *ConnectionToolsSuite) connectorWith(scheme, mcp string) string {
 		"mcp: "+s.provider.URL+fakeprovider.PathMCP, "mcp: "+mcp, 1)
 	manifest, err := core.ParseManifest([]byte(yaml))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
+	if scheme == oauth2code.Name {
+		s.withFakeClient(connector)
+	}
 	return connector
 }
 

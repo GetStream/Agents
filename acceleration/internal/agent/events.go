@@ -6,6 +6,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/emit"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
 
@@ -17,12 +19,15 @@ type Event interface {
 	isAgentEvent()
 }
 
-// Joined means the agent is in the call and listening. Everyone already in the call when it
-// joined has been reported before it (ParticipantJoined). SFU is zero when the edge cannot
-// say which one it is on.
+// Joined means the agent is in the call and listening, or, with Text, that it joined no call
+// and holds the conversation in writing. A session joins a new agent each time voice starts
+// or stops, so Text is what tells a watcher which way it went. Everyone already in the call
+// when it joined has been reported before it (ParticipantJoined). SFU is zero when the edge
+// cannot say which one it is on.
 type Joined struct {
-	At  time.Time
-	SFU SFU
+	At   time.Time
+	SFU  SFU
+	Text bool
 }
 
 func (Joined) isAgentEvent() {}
@@ -48,6 +53,26 @@ type ParticipantLeft struct {
 
 func (ParticipantLeft) isAgentEvent() {}
 
+// SpeechStarted means a participant began speaking on the call. LineID names the
+// utterance before its first transcript arrives so a watcher can place the speaker's
+// turn ahead of any overlapping reply.
+type SpeechStarted struct {
+	Participant stt.Participant
+	LineID      string
+	At          time.Time
+}
+
+func (SpeechStarted) isAgentEvent() {}
+
+// SpeechStopped means a participant finished speaking on the call.
+type SpeechStopped struct {
+	Participant stt.Participant
+	LineID      string
+	At          time.Time
+}
+
+func (SpeechStopped) isAgentEvent() {}
+
 // Hearing is a transcript revision as it arrives, before anything has been decided about
 // it. It is what the agent is hearing rather than what it has heard: the words are still
 // changing, and most revisions are replaced by the next one.
@@ -62,7 +87,10 @@ type Hearing struct {
 	// LineID names the line these words are, from the first of them until they are heard
 	// or let go. It is what the transcript stores the line under, so a watcher can tell
 	// the words still arriving and the stored line apart from a second one.
-	LineID string
+	LineID           string
+	Revision         int
+	ProviderFinality sts.Finality
+	CaptureStatus    sts.CaptureStatus
 }
 
 func (Hearing) isAgentEvent() {}
@@ -79,7 +107,10 @@ type Heard struct {
 	Language string
 	// LineID is the line the words were heard as while they arrived, which the transcript
 	// stores them under.
-	LineID string
+	LineID           string
+	Revision         int
+	ProviderFinality sts.Finality
+	CaptureStatus    sts.CaptureStatus
 }
 
 func (Heard) isAgentEvent() {}
@@ -148,6 +179,9 @@ type Responding struct {
 	Participant stt.Participant
 	// Prompt is what the agent is replying to.
 	Prompt string
+	// InReplyTo names the caller's LineID that this reply answers, when known, so a client
+	// can order an async user transcript ahead of the reply that already started.
+	InReplyTo string
 	// Continues is the turn whose tools or delegated work this reply delivers, empty on a
 	// reply to something somebody said.
 	Continues string
@@ -155,10 +189,13 @@ type Responding struct {
 
 func (Responding) isAgentEvent() {}
 
-// ResponseDelta is a piece of the reply as it streams back.
+// ResponseDelta is a piece of the reply as it streams back. When Replace is true, Text
+// supersedes the reply accumulated so far rather than appending to it.
 type ResponseDelta struct {
-	TurnID string
-	Text   string
+	TurnID   string
+	Text     string
+	Replace  bool
+	Revision int
 }
 
 func (ResponseDelta) isAgentEvent() {}
@@ -236,6 +273,9 @@ type Blocked struct {
 	// what screening in parallel costs a caller. Zero in blocking mode, where the model
 	// was not asked until the verdict was in.
 	HeldMs float64
+	// Kind is how the guardrail that refused it checked the turn: decision_model, llm or
+	// webhook. The model that answered is not reported: it is internal to Stream.
+	Kind string
 }
 
 func (Blocked) isAgentEvent() {}
@@ -334,6 +374,15 @@ type Turn struct {
 	// because it arrived after the turn had been abandoned.
 	AudioDroppedMs float64
 	Interrupted    bool
+	// FloorChecks are the chorus-asr model's checks on the floor about the turn by the time it
+	// is reported, the latest floorChecksKept of them by when they were asked, oldest first: the
+	// live account of them. The call's record (Options.Store) can also have checks made after
+	// it, within what the recorder keeps up with and keeps. None for an agent without
+	// chorus-asr floor control.
+	FloorChecks []store.FloorCheck
+	// Guardrail is the guardrail's check of the turn, allowed or refused. Nil for a turn
+	// nothing screened: no policy, or a reply that carries no new words of the caller's.
+	Guardrail *store.GuardrailCheck
 }
 
 func (Turn) isAgentEvent() {}
@@ -409,6 +458,8 @@ type ToolUpdated struct {
 	Tool     string
 	Text     string
 	Verbatim bool
+	// Custom replaces the call's data when set.
+	Custom map[string]any
 }
 
 func (ToolUpdated) isAgentEvent() {}
@@ -425,6 +476,17 @@ type ToolApprovalDecided struct {
 
 func (ToolApprovalDecided) isAgentEvent() {}
 
+// ToolAwaitingApproval is a call held until a person answers its question: on a voice call
+// the caller's yes, on a connector binding the user's approval on its step.
+type ToolAwaitingApproval struct {
+	ID       string
+	TurnID   string
+	Tool     string
+	Question string
+}
+
+func (ToolAwaitingApproval) isAgentEvent() {}
+
 type ToolRan struct {
 	ID     string
 	TurnID string
@@ -435,7 +497,13 @@ type ToolRan struct {
 	Result string
 	// Files are what code the tool ran handed back, published where the person sees them.
 	Files []sandbox.Attachment
-	Err   error
+	// Refused is set when the code the tool ran was likely refused a connection by its
+	// sandbox's proxy (sandbox.Result.Refused).
+	Refused *sandbox.Refusal
+	Err     error
+	// Asked says the call was answered with its approval question and not run: it runs, if
+	// at all, once the caller says yes (ToolApprovalDecided).
+	Asked bool
 }
 
 func (ToolRan) isAgentEvent() {}
@@ -467,7 +535,8 @@ type LookedUp struct {
 	TurnID string
 	Query  string
 	// Documents is how many passages bore on the question. Zero means the knowledge base
-	// had nothing, which is why the agent said it did not know.
+	// had nothing, which is why the agent said it did not know. A passage the prompt
+	// injection screen withheld is not counted, since the model never read it.
 	Documents int
 }
 

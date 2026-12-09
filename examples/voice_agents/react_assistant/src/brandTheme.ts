@@ -54,10 +54,10 @@ export function applyBrandProfile(id: BrandProfileId): void {
   root.dataset.brand = profile.id;
   root.style.setProperty("--accent", profile.accent);
   root.style.setProperty("--brand-radius", `${profile.radiusPx}px`);
-  root.style.setProperty("--str-chat__ai-accent", profile.accent);
-  root.style.setProperty("--str-chat__ai-link", profile.accent);
-  root.style.setProperty("--str-chat__ai-button-primary-bg", profile.accent);
-  root.style.setProperty("--str-chat__ai-voice-color", profile.accent);
+  // Stream's views, the voice glow among them, take the brand's accent from these.
+  root.style.setProperty("--str-agents__accent-primary", profile.accent);
+  root.style.setProperty("--str-agents__text-link", profile.accent);
+  root.style.setProperty("--str-agents__button-primary-bg", profile.accent);
 }
 
 export function useBrandProfile(): [BrandProfileId, (next: BrandProfileId) => void] {

@@ -57,9 +57,23 @@ reviews:
         - tests that would still pass on a broken implementation
         Cite the code path or missing evidence. Fixtures, mock providers and documented protocol fast
         paths are allowed; do not flag on keywords alone.
+    - path: "acceleration/**/*.go"
+      instructions: |
+        For each new or changed message or code of an APIError, a socket error frame or the error
+        field of a resource, apply "Messages for a caller" in .claude/skills/go/errors.md. For each
+        new or changed doc: tag or API description, apply "Descriptions" in
+        .claude/skills/go/api.md. Name the rule that a text breaks. Do not flag texts that the PR
+        does not change.
     - path: "**/test_*.py"
       instructions: |
         Review pytest tests. Project uses uv.
         - Integration tests must not mock; use real clients.
         - Assert behavior and outputs, not initialization or call paths.
         - Discourage verbosity and redundant tests.
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - ".claude/skills/go/errors.md"
+      - ".claude/skills/go/api.md"

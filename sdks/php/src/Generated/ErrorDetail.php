@@ -11,7 +11,7 @@ use GetStream\VisionAgents\Json;
 final readonly class ErrorDetail
 {
     public function __construct(
-        // What went wrong, for a program to branch on. Every type has a code of its own name (invalid_request, unauth...
+        // What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unau...
         public string $code,
         // Where the code is explained.
         public string $docUrl,

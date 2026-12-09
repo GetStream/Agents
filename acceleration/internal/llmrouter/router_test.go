@@ -186,7 +186,7 @@ func (s *LLMRouterSuite) TestLLMThinkingGoesToTheModelItPins() {
 	candidates, err := router.Resolve(s.ctx, "llm-thinking", nil)
 	s.Require().NoError(err)
 
-	s.Equal("openai/gpt-6.1-sol", candidates[0].Config.Name())
+	s.Equal("openai/gpt-6.2-sol", candidates[0].Config.Name())
 	s.Greater(len(candidates), 1, "the rest of the tier has to stay behind it as failover")
 }
 
@@ -205,7 +205,7 @@ func (s *LLMRouterSuite) TestLLMThinkingResolvesToAQualityModel() {
 
 func (s *LLMRouterSuite) TestLLMModeratorPrefersLunaThenGemmaThenSol() {
 	// The agent moderator reviews on GPT-5.6 Luna for now. Our own Gemma deployment stands
-	// behind it, and GPT-6.1 Sol catches both being down or Gemma being unconfigured.
+	// behind it, and GPT-6.2 Sol catches both being down or Gemma being unconfigured.
 	router := s.newRouter()
 
 	candidates, err := router.Resolve(s.ctx, "llm-moderator", nil)
@@ -215,7 +215,7 @@ func (s *LLMRouterSuite) TestLLMModeratorPrefersLunaThenGemmaThenSol() {
 	for _, candidate := range candidates {
 		names = append(names, candidate.Config.Name())
 	}
-	s.Equal([]string{"openai/gpt-5.6-luna", "gemma/gemma-4-26B-A4B-it", "openai/gpt-6.1-sol"}, names)
+	s.Equal([]string{"openai/gpt-5.6-luna", "gemma/gemma-4-26B-A4B-it", "openai/gpt-6.2-sol"}, names)
 }
 
 func (s *LLMRouterSuite) TestAnUnknownTargetIsRejected() {
@@ -511,7 +511,7 @@ func (s *LLMRouterSuite) TestTheBuiltInOpusEntrySeesWhatItDeclares() {
 	s.T().Cleanup(func() { session.Close() })
 	stream, err := session.Create(s.ctx, llm.ResponseParams{ID: "c1", Input: []llm.Message{{
 		Role:  llm.User,
-		Parts: []llm.ContentPart{{Text: "what flower"}, {Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8}}}},
+		Parts: []llm.ContentPart{{Text: "what flower"}, {Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}},
 	}}})
 	s.Require().NoError(err)
 	response, err := llm.Collect(stream)

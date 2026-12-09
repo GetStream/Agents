@@ -17,6 +17,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -36,9 +37,8 @@ const confirmationFactor = 2
 
 var (
 	errNoPriceList         = notConfigured("this deployment keeps no price list: it has no database")
-	errPriceChangeNotFound = APIError{Type: ErrorTypeNotFound, Code: codePriceChangeNotFound,
-		Message: "there is no price change of that name"}
-	errPriceListNotSeeded = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
+	errPriceChangeNotFound = notFound("there is no price change of that name")
+	errPriceListNotSeeded  = APIError{Type: ErrorTypeUnavailable, Code: codePriceListNotSeeded,
 		Message: "the price list is not seeded yet: the router loads its price files into it when it starts, " +
 			"and keeps trying until it has; try again shortly"}
 	errPriceChangeInForce = APIError{Type: ErrorTypeConflict, Code: codePriceChangeInForce,
@@ -365,7 +365,7 @@ func (s *Server) getActivePriceList(ctx context.Context, request *getActivePrice
 		}
 		at = parsed
 	}
-	snapshot, err := s.store.PriceListAt(ctx, at)
+	snapshot, err := s.store.PriceEntries.At(ctx, at)
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +387,7 @@ func (s *Server) getActivePriceList(ctx context.Context, request *getActivePrice
 		answer.Entries = append(answer.Entries, renderPriceEntry(entry, row.EffectiveAt))
 	}
 	for _, item := range list.Unpriced(s.billed(config)) {
-		answer.Unpriced = append(answer.Unpriced, priceItemOf(item))
+		answer.Unpriced = append(answer.Unpriced, toPriceItem(item))
 	}
 	for _, row := range snapshot.Upcoming {
 		entry := row.Entry()
@@ -407,7 +407,7 @@ func (s *Server) listPriceChanges(ctx context.Context, request *listPriceChanges
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	found, err := s.store.PriceChanges(ctx, store.PriceChangeFilter{Kind: string(request.Kind), Limit: request.Limit, After: after})
+	found, err := s.store.PriceChanges.Select(ctx, store.PriceChangeFilter{Kind: string(request.Kind), Limit: request.Limit, After: after})
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +427,7 @@ func (s *Server) getPriceChange(ctx context.Context, request *priceChangeNameReq
 	if s.store == nil {
 		return nil, errNoPriceList
 	}
-	change, rows, err := s.store.PriceChange(ctx, request.Name)
+	change, rows, err := s.store.PriceChanges.Get(ctx, request.Name)
 	if errors.Is(err, store.ErrNoPriceChange) {
 		return nil, errPriceChangeNotFound
 	}
@@ -449,7 +449,7 @@ func (s *Server) previewPriceChange(ctx context.Context, request *previewPriceCh
 	if err != nil {
 		return nil, err
 	}
-	before, err := s.store.PriceListBefore(ctx, input.EffectiveAt)
+	before, err := s.store.PriceEntries.Before(ctx, input.EffectiveAt)
 	if errors.Is(err, store.ErrPriceChangeInPast) {
 		return nil, errPriceChangeInPast
 	}
@@ -463,7 +463,7 @@ func (s *Server) previewPriceChange(ctx context.Context, request *previewPriceCh
 	if err != nil {
 		return nil, err
 	}
-	preview, err := s.previewOf(before, writes)
+	preview, err := s.buildPricePreview(before, writes)
 	if err != nil {
 		return nil, err
 	}
@@ -486,11 +486,11 @@ func (s *Server) createPriceChange(ctx context.Context, request *createPriceChan
 		return nil, err
 	}
 	actor := managedBy(ctx)
-	change, rows, replayed, err := s.store.CreatePriceChange(ctx, store.PriceChangeWrite{
+	change, rows, replayed, err := s.store.PriceChanges.Insert(ctx, store.PriceChangeWrite{
 		Name: input.Name, Reason: input.Reason, Source: input.Source, EffectiveAt: input.EffectiveAt,
 		Entries: writes, Expand: withTwins, IdempotencyKey: request.IdempotencyKey, ActorID: actor.ID, ActorName: actor.Name,
 	}, func(before store.PriceListAt, assigned []store.PriceEntryWrite) error {
-		preview, err := s.previewOf(before, assigned)
+		preview, err := s.buildPricePreview(before, assigned)
 		if err != nil {
 			return err
 		}
@@ -537,7 +537,7 @@ func (s *Server) cancelPriceChange(ctx context.Context, request *cancelPriceChan
 		return nil, invalidRequest("a cancel says why: reason is 1 to 2000 characters")
 	}
 	actor := managedBy(ctx)
-	change, rows, cancelled, err := s.store.CancelPriceChange(ctx, request.Name, reason, actor.ID, actor.Name)
+	change, rows, cancelled, err := s.store.PriceChanges.Cancel(ctx, request.Name, reason, actor.ID, actor.Name)
 	switch {
 	case errors.Is(err, store.ErrNoPriceChange):
 		return nil, errPriceChangeNotFound
@@ -603,7 +603,7 @@ func priceEntryWrites(input PriceChangeInput) ([]store.PriceEntryWrite, error) {
 	writes := make([]store.PriceEntryWrite, 0, len(input.Entries))
 	seen := map[string]bool{}
 	for _, entry := range input.Entries {
-		written := pricingEntryOf(entry)
+		written := toPricingEntry(entry)
 		name := prices.Name(written)
 		priced := len(entry.Rates) > 0 || len(entry.Tiers) > 0 || len(entry.Prices) > 0 || len(entry.PriceTiers) > 0
 		switch {
@@ -685,10 +685,10 @@ func withTwins(before store.PriceListAt, writes []store.PriceEntryWrite) []store
 	return all
 }
 
-// previewOf is what writes, with their SKUs, do to the list a change lands on: every item it
+// buildPricePreview is what writes, with their SKUs, do to the list a change lands on: every item it
 // moves, before and after, and whether it needs confirming. Entries that do not make a list
 // with the rest are invalid_price, naming the item and what is wrong.
-func (s *Server) previewOf(before store.PriceListAt, writes []store.PriceEntryWrite) (PricePreview, error) {
+func (s *Server) buildPricePreview(before store.PriceListAt, writes []store.PriceEntryWrite) (PricePreview, error) {
 	config := s.routedConfig()
 	local := routing.LocalItems(config)
 	discard := slog.New(slog.DiscardHandler)
@@ -752,7 +752,7 @@ func (s *Server) previewOf(before store.PriceListAt, writes []store.PriceEntryWr
 
 	preview := PricePreview{EffectiveAt: before.At.UTC(), Items: []PricePreviewItem{}}
 	for _, item := range items {
-		shown := PricePreviewItem{PriceItem: priceItemOf(item)}
+		shown := PricePreviewItem{PriceItem: toPriceItem(item)}
 		was, wasOK := beforeList.Entry(item)
 		now, nowOK := afterList.Entry(item)
 		if wasOK {
@@ -881,7 +881,7 @@ func priceItemName(item PriceItem) string {
 		Region: item.Region, BYOK: item.BYOK, When: item.When})
 }
 
-func priceItemOf(item pricing.Item) PriceItem {
+func toPriceItem(item pricing.Item) PriceItem {
 	return PriceItem{Modality: item.Modality, Provider: item.Provider, Model: item.Model,
 		Region: item.Region, BYOK: item.BYOK, When: item.Attributes}
 }
@@ -955,7 +955,7 @@ func renderPriceChange(change store.PriceChange, rows []store.PriceEntry) PriceC
 	return rendered
 }
 
-func pricingEntryOf(entry PriceEntryInput) pricing.Entry {
+func toPricingEntry(entry PriceEntryInput) pricing.Entry {
 	written := pricing.Entry{
 		Modality:   entry.Modality,
 		Provider:   entry.Provider,
@@ -1017,18 +1017,16 @@ func priceTiers(tiers []pricing.Tier) []PriceTier {
 }
 
 // priceListNote ends every price list operation's description.
-const priceListNote = "\n\nStream staff only: it needs the manage key, and names its actor in `X-Stream-Actor-Id`. " +
+const priceListNote = "\n\nStream staff only: it needs a management JWT with the `manage` scope, which names its actor in the `actor_id` claim. " +
 	"On a deployment with no database it answers 400 `not_configured`."
 
 // registerPriceLists declares the price list's management operations: reading the list in
 // force and its changes, and changing it, which takes the manage key.
-func (s *Server) registerPriceLists(api huma.API) {
+func (s *Server) registerPriceLists(route *apirouting.Router) {
 	reads := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound}
 	writes := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict, http.StatusServiceUnavailable}
-	huma.Register(api, huma.Operation{
+	route.Get("/price-lists/active", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getActivePriceList",
-		Method:      http.MethodGet,
-		Path:        "/v1/manage/price-lists/active",
 		Summary:     "Read the price list in force",
 		Description: "Every entry in force at `at` (default now): its item, `region` and `byok`, its SKU, which " +
 			"every row it prices records, the vendor's cost (`rates`, `tiers`) kept for reference, the price " +
@@ -1040,11 +1038,9 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The price list in force"}},
 		Errors:    reads,
-	}, s.getActivePriceList)
-	huma.Register(api, huma.Operation{
+	}, s.getActivePriceList))
+	route.Get("/price-lists/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listPriceChanges",
-		Method:      http.MethodGet,
-		Path:        "/v1/manage/price-lists/changes",
 		Summary:     "List the price changes",
 		Description: "Every write to the price list, newest first: the first load, each release's new items, and " +
 			"every change made through this API, cancelled ones included." + priceListNote,
@@ -1052,22 +1048,18 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of price changes"}},
 		Errors:    reads,
-	}, s.listPriceChanges)
-	huma.Register(api, huma.Operation{
+	}, s.listPriceChanges))
+	route.Get("/price-lists/changes/{name}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPriceChange",
-		Method:      http.MethodGet,
-		Path:        "/v1/manage/price-lists/changes/{name}",
 		Summary:     "Read a price change",
-		Description: "The change with the entries it wrote. A name nobody made is a 404 `price_change_not_found`." + priceListNote,
+		Description: "The change and its entries. A name that no change has is a 404 `not_found`." + priceListNote,
 		Tags:        []string{staffTag},
 		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The price change"}},
 		Errors:      reads,
-	}, s.getPriceChange)
-	huma.Register(api, huma.Operation{
+	}, s.getPriceChange))
+	route.Post("/price-lists/changes/preview", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "previewPriceChange",
-		Method:      http.MethodPost,
-		Path:        "/v1/manage/price-lists/changes/preview",
 		Summary:     "Preview a price change",
 		Description: "What `createPriceChange` would do with the same body, writing nothing: for every item it " +
 			"moves, its SKU, vendor cost and price before and after, the factor each price moves by, and " +
@@ -1082,11 +1074,9 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "What the change would do"}},
 		Errors:    reads,
-	}, s.previewPriceChange)
-	huma.Register(api, huma.Operation{
+	}, s.previewPriceChange))
+	route.Post("/price-lists/changes", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createPriceChange",
-		Method:        http.MethodPost,
-		Path:          "/v1/manage/price-lists/changes",
 		Summary:       "Change the price list",
 		DefaultStatus: http.StatusCreated,
 		Description: "Writes a change, its entries and an audit row in one transaction. Each entry replaces its " +
@@ -1133,11 +1123,9 @@ func (s *Server) registerPriceLists(api huma.API) {
 			},
 		},
 		Errors: writes,
-	}, s.createPriceChange)
-	huma.Register(api, huma.Operation{
+	}, s.createPriceChange))
+	route.Post("/price-lists/changes/{name}/cancel", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "cancelPriceChange",
-		Method:      http.MethodPost,
-		Path:        "/v1/manage/price-lists/changes/{name}/cancel",
 		Summary:     "Cancel a scheduled price change",
 		Description: "Calls off a change made through this API that is not yet in force, with an audit row, and " +
 			"every router stops scheduling it as `createPriceChange` says. A change in force, or one a router's " +
@@ -1149,5 +1137,5 @@ func (s *Server) registerPriceLists(api huma.API) {
 		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The change, cancelled"}},
 		Errors:    writes,
-	}, s.cancelPriceChange)
+	}, s.cancelPriceChange))
 }

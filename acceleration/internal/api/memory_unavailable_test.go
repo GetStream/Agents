@@ -79,7 +79,7 @@ func (s *MemoryUnavailableSuite) TestACallerWhoHangsUpWhileTheMemoryStoreIsSlowI
 	path := "/v1/agents/sessions/" + opened.Id
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.client.base()+path, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.client.requestURL(s.client.base(), path), nil)
 	s.Require().NoError(err)
 	req.Header = s.client.header.Clone()
 
@@ -136,7 +136,32 @@ func (s *MemoryUnavailableSuite) TestTruncatingWhileTheMemoryStoreRefusesIsUnava
 	answer := answered(s.T(), body)
 	s.Equal("memory_unavailable", answer.Code)
 	s.Equal("What was remembered could not be removed right now. Try again later.", answer.Message)
-	s.Contains(s.servedLine(http.MethodDelete, "/v1/agents/users/"+user+"/memories"), "quota exhausted")
+	line := s.servedLine(http.MethodDelete, "/v1/agents/users/{user_id}/memories")
+	s.Contains(line, "quota exhausted")
+	s.NotContains(line, user, "the access line names no end user")
+}
+
+func (s *MemoryUnavailableSuite) TestListingWhileTheMemoryStoreRefusesIsUnavailable() {
+	s.mem0.down.Store(true)
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/users/"+s.utils.uuid()+"/memories", nil)
+
+	s.Require().Equal(http.StatusServiceUnavailable, status)
+	answer := answered(s.T(), body)
+	s.Equal("memory_unavailable", answer.Code)
+	s.Equal("What was remembered could not be read right now. Try again later.", answer.Message)
+	s.NotContains(string(body), "quota")
+}
+
+func (s *MemoryUnavailableSuite) TestASessionsMemoriesAreListedWithWhenEachWasLearned() {
+	opened := s.client.createSession(textSession(nil))
+	s.mem0.remember(s.customerID(), opened.Id)
+
+	var page MemoryPage
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, &page))
+
+	s.Require().Len(page.Items, 1)
+	s.True(learnedAt.Equal(page.Items[0].CreatedAt), "learned at %s, listed as %s", learnedAt, page.Items[0].CreatedAt)
 }
 
 func (s *MemoryUnavailableSuite) TestForgettingASessionWhileTheMemoryStoreRefusesIsUnavailable() {
@@ -192,7 +217,7 @@ func (s *MemoryUnavailableSuite) TestASessionFromBeforeRowsSaidIsStillForgotten(
 	// A row written before rows said whether the session remembered. The row is written
 	// behind the request, so it is made old once it is there.
 	s.Require().Eventually(func() bool {
-		made, err := s.store.DB().ExecContext(s.T().Context(),
+		made, err := s.store.GlobalDB().ExecContext(s.T().Context(),
 			"UPDATE agent_sessions SET remembers = NULL WHERE id = ?", opened.Id)
 		if err != nil {
 			return false
@@ -224,7 +249,7 @@ func (s *MemoryUnavailableSuite) TestASessionWithNoRowIsStillForgotten() {
 // memory store.
 func (s *MemoryUnavailableSuite) remembering() CreateSessionRequest {
 	opened := textSession(nil)
-	opened.Memory = &SessionMemory{UserId: new(s.client.userID)}
+	opened.Memory = &SessionMemory{Enabled: true}
 	return opened
 }
 
@@ -280,6 +305,9 @@ func (f *flakyMem0) holds(appID, runID string) bool {
 	return slices.ContainsFunc(f.kept, func(kept keptMem0) bool { return kept.AppID == appID && kept.RunID == runID })
 }
 
+// learnedAt is when the fake mem0 says each memory was stored, in the form mem0 writes it.
+var learnedAt = time.Date(2026, 6, 21, 5, 51, 11, 7223000, time.FixedZone("", -7*60*60))
+
 func (f *flakyMem0) serve(w http.ResponseWriter, r *http.Request) {
 	f.calls.Add(1)
 	if f.hang.Load() {
@@ -311,7 +339,7 @@ func (f *flakyMem0) serve(w http.ResponseWriter, r *http.Request) {
 		results := []map[string]string{}
 		for _, kept := range f.kept {
 			if kept.AppID == listed.Filters["app_id"] && (listed.Filters["run_id"] == nil || kept.RunID == listed.Filters["run_id"]) {
-				results = append(results, map[string]string{"id": kept.ID})
+				results = append(results, map[string]string{"id": kept.ID, "created_at": learnedAt.Format(time.RFC3339Nano)})
 			}
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})

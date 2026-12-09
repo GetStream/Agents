@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/callapp"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -26,7 +28,7 @@ import (
 var (
 	errNoCalls       = notConfigured("calls are not available: no database configured")
 	errNoTranscripts = notConfigured("transcripts are not available: no chat credentials configured")
-	errUnknownCall   = APIError{Type: ErrorTypeNotFound, Code: codeCallNotFound, Message: "no such call"}
+	errUnknownCall   = notFound("no such call")
 	errNoStreamKeys  = notConfigured("joining is not available: no stream credentials configured")
 )
 
@@ -44,9 +46,7 @@ var errChannelOfAnother = invalidRequest("agent_id names a conversation this cus
 // nobody is still on, which is the same bet the Python examples make.
 const listenerTokenValidity = time.Hour
 
-// defaultCallType is what a call is joined as when nothing said otherwise. It matches the
-// session default, which is what created the call in the first place.
-const defaultCallType = "agent"
+const defaultCallType = callapp.DefaultCallType
 
 // listCalls returns the calling customer's calls, newest first.
 func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*listCallsResponse, error) {
@@ -63,6 +63,7 @@ func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*lis
 
 	filter := store.CallFilter{
 		AgentID:        value(request.AgentId.ptr()),
+		SessionID:      value(request.SessionId.ptr()),
 		CampaignID:     value(request.CampaignId.ptr()),
 		Running:        value(request.Running.ptr()),
 		MaxReviewScore: value(request.MaxReviewScore.ptr()),
@@ -75,14 +76,14 @@ func (s *Server) listCalls(ctx context.Context, request *listCallsRequest) (*lis
 		filter.To = *request.To.ptr()
 	}
 
-	stored, err := s.store.CustomerCalls(ctx, customerID, filter)
+	stored, err := s.store.Calls.Select(ctx, customerID, filter)
 	if err != nil {
 		return nil, err
 	}
 
 	listed := make([]Call, 0, len(stored))
 	for _, call := range stored {
-		listed = append(listed, callOf(call))
+		listed = append(listed, toCall(call))
 	}
 	return &listCallsResponse{Body: listed}, nil
 }
@@ -97,11 +98,11 @@ func (s *Server) getCall(ctx context.Context, request *getCallRequest) (*getCall
 		return nil, errNoCalls
 	}
 
-	call, err := s.store.Call(ctx, customerID, request.Id)
+	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
-	rendered := callOf(call)
+	rendered := toCall(call)
 	s.attachUsed(ctx, customerID, call, &rendered)
 	s.attachUsage(ctx, customerID, call, &rendered)
 	return &getCallResponse{Body: rendered}, nil
@@ -115,7 +116,7 @@ func (s *Server) attachUsage(ctx context.Context, customerID string, call store.
 		return
 	}
 
-	spent, err := s.store.CallUsage(ctx, customerID, call.AgentID, call.ID, call.StartedAt, call.EndedAt)
+	spent, err := s.store.Calls.Usage(ctx, customerID, call.AgentID, call.SessionID, call.StartedAt, call.EndedAt)
 	if err != nil {
 		s.logger.Error("could not read what a call spent", "call", call.ID, "error", err)
 		return
@@ -129,7 +130,8 @@ func (s *Server) attachUsage(ctx context.Context, customerID string, call store.
 	}
 }
 
-// getCallTokens says what the call's models read and wrote, and what their prompts were made of.
+// getCallTokens is getSessionTokens under the path it had before tokens moved to the
+// session, answering an unknown id as an unknown call as it did.
 func (s *Server) getCallTokens(ctx context.Context, request *getCallTokensRequest) (*getCallTokensResponse, error) {
 	customerID, ok := CustomerFrom(ctx)
 	if !ok {
@@ -138,21 +140,37 @@ func (s *Server) getCallTokens(ctx context.Context, request *getCallTokensReques
 	if s.store == nil {
 		return nil, errNoCalls
 	}
-
-	call, err := s.store.Call(ctx, customerID, request.Id)
+	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
-	used, err := s.store.CallTokens(ctx, customerID, call.AgentID, call.ID, call.StartedAt, call.EndedAt)
+	spent, err := s.loadCallTokens(ctx, customerID, call)
+	if err != nil {
+		return nil, err
+	}
+	return &getCallTokensResponse{Body: *spent}, nil
+}
+
+// sessionSpan is a stored session as one call that ran all of it, which is what its usage and
+// tokens are totalled over.
+func sessionSpan(row store.AgentSession) store.Call {
+	return store.Call{CustomerID: row.CustomerID, SessionID: row.ID, AgentID: row.AgentID,
+		StartedAt: row.CreatedAt, EndedAt: row.ClosedAt}
+}
+
+// loadCallTokens says what the models of a call, or of a session as its sessionSpan, read and wrote,
+// and what their prompts were made of.
+func (s *Server) loadCallTokens(ctx context.Context, customerID string, call store.Call) (*CallTokens, error) {
+	used, err := s.store.Calls.Tokens(ctx, customerID, call.AgentID, call.SessionID, call.StartedAt, call.EndedAt)
 	if err != nil {
 		return nil, err
 	}
 
 	spent := CallTokens{Models: make([]ModelTokens, 0, len(used))}
 	for _, model := range used {
-		parts := inputPartsOf(model.InputParts)
+		parts := toInputParts(model.InputParts)
 		spent.Models = append(spent.Models, ModelTokens{
-			Modality: model.Modality, Provider: model.Provider, Model: model.Model,
+			Modality: model.Modality, Provider: model.Provider, Model: model.Model, Label: checksLabelFor(model.Modality),
 			InputTokens: model.InputTokens, CachedInputTokens: model.CachedInputTokens,
 			OutputTokens: model.OutputTokens, CostMicros: model.CostMicros, Requests: model.Requests,
 			InputParts: parts,
@@ -170,7 +188,7 @@ func (s *Server) getCallTokens(ctx context.Context, request *getCallTokensReques
 		spent.InputParts.Video += parts.Video
 	}
 	spent.CostSources = costSources(used)
-	return &getCallTokensResponse{Body: spent}, nil
+	return &spent, nil
 }
 
 // costSources splits what the models cost by where it came from. A model's prompt cost is
@@ -226,7 +244,7 @@ func costSources(used []store.ModelTokens) []CostSource {
 	return sources
 }
 
-func inputPartsOf(stored store.InputParts) InputParts {
+func toInputParts(stored store.InputParts) InputParts {
 	return InputParts{
 		Instructions: stored.InstructionTokens, Messages: stored.MessageTokens,
 		ToolDefinitions: stored.ToolDefinitionTokens, ToolUse: stored.ToolUseTokens,
@@ -252,14 +270,17 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 		return nil, errNoStreamKeys
 	}
 
-	call, err := s.store.Call(ctx, customerID, request.Id)
+	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
 	var wanted CallTokenRequest
 	if request.Body != nil {
 		wanted = *request.Body
+	}
+	if failure, refused := refuseReservedUserID("user_id", value(wanted.UserId)); refused {
+		return nil, failure
 	}
 	listener := "listener-" + call.ID
 	userID := cmp.Or(value(wanted.UserId), listener)
@@ -272,12 +293,12 @@ func (s *Server) createCallToken(ctx context.Context, request *createCallTokenRe
 	// knows best and the call row remembers after it.
 	callType, pin := defaultCallType, call.StreamAppPK
 	if s.sessions != nil {
-		if found, running := s.sessions.Get(call.ID, OwnerFrom(ctx)); running {
+		if found, running := s.sessions.Get(call.SessionID, OwnerFrom(ctx)); running {
 			callType, pin = found.Spec().CallType, found.Spec().StreamApp
 		}
 	}
 	bound, err := s.streamForApp(ctx, customerID, pin, false)
-	if failure, refused := refusal(err, callElsewhere, callReadOnly); refused {
+	if failure, refused := callRefusal(err, callElsewhere, callReadOnly); refused {
 		return nil, failure
 	}
 	if err != nil {
@@ -317,13 +338,15 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	if s.stream == nil {
 		return nil, errNoStreamKeys
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-
 	agentID := strings.TrimSpace(request.Body.AgentId)
 	if agentID == "" {
 		return nil, invalidRequest("an agent id is required, since it names the channel")
+	}
+	if failure, refused := refuseReservedUserID("agent_id", agentID); refused {
+		return nil, failure
+	}
+	if failure, refused := refuseReservedUserID("user_id", value(request.Body.UserId)); refused {
+		return nil, failure
 	}
 
 	// Somebody reading a conversation is not the agent, and two readers of the same one are
@@ -336,7 +359,7 @@ func (s *Server) createChatToken(ctx context.Context, request *createChatTokenRe
 	}
 
 	bound, err := s.agentStream(ctx, customerID, agentID)
-	if failure, refused := refusal(err,
+	if failure, refused := callRefusal(err,
 		"that agent's conversation is kept in a Stream app this customer no longer acts in",
 		"that agent's conversation is kept in the router's shared Stream app, where this app no longer mints tokens"); refused {
 		return nil, failure
@@ -407,7 +430,7 @@ func (s *Server) refuseUserOutside(ctx context.Context, customerID string, bound
 	}
 	// A guest id the router minted is recorded per customer, so it is nobody else's. One only
 	// seen in a guest token is not: the customer signs those for any id it likes.
-	guest, err := s.store.Guest(ctx, customerID, userID)
+	guest, err := s.store.Users.GetGuest(ctx, customerID, userID)
 	if err != nil || !guest.Minted {
 		return errUserInSharedApp
 	}
@@ -453,12 +476,12 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 		return nil, errNoTranscripts
 	}
 
-	call, err := s.store.Call(ctx, customerID, request.Id)
+	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
-	said, err := s.transcriptOf(ctx, customerID, call)
+	said, err := s.loadCallTranscript(ctx, customerID, call)
 	if errors.Is(err, errNoStream) {
 		return nil, errNoTranscripts
 	}
@@ -488,17 +511,7 @@ func (s *Server) getCallTranscript(ctx context.Context, request *getCallTranscri
 // Stream app, or no app for this customer, is not an error: it is ok false, and the path
 // says what it cannot do.
 func (s *Server) streamFor(ctx context.Context, customerID string) (streamapp.Bound, bool, error) {
-	if s.stream == nil {
-		return streamapp.Bound{}, false, nil
-	}
-	bound, err := s.stream.For(ctx, customerID)
-	if errors.Is(err, streamapp.ErrNoIdentity) {
-		return streamapp.Bound{}, false, nil
-	}
-	if err != nil {
-		return streamapp.Bound{}, false, err
-	}
-	return bound, true, nil
+	return s.stream.OptionalFor(ctx, customerID)
 }
 
 // errNoStream is a deployment with no Stream app, or none for the customer.
@@ -530,9 +543,9 @@ func elsewhere(err error) bool {
 	return errors.Is(err, streamapp.ErrStreamAppMoved) || errors.Is(err, streamapp.ErrStreamAppDisconnected)
 }
 
-// refusal is what work pinned to an app answers when nothing is to be minted for it: no
+// callRefusal is what work pinned to an app answers when nothing is to be minted for it: no
 // Stream app at all, an app the customer left, or one it may only read there.
-func refusal(err error, left, readOnly string) (APIError, bool) {
+func callRefusal(err error, left, readOnly string) (APIError, bool) {
 	switch {
 	case errors.Is(err, errNoStream):
 		return errNoStreamKeys, true
@@ -551,20 +564,24 @@ const callElsewhere = "that call was made in a Stream app this customer no longe
 // may no longer act there: what was said can be read, and nothing more is minted.
 const callReadOnly = "that call was made in the router's shared Stream app, where this app no longer mints tokens"
 
-// CallTranscript is what was said on one of a customer's calls, as GET
-// /v1/agents/calls/{id}/transcript reads it. The campaign dialer reads an answered call's
-// outcome from it.
-func (s *Server) CallTranscript(ctx context.Context, customerID, callID string) ([]chatlog.Spoken, error) {
-	call, err := s.store.Call(ctx, customerID, callID)
+// CallTranscript is what was said on the latest call of one of a customer's sessions, as GET
+// /v1/agents/calls/{id}/transcript reads it. The campaign dialer, which knows the session a
+// call opened, reads an answered call's outcome from it.
+func (s *Server) CallTranscript(ctx context.Context, customerID, sessionID string) ([]chatlog.Spoken, error) {
+	latest, err := s.store.Calls.Latest(ctx, customerID, []string{sessionID})
 	if err != nil {
 		return nil, err
 	}
-	return s.transcriptOf(ctx, customerID, call)
+	call, ok := latest[sessionID]
+	if !ok {
+		return nil, stack.Wrap(store.ErrNoCall)
+	}
+	return s.loadCallTranscript(ctx, customerID, call)
 }
 
-// transcriptOf is what was said on a call, read in the app the call was made in. A call
+// loadCallTranscript is what was said on a call, read in the app the call was made in. A call
 // made in an app the customer no longer acts in has nothing readable from here.
-func (s *Server) transcriptOf(ctx context.Context, customerID string, call store.Call) ([]chatlog.Spoken, error) {
+func (s *Server) loadCallTranscript(ctx context.Context, customerID string, call store.Call) ([]chatlog.Spoken, error) {
 	bound, err := s.streamForApp(ctx, customerID, call.StreamAppPK, true)
 	if elsewhere(err) {
 		return []chatlog.Spoken{}, nil
@@ -586,7 +603,7 @@ func (s *Server) transcriptOf(ctx context.Context, customerID string, call store
 // made in, or for an agent nobody has spoken to yet, the customer's own.
 func (s *Server) agentStream(ctx context.Context, customerID, agentID string) (streamapp.Bound, error) {
 	if s.store != nil {
-		latest, err := s.store.QuerySessions(ctx, customerID, store.SessionFilter{AgentID: agentID, Limit: 1})
+		latest, err := s.store.Sessions.Select(ctx, customerID, store.SessionFilter{AgentID: agentID, Limit: 1})
 		if err != nil {
 			return streamapp.Bound{}, err
 		}
@@ -609,11 +626,10 @@ const transcriptSlack = 2 * time.Second
 // call bound to a conversation wrote into that conversation's channel, beside what was
 // typed before and after it, so only the call's own window is read. A call whose session
 // row is gone, as a deleted session's is while its conversation stays in Stream Chat, wrote
-// into the conversation its call row names (a call from before that column names none),
-// else into the channel a new conversation is named after its session
-// (session.Manager.Create); failing that it read its agent's channel, as a call from before
-// there were session rows still does. The session's row is written behind the call's, so a
-// call that just ended is read once its writer has caught up.
+// into the channel a new conversation is named after its session (session.Manager.Create),
+// which a call from before calls had ids of their own is named after too; failing that it
+// read its agent's channel, as a call from before there were session rows still does. A
+// call that just ended is read once the session's writer has caught up.
 func (s *Server) transcriptReads(ctx context.Context, customerID string, call store.Call) []chatlog.Read {
 	window := chatlog.Read{
 		Customer: customerID,
@@ -624,15 +640,14 @@ func (s *Server) transcriptReads(ctx context.Context, customerID string, call st
 	if call.EndedAt != nil {
 		window.To = call.EndedAt.Add(transcriptSlack)
 	}
-	channels := []string{call.ID, call.AgentID}
-	if call.ConversationID != "" {
-		channels = slices.Compact([]string{conversationChannel(call.ConversationID), call.ID, call.AgentID})
-	}
-	if stored, err := s.storedSession(ctx, customerID, call.ID); err == nil {
-		channels = []string{transcriptChannel(stored)}
+	channels := []string{conversationChannel(call.ConversationID), call.SessionID, call.ID, call.AgentID}
+	if call.SessionID != "" {
+		if stored, err := s.storedSession(ctx, customerID, call.SessionID); err == nil {
+			channels = []string{transcriptChannel(stored)}
+		}
 	}
 	// A conversation on a channel that is not an agent channel names none to read.
-	channels = slices.DeleteFunc(channels, func(channel string) bool { return channel == "" })
+	channels = slices.Compact(slices.DeleteFunc(channels, func(channel string) bool { return channel == "" }))
 	reads := make([]chatlog.Read, 0, len(channels))
 	for _, channel := range channels {
 		read := window
@@ -652,14 +667,15 @@ func (s *Server) getCallEvents(ctx context.Context, request *getCallEventsReques
 		return nil, errNoCalls
 	}
 
-	call, err := s.store.Call(ctx, customerID, request.Id)
+	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
-	var stored []live.CallEvent
-	if s.live != nil {
-		stored, err = s.live.CallEvents(
+	// A session held in writing has no Stream call, so it has no decisions kept under one.
+	var stored []store.CallEvent
+	if call.CallID != "" {
+		stored, err = s.store.CallEvents.Select(
 			ctx, customerID, call.CallID, call.StartedAt, call.EndedAt, value(request.Limit.ptr()))
 		if err != nil {
 			return nil, err
@@ -692,34 +708,40 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 		return nil, errNoCalls
 	}
 
-	call, err := s.store.Call(ctx, customerID, request.Id)
+	call, err := s.store.Calls.Get(ctx, customerID, request.Id)
 	if err != nil {
-		return nil, errUnknownCall
+		return nil, unknownOr(err, store.ErrNoCall, errUnknownCall)
 	}
 
-	var turns []live.Turn
-	if s.live != nil {
-		turns, err = s.live.CallTurns(ctx, customerID, call.AgentID, call.StartedAt, call.EndedAt)
-		if err != nil {
-			return nil, err
-		}
-	}
-	models, err := s.store.CallModelCalls(ctx, customerID, call.AgentID, call.CallID, call.StartedAt, call.EndedAt)
+	turns, err := s.store.Turns.Select(ctx, customerID, call.AgentID, call.StartedAt, call.EndedAt)
 	if err != nil {
 		return nil, err
+	}
+	models, err := s.store.Calls.ModelCalls(ctx, customerID, call.AgentID, call.CallID, call.StartedAt, call.EndedAt)
+	if err != nil {
+		return nil, err
+	}
+	// The checks, like the transcript, are worth having but not worth failing over. A session
+	// held in writing has no Stream call, so it keeps none.
+	var checks []store.CallEvent
+	if call.CallID != "" {
+		checks, err = s.store.CallEvents.SelectFloorChecks(ctx, customerID, call.CallID, call.StartedAt, call.EndedAt)
+		if err != nil {
+			s.logger.Error("could not read the floor checks for a timeline", "call", call.ID, "error", err)
+		}
 	}
 
 	// The transcript is worth having but not worth failing over: the timings are the
 	// part of this view that only this service holds.
-	said, err := s.transcriptOf(ctx, customerID, call)
+	said, err := s.loadCallTranscript(ctx, customerID, call)
 	if err != nil && !errors.Is(err, errNoStream) {
 		s.logger.Error("could not read the transcript for a timeline", "call", call.ID, "error", err)
 	}
 
-	return &getCallTimelineResponse{Body: timelineOf(turns, said, models)}, nil
+	return &getCallTimelineResponse{Body: buildCallTimeline(turns, said, models, checks)}, nil
 }
 
-// timelineOf pairs each exchange with what the caller said and what the agent answered.
+// buildCallTimeline pairs each exchange with what the caller said and what the agent answered.
 //
 // The lines are told apart by who wrote them, because their times alone put them in the
 // wrong turn. A caller's line is stored when they start talking, so it is older than the
@@ -728,7 +750,7 @@ func (s *Server) getCallTimeline(ctx context.Context, request *getCallTimelineRe
 // agent's lines from its start to the next turn's, and heard the caller's lines since the
 // previous turn's reply began, up to its own reply, or its start when it has none.
 // Everything heard before one answer is joined, since that answer is to all of it.
-func timelineOf(turns []live.Turn, said []chatlog.Spoken, models []store.Request) []TimelineEntry {
+func buildCallTimeline(turns []store.Turn, said []chatlog.Spoken, models []store.Request, checks []store.CallEvent) []TimelineEntry {
 	modelCalls := make(map[string][]ModelCallTiming)
 	for _, request := range models {
 		if request.TurnID == "" {
@@ -749,6 +771,7 @@ func timelineOf(turns []live.Turn, said []chatlog.Spoken, models []store.Request
 			ErrorMessage: optional(request.ErrorMessage),
 		})
 	}
+	floorChecks := floorChecksByTurn(turns, checks)
 	// A reply talked over is in the transcript as what it was going to say, which is not
 	// what the turn said.
 	said = slices.DeleteFunc(slices.Clone(said), func(line chatlog.Spoken) bool { return line.Interrupted })
@@ -777,6 +800,12 @@ func timelineOf(turns []live.Turn, said []chatlog.Spoken, models []store.Request
 		if calls := modelCalls[turn.TurnID]; len(calls) > 0 {
 			entry.ModelCalls = &calls
 		}
+		if checks := floorChecks[turn.TurnID]; len(checks) > 0 {
+			entry.FloorChecks = &checks
+		}
+		if turn.Guardrail != nil {
+			entry.Guardrail = toGuardrailCheck(*turn.Guardrail)
+		}
 
 		var until time.Time
 		if index+1 < len(turns) {
@@ -793,6 +822,115 @@ func timelineOf(turns []live.Turn, said []chatlog.Spoken, models []store.Request
 		timeline = append(timeline, entry)
 	}
 	return timeline
+}
+
+// floorChecksPerTurn is the most floor-control checks a timeline entry carries, the latest.
+const floorChecksPerTurn = 40
+
+// floorChecksByTurn joins a call's floor-control checks to the turns of the same call they are
+// about: the turn a check names, when it is one of them, and otherwise, for a check at a pause
+// with the floor free, the first that began after it, as one about words the flow controller
+// let go of leads to it. A check while the agent talked joins only the reply it names. A turn
+// keeps its latest floorChecksPerTurn, oldest first. turns are oldest first, and an agent's
+// turns may be of calls that overlap this one.
+func floorChecksByTurn(turns []store.Turn, checks []store.CallEvent) map[string][]FloorCheck {
+	byID := make(map[string][]store.Turn, len(turns))
+	for _, turn := range turns {
+		byID[turn.TurnID] = append(byID[turn.TurnID], turn)
+	}
+	byTurn := map[string][]FloorCheck{}
+	for _, check := range checks {
+		if check.FloorCheck == nil {
+			continue
+		}
+		ofCall := func(turn store.Turn) bool { return turn.CallID == "" || turn.CallID == check.CallID }
+		turn := ""
+		for _, named := range byID[check.TurnID] {
+			if check.TurnID != "" && ofCall(named) {
+				turn = named.TurnID
+				break
+			}
+		}
+		if turn == "" && check.FloorCheck.Kind == store.FloorCheckPause {
+			for _, next := range turns {
+				if ofCall(next) && !next.StartedAt.Before(check.At) {
+					turn = next.TurnID
+					break
+				}
+			}
+		}
+		if turn != "" {
+			byTurn[turn] = append(byTurn[turn], toFloorCheck(*check.FloorCheck))
+		}
+	}
+	for turn, joined := range byTurn {
+		slices.SortStableFunc(joined, func(a, b FloorCheck) int { return a.At.Compare(b.At) })
+		byTurn[turn] = joined[max(0, len(joined)-floorChecksPerTurn):]
+	}
+	return byTurn
+}
+
+// toGuardrailCheck renders a guardrail's check of a turn for the wire, as a timeline entry
+// and a turn frame say it. A decision model's check is named by its label rather than its
+// model: the turn frame reaches end users, and the stored row keeps the model for support.
+func toGuardrailCheck(check store.GuardrailCheck) *GuardrailCheck {
+	rendered := &GuardrailCheck{
+		Kind:        check.Kind,
+		Model:       optional(check.Model),
+		Probability: check.Probability,
+		Threshold:   check.Threshold,
+		Allowed:     check.Allowed,
+		LatencyMs:   check.LatencyMs,
+		Mode:        check.Mode,
+	}
+	if label := checksLabelFor(check.Kind); label != "" {
+		rendered.Model, rendered.Label = nil, &label
+	}
+	if check.HeldMs > 0 {
+		rendered.HeldMs = &check.HeldMs
+	}
+	if check.Failed {
+		rendered.Failed = &check.Failed
+	}
+	return rendered
+}
+
+// toFloorChecks renders floor-control checks for the wire.
+func toFloorChecks(checks []store.FloorCheck) []FloorCheck {
+	out := make([]FloorCheck, 0, len(checks))
+	for _, check := range checks {
+		out = append(out, toFloorCheck(check))
+	}
+	return out
+}
+
+// toFloorCheck renders one floor-control check for the wire, as a timeline entry and a turn
+// frame say it.
+func toFloorCheck(check store.FloorCheck) FloorCheck {
+	rendered := FloorCheck{
+		At:       check.At,
+		Kind:     FloorCheckKind(check.Kind),
+		PausedMs: check.PausedMs,
+		Ruling: FloorRuling{
+			Disposition: check.Ruling.Disposition,
+			Floor:       check.Ruling.Floor,
+			Tool:        optional(check.Ruling.Tool),
+		},
+		Acted:     check.Acted,
+		LatencyMs: check.LatencyMs,
+		Point:     optional(check.Point),
+	}
+	if check.Ruling.Cannot {
+		rendered.Ruling.Cannot = &check.Ruling.Cannot
+	}
+	if len(check.Options) > 0 {
+		options := make([]FloorOption, 0, len(check.Options))
+		for _, option := range check.Options {
+			options = append(options, FloorOption{Option: option.Option, Probability: option.Probability})
+		}
+		rendered.Options = &options
+	}
+	return rendered
 }
 
 // spokenBy keeps the agent's lines, or everybody else's.
@@ -830,8 +968,8 @@ func within(said []chatlog.Spoken, from, until time.Time) []chatlog.Spoken {
 	return inside
 }
 
-// callOf renders a call for the wire.
-func callOf(call store.Call) Call {
+// toCall renders a call for the wire.
+func toCall(call store.Call) Call {
 	rendered := Call{
 		Id:        call.ID,
 		CallId:    call.CallID,
@@ -840,10 +978,10 @@ func callOf(call store.Call) Call {
 		StartedAt: call.StartedAt,
 		EndedAt:   call.EndedAt,
 	}
-	rendered.ConfigId = optional(call.ConfigID)
+	rendered.SessionId = optional(call.SessionID)
+	rendered.Region = optional(call.Region)
 	rendered.CampaignId = optional(call.CampaignID)
 	rendered.ContactId = optional(call.ContactID)
-	rendered.UserId = optional(call.UserID)
 	rendered.FromNumber = optional(call.FromNumber)
 	rendered.ToNumber = optional(call.ToNumber)
 	rendered.Stt = optional(call.STT)
@@ -879,8 +1017,8 @@ func callOf(call store.Call) Call {
 // first turn. Failover can leave more than one model per modality; the one that still
 // satisfies the target is the one shown.
 func (s *Server) attachUsed(ctx context.Context, customerID string, call store.Call, rendered *Call) {
-	if s.sessions != nil {
-		if found, ok := s.sessions.Get(call.ID, OwnerFrom(ctx)); ok {
+	if s.sessions != nil && call.EndedAt == nil {
+		if found, ok := s.sessions.Get(call.SessionID, OwnerFrom(ctx)); ok {
 			// The row is written off the request path, so what a running session is on
 			// now is read from it rather than from a row a swap may not have reached yet.
 			spec := found.Spec()
@@ -907,20 +1045,20 @@ func (s *Server) attachUsed(ctx context.Context, customerID string, call store.C
 		return
 	}
 
-	used, err := s.store.CallUsedModels(ctx, customerID, call.AgentID, call.StartedAt, call.EndedAt)
+	used, err := s.store.Calls.UsedModels(ctx, customerID, call.AgentID, call.StartedAt, call.EndedAt)
 	if err != nil {
 		s.logger.Error("could not read the models a call used", "call", call.ID, "error", err)
 		return
 	}
 
 	if value(rendered.Sts) != "" {
-		rendered.StsUsed = firstUsed(rendered.StsUsed, matchUsed(value(rendered.Sts), namesOf(used, "sts"), s.candidateNames(ctx, routing.STS, value(rendered.Sts))))
+		rendered.StsUsed = firstUsed(rendered.StsUsed, matchUsed(value(rendered.Sts), usedModelNames(used, "sts"), s.candidateNames(ctx, routing.STS, value(rendered.Sts))))
 	} else {
-		rendered.SttUsed = firstUsed(rendered.SttUsed, matchUsed(value(rendered.Stt), namesOf(used, "stt"), s.candidateNames(ctx, routing.STT, value(rendered.Stt))))
-		rendered.TtsUsed = firstUsed(rendered.TtsUsed, matchUsed(value(rendered.Tts), namesOf(used, "tts"), s.candidateNames(ctx, routing.TTS, value(rendered.Tts))))
-		rendered.LlmUsed = firstUsed(rendered.LlmUsed, matchUsed(value(rendered.Llm), namesOf(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Llm))))
+		rendered.SttUsed = firstUsed(rendered.SttUsed, matchUsed(value(rendered.Stt), usedModelNames(used, "stt"), s.candidateNames(ctx, routing.STT, value(rendered.Stt))))
+		rendered.TtsUsed = firstUsed(rendered.TtsUsed, matchUsed(value(rendered.Tts), usedModelNames(used, "tts"), s.candidateNames(ctx, routing.TTS, value(rendered.Tts))))
+		rendered.LlmUsed = firstUsed(rendered.LlmUsed, matchUsed(value(rendered.Llm), usedModelNames(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Llm))))
 	}
-	rendered.SubagentUsed = firstUsed(rendered.SubagentUsed, matchUsed(value(rendered.Subagent), namesOf(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Subagent))))
+	rendered.SubagentUsed = firstUsed(rendered.SubagentUsed, matchUsed(value(rendered.Subagent), usedModelNames(used, "llm"), s.candidateNames(ctx, routing.LLM, value(rendered.Subagent))))
 }
 
 func filledUsed(call *Call) bool {
@@ -937,7 +1075,7 @@ func firstUsed(existing *string, used string) *string {
 	return optional(used)
 }
 
-func namesOf(used []store.UsedModel, modality string) []string {
+func usedModelNames(used []store.UsedModel, modality string) []string {
 	var names []string
 	for _, model := range used {
 		if model.Modality == modality {
@@ -998,11 +1136,9 @@ func (s *Server) candidateNames(ctx context.Context, modality routing.Modality, 
 }
 
 // registerCalls declares the operations served in calls.go.
-func (s *Server) registerCalls(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerCalls(route *apirouting.Router) {
+	route.Get("/agents/calls", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCalls",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls",
 		Summary:     "The calls the calling customer has run",
 		Description: "A session lives in memory and is gone when the process is, so a call is recorded as it " +
 			"starts and again as it ends. This is what answers what happened yesterday, and what is " +
@@ -1017,35 +1153,29 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The customer's calls, newest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listCalls)
-	huma.Register(api, huma.Operation{
+	}, s.listCalls))
+	route.Get("/agents/calls/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCall",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}",
 		Summary:     "One call, with whatever was made of it afterwards",
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The call"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCall)
-	huma.Register(api, huma.Operation{
+	}, s.getCall))
+	route.Get("/agents/calls/{id}/tokens", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTokens",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/tokens",
 		Summary:     "What a call's models read and wrote, and what their prompts were made of",
-		Description: "Read while the call is going as well as after it, unlike the usage on the call, " +
-			"which is counted once it is over. A prompt's parts are estimated: no provider says how " +
-			"much of a prompt was instructions, tools or images, so the router estimates it from each " +
-			"request and scales it to what the provider counted. The parts sum to the input tokens.",
+		Description: "Deprecated: use getSessionTokens (GET /v1/agents/sessions/{id}/tokens). " +
+			"It returns the same data for a text session or a call. " +
+			"An ID that does not exist gets 404 `not_found`.",
+		Deprecated: true,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The call's tokens"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallTokens)
-	huma.Register(api, huma.Operation{
+	}, s.getCallTokens))
+	route.Get("/agents/calls/{id}/transcript", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTranscript",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/transcript",
 		Summary:     "What was said on a call",
 		Description: "Read back from the chat channel the conversation was written to as it happened, rather " +
 			"than copied into a second place that could disagree with it.",
@@ -1053,11 +1183,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The conversation, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallTranscript)
-	huma.Register(api, huma.Operation{
+	}, s.getCallTranscript))
+	route.Get("/agents/calls/{id}/timeline", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallTimeline",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/timeline",
 		Summary:     "The call as it unfolded, said and measured together",
 		Description: "Each exchange with what was said in it and what it cost the caller in waiting: how long " +
 			"the answer took to start, how much the agent spoke, and whether it was talked over. The " +
@@ -1066,11 +1194,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The exchanges, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallTimeline)
-	huma.Register(api, huma.Operation{
+	}, s.getCallTimeline))
+	route.Get("/agents/calls/{id}/events", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCallEvents",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/calls/{id}/events",
 		Summary:     "What the conversation decided, and why",
 		Description: "A timeline says what a call cost the caller in waiting. This says why the call went the " +
 			"way it did: why the agent waited rather than answering, why it read something as not " +
@@ -1081,17 +1207,15 @@ func (s *Server) registerCalls(api huma.API) {
 		// Declared rather than read off the input, so the default is documented without
 		// being filled in: the handler tells a parameter left out from one sent.
 		Parameters: []*huma.Param{
-			{Name: "limit", In: "query", Description: "How many to return, oldest first.", Schema: &huma.Schema{Type: huma.TypeInteger, Default: 1000}},
+			{Name: "limit", In: "query", Description: "How many to return, oldest first. Up to the 10000 a call keeps.", Schema: &huma.Schema{Type: huma.TypeInteger, Minimum: bound(1), Maximum: bound(10_000), Default: 1000}},
 		},
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The judgements, oldest first"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.getCallEvents)
-	huma.Register(api, huma.Operation{
+	}, s.getCallEvents))
+	route.Post("/agents/calls/{id}/token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCallToken",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/calls/{id}/token",
 		Summary:     "What a browser needs to join this call",
 		Description: "Mints a Stream token so a person can join the call from a browser and talk to the " +
 			"agent, and says which call to join with it. The secret stays here: the browser is " +
@@ -1100,11 +1224,9 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The credentials, and the call they are for"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.createCallToken)
-	huma.Register(api, huma.Operation{
+	}, s.createCallToken))
+	route.Post("/agents/chat-token", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createChatToken",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/chat-token",
 		Summary:     "What a browser needs to read an agent's conversation",
 		Description: "An agent writes what was said into the Stream Chat channel agent:{agent_id}, so a " +
 			"client that can read that channel needs no transcript API. This mints the token to read " +
@@ -1116,11 +1238,12 @@ func (s *Server) registerCalls(api huma.API) {
 			"200": {Description: "The credentials, and the channel they are for"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.createChatToken)
+	}, s.createChatToken))
 }
 
 type listCallsRequest struct {
 	AgentId        optionalParam[string]    `query:"agent_id" doc:"Narrow to one agent."`
+	SessionId      optionalParam[string]    `query:"session_id" doc:"Narrow to the calls of one session, which starts a new one each time voice is started or stopped on it."`
 	CampaignId     optionalParam[string]    `query:"campaign_id" doc:"Narrow to the calls one campaign placed."`
 	Running        optionalParam[bool]      `query:"running" doc:"Only calls that have not ended."`
 	From           optionalParam[time.Time] `query:"from" doc:"Only calls that started at or after this, inclusive."`
@@ -1167,7 +1290,7 @@ type getCallTimelineResponse struct {
 
 type getCallEventsRequest struct {
 	Id    string             `path:"id" doc:"The resource, as returned when it was created."`
-	Limit optionalParam[int] `query:"limit" doc:"How many to return, oldest first."`
+	Limit optionalParam[int] `query:"limit" doc:"How many to return, oldest first. Up to the 10000 a call keeps." minimum:"1" maximum:"10000"`
 }
 
 type getCallEventsResponse struct {
@@ -1184,7 +1307,7 @@ type createCallTokenResponse struct {
 }
 
 type createChatTokenRequest struct {
-	Body *ChatTokenRequest `required:"true"`
+	Body ChatTokenRequest
 }
 
 type createChatTokenResponse struct {
@@ -1229,19 +1352,7 @@ type CallTokenRequest struct {
 	UserName *string `json:"user_name,omitempty" doc:"The name the other participants see. Defaults to the user id."`
 }
 
-// CallUsage What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it.
-type CallUsage struct {
-	CachedInputTokens int64 `json:"cached_input_tokens" doc:"The part of those prompts a provider served from its own cache."`
-	CostMicros        int64 `json:"cost_micros" doc:"Millionths of a dollar, priced from the providers' configured rates."`
-	InputTokens       int64 `json:"input_tokens" doc:"Every prompt the models read, the cached part included."`
-	OutputTokens      int64 `json:"output_tokens" doc:"Everything the models generated, reasoning included."`
-	Requests          int64 `json:"requests" doc:"How many calls to a model it took, transcription and speech included."`
-}
-
-func (*CallUsage) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "What the call spent, summed over every request it made. Counted once the call is over, so it is absent while one is still running. Requests that failed are included: a model that read the prompt and then fell over is still billed for it."
-	return schema
-}
+type CallUsage = schema.CallUsage
 
 // CallTokens What a call's models read and wrote, summed over every request, with what their prompts were made of.
 type CallTokens struct {
@@ -1292,11 +1403,26 @@ type ModelTokens struct {
 	CostMicros        int64      `json:"cost_micros"`
 	InputParts        InputParts `json:"input_parts"`
 	InputTokens       int64      `json:"input_tokens"`
+	Label             string     `json:"label,omitempty" doc:"The name to show in place of provider and model, for a model that the router selects for its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses."`
 	Modality          string     `json:"modality" doc:"What the model does: llm for a language model, sts for speech-to-speech, and so on."`
 	Model             string     `json:"model"`
 	OutputTokens      int64      `json:"output_tokens"`
 	Provider          string     `json:"provider"`
 	Requests          int64      `json:"requests"`
+}
+
+// checksLabel names the decision model's work in a session's costs. It runs the guardrails,
+// the prompt injection screen and the flow controller's rulings, which the customer did not
+// pick a model for, and its rows do not say which of them each one was.
+const checksLabel = "Guardrail and turn-taking checks"
+
+// checksLabelFor is checksLabel for the decision model's work, and empty for any other
+// modality, whose model the customer chose.
+func checksLabelFor(modality string) string {
+	if modality == string(routing.DecisionModel) {
+		return checksLabel
+	}
+	return ""
 }
 
 func (*ModelTokens) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -1380,6 +1506,71 @@ func (DecisionKind) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "DecisionKind", "What a conversation decided. Asking puts a settled turn to the flow controller; waiting leaves it because the caller has not finished; ignoring drops speech meant for somebody else; answering replies to it; queueing holds it until the agent has stopped talking; interrupting abandons the reply being spoken and shortening ends it early; a backchannel is a listening noise that never reaches the model; superseding drops a ruling about words that have since changed; compacting replaces old history with a summary; delegating hands work to the subagent and settling is that work coming back, answered or not.", "ask", "wait", "ignore", "answer", "queue", "interrupt", "shorten", "backchannel", "supersede", "compact", "delegate", "settle", "fail")
 }
 
+// FloorCheckKind What a chorus-asr floor-control check asked: pause, with the floor free, whether the caller has finished; over_agent, while the agent was talking, whether the caller stops or shortens it, at a pause or while they talked on.
+type FloorCheckKind string
+
+// Defines values for FloorCheckKind.
+const (
+	FloorCheckKindOverAgent FloorCheckKind = "over_agent"
+	FloorCheckKindPause     FloorCheckKind = "pause"
+)
+
+// Valid indicates whether the value is a known member of the FloorCheckKind enum.
+func (e FloorCheckKind) Valid() bool {
+	switch e {
+	case FloorCheckKindOverAgent:
+		return true
+	case FloorCheckKindPause:
+		return true
+	default:
+		return false
+	}
+}
+
+func (FloorCheckKind) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "FloorCheckKind", "What a chorus-asr floor-control check asked: pause, with the floor free, whether the caller has finished; over_agent, while the agent was talking, whether the caller stops or shortens it, at a pause or while they talked on.", "pause", "over_agent")
+}
+
+// GuardrailCheck is the GuardrailCheck schema.
+type GuardrailCheck struct {
+	Allowed     bool     `json:"allowed" doc:"Whether the turn was answered. True for a check that failed, whose turn is answered anyway."`
+	Failed      *bool    `json:"failed,omitempty" doc:"True when the check could not be made (the model or the webhook failed or took too long) and the turn was answered anyway. Such a check has no probability. Absent for a check that answered."`
+	HeldMs      *float64 `json:"held_ms,omitempty" doc:"How long a reply the model had begun waited on the verdict, which is what a parallel check costs the caller. Absent when it did not wait, and in blocking mode, where the model is asked only after the verdict."`
+	Kind        string   `json:"kind" enum:"decision_model,llm,webhook" doc:"How the turn was checked: the guardrail.md's type."`
+	Label       *string  `json:"label,omitempty" doc:"The name of the check, for a decision_model check, in place of its model. Absent for an llm or webhook check."`
+	LatencyMs   float64  `json:"latency_ms" doc:"How long the check took, from asking to the verdict or the failure."`
+	Mode        string   `json:"mode" enum:"parallel,blocking" doc:"When the check ran: parallel, beside the model, or blocking, before the model was asked."`
+	Model       *string  `json:"model,omitempty" doc:"The provider and model that answered, as provider/model. Absent for a webhook, for a decision_model check, which has label instead, and for a check that failed."`
+	Probability *float64 `json:"probability,omitempty" minimum:"0" maximum:"1" doc:"The probability the model put on the turn going against the policy. Absent for a webhook, which answers yes or no, and for a check that failed."`
+	Threshold   *float64 `json:"threshold,omitempty" minimum:"0" maximum:"1" doc:"The guardrail.md's threshold: a probability at or above it refuses the turn. Absent for a webhook."`
+}
+
+// FloorCheck is the FloorCheck schema.
+type FloorCheck struct {
+	Acted     bool           `json:"acted" doc:"Whether the router acted on the ruling: with the floor free, the caller's turn ended on this check; while the agent talked, its stop or shorten was handed to the agent, which may still talk on over its own echo or a murmur, or the turn ended on it. False for a ruling to go on, and for one the router let go of, as for words since replaced."`
+	At        time.Time      `json:"at" doc:"When the check was asked."`
+	Kind      FloorCheckKind `json:"kind"`
+	LatencyMs float64        `json:"latency_ms" doc:"The round trip to the chorus-asr server."`
+	Options   *[]FloorOption `json:"options,omitempty" doc:"The probability of each answer, in the order the model was offered them: respond, wait, clarify and ignore at a pause; stop, shorten, continue and ignore over the agent; then cannot and each of the agent's tools, those of at least 0.01. Absent from a server that does not report them."`
+	PausedMs  *float64       `json:"paused_ms,omitempty" doc:"How far into the caller's pause the check was asked. Absent for a check asked while they talked on over the agent."`
+	Point     *string        `json:"point,omitempty" doc:"The end-of-turn point or preset the check was read by. Absent over the agent, where there is no bar."`
+	Ruling    FloorRuling    `json:"ruling"`
+}
+
+// FloorOption is the FloorOption schema.
+type FloorOption struct {
+	Option      string  `json:"option"`
+	Probability float64 `json:"probability"`
+}
+
+// FloorRuling What the model ruled the agent do once the turn has ended.
+type FloorRuling struct {
+	Cannot      *bool   `json:"cannot,omitempty" doc:"The caller wants something none of the agent's tools can do."`
+	Disposition string  `json:"disposition" doc:"respond, wait, clarify or ignore."`
+	Floor       string  `json:"floor" doc:"stop, shorten or continue over the agent; at a pause, who has the floor once the turn has ended."`
+	Tool        *string `json:"tool,omitempty" doc:"The tool the caller wants."`
+}
+
 // ModelCallTiming is the ModelCallTiming schema.
 type ModelCallTiming struct {
 	DurationMs   *float64  `json:"duration_ms,omitempty" doc:"Request to completed response or failed create."`
@@ -1403,6 +1594,8 @@ type TimelineEntry struct {
 	DecisionMs           *float64           `json:"decision_ms,omitempty" doc:"Stable turn to the main model request, including flow and queueing."`
 	FirstAudibleFrameMs  *float64           `json:"first_audible_frame_ms,omitempty" doc:"Last transcript revision to the outgoing track taking the first frame of the reply that was not silence, which is when it could first be heard. Unlike roundtrip_ms it does not include the wait for a long first chunk to be queued. Absent where the edge does not report it." nullable:"true"`
 	FirstFrameQueuedMs   *float64           `json:"first_frame_queued_ms,omitempty" doc:"Last transcript revision to the first frame of the reply being queued for the outgoing track. Absent where the edge does not report it." nullable:"true"`
+	FloorChecks          *[]FloorCheck      `json:"floor_checks,omitempty" doc:"The chorus-asr model's floor-control checks about this turn, the latest 40 by when they were asked, oldest first. A check names its turn: the reply the agent was saying when it was asked while the agent talked, whatever turn comes next, and otherwise the caller's turn its words were put as. A check with the floor free whose turn has no entry joins the first turn that began after it. Absent for an agent without chorus-asr floor control."`
+	Guardrail            *GuardrailCheck    `json:"guardrail,omitempty" doc:"The guardrail's check of this turn, allowed or refused. Absent when no check ran: an agent with no guardrail, or a reply that carries no new words of the caller's. A written aside is no turn, so its check is not recorded."`
 	Heard                *string            `json:"heard,omitempty" doc:"What the caller said, when it can be matched to this exchange."`
 	Interrupted          *bool              `json:"interrupted,omitempty" doc:"Whether the caller talked over the answer."`
 	LlmTtftMs            *float64           `json:"llm_ttft_ms,omitempty" doc:"The wait between asking the model and its first token." nullable:"true"`

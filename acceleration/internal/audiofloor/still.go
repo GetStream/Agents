@@ -8,6 +8,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -175,15 +176,31 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 	scale := max(1, float64(length)*float64(frame)/float64(Window))
 	t.mu.Lock()
 	s, p := &t.still, &t.pause
+	_, own := t.asker.(neutralAgent)
+	if t.asker == nil || t.floorMode != floorActive || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+		t.mu.Unlock()
+		return
+	}
 	if t.words != nil {
+		if s.polled == 0 || time.Duration(heard-s.polled)*frame >= overPoll {
+			asker := t.asker
+			t.mu.Unlock()
+			speaking := asker.Speaking()
+			t.mu.Lock()
+			s.polled, s.speaking = heard, speaking
+			_, own = t.asker.(neutralAgent)
+			if t.asker == nil || t.floorMode != floorActive || own || s.inFlight || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
+				t.mu.Unlock()
+				return
+			}
+		}
+		if s.speaking {
+			t.mu.Unlock()
+			return
+		}
 		if text, ok := t.words.of(t.stillOf); ok {
 			t.wroteLocked(t.stillOf, heard, t.talked, text)
 		}
-	}
-	_, own := t.asker.(neutralAgent)
-	if t.asker == nil || own || s.inFlight || p.inFlight || p.ended != nil || p.standing != nil || p.done {
-		t.mu.Unlock()
-		return
 	}
 	track := t.words == nil && time.Duration(t.talked-max(s.atTalked, s.askedTalked))*frame >= time.Duration(float64(heldEvery)*scale)
 	end := s.confirmed && time.Duration(heard-s.asked)*frame >= every && t.stillLocked(heard, t.talked) == ""
@@ -198,19 +215,25 @@ func (t *Transcriber) checksHeld(participant stt.Participant, heard int64) {
 		speaking := asker.Speaking()
 		t.mu.Lock()
 		s.polled, s.speaking = heard, speaking
+		_, own = t.asker.(neutralAgent)
 	}
-	if s.speaking {
+	if s.speaking || t.asker == nil || t.floorMode != floorActive || own || p.state == pauseChecking || p.state == pauseStandingOverAgent || p.isEnded() {
 		t.mu.Unlock()
 		return
 	}
 	s.inFlight, s.asked, s.askedTalked = true, heard, t.talked
 	asker := t.asker
 	t.mu.Unlock()
+	audioLen := time.Duration(length) * frame
+	if t.words != nil {
+		audioLen = min(audioLen, Window)
+	}
 	c := heldCheck{participant: participant, utterance: t.utterance + 1, at: heard, talked: t.talked, paused: t.quiet,
-		voiced: time.Duration(t.talked) * frame, length: time.Duration(length) * frame, audio: t.heard.Last(time.Duration(length) * frame),
+		voiced: time.Duration(t.talked) * frame, length: time.Duration(length) * frame, audio: t.heard.Last(audioLen),
 		asked: time.Now()}
-	t.running.Add(1)
-	go t.checkHeld(asker, c)
+	if t.startRunning() {
+		goroutine.Go(t.call, func() { t.checkHeld(asker, c) })
+	}
 }
 
 // newStill begins the clock of the utterance being heard. It runs on the session's goroutine, on
@@ -247,6 +270,7 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 	ctx, cancel := context.WithTimeout(t.ctx, deadline)
 	defer cancel()
 	var said <-chan Words
+	var latency time.Duration
 	checked, err := func() (Check, error) {
 		policy, err := t.client.Policy(ctx)
 		if err != nil {
@@ -254,7 +278,10 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		}
 		agent := Agent{Instructions: turn.Instructions, Tools: turn.Tools, Languages: t.languages}
 		var answer Answer
-		if answer, said, err = t.decideWords(ctx, agent, turnOf(turn), turn.Audio); err != nil {
+		sent := time.Now()
+		answer, said, err = t.decideWords(ctx, agent, turnOf(turn), turn.Audio)
+		latency = time.Since(sent)
+		if err != nil {
 			return Check{}, err
 		}
 		return asker.Hearer().ruleStill(policy, answer)
@@ -266,6 +293,17 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		return
 	}
 	checkSeconds.Observe(time.Since(c.asked).Seconds())
+	// The check is reported once its words say whether the turn ended on it, and before they
+	// go out as the utterance's final (finish), which the turn it leads to is put to the flow
+	// controller with; with nothing ended, as it returns.
+	reported := Checked{Participant: c.participant.ID, Source: t.id, Utterance: c.utterance, At: c.asked, Latency: latency, Paused: c.paused,
+		Answer: checked.Answer, Point: checked.Ending.Name}
+	pending := true
+	defer func() {
+		if pending {
+			asker.Hearer().report(reported)
+		}
+	}()
 	var words Words
 	select {
 	case words = <-said:
@@ -278,6 +316,7 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		return
 	}
 	text := strings.TrimSpace(words.Text)
+	speakingNow := asker.Speaking()
 	t.mu.Lock()
 	t.stillBound = stillBound(checked.Ending)
 	s, p := &t.still, &t.pause
@@ -285,6 +324,10 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 	switch {
 	case s.utterance != c.utterance:
 		why = "utterance over"
+	case t.floorMode != floorActive:
+		why = "stepped aside"
+	case speakingNow:
+		why = "agent speaking"
 	case words.Noise != "":
 		why = "words blanked"
 	}
@@ -294,7 +337,7 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 		switch {
 		case s.since >= c.at:
 			why = "words changed"
-		case why == "" && (p.checks > 0 || p.inFlight || p.ended != nil || p.standing != nil || p.done):
+		case why == "" && (p.checks > 0 || p.state != pauseIdle):
 			why = "a pause's check rules"
 		}
 	}
@@ -302,6 +345,7 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 	ends := why == ""
 	epoch := p.epoch
 	if ends {
+		p.state = pauseEndedAwaitingWords
 		p.ended = &Ruled{Check: checked, Paused: c.paused, Utterance: c.utterance}
 		p.endedAt, p.participant, p.utterance = c.at, c.participant, c.utterance
 		if t.words != nil {
@@ -310,12 +354,14 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 			cut := pauseCheck{epoch: epoch, utterance: c.utterance, participant: c.participant, length: c.length, asked: c.asked}
 			t.cutLocked(cut, c.asked.Add(-held-frame))
 		} else {
-			p.words, p.noise = &text, words.Noise
+			p.words, p.language, p.noise = &text, words.Language, words.Noise
 			p.audioMs, p.wordsMs = float64(c.audio.Duration.Microseconds())/1000, float64(time.Since(c.asked).Microseconds())/1000
 		}
 	}
 	t.mu.Unlock()
 	t.logHeld(c, checked, held, why, nil)
+	reported.Acted, pending = ends, false
+	asker.Hearer().report(reported)
 	if ends {
 		stillEnds.Inc()
 		t.finish(epoch)

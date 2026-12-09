@@ -19,9 +19,10 @@ func TestTheTelnyxCallHookIsDeclared(t *testing.T) {
 	require.Equal(t, http.MethodPost, item.Post.Method)
 	require.NotNil(t, item.Post.Security)
 	require.Empty(t, item.Post.Security)
-	for _, code := range []string{"200", "401", "404", "413"} {
+	for _, code := range []string{"200", "400", "401", "413"} {
 		require.Contains(t, item.Post.Responses, code)
 	}
+	require.NotContains(t, item.Post.Responses, "404")
 	require.Contains(t, item.Post.Responses["200"].Content, "application/xml")
 
 	committed, err := os.ReadFile("../../api/openapi.yaml")
@@ -38,9 +39,10 @@ func TestTheTelnyxEventsHookIsDeclared(t *testing.T) {
 	require.Equal(t, "receiveTelnyxEvent", item.Post.OperationID)
 	require.NotNil(t, item.Post.Security)
 	require.Empty(t, item.Post.Security)
-	for _, code := range []string{"204", "400", "401", "404", "413"} {
+	for _, code := range []string{"204", "400", "401", "413"} {
 		require.Contains(t, item.Post.Responses, code)
 	}
+	require.NotContains(t, item.Post.Responses, "404")
 
 	committed, err := os.ReadFile("../../api/openapi.yaml")
 	require.NoError(t, err)

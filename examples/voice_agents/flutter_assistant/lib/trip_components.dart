@@ -4,14 +4,20 @@ import 'dart:math' as math;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/rendering.dart' show OverflowBoxFit;
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
+import 'package:stream_chat_flutter_ai/stream_chat_flutter_ai.dart'
+    show AIUIArguments, AIUIComponent, AIUIComponentContext, AIUIComponentDefinition;
+import 'package:stream_core_flutter/core.dart';
 
+import 'agent_chat.dart';
+import 'assistant.dart';
 import 'brand_theme.dart';
 import 'device_tools.dart';
 
@@ -64,6 +70,7 @@ class PlaceCardComponent extends AIUIComponent<PlaceArguments> {
   Widget build(BuildContext context, PlaceArguments place, AIUIComponentContext ui) => PlaceCard(
     title: place.title,
     note: place.note,
+    animates: ui.isStreaming,
     onAsk: () => ui.emit(
       'ask_about',
       label: 'Tell me more about ${place.title}',
@@ -74,10 +81,20 @@ class PlaceCardComponent extends AIUIComponent<PlaceArguments> {
 
 /// One place of a plan, with its photo and summary from Wikipedia. Tapping it asks about it.
 class PlaceCard extends StatefulWidget {
-  const PlaceCard({super.key, required this.title, this.note, required this.onAsk});
+  const PlaceCard({
+    super.key,
+    required this.title,
+    this.note,
+    required this.animates,
+    required this.onAsk,
+  });
 
   final String title;
   final String? note;
+
+  /// Whether the photo eases in as it arrives: only while the agent writes the plan, not when a
+  /// written one shows again.
+  final bool animates;
   final VoidCallback onAsk;
 
   @override
@@ -87,13 +104,14 @@ class PlaceCard extends StatefulWidget {
 class _PlaceCardState extends State<PlaceCard> {
   static const _photoSide = 88.0;
 
-  WikipediaSummary? _summary;
-  var _isLoading = true;
+  // A place shown before, such as in a conversation opened again, has its summary at once.
+  late WikipediaSummary? _summary = Wikipedia.cached(widget.title);
+  late var _isLoading = _summary == null;
 
   @override
   void initState() {
     super.initState();
-    _load();
+    if (_isLoading) _load();
   }
 
   @override
@@ -101,9 +119,9 @@ class _PlaceCardState extends State<PlaceCard> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.title != widget.title) {
       // The last place's photo and summary are not this one's.
-      _summary = null;
-      _isLoading = true;
-      _load();
+      _summary = Wikipedia.cached(widget.title);
+      _isLoading = _summary == null;
+      if (_isLoading) _load();
     }
   }
 
@@ -144,7 +162,9 @@ class _PlaceCardState extends State<PlaceCard> {
                     child: SizedBox.square(
                       dimension: _photoSide,
                       child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 300),
+                        duration: widget.animates
+                            ? const Duration(milliseconds: 300)
+                            : Duration.zero,
                         child: summary?.thumbnail == null
                             ? ColoredBox(
                                 key: const ValueKey(false),
@@ -170,8 +190,10 @@ class _PlaceCardState extends State<PlaceCard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: 4,
                     children: [
+                      // The title stays the agent's and three summary lines are kept, so the
+                      // card does not change height when its summary arrives.
                       Text(
-                        summary?.title ?? widget.title,
+                        widget.title,
                         style: text.bodyEmphasis.copyWith(color: colors.textPrimary),
                       ),
                       if (widget.note case final note?)
@@ -179,13 +201,18 @@ class _PlaceCardState extends State<PlaceCard> {
                           note,
                           style: text.captionDefault.copyWith(color: colors.accentPrimary),
                         ),
-                      if (summary?.extract case final extract?)
-                        Text(
-                          extract,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                          style: text.captionDefault.copyWith(color: colors.textSecondary),
-                        ),
+                      Stack(
+                        children: [
+                          Text('\n\n', style: text.captionDefault),
+                          if (summary?.extract case final extract?)
+                            Text(
+                              extract,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: text.captionDefault.copyWith(color: colors.textSecondary),
+                            ),
+                        ],
+                      ),
                     ],
                   ),
                 ),
@@ -204,13 +231,21 @@ typedef WikipediaSummary = ({String title, String? extract, String? thumbnail});
 /// Places' summaries on Wikipedia, kept while the app runs.
 abstract final class Wikipedia {
   static final _summaries = <String, Future<WikipediaSummary?>>{};
+  static final _loaded = <String, WikipediaSummary>{};
+
+  /// The summary of the article titled [title] loaded before, or null.
+  static WikipediaSummary? cached(String title) => _loaded[title];
 
   /// The summary of the article titled [title], or null when it can't be loaded. Cards asking
   /// for the same place at once share one request.
   static Future<WikipediaSummary?> summary(String title) =>
       _summaries[title] ??= _fetch(title).then((summary) {
         // Asked for again next time, rather than kept as missing.
-        if (summary == null) _summaries.remove(title);
+        if (summary == null) {
+          _summaries.remove(title);
+        } else {
+          _loaded[title] = summary;
+        }
         return summary;
       });
 
@@ -432,7 +467,13 @@ class CalendarCheck extends StatefulWidget {
 }
 
 class _CalendarCheckState extends State<CalendarCheck> {
-  List<CalendarDay> _days = const [];
+  /// A row of one line for each day from the start, so the card keeps its height as their
+  /// events are read.
+  late List<CalendarDay> _days = [
+    for (final date in DeviceTools.calendarDates(widget.start, widget.end))
+      (date: date, events: const []),
+  ];
+  var _isRead = false;
   String? _failure;
 
   @override
@@ -453,6 +494,7 @@ class _CalendarCheckState extends State<CalendarCheck> {
     if (!mounted || start != widget.start || end != widget.end) return;
     setState(() {
       _days = days ?? const [];
+      _isRead = days != null;
       _failure = days == null
           ? 'Let Juno see your calendar in Settings to check these days.'
           : null;
@@ -497,13 +539,29 @@ class _CalendarCheckState extends State<CalendarCheck> {
                     ),
                   ),
                   Expanded(
-                    child: entry.events.isEmpty
+                    child: !_isRead
+                        ? Align(
+                            alignment: Alignment.centerLeft,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: colors.backgroundSurfaceStrong,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                'Free',
+                                style: text.captionDefault.copyWith(color: Colors.transparent),
+                              ),
+                            ),
+                          )
+                        : entry.events.isEmpty
                         ? Text(
                             'Free',
                             style: text.captionDefault.copyWith(color: colors.accentSuccess),
                           )
                         : Text(
                             entry.events.join(' · '),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: text.captionDefault.copyWith(color: colors.textPrimary),
                           ),
                   ),
@@ -540,7 +598,7 @@ class RestaurantCardComponent extends AIUIComponent<RestaurantArguments> {
   Widget build(BuildContext context, RestaurantArguments venue, AIUIComponentContext ui) {
     final colors = context.streamColorScheme;
     final text = context.streamTextTheme;
-    final brand = BrandProfile.active.value;
+    final brand = BrandThemeData.of(context);
     final badge = venue.priceTier == null
         ? '★ ${venue.rating.toStringAsFixed(1)}'
         : '★ ${venue.rating.toStringAsFixed(1)} · ${venue.priceTier}';
@@ -596,7 +654,7 @@ class AvailabilityGaugeComponent extends AIUIComponent<AvailabilityArguments> {
   Widget build(BuildContext context, AvailabilityArguments gauge, AIUIComponentContext ui) {
     final colors = context.streamColorScheme;
     final text = context.streamTextTheme;
-    final brand = BrandProfile.active.value;
+    final brand = BrandThemeData.of(context);
     final clamped = gauge.occupancyPct.clamp(0.0, 100.0);
     return DecoratedBox(
       decoration: BoxDecoration(
@@ -670,11 +728,73 @@ class _GaugePainter extends CustomPainter {
 
 typedef DiningTableItem = ({String id, String zone, int seats, bool available});
 
+/// A booking a seat selector's tool made.
+typedef Reservation = ({DiningTableItem table, String when, String code});
+
+/// A venue's tables, by zone and seats. Tapping a free one chooses it and asks to reserve it;
+/// a taken one can't be tapped.
+///
+/// The card brings its own tool, `reserve_table`: the agent has no way to book a table until a
+/// card offering tables is on the screen, so the card offers its tables to the conversation
+/// ([AgentChat.offer]), which gives its session the tool ([AgentSession.addTools]) while an
+/// offer is not booked, and takes it back once every one is ([AgentSession.removeTool]).
 class SeatSelectorComponent extends AIUIComponent<List<DiningTableItem>> {
   SeatSelectorComponent(this.definition);
 
   @override
   final AIUIComponentDefinition definition;
+
+  /// What the tool the card brings is called.
+  static const reserveTableTool = 'reserve_table';
+
+  /// Reserves a free table the cards offer, once the person says it may, with [reserve], which
+  /// books the table in its zone for the time and throws a [ToolFailure] when it can't.
+  static AgentTool reserveTable(
+    Reservation Function(String tableId, String zone, String when) reserve,
+  ) => AgentTool(
+    name: reserveTableTool,
+    description:
+        "Reserves a table from the seat selector on the person's screen. Call it when they "
+        "chose a table, such as by tapping one, with that table's id and zone.",
+    parameters: AgentTool.strings(
+      {
+        'table_id': 'the id of the table, as the seat selector shows it, such as T4',
+        'zone': 'the zone of the table, as the seat selector shows it, such as Terrace',
+        'when': 'the day and time of the booking as they would read it, such as tomorrow at 8pm',
+        'summary':
+            'the table by its id, the party and the time as they would read it, such as T4 on '
+            'the Terrace, for 4, tomorrow at 8pm',
+      },
+      required: ['table_id', 'zone', 'when', 'summary'],
+    ),
+    displayTitle: 'Reserving your table',
+    approval: const ToolApproval(
+      title: 'Reserve this table?',
+      message: 'Juno books it under your name.',
+      reasonArgument: 'summary',
+      allowTitle: 'Reserve',
+      declineTitle: 'Not now',
+    ),
+    run: (arguments) async {
+      final id = '${arguments['table_id'] ?? ''}';
+      final zone = '${arguments['zone'] ?? ''}';
+      final when = '${arguments['when'] ?? ''}';
+      final summary = '${arguments['summary'] ?? ''}';
+      if (when.isEmpty) throw const ToolFailure('Say when the table is for.');
+      // What the person allows is the summary, so it has to name the table that is booked.
+      // The id as a whole word, so a summary about T10 does not pass for T1.
+      final named = RegExp('(^|[^a-z0-9])${RegExp.escape(id.toLowerCase())}(\$|[^a-z0-9])');
+      if (!named.hasMatch(summary.toLowerCase())) {
+        throw ToolFailure('Name table $id in the summary: the person reads it before allowing.');
+      }
+      final reservation = reserve(id, zone, when);
+      final table = reservation.table;
+      return 'Reserved table ${table.id} (${table.zone}, for ${table.seats}) for $when, under '
+          '${Assistant.userName}. The confirmation code is ${reservation.code}. The seat '
+          'selector on their screen now shows this booking, so confirm it in a sentence and do '
+          'not show or patch the seat selector again.';
+    },
+  );
 
   @override
   List<DiningTableItem> readArguments(AIUIArguments arguments) => [
@@ -691,6 +811,8 @@ class SeatSelectorComponent extends AIUIComponent<List<DiningTableItem>> {
   Widget build(BuildContext context, List<DiningTableItem> tables, AIUIComponentContext ui) =>
       _SeatSelectorView(
         tables: tables,
+        offer: ui.messageId,
+        isStreaming: ui.isStreaming,
         onSelect: (table) => ui.emit(
           'select_table',
           label: 'Reserve table ${table.id} (${table.zone} for ${table.seats})',
@@ -700,9 +822,21 @@ class SeatSelectorComponent extends AIUIComponent<List<DiningTableItem>> {
 }
 
 class _SeatSelectorView extends StatefulWidget {
-  const _SeatSelectorView({required this.tables, required this.onSelect});
+  const _SeatSelectorView({
+    required this.tables,
+    required this.offer,
+    required this.isStreaming,
+    required this.onSelect,
+  });
 
   final List<DiningTableItem> tables;
+
+  /// The reply the card is in, which names its offer of [tables].
+  final String offer;
+
+  /// Whether the agent is still writing the card, whose tables may not all be in yet.
+  final bool isStreaming;
+
   final ValueChanged<DiningTableItem> onSelect;
 
   @override
@@ -710,13 +844,47 @@ class _SeatSelectorView extends StatefulWidget {
 }
 
 class _SeatSelectorViewState extends State<_SeatSelectorView> {
-  late String? _selected = widget.tables.where((t) => t.available).firstOrNull?.id;
+  /// The table tapped last, which is outlined. None until one is tapped.
+  String? _selected;
+
+  /// The conversation the card is shown in, which holds the session its tool is given to.
+  /// Null where the card is shown outside one.
+  AgentChat? _chat;
+
+  /// The booking made from the card, which ends what it is for.
+  Reservation? _reservationIn(AgentChat chat) => chat.reservations.value[widget.offer];
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final chat = AgentChatScope.maybeOf(context);
+    if (chat == null || identical(chat, _chat)) return;
+    _chat = chat;
+    _offer();
+  }
+
+  @override
+  void didUpdateWidget(_SeatSelectorView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // A card written again, such as with a table taken, offers its tables as they are now.
+    if (oldWidget.isStreaming != widget.isStreaming ||
+        !listEquals(oldWidget.tables, widget.tables)) {
+      _offer();
+    }
+  }
+
+  /// Offers the card's tables to the conversation once the card is written, so its tool books
+  /// any of them.
+  void _offer() {
+    if (widget.isStreaming) return;
+    _chat?.offer(widget.offer, widget.tables);
+  }
 
   @override
   Widget build(BuildContext context) {
     final colors = context.streamColorScheme;
-    final text = context.streamTextTheme;
-    final brand = BrandProfile.active.value;
+    final brand = BrandThemeData.of(context);
+    final chat = _chat;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: colors.backgroundSurface,
@@ -724,34 +892,106 @@ class _SeatSelectorViewState extends State<_SeatSelectorView> {
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: chat == null
+            ? _picker(context)
+            : ValueListenableBuilder(
+                valueListenable: chat.reservations,
+                builder: (context, _, _) => switch (_reservationIn(chat)) {
+                  final reservation? => _ReservationConfirmation(reservation: reservation),
+                  null => _picker(context),
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget _picker(BuildContext context) {
+    final colors = context.streamColorScheme;
+    final text = context.streamTextTheme;
+    final brand = BrandThemeData.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        Text(
+          'Select a table zone',
+          style: text.captionEmphasis.copyWith(color: colors.textPrimary),
+        ),
+        Wrap(
           spacing: 8,
+          runSpacing: 8,
           children: [
-            Text(
-              'Select a table zone',
-              style: text.captionEmphasis.copyWith(color: colors.textPrimary),
-            ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final table in widget.tables)
-                  ChoiceChip(
-                    label: Text('${table.id} · ${table.zone} (${table.seats}p)'),
-                    selected: _selected == table.id,
-                    selectedColor: brand.accent.withValues(alpha: 0.16),
-                    onSelected: table.available
-                        ? (_) {
-                            setState(() => _selected = table.id);
-                            widget.onSelect(table);
-                          }
-                        : null,
-                  ),
-              ],
-            ),
+            for (final table in widget.tables)
+              ChoiceChip(
+                label: Text(
+                  '${table.id} · ${table.zone} (${table.seats}p)',
+                  // A taken table is struck through, as iOS shows it.
+                  style: table.available
+                      ? null
+                      : const TextStyle(decoration: TextDecoration.lineThrough),
+                ),
+                selected: _selected == table.id,
+                selectedColor: brand.accent.withValues(alpha: 0.16),
+                side: _selected == table.id ? BorderSide(color: brand.accent) : null,
+                // Nothing is asked while the agent is still writing the card.
+                onSelected: table.available && !widget.isStreaming
+                    ? (_) {
+                        setState(() => _selected = table.id);
+                        // Brings the tool again if adding it failed, which the question waits for.
+                        _offer();
+                        widget.onSelect(table);
+                      }
+                    : null,
+              ),
           ],
         ),
+      ],
+    );
+  }
+}
+
+/// What a seat selector shows once one of its tables is booked.
+class _ReservationConfirmation extends StatelessWidget {
+  const _ReservationConfirmation({required this.reservation});
+
+  final Reservation reservation;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.streamColorScheme;
+    final text = context.streamTextTheme;
+    final brand = BrandThemeData.of(context);
+    final table = reservation.table;
+    return MergeSemantics(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 10,
+        children: [
+          Icon(Icons.check_circle, size: 28, color: brand.accent),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 4,
+              children: [
+                Text(
+                  'Table ${table.id} reserved',
+                  style: text.bodyEmphasis.copyWith(color: colors.textPrimary),
+                ),
+                Text(
+                  '${table.zone} · ${table.seats} people · ${reservation.when}',
+                  style: text.captionDefault.copyWith(color: colors.textSecondary),
+                ),
+                Text(
+                  'Confirmation ${reservation.code}',
+                  style: text.captionDefault.copyWith(
+                    color: colors.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

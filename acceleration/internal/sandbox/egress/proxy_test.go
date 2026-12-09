@@ -47,7 +47,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/egress"
-	_ "github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/redisready"
 )
 
@@ -86,11 +86,52 @@ type ProxySuite struct {
 	// addresses are every host and port the proxy dialed.
 	addresses []string
 
-	session, credential, placeholder string
+	// sandboxID is the Sandbox of the record SetupTest and allow give credential, so the limits
+	// count the test's tunnels by it and not by the credential.
+	session, sandboxID, credential, placeholder string
 }
 
 func TestProxySuite(t *testing.T) {
-	suite.Run(t, new(ProxySuite))
+	testenv.RunParallelSuite(t, 8, func(int) *ProxySuite { return new(ProxySuite) })
+}
+
+func (s *ProxySuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestABlindTunnelThatCannotBeDialedIsCountedAsBlindWithAServerStatus":      true,
+		"TestABodyThatStopsArrivingIsCutOff":                                       true,
+		"TestABodyThatTricklesInIsCutOff":                                          true,
+		"TestACheckPastItsSandboxsShareOfTheBudgetIsRefused":                       true,
+		"TestACheckPastTheWholeBudgetIsRefused":                                    true,
+		"TestAConnectionThatCannotBeTakenOverIsCountedAsAnError":                   true,
+		"TestAConnectionThatGivesNoTokenIsCountedAsAnError":                        true,
+		"TestACredentialThatIsNotASandboxsIsCountedAsDeniedAuth":                   true,
+		"TestAGrantThatEndedIsCountedAsDeniedHost":                                 true,
+		"TestAHostOrAPortWithoutAGrantIsCountedAsDeniedHost":                       true,
+		"TestAHostWithACertificateIsServedWhileAnotherHostIsSigned":                true,
+		"TestAMethodOverrideHeaderIsRefusedOnEveryRead":                            true,
+		"TestAMethodOverrideTrailerIsRefusedOnEveryRead":                           true,
+		"TestARefusedMethodIsCountedAndLoggedBounded":                              true,
+		"TestARequestTheProxyDoesNotServeIsCountedAsDeniedRequest":                 true,
+		"TestARequestToAGrantedHostWithNoPlaceholderIsCountedAsGrantedNoToken":     true,
+		"TestARequestWithAPlaceholderIsCountedAsAToken":                            true,
+		"TestASQLReadIsCountedAsTheOtherReadsAre":                                  true,
+		"TestASQLRequestNoCheckReadsTakesNoShare":                                  true,
+		"TestASandboxHoldsAtMostItsLimitOfTunnels":                                 true,
+		"TestATunnelToAnAllowedDomainWhoseEndReadsNothingIsClosedAtTheIdleTimeout": true,
+		"TestAnAllowedDomainTunnelIsCountedAsBlindUnderOther":                      true,
+		"TestAnInformationalResponseDoesNotHideTheFinalStatus":                     true,
+		"TestAnLFSReadsDownloadHostGetsGETsWithNoToken":                            true,
+		"TestAnotherHostInAGrantedTunnelIsCountedAsDeniedHost":                     true,
+		"TestEveryStandardMethodIsItsOwnLabel":                                     true,
+		"TestGitLFSPushIsRefusedAtLocksVerifyWithTheHint":                          true,
+		"TestGrantsThatCannotBeReadAreCountedAsAnError":                            true,
+		"TestGrantsThatCannotBeReadInAnOpenTunnelAreCountedAsAnError":              true,
+		"TestOpenTunnelsAreCountedUntilTheyClose":                                  true,
+		"TestStalledBodiesKeepNoMoreThanTheBudget":                                 true,
+		"TestTheLabelsHoldNoNameTheSandboxChoosesNorAnySecret":                     true,
+		"TestTheSandboxReadsNoTokenErrorText":                                      true,
+		"TestTheStatusIsTheClassTheSandboxGot":                                     true,
+	}
 }
 
 func (s *ProxySuite) SetupSuite() {
@@ -122,8 +163,9 @@ func (s *ProxySuite) SetupTest() {
 	s.logs = &lockedBuffer{}
 	s.token, s.failure, s.asked, s.handed, s.read, s.addresses, s.answer = "", nil, 0, nil, nil, nil, ""
 	s.connect("gho_first-token-of-the-connection")
-	s.session, s.credential, s.placeholder = "session-"+uuid.NewString(), egress.NewCredential(), "va_ph_"+uuid.NewString()
-	s.put(s.credential, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")}})
+	s.session, s.sandboxID, s.credential, s.placeholder = "session-"+uuid.NewString(), "sandbox-"+uuid.NewString(), egress.NewCredential(),
+		"va_ph_"+uuid.NewString()
+	s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")}})
 	s.proxy = httptest.NewServer(s.newProxy(s.store))
 	s.T().Cleanup(s.proxy.Close)
 }
@@ -164,6 +206,13 @@ func (s *ProxySuite) newProxy(store *egress.Store, change ...func(*egress.Option
 	}
 	proxy, err := egress.New(options)
 	s.Require().NoError(err)
+	// httptest.Server.Close does not wait for hijacked CONNECT tunnels. Waiting for every tunnel
+	// to close before the suite worker returns to RunParallelSuite's pool keeps a finishing
+	// tunnel from calling s.tokens or logging into the next test on the same worker.
+	s.T().Cleanup(func() {
+		s.Eventually(func() bool { return proxy.OpenTunnels() == 0 }, 5*time.Second, time.Millisecond,
+			"proxy tunnels still open at test end")
+	})
 	return proxy
 }
 
@@ -259,7 +308,7 @@ func (s *ProxySuite) sandbox(credential string) *http.Client {
 	proxyURL, err := url.Parse(s.proxy.URL)
 	s.Require().NoError(err)
 	proxyURL.User = url.UserPassword("sbx", credential)
-	return &http.Client{
+	client := &http.Client{
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL), TLSClientConfig: &tls.Config{RootCAs: s.trusted}},
 		Timeout:   10 * time.Second,
 		CheckRedirect: func(request *http.Request, via []*http.Request) error {
@@ -267,6 +316,8 @@ func (s *ProxySuite) sandbox(credential string) *http.Client {
 			return nil
 		},
 	}
+	s.T().Cleanup(client.CloseIdleConnections)
+	return client
 }
 
 // send is one request of the sandbox's, its answer read whole.
@@ -905,7 +956,7 @@ func (s *ProxySuite) TestAHostOutsideTheGrantsIsRefusedAndNeverReached() {
 
 // allow puts the test's record again with the grant for api.github.test and allowed.
 func (s *ProxySuite) allow(allowed ...string) {
-	s.put(s.credential, egress.Record{Session: s.session, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")},
+	s.put(s.credential, egress.Record{Session: s.session, Sandbox: s.sandboxID, Grants: []egress.Grant{s.grant(s.placeholder, "api.github.test")},
 		Allowed: allowed})
 }
 
@@ -1074,10 +1125,11 @@ func (l smallBufferListener) Accept() (net.Conn, error) {
 	return conn, nil
 }
 
-// blindTunnel opens a tunnel to an allowed domain on a proxy whose idle timeout is idle, to a host
-// that is a bare listener: the sandbox's end and the host's. Every socket on the way has
-// smallBuffers. asked is the time just before the CONNECT is written, the earliest the proxy can
-// start its idle timer: a wait measured from it cannot run short on a correct proxy.
+// blindTunnel opens a tunnel to an allowed domain on a proxy whose keep-alive timeout, the tunnel's
+// idle timeout, is idle, to a host that is a bare listener: the sandbox's end and the host's.
+// Every socket on the way has smallBuffers. asked is the time just before the CONNECT is written,
+// the earliest the proxy can start its idle timer: a wait measured from it cannot run short on a
+// correct proxy.
 func (s *ProxySuite) blindTunnel(idle time.Duration) (sandbox, host net.Conn, asked time.Time) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	s.Require().NoError(err)
@@ -1085,7 +1137,7 @@ func (s *ProxySuite) blindTunnel(idle time.Duration) (sandbox, host net.Conn, as
 	s.answerAt(listener.Addr().String())
 	s.allow("outside.test")
 	s.proxy = httptest.NewUnstartedServer(s.newProxy(s.store, func(options *egress.Options) {
-		options.IdleTimeout = idle
+		options.KeepAliveTimeout = idle
 		dial := options.Dial
 		options.Dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 			conn, err := dial(ctx, network, address)
@@ -1148,6 +1200,8 @@ func (s *ProxySuite) TestATunnelToAnAllowedDomainThatCarriesNothingIsClosedAtThe
 
 	s.GreaterOrEqual(sandboxEnd, idle)
 	s.GreaterOrEqual(hostEnd, idle)
+	s.Less(sandboxEnd, 2*idle, "closed at the idle timeout, not a multiple of it")
+	s.Less(hostEnd, 2*idle, "closed at the idle timeout, not a multiple of it")
 }
 
 // TestATunnelToAnAllowedDomainThatKeepsCarryingBytesStaysOpen: past the idle timeout, bytes in one
@@ -1306,6 +1360,117 @@ func (s *ProxySuite) TestATunnelToAnAllowedDomainWhoseEndReadsNothingIsClosedAtT
 				idle+margin, poll, "the tunnel was not closed in time")
 		})
 	}
+}
+
+// distantConn is the sandbox's end of its connection to the proxy, latency away from the proxy:
+// what the proxy sends, its close included, reaches the client latency after the proxy sent it.
+// So a request the client writes within latency of the proxy's close goes into a tunnel that is
+// already closed, as on the network between a sandbox and the router.
+type distantConn struct {
+	net.Conn
+	latency  time.Duration
+	arrivals chan arrival
+	// pending and end are what the client has not read yet of the last arrival.
+	pending []byte
+	end     error
+}
+
+// arrival is one read on the proxy's side of the network: its bytes or its end, and when.
+type arrival struct {
+	data []byte
+	end  error
+	at   time.Time
+}
+
+// distant reads conn as it arrives, and hands each read to the client latency later.
+func distant(conn net.Conn, latency time.Duration) *distantConn {
+	c := &distantConn{Conn: conn, latency: latency, arrivals: make(chan arrival, 64)}
+	go func() {
+		for {
+			buffer := make([]byte, 32<<10)
+			n, err := conn.Read(buffer)
+			c.arrivals <- arrival{data: buffer[:n], end: err, at: time.Now()}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return c
+}
+
+func (c *distantConn) Read(p []byte) (int, error) {
+	if len(c.pending) == 0 && c.end == nil {
+		next := <-c.arrivals
+		time.Sleep(time.Until(next.at.Add(c.latency)))
+		c.pending, c.end = next.data, next.end
+	}
+	if len(c.pending) > 0 {
+		n := copy(p, c.pending)
+		c.pending = c.pending[n:]
+		return n, nil
+	}
+	return 0, c.end
+}
+
+// TestAGoClientReusesItsPooledTunnelToAnAllowedDomainUpToItsOwnIdleLimit is AI-2346: a Go client
+// pools its connection through a blind tunnel to a host that keeps it, and reuses it just before
+// its own idle limit. The proxy's idle clock starts when it reads the host's last byte, the
+// client's once that byte has crossed the network to it, so a proxy limit no longer than the
+// client's closes the tunnel first; the client's POST then goes into the closed tunnel, and
+// net/http does not send a POST again (transport.go, shouldRetryRequest). The proxy's limit
+// outlasts the client's, so the client reuses the connection it pooled and the host gets both.
+func (s *ProxySuite) TestAGoClientReusesItsPooledTunnelToAnAllowedDomainUpToItsOwnIdleLimit() {
+	const (
+		// clientIdle stands for http.DefaultTransport's IdleConnTimeout (90 s), and keepAlive for
+		// the proxy's keepAliveTimeout (4 min), in the same ratio: 8/3.
+		clientIdle = 1800 * time.Millisecond
+		keepAlive  = clientIdle * 8 / 3
+		// latency: one way between the sandbox and the proxy. Chosen, not measured: past the
+		// scheduler delays of a loaded machine, so the client reads the answer that much after
+		// the proxy forwarded it.
+		latency = 600 * time.Millisecond
+		// early: how long before its own idle limit the client reuses the connection. Half of
+		// latency, so a proxy that closed at the client's limit counted from its own read has
+		// closed by then, and the client has not yet seen the close.
+		early = latency / 2
+	)
+	s.allow("outside.test")
+	s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) {
+		options.KeepAliveTimeout = keepAlive
+	}))
+	s.T().Cleanup(s.proxy.Close)
+	client := s.direct()
+	transport := client.Transport.(*http.Transport)
+	transport.IdleConnTimeout = clientIdle
+	dialer := &net.Dialer{}
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		return distant(conn, latency), nil
+	}
+	var reused []bool
+	post := func() error {
+		request := s.request(http.MethodPost, "https://outside.test/echo", "Bearer "+s.placeholder, "a write net/http does not replay")
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused = append(reused, info.Reused) }}))
+		response, _, err := s.send(client, request)
+		if err == nil {
+			s.Equal(http.StatusOK, response.StatusCode)
+		}
+		return err
+	}
+	s.Require().NoError(post())
+	// The client has read the whole answer: it pools the connection from here.
+	pooled := time.Now()
+	time.Sleep(time.Until(pooled.Add(clientIdle - early)))
+
+	err := post()
+
+	s.Require().NoError(err, "the proxy closed the tunnel the client still pooled")
+	s.Equal([]bool{false, true}, reused, "the second POST went on the pooled connection")
+	s.Len(s.outside.authorizations(), 2)
 }
 
 // TestAHostWithATrailingDotIsTheHostWithout: matched and dialed as the host without it, and a
@@ -1654,12 +1819,17 @@ func (s *ProxySuite) tunnel(config *tls.Config) *tls.Conn {
 
 // tunnelTo is tunnel to host.
 func (s *ProxySuite) tunnelTo(host string, config *tls.Config) *tls.Conn {
+	return s.tunnelFor(s.credential, host, config)
+}
+
+// tunnelFor is tunnelTo with the proxy credential of a sandbox of its own.
+func (s *ProxySuite) tunnelFor(credential, host string, config *tls.Config) *tls.Conn {
 	conn, err := net.Dial("tcp", s.proxy.Listener.Addr().String())
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = conn.Close() })
 	s.Require().NoError(conn.SetDeadline(time.Now().Add(5 * time.Second)))
 	_, err = fmt.Fprintf(conn, "CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\nProxy-Authorization: %s\r\n\r\n",
-		host, host, basic("sbx", s.credential))
+		host, host, basic("sbx", credential))
 	s.Require().NoError(err)
 	// A one-byte reader keeps no byte of the handshake from tls.Client.
 	response, err := http.ReadResponse(bufio.NewReaderSize(conn, 16), nil)
@@ -1693,14 +1863,14 @@ func (s *ProxySuite) TestASilentOrIdleTunnelIsClosed() {
 	s.ErrorIs(idleEnd, io.EOF)
 }
 
-// TestAGrantsTunnelOutlastsTheIdleTimeoutUntilTheKeepAliveTimeout: a connection a client keeps
-// for its next request is held for the keep-alive timeout, not the blind tunnels' shorter idle
-// timeout, so a client that reuses it within its own idle limit (Go's 90 s, libcurl's 118 s)
-// is answered rather than finding it closed. The waits are bounded by the 5 s conn deadline.
-func (s *ProxySuite) TestAGrantsTunnelOutlastsTheIdleTimeoutUntilTheKeepAliveTimeout() {
-	const idle, keepAlive = 200 * time.Millisecond, 1500 * time.Millisecond
+// TestAGrantsTunnelIsHeldUntilTheKeepAliveTimeout: a connection a client keeps for its next
+// request is held for the keep-alive timeout, so a client that reuses it within its own idle
+// limit (Go's 90 s, libcurl's 118 s) is answered rather than finding it closed. The waits are
+// bounded by the 5 s conn deadline.
+func (s *ProxySuite) TestAGrantsTunnelIsHeldUntilTheKeepAliveTimeout() {
+	const pause, keepAlive = 600 * time.Millisecond, 1500 * time.Millisecond
 	s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) {
-		options.IdleTimeout, options.KeepAliveTimeout = idle, keepAlive
+		options.KeepAliveTimeout = keepAlive
 	}))
 	s.T().Cleanup(s.proxy.Close)
 	conn := s.tunnel(&tls.Config{})
@@ -1715,8 +1885,8 @@ func (s *ProxySuite) TestAGrantsTunnelOutlastsTheIdleTimeoutUntilTheKeepAliveTim
 		s.Require().Equal(http.StatusOK, response.StatusCode)
 	}
 	get()
-	// Idle past the idle timeout, and short of the keep-alive timeout.
-	time.Sleep(3 * idle)
+	// Idle, short of the keep-alive timeout.
+	time.Sleep(pause)
 
 	// The wait counts from before the request: the proxy arms its keep-alive deadline once it has
 	// answered, and a clock read after the answer starts late on a client scheduled after that,
@@ -1846,6 +2016,137 @@ func (s *ProxySuite) TestATrailerOrAnInformationalResponseIsNotSentOn() {
 	s.Equal("body", body)
 	s.Empty(informational)
 	s.Empty(response.Trailer)
+}
+
+// TestARequestThatExpectsContinueGetsOne100Continue: the tunnel's server answers Expect: 100-continue itself when
+// the body is first read, and the host's own 100 Continue is not sent on, with a token or without, for a body the
+// proxy keeps (1 MiB at most) and for one that streams, whether the proxy's transport sends the body at once or waits
+// for the host's 100 Continue first. A request with no token still gets the host's other 1xx. The token path's
+// answers are a probe's on base d3bd88e58; there the no-token path got two 100 Continue in every case but a streamed
+// body with a transport that waits.
+func (s *ProxySuite) TestARequestThatExpectsContinueGetsOne100Continue() {
+	s.answering(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusEarlyHints)
+		// Reading the body has the host's server send its 100 Continue (net/http expectContinueReader).
+		read, _ := io.Copy(io.Discard, r.Body)
+		_, _ = fmt.Fprint(w, read)
+	})
+	// 0 sends the body at once; 1 s is the production transport's, a clone of http.DefaultTransport (net/http
+	// transport.go, go1.27.4).
+	for _, wait := range []time.Duration{0, time.Second} {
+		s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) {
+			options.Transport.(*http.Transport).ExpectContinueTimeout = wait
+		}))
+		s.T().Cleanup(s.proxy.Close)
+		for _, test := range []struct {
+			name, authorization string
+			size                int
+			informational       map[int]int
+		}{
+			{"no token, a kept body", "", 10, map[int]int{http.StatusContinue: 1, http.StatusEarlyHints: 1}},
+			{"no token, a streamed body", "", 2 << 20, map[int]int{http.StatusContinue: 1, http.StatusEarlyHints: 1}},
+			{"a token, a kept body", "Bearer " + s.placeholder, 10, map[int]int{http.StatusContinue: 1}},
+			{"a token, a streamed body", "Bearer " + s.placeholder, 2 << 20, map[int]int{http.StatusContinue: 1}},
+		} {
+			name := fmt.Sprint(test.name, ", the proxy waits ", wait)
+			informational := map[int]int{}
+			request := s.request(http.MethodGet, "https://api.github.test/echo", test.authorization, strings.Repeat("b", test.size))
+			request.Header.Set("Expect", "100-continue")
+			request = request.WithContext(httptrace.WithClientTrace(s.ctx, &httptrace.ClientTrace{
+				Got1xxResponse: func(status int, _ textproto.MIMEHeader) error {
+					informational[status]++
+					return nil
+				}}))
+
+			response, body, err := s.send(s.sandbox(s.credential), request)
+
+			s.Require().NoError(err, name)
+			s.Equal(http.StatusOK, response.StatusCode, name)
+			s.Equal(fmt.Sprint(test.size), body, name)
+			s.Equal(test.informational, informational, name)
+		}
+	}
+}
+
+// TestAHosts100ContinueGoesOnWhenTheTunnelSendsNoneOfItsOwn: the tunnel's server answers Expect: 100-continue itself
+// only for a request with a body (net/http server.go, go1.27.4). With no Expect, or with an empty body, the host's
+// 100 Continue is the only one, and a request with no token gets it, as on base d3bd88e58. The token path sends no
+// 1xx of the host's on.
+func (s *ProxySuite) TestAHosts100ContinueGoesOnWhenTheTunnelSendsNoneOfItsOwn() {
+	s.answering(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusContinue)
+		w.WriteHeader(http.StatusEarlyHints)
+		read, _ := io.Copy(io.Discard, r.Body)
+		_, _ = fmt.Fprint(w, read)
+	})
+	for _, test := range []struct {
+		name, authorization string
+		expect              bool
+		size                int
+		informational       map[int]int
+	}{
+		{"no token, no Expect", "", false, 10, map[int]int{http.StatusContinue: 1, http.StatusEarlyHints: 1}},
+		{"no token, Expect and no body", "", true, 0, map[int]int{http.StatusContinue: 1, http.StatusEarlyHints: 1}},
+		{"no token, Expect and a body", "", true, 10, map[int]int{http.StatusContinue: 1, http.StatusEarlyHints: 1}},
+		{"a token, no Expect", "Bearer " + s.placeholder, false, 10, map[int]int{}},
+		{"a token, Expect and a body", "Bearer " + s.placeholder, true, 10, map[int]int{http.StatusContinue: 1}},
+	} {
+		informational := map[int]int{}
+		request := s.request(http.MethodGet, "https://api.github.test/echo", test.authorization, strings.Repeat("b", test.size))
+		if test.expect {
+			request.Header.Set("Expect", "100-continue")
+		}
+		request = request.WithContext(httptrace.WithClientTrace(s.ctx, &httptrace.ClientTrace{
+			Got1xxResponse: func(status int, _ textproto.MIMEHeader) error {
+				informational[status]++
+				return nil
+			}}))
+
+		response, body, err := s.send(s.sandbox(s.credential), request)
+
+		s.Require().NoError(err, test.name)
+		s.Equal(http.StatusOK, response.StatusCode, test.name)
+		s.Equal(fmt.Sprint(test.size), body, test.name)
+		s.Equal(test.informational, informational, test.name)
+	}
+}
+
+// TestEarlyHintsAfterTheHosts100ContinueReachTheSandbox: with the production transport, which waits 1 s for the
+// host's 100 Continue before it sends the body, a request with no token whose body streams (past 1 MiB) gets the
+// proxy's own 100 Continue, written before the request is forwarded, and then the host's 103s. Run it with -race:
+// the proxy's 100 is written before any 1xx of the host's.
+func (s *ProxySuite) TestEarlyHintsAfterTheHosts100ContinueReachTheSandbox() {
+	s.answering(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusContinue)
+		for range 3 {
+			w.WriteHeader(http.StatusEarlyHints)
+		}
+		read, _ := io.Copy(io.Discard, r.Body)
+		_, _ = fmt.Fprint(w, read)
+	})
+	// 1 s is the production transport's, a clone of http.DefaultTransport (net/http transport.go, go1.27.4).
+	s.proxy = httptest.NewServer(s.newProxy(s.store, func(options *egress.Options) {
+		options.Transport.(*http.Transport).ExpectContinueTimeout = time.Second
+	}))
+	s.T().Cleanup(s.proxy.Close)
+	// Five requests, since a write that overlaps another shows up under -race in some runs only.
+	for range 5 {
+		informational := map[int]int{}
+		request := s.request(http.MethodGet, "https://api.github.test/echo", "", strings.Repeat("b", 2<<20))
+		request.Header.Set("Expect", "100-continue")
+		request = request.WithContext(httptrace.WithClientTrace(s.ctx, &httptrace.ClientTrace{
+			Got1xxResponse: func(status int, _ textproto.MIMEHeader) error {
+				informational[status]++
+				return nil
+			}}))
+
+		response, body, err := s.send(s.sandbox(s.credential), request)
+
+		s.Require().NoError(err)
+		s.Equal(http.StatusOK, response.StatusCode)
+		s.Equal(fmt.Sprint(2<<20), body)
+		s.Equal(map[int]int{http.StatusContinue: 1, http.StatusEarlyHints: 3}, informational)
+	}
 }
 
 // TestAnEncodedEchoComesBackAsThePlaceholder is A5 for a host that escapes what it echoes:
@@ -2487,12 +2788,18 @@ func newHost(t *testing.T, ca *x509.Certificate, caKey *ecdsa.PrivateKey, names 
 // serve echoes the request back, gzipped when the client asks except on /plain, and
 // redirects /redirect to the outside host.
 func (h *host) serve(w http.ResponseWriter, r *http.Request) {
-	body, _ := io.ReadAll(r.Body)
+	body, err := io.ReadAll(r.Body)
 	got := seen{Host: r.Host, Authorization: r.Header.Get("Authorization"), Token: r.Header.Get("X-Token"),
 		Query: r.URL.RawQuery, Body: string(body)}
 	h.mu.Lock()
 	h.seen = append(h.seen, got)
 	h.mu.Unlock()
+	// A body that ends early, because the proxy cut it off and closed the connection, gets no answer here. The answer
+	// would travel on the closing connection, and Go's transport hands it to the proxy when it arrives before the
+	// transport reports the close, so the sandbox would read this 200 and not the proxy's 408.
+	if err != nil {
+		panic(http.ErrAbortHandler)
+	}
 	if r.URL.Path == "/redirect" {
 		http.Redirect(w, r, "https://outside.test/landing", http.StatusFound)
 		return

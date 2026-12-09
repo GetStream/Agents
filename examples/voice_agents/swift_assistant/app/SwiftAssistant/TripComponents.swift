@@ -1,6 +1,7 @@
 import EventKit
 import MapKit
-import StreamChatAI
+import StreamAgentsCore
+import StreamAgentsUI
 import SwiftUI
 
 /// The phone's own views the agent can place in the UI of a reply, such as a trip plan or a
@@ -10,7 +11,7 @@ import SwiftUI
 /// UIComponents.json, which the agent's instructions are written from too (`openui/`), so the
 /// agent knows them as the app does. Each one loads what it shows on the phone: the place cards
 /// their photos from Wikipedia, and the calendar the person's own days, which the agent never sees.
-/// Each wears the brand Settings chose (`Brand`).
+/// Each uses the brand Settings chose (`Brand`).
 @MainActor
 enum TripComponents {
     static let all: [any AIUIComponent] = definitions.compactMap { component($0) }
@@ -39,7 +40,7 @@ struct PlaceCardComponent: AIUIComponent {
     let definition: AIUIComponentDefinition
 
     func body(arguments: PlaceArguments, context: AIUIComponentContext) -> some View {
-        PlaceCard(place: arguments) {
+        PlaceCard(place: arguments, animates: context.isStreaming) {
             context.emit(
                 "ask_about", label: "Tell me more about \(arguments.title)",
                 payload: ["title": .string(arguments.title)])
@@ -65,7 +66,7 @@ struct CalendarCheckComponent: AIUIComponent {
     let definition: AIUIComponentDefinition
 
     func body(arguments: CalendarArguments, context: AIUIComponentContext) -> some View {
-        CalendarCheck(start: arguments.start, end: arguments.end)
+        CalendarCheck(start: arguments.start, end: arguments.end, animates: context.isStreaming)
     }
 }
 
@@ -77,15 +78,27 @@ struct PlaceArguments: Decodable {
 /// One place of a plan, with its photo and summary from Wikipedia. Tapping it asks about it.
 struct PlaceCard: View {
     let place: PlaceArguments
+    /// Whether the summary and photo ease in as they arrive: only while the agent writes the
+    /// plan, not when a written one shows again.
+    let animates: Bool
     let onAsk: () -> Void
 
     @Environment(\.brand) private var brand
     @State private var summary: Wikipedia.Summary?
 
+    init(place: PlaceArguments, animates: Bool, onAsk: @escaping () -> Void) {
+        self.place = place
+        self.animates = animates
+        self.onAsk = onAsk
+        // A place shown before, such as in a conversation opened again, has its summary at once.
+        _summary = State(initialValue: Wikipedia.cached(place.title))
+    }
+
     var body: some View {
-        Button(action: onAsk) {
+        let animation: Animation? = animates ? .easeOut(duration: 0.3) : nil
+        return Button(action: onAsk) {
             HStack(alignment: .top, spacing: 12) {
-                AsyncImage(url: summary?.thumbnail?.source, transaction: Transaction(animation: .easeOut(duration: 0.3))) { phase in
+                AsyncImage(url: summary?.thumbnail?.source, transaction: Transaction(animation: animation)) { phase in
                     if let image = phase.image {
                         image.resizable().scaledToFill()
                     } else {
@@ -94,20 +107,22 @@ struct PlaceCard: View {
                 }
                 .frame(width: 88, height: 88)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
+                // The card is as tall before its summary arrives as after, so a conversation
+                // that shows it does not move: the title stays the agent's, and the summary's
+                // lines are kept for it.
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(summary?.title ?? place.title)
+                    Text(place.title)
                         .font(.headline)
                     if let note = place.note {
                         Text(note)
                             .font(.subheadline)
                             .foregroundStyle(.tint)
                     }
-                    if let extract = summary?.extract {
-                        Text(extract)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                    }
+                    // A space rather than nothing, which an empty text would not keep lines for.
+                    Text(summary?.extract ?? " ")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3, reservesSpace: true)
                 }
                 Spacer(minLength: 0)
             }
@@ -120,7 +135,7 @@ struct PlaceCard: View {
         .accessibilityHint("Asks Juno about it")
         .task(id: place.title) {
             let loaded = await Wikipedia.summary(of: place.title)
-            withAnimation(.easeOut(duration: 0.3)) {
+            withAnimation(animation) {
                 summary = loaded
             }
         }
@@ -141,6 +156,11 @@ enum Wikipedia {
     }
 
     private static var summaries: [String: Summary] = [:]
+
+    /// The summary fetched before, if any.
+    static func cached(_ title: String) -> Summary? {
+        summaries[title]
+    }
 
     static func summary(of title: String) async -> Summary? {
         if let known = summaries[title] { return known }
@@ -244,10 +264,22 @@ struct CalendarArguments: Decodable {
 struct CalendarCheck: View {
     let start: Date
     let end: Date
+    /// Whether the days ease in as they are read: only while the agent writes the plan.
+    let animates: Bool
 
     @Environment(\.brand) private var brand
-    @State private var days: [CalendarDay] = []
+    /// A row of one line for each day from the start, so the card keeps its height as their
+    /// events are read.
+    @State private var days: [CalendarDay]
+    @State private var isRead = false
     @State private var failure: String?
+
+    init(start: Date, end: Date, animates: Bool) {
+        self.start = start
+        self.end = end
+        self.animates = animates
+        _days = State(initialValue: CalendarDay.dates(from: start, to: end).map { CalendarDay(date: $0, events: []) })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -263,13 +295,18 @@ struct CalendarCheck: View {
                     Text(day.date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
                         .font(.footnote.weight(.medium))
                         .frame(width: 96, alignment: .leading)
-                    if day.events.isEmpty {
+                    if !isRead {
+                        Text("Free")
+                            .font(.footnote)
+                            .redacted(reason: .placeholder)
+                    } else if day.events.isEmpty {
                         Text("Free")
                             .font(.footnote)
                             .foregroundStyle(.green)
                     } else {
                         Text(day.events.joined(separator: " · "))
                             .font(.footnote)
+                            .lineLimit(1)
                     }
                 }
             }
@@ -282,12 +319,14 @@ struct CalendarCheck: View {
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: brand.cornerRadius))
         .task(id: [start, end]) {
             let loaded = await CalendarDay.days(from: start, to: end)
-            withAnimation(.easeOut(duration: 0.3)) {
+            withAnimation(animates ? .easeOut(duration: 0.3) : nil) {
                 switch loaded {
                 case .some(let loaded):
                     days = loaded
+                    isRead = true
                     failure = nil
                 case .none:
+                    days = []
                     failure = "Let Juno see your calendar in Settings to check these days."
                 }
             }
@@ -302,25 +341,33 @@ struct CalendarDay: Identifiable, Sendable {
 
     var id: Date { date }
 
+    /// The starts of the days from `start` to `end`, at most two weeks of them.
+    nonisolated static func dates(from start: Date, to end: Date) -> [Date] {
+        let calendar = Calendar.current
+        var dates: [Date] = []
+        var day = calendar.startOfDay(for: start)
+        let last = calendar.startOfDay(for: max(start, end))
+        while day <= last, dates.count < 14 {
+            dates.append(day)
+            day = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
+        }
+        return dates
+    }
+
     /// The days from `start` to `end`, at most two weeks of them, or nil when the calendar is not
     /// shared with the app.
     nonisolated static func days(from start: Date, to end: Date) async -> [CalendarDay]? {
         let store = EKEventStore()
         guard (try? await store.requestFullAccessToEvents()) == true else { return nil }
         let calendar = Calendar.current
-        var days: [CalendarDay] = []
-        var day = calendar.startOfDay(for: start)
-        let last = calendar.startOfDay(for: max(start, end))
-        while day <= last, days.count < 14 {
+        return dates(from: start, to: end).map { day in
             let next = calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400)
             let events = store.events(matching: store.predicateForEvents(withStart: day, end: next, calendars: nil))
-            days.append(CalendarDay(date: day, events: events.map { event in
+            return CalendarDay(date: day, events: events.map { event in
                 let title = event.title ?? "Busy"
                 return event.isAllDay ? title : event.startDate.formatted(date: .omitted, time: .shortened) + " " + title
-            }))
-            day = next
+            })
         }
-        return days
     }
 }
 
@@ -477,11 +524,19 @@ struct DiningTable: Decodable, Hashable {
 
 /// A venue's tables, by zone and seats. Tapping a free one chooses it and asks to reserve it;
 /// a taken one can't be tapped.
+///
+/// The card brings its own tool, `reserve_table`: the agent has no way to book a table until a
+/// card offering tables is on the screen, so the card gives the conversation's session the tool
+/// the first time it shows (`AgentSession.add(tools:)`), and takes it back once a table is
+/// reserved (`AgentSession.remove(toolNamed:)`).
 struct SeatSelector: View {
     let tables: [DiningTable]
     let onSelect: (DiningTable) -> Void
 
     @Environment(\.brand) private var brand
+    /// The conversation the card is shown in, which holds the session its tool is given to. Nil
+    /// where the card is shown outside one.
+    @Environment(AgentChat.self) private var chat: AgentChat?
     @State private var selected: String?
 
     init(tables: [DiningTable], onSelect: @escaping (DiningTable) -> Void) {
@@ -490,7 +545,30 @@ struct SeatSelector: View {
         _selected = State(initialValue: tables.first(where: \.available)?.id)
     }
 
+    /// The booking of one of these tables, which ends what the card is for. The agent can
+    /// show the same tables again after it, and they show the booking too.
+    private var reservation: Reservation? {
+        chat?.reservation.flatMap { $0.tables == Set(tables.map(\.id)) ? $0 : nil }
+    }
+
     var body: some View {
+        Group {
+            if let reservation {
+                ReservationConfirmation(reservation: reservation)
+            } else {
+                picker
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: brand.cornerRadius))
+        .task {
+            guard let chat, reservation == nil else { return }
+            await chat.bring(Self.reserveTable(from: tables) { reservation in await chat.reserved(reservation) })
+        }
+    }
+
+    private var picker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Select a table zone")
                 .font(.subheadline.weight(.semibold))
@@ -524,8 +602,83 @@ struct SeatSelector: View {
                 }
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: brand.cornerRadius))
+    }
+
+    /// What the tool the card brings is called.
+    static let reserveTableTool = "reserve_table"
+
+    /// Reserves one of the free tables a card offers, once the person says it may. `onReserved`
+    /// hears the reservation.
+    static func reserveTable(
+        from tables: [DiningTable], onReserved: @escaping @Sendable (Reservation) async -> Void
+    ) -> AgentTool {
+        AgentTool(
+            name: reserveTableTool,
+            description: "Reserves a table from the seat selector on the person's screen. Call it when "
+                + "they chose a table, such as by tapping one, with that table's id.",
+            parameters: .strings(
+                [
+                    "table_id": "the id of the table, as the seat selector shows it, such as T4",
+                    "when": "the day and time of the booking as they would read it, such as tomorrow at 8pm",
+                    "summary": "the table, the party and the time as they would read it, such as Terrace, for 4, tomorrow at 8pm",
+                ],
+                required: ["table_id", "when", "summary"]),
+            displayTitle: "Reserving your table",
+            approval: .init(
+                title: "Reserve this table?",
+                message: "Juno books it under your name.",
+                reasonArgument: "summary",
+                allowTitle: "Reserve",
+                declineTitle: "Not now")
+        ) { arguments in
+            let id = arguments["table_id"]?.stringValue ?? ""
+            let when = arguments["when"]?.stringValue ?? ""
+            guard let table = tables.first(where: { $0.id == id && $0.available }) else {
+                let free = tables.filter(\.available).map(\.id).joined(separator: ", ")
+                throw ToolFailure("\(id) is not a free table on the seat selector. The free ones are \(free).")
+            }
+            guard !when.isEmpty else { throw ToolFailure("Say when the table is for.") }
+            let reservation = Reservation(
+                table: table, when: when, code: String(UUID().uuidString.prefix(6)),
+                tables: Set(tables.map(\.id)))
+            await onReserved(reservation)
+            return "Reserved table \(table.id) (\(table.zone), for \(table.seatCount)) for \(when), under "
+                + "\(Assistant.user.name). The confirmation code is \(reservation.code). The seat "
+                + "selector on their screen now shows this booking, so confirm it in a sentence and do not show "
+                + "or patch the seat selector again."
+        }
+    }
+}
+
+/// A booking the seat selector's tool made, and the tables of the card it was made from.
+struct Reservation: Sendable, Equatable {
+    let table: DiningTable
+    let when: String
+    let code: String
+    let tables: Set<String>
+}
+
+/// What a seat selector shows once one of its tables is booked.
+struct ReservationConfirmation: View {
+    let reservation: Reservation
+
+    @Environment(\.brand) private var brand
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.title2)
+                .foregroundStyle(brand.accent)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Table \(reservation.table.id) reserved")
+                    .font(.subheadline.weight(.semibold))
+                Text("\(reservation.table.zone) · \(reservation.table.seatCount) people · \(reservation.when)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text("Confirmation \(reservation.code)")
+                    .font(.footnote.monospaced())
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }

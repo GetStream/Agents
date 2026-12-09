@@ -25,6 +25,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -206,13 +207,13 @@ type Opened struct {
 func (c *Cards) Open(ctx context.Context, episode Episode) (Opened, error) {
 	contact := store.ContactMapEntry{
 		CustomerID:     episode.CustomerID,
-		AgentConfigID:  episode.AgentConfigID,
+		ConfigID:       episode.AgentConfigID,
 		Kind:           episode.Person.Kind,
 		Address:        episode.Person.Address,
 		ConversationID: chatlog.ChannelType + ":" + omniChannelPrefix + uuid.NewString(),
 		StreamAppPK:    episode.StreamAppPK,
 	}
-	if _, err := c.store.MapContact(ctx, &contact); err != nil {
+	if _, err := c.store.ContactMapEntries.Map(ctx, &contact); err != nil {
 		return Opened{}, err
 	}
 	row := store.Episode{
@@ -226,7 +227,7 @@ func (c *Cards) Open(ctx context.Context, episode Episode) (Opened, error) {
 		Began:         episode.Began,
 		StreamAppPK:   contact.StreamAppPK,
 	}
-	opened, err := c.store.OpenEpisode(ctx, &row)
+	opened, err := c.store.Episodes.Open(ctx, &row)
 	if err != nil {
 		return Opened{}, err
 	}
@@ -258,7 +259,7 @@ func (c *Cards) Write(ctx context.Context, opened Opened) error {
 		Data: &getstream.ChannelInput{
 			CreatedByID: &channelID,
 			Custom: map[string]any{
-				configField:                opened.Contact.AgentConfigID,
+				configField:                opened.Contact.ConfigID,
 				conversation.CustomerField: opened.Contact.CustomerID,
 				agentField:                 channelID,
 			},
@@ -287,4 +288,14 @@ func (c *Cards) Write(ctx context.Context, opened Opened) error {
 		return stack.Wrap(fmt.Errorf("omnichannel: write the card of episode %s: %w", episode.ID, err))
 	}
 	return nil
+}
+
+// WriteAsyncCard implements omnitasks.CardWriter for durable async card writes.
+func (c *Cards) WriteAsyncCard(ctx context.Context, task omnitasks.WriteCard) error {
+	return c.Write(ctx, Opened{
+		Episode:   task.Episode,
+		Contact:   task.Contact,
+		AgentName: task.AgentName,
+		New:       task.New,
+	})
 }

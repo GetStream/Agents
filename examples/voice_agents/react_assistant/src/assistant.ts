@@ -38,12 +38,6 @@ export const Assistant = {
   agentName: "swift_assistant",
 
   /**
-   * The model a written conversation runs on. Grok reads photos and streams its reasoning, which
-   * is what fills a reply's thinking panel. A call keeps the agent's faster model.
-   */
-  chatModel: "xai/grok-4.7",
-
-  /**
    * Who this page is. By default the same person the iOS and Android apps are, so all three list
    * the same conversations; `VITE_USER_ID` and `VITE_USER_NAME` make it somebody else, with
    * conversations and connected accounts of their own.
@@ -62,8 +56,8 @@ export const agents = new Client({
 });
 
 /**
- * Stream Chat, connected as the same user, which Stream's components and every conversation's
- * channel use. Handed to the SDK, so it opens no second one.
+ * Stream Chat, connected as the same user, which every conversation's channel uses. Handed to
+ * the SDK, so it opens no second one.
  */
 export const chatClient = new StreamChat(Assistant.streamApiKey || "missing-key");
 

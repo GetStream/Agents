@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -25,7 +27,7 @@ func TestADeclaredToolsApprovalReachesTheSpec(t *testing.T) {
 			Approval: &SessionToolApproval{Title: "Share your location?", Message: &message, ReasonArgument: &reason}},
 		{Name: "athena_read_canvas", Description: "Read a canvas", Approval: &SessionToolApproval{}},
 	}
-	spec := specOf(CreateSessionRequest{Tools: &tools}, "acme", nil)
+	spec := testSessionSpec(CreateSessionRequest{Tools: &tools}, "acme", nil)
 	require.Len(t, spec.Tools, 2)
 	require.True(t, spec.Tools[0].Client)
 	require.Equal(t, &harness.ToolApproval{Title: "Share your location?", Message: "Only your city is shared.", ReasonArgument: "purpose"}, spec.Tools[0].Approval)
@@ -57,7 +59,7 @@ func (s *SessionToolsSuite) TestADeclaredToolsPoliciesReachTheSpec() {
 		{Name: "book_flight", Description: "Book a flight"},
 	}
 
-	spec := specOf(CreateSessionRequest{Tools: &tools}, "acme", nil)
+	spec := testSessionSpec(CreateSessionRequest{Tools: &tools}, "acme", nil)
 
 	s.Require().Len(spec.Tools, 2)
 	s.True(spec.Tools[0].Interruptible)
@@ -97,6 +99,19 @@ func (s *SessionToolsSuite) TestASessionSaysWhatItsModelIsOffered() {
 	s.Equal(total, offered.Tokens)
 }
 
+// The names of the phone tools stay the phone's: a session with no phone line is offered
+// neither, though its device declared them.
+func (s *SessionToolsSuite) TestADevicesToolNamedAsAPhoneToolIsNotOfferedWithoutAPhoneLine() {
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{s.lookupOrder(), {Name: "transfer", Description: "hand over"}, {Name: "press", Description: "press keys"}}
+	opened := s.client.createSession(request)
+
+	sources := s.toolSourcesAs(s.serverClient.actingFor(s.client), opened.Id)
+	s.Equal("session", sources[lookupOrder])
+	s.NotContains(sources, "transfer")
+	s.NotContains(sources, "press")
+}
+
 func (s *SessionToolsSuite) TestASessionSaysWhereEachToolItIsOfferedCameFrom() {
 	agent := "agent-" + s.utils.uuid()
 	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
@@ -129,12 +144,69 @@ func (s *SessionToolsSuite) TestASessionOpenedWithNoWorkerHostingItsAgentHasNoWo
 	}
 }
 
-func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfSaysWhereItsToolsCameFrom() {
+// A worker's tool that no tool group of the agent names is not offered, and the list names it,
+// so whoever set the agent up can tell it from a tool no worker hosts.
+func (s *SessionToolsSuite) TestASessionNamesTheWorkersToolsNoGroupOfItsAgentNames() {
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "hosted-" + s.utils.uuid(), "llm": "connecting/connector-model",
+		"tools": []map[string]any{{"name": "outside", "tools": []string{"weather_lookup"}}},
+	}, &config))
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], dispatch.EveryAgent, []dispatch.Tool{
+		{Name: "weather_lookup", Description: "The app's weather"},
+		{Name: "refund_order", Description: "The app's refunds"},
+	}, time.Minute))
+
+	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &config.Id})
+
+	offered := s.offeredTools(opened.Id)
+	s.Require().NotNil(offered.UngroupedWorkerTools)
+	s.Equal([]string{"refund_order"}, *offered.UngroupedWorkerTools)
+	sources := map[string]string{}
+	for _, tool := range offered.Tools {
+		sources[tool.Name] = tool.Source
+	}
+	s.Equal("worker", sources["weather_lookup"])
+	s.NotContains(sources, "refund_order")
+}
+
+// A session no worker gave a tool to says so with an empty list, which an older router that
+// does not send the list cannot be mistaken for.
+func (s *SessionToolsSuite) TestASessionNoWorkerHostedForLeavesNoWorkersToolOut() {
+	opened := s.serverClient.createSession(textSession(nil))
+
+	offered := s.offeredTools(opened.Id)
+	s.Require().NotNil(offered.UngroupedWorkerTools)
+	s.Empty(*offered.UngroupedWorkerTools)
+}
+
+func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfDoesNotSayWhichWorkersToolsItLeftOut() {
 	id := s.utils.uuid()
-	s.Require().NoError(s.store.SaveSession(context.Background(), &store.AgentSession{
+	s.Require().NoError(s.store.Sessions.Upsert(context.Background(), &store.AgentSession{
 		ID: id, CustomerID: s.customerID(), AgentName: "support", AgentID: "support", State: store.SessionClosed,
 	}))
-	s.Require().NoError(s.store.SaveSessionTools(context.Background(), id, []store.ToolDefinition{
+	s.Require().NoError(s.store.SessionTools.Upsert(context.Background(), s.customerID(), id, []store.ToolDefinition{
+		{Name: "investigate_sdk", Description: "Read SDK source", Source: "worker"},
+	}))
+
+	s.Nil(s.offeredTools(id).UngroupedWorkerTools, "what was left out is not kept")
+}
+
+// offeredTools is what GET /v1/agents/sessions/{id}/tools answers for the session.
+func (s *SessionToolsSuite) offeredTools(sessionID string) OfferedTools {
+	var offered OfferedTools
+	s.Require().Equal(http.StatusOK,
+		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+sessionID+"/tools", nil, &offered))
+	return offered
+}
+
+func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfSaysWhereItsToolsCameFrom() {
+	id := s.utils.uuid()
+	s.Require().NoError(s.store.Sessions.Upsert(context.Background(), &store.AgentSession{
+		ID: id, CustomerID: s.customerID(), AgentName: "support", AgentID: "support", State: store.SessionClosed,
+	}))
+	s.Require().NoError(s.store.SessionTools.Upsert(context.Background(), s.customerID(), id, []store.ToolDefinition{
 		{Name: "investigate_sdk", Description: "Read SDK source", Source: "worker"},
 		{Name: "lookup_order", Description: "find an order by its number"},
 	}))
@@ -144,11 +216,329 @@ func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfSaysWhereItsToolsCameFro
 	s.Empty(sources["lookup_order"], "a tool kept before sources were recorded names none")
 }
 
-// toolSources is where each tool a session is offered came from, by name.
-func (s *SessionToolsSuite) toolSources(sessionID string) map[string]string {
+func (s *SessionToolsSuite) TestAToolGivenToARunningSessionIsCalledOverItsSocket() {
+	opened := s.serverClient.createSession(CreateSessionRequest{
+		Llm: pointerTo("tooling/tool-model"), Incognito: pointerTo(true),
+	})
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/respond", SayRequest{Text: "where is my order"}, nil))
+
+	asked := s.await(watching, "tool_call")
+	s.Equal(lookupOrder, asked["name"])
+	s.Equal(`{"order":"12"}`, asked["arguments"])
+}
+
+func (s *SessionToolsSuite) TestWithdrawingAToolWaitsForItsCallInFlight() {
+	request := CreateSessionRequest{Llm: pointerTo("tooling/tool-model"), Incognito: pointerTo(true)}
+	request.Tools = &[]SessionTool{s.lookupOrder()}
+	opened := s.serverClient.createSession(request)
+	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/respond", SayRequest{Text: "where is my order"}, nil))
+	asked := s.await(watching, "tool_call")
+
+	withdrawn := make(chan int, 1)
+	go func() {
+		withdrawn <- s.serverClient.do(http.MethodDelete,
+			"/v1/agents/sessions/"+opened.Id+"/tools/"+lookupOrder, nil, nil)
+	}()
+	s.Never(func() bool { return len(withdrawn) > 0 }, time.Second, 50*time.Millisecond,
+		"the tool was withdrawn while a call of it was waiting for its answer")
+
+	s.Require().NoError(watching.WriteJSON(map[string]any{
+		"type": "tool_result", "tool_call_id": asked["id"], "output": "it ships tomorrow",
+	}))
+	select {
+	case status := <-withdrawn:
+		s.Equal(http.StatusNoContent, status)
+	case <-time.After(settleFor):
+		s.Fail("the tool was not withdrawn once its call was answered")
+	}
+	s.NotContains(s.toolSources(opened.Id), lookupOrder)
+}
+
+func (s *SessionToolsSuite) TestAWatcherThatNamesItsToolsIsAskedToRunOneItsSideAdded() {
+	opened := s.serverClient.createSession(CreateSessionRequest{
+		Llm: pointerTo("tooling/tool-model"), Incognito: pointerTo(true),
+	})
+	watching := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events?tools=track_parcel")
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/respond", SayRequest{Text: "where is my order"}, nil))
+
+	asked := s.await(watching, "tool_call")
+	s.Equal(lookupOrder, asked["name"])
+	s.Equal(true, asked["run"])
+}
+
+func (s *SessionToolsSuite) TestAToolGivenToARunningSessionIsListedAsTheCallersAndGoesWhenWithdrawn() {
+	opened := s.serverClient.createSession(textSession(nil))
+
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+	s.Equal("session", s.toolSources(opened.Id)[lookupOrder])
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete,
+		"/v1/agents/sessions/"+opened.Id+"/tools/"+lookupOrder, nil, nil))
+	s.NotContains(s.toolSources(opened.Id), lookupOrder)
+}
+
+// The SDKs watch a fork with the tools its parent has now, which holds only while the router
+// forks a running session with them rather than with the ones it opened with.
+func (s *SessionToolsSuite) TestAForkOfARunningSessionIsOfferedTheToolsItHasNow() {
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{{Name: "check_stock", Description: "check an item is in stock"}}
+	opened := s.serverClient.createSession(request)
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete,
+		"/v1/agents/sessions/"+opened.Id+"/tools/check_stock", nil, nil))
+
+	var forked Session
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost,
+		"/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{Messages: pointerTo(false)}, &forked))
+
+	sources := s.toolSources(forked.Id)
+	s.Equal("session", sources[lookupOrder], "the tool added while the parent ran")
+	s.NotContains(sources, "check_stock", "the tool the parent opened with and withdrew")
+}
+
+func (s *SessionToolsSuite) TestAToolTheCallerAlreadyHasIsNotAddedAgain() {
+	opened := s.serverClient.createSession(textSession(nil))
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+	again := s.lookupOrder()
+	again.Description = "find an order by its tracking code"
+
+	s.Equal(http.StatusConflict, s.addTools(s.serverClient, opened.Id, again),
+		"changing a tool in place would run a call of it half under each declaration")
+
 	var offered OfferedTools
 	s.Require().Equal(http.StatusOK,
-		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+sessionID+"/tools", nil, &offered))
+		s.serverClient.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/tools", nil, &offered))
+	var descriptions []string
+	for _, tool := range offered.Tools {
+		if tool.Name == lookupOrder {
+			descriptions = append(descriptions, tool.Description)
+		}
+	}
+	s.Equal([]string{"find an order by its number"}, descriptions)
+}
+
+// aLongToolName is a tool name far past what an answer should repeat, and its start: the part
+// an answer may carry.
+func aLongToolName() (name, kept string) {
+	name = "tool_" + strings.Repeat("n", 20*quote.Limit)
+	return name, name[:quote.Limit]
+}
+
+// A guest can send a tool name of any length, so the answer that refuses the tool repeats
+// only the start of it.
+func (s *SessionToolsSuite) TestASessionRefusedForAToolWithALongNameRepeatsOnlyTheStartOfIt() {
+	name, kept := aLongToolName()
+	for label, tools := range map[string][]SessionTool{
+		"no description": {{Name: name}},
+		"declared twice": {{Name: name, Description: "one"}, {Name: name, Description: "two"}},
+	} {
+		request := textSession(nil)
+		request.Tools = &tools
+
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+
+		s.Equal(http.StatusBadRequest, status, label)
+		s.Contains(string(body), kept, label)
+		s.NotContains(string(body), kept+"n", label)
+		s.Less(len(body), 1000, label)
+	}
+}
+
+// A short name is told whole, in the words the answer always had.
+func (s *SessionToolsSuite) TestASessionRefusedForAShortToolNameSaysItWhole() {
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{{Name: "book_flight"}}
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(string(body), "tool book_flight has no description, so the model would never know when to use it")
+}
+
+func (s *SessionToolsSuite) TestToolsGivenToARunningSessionAreRefusedWithOnlyTheStartOfALongName() {
+	name, kept := aLongToolName()
+	opened := s.serverClient.createSession(textSession(nil))
+	s.Require().Equal(http.StatusNoContent,
+		s.addTools(s.serverClient, opened.Id, SessionTool{Name: name, Description: "first"}))
+
+	for label, tools := range map[string][]SessionTool{
+		"no description":          {{Name: name + "x"}},
+		"declared twice together": {{Name: name + "y", Description: "one"}, {Name: name + "y", Description: "two"}},
+		"already the caller's":    {{Name: name, Description: "again"}},
+	} {
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+			AddSessionToolsRequest{Tools: tools})
+
+		s.GreaterOrEqual(status, http.StatusBadRequest, label)
+		s.Less(status, http.StatusInternalServerError, label)
+		s.Contains(string(body), kept, label)
+		s.NotContains(string(body), kept+"nn", label)
+		s.Less(len(body), 1000, label)
+	}
+}
+
+// Any refusal of a request field repeats the value as it was sent, up to the limit, and drops a
+// longer one: a field that is not a tool name has the same bound.
+func (s *SessionToolsSuite) TestARefusedValueLongerThanTheLimitIsNotRepeated() {
+	refused := func(value string) string {
+		request := map[string]any{"tools": []any{map[string]any{"name": "a", "description": "b", "executor": value}}}
+		status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
+		s.Equal(http.StatusBadRequest, status)
+		return string(body)
+	}
+	atLimit := strings.Repeat("x", quote.Limit)
+
+	s.Contains(refused(atLimit), atLimit)
+	s.NotContains(refused(atLimit+"x"), atLimit)
+}
+
+// A guest is the caller a refusal is most worth bounding for: anyone may open a guest session.
+func (s *SessionToolsSuite) TestAGuestSendingAToolWithALongNameIsToldOnlyTheStartOfIt() {
+	name, kept := aLongToolName()
+	request := textSession(nil)
+	request.Tools = &[]SessionTool{{Name: name}}
+
+	status, body := s.guestClient.call(http.MethodPost, "/v1/agents/sessions", request)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(string(body), kept)
+	s.NotContains(string(body), kept+"n")
+	s.Less(len(body), 1000)
+
+	request.Tools = &[]SessionTool{{Name: name, Description: "mine"}}
+	opened := s.guestClient.createSession(request)
+
+	status, body = s.guestClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{Name: name, Description: "again"}}})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), kept)
+	s.NotContains(string(body), kept+"n")
+	s.Less(len(body), 1000)
+}
+
+func (s *SessionToolsSuite) TestAShortNameOfAToolTheCallerAlreadyHasIsToldWhole() {
+	opened := s.serverClient.createSession(textSession(nil))
+	s.Require().Equal(http.StatusNoContent, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{s.lookupOrder()}})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), "the session's caller already has a tool by that name: "+lookupOrder)
+}
+
+func (s *SessionToolsSuite) TestAToolNamedAsAWorkersWithALongNameIsRefusedWithOnlyTheStartOfIt() {
+	name, kept := aLongToolName()
+	agent := "agent-" + s.utils.uuid()
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], agent,
+		[]dispatch.Tool{{Name: name, Description: "Read SDK source"}}, time.Minute))
+	request := textSession(nil)
+	request.AgentId = &agent
+	opened := s.serverClient.createSession(request)
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/tools",
+		AddSessionToolsRequest{Tools: []SessionTool{{Name: name, Description: "mine"}}})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(string(body), kept)
+	s.NotContains(string(body), kept+"n")
+	s.Less(len(body), 1000)
+}
+
+func (s *SessionToolsSuite) TestANameAWorkerHostsCannotBeTheCallersTool() {
+	agent := "agent-" + s.utils.uuid()
+	s.await(s.serverClient.opens("/v1/dispatch"), "ready")
+	s.Require().NoError(s.dispatch.Host(s.dispatch.Workers(s.customerID())[0], agent,
+		[]dispatch.Tool{{Name: "investigate_sdk", Description: "Read SDK source"}}, time.Minute))
+	request := textSession(nil)
+	request.AgentId = &agent
+	opened := s.serverClient.createSession(request)
+
+	s.Equal(http.StatusConflict, s.addTools(s.serverClient, opened.Id,
+		SessionTool{Name: "investigate_sdk", Description: "Read my own source"}))
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete,
+		"/v1/agents/sessions/"+opened.Id+"/tools/investigate_sdk", nil, nil),
+		"a worker's tool is not the caller's to withdraw")
+	s.Equal("worker", s.toolSources(opened.Id)["investigate_sdk"])
+}
+
+func (s *SessionToolsSuite) TestWithdrawingAToolTheCallerDoesNotHaveIsNotFound() {
+	opened := s.serverClient.createSession(textSession(nil))
+
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodDelete,
+		"/v1/agents/sessions/"+opened.Id+"/tools/"+lookupOrder, nil, nil))
+}
+
+func (s *SessionToolsSuite) TestASessionThatStoppedTakesNoTools() {
+	opened := s.serverClient.createSession(textSession(nil))
+	s.serverClient.stopSession(opened.Id)
+
+	s.Equal(http.StatusNotFound, s.addTools(s.serverClient, opened.Id, s.lookupOrder()))
+}
+
+func (s *SessionToolsSuite) TestADeviceGivesToolsToTheSessionItOpened() {
+	device := s.data.createUser()
+	opened := device.createSession(textSession(nil))
+
+	s.Equal(http.StatusNoContent, s.addTools(device, opened.Id, s.lookupOrder()))
+	s.Equal(http.StatusNoContent, device.do(http.MethodDelete,
+		"/v1/agents/sessions/"+opened.Id+"/tools/"+lookupOrder, nil, nil))
+}
+
+func (s *SessionToolsSuite) TestADeviceCannotDeclareToolsOnASessionABackendOpenedForIt() {
+	device := s.data.createUser()
+	opened := s.serverClient.actingFor(device).createSession(textSession(nil))
+
+	s.Equal(http.StatusForbidden, s.addTools(device, opened.Id, s.lookupOrder()),
+		"a backend's tools are run by the backend, which would never be asked for the device's")
+}
+
+func (s *SessionToolsSuite) TestAnotherUsersDeviceIsToldTheSessionDoesNotExist() {
+	opened := s.data.createUser().createSession(textSession(nil))
+
+	s.Equal(http.StatusNotFound, s.addTools(s.data.createUser(), opened.Id, s.lookupOrder()))
+}
+
+func (s *SessionToolsSuite) TestAnotherAppCannotGiveASessionTools() {
+	opened := s.serverClient.createSession(textSession(nil))
+
+	s.assertHiddenFromOtherApps(func(as *testClient) int {
+		return s.addTools(as, opened.Id, s.lookupOrder())
+	})
+}
+
+// addTools gives the session tools as caller, answering the status.
+func (s *SessionToolsSuite) addTools(caller *testClient, sessionID string, tools ...SessionTool) int {
+	return caller.do(http.MethodPost, "/v1/agents/sessions/"+sessionID+"/tools",
+		AddSessionToolsRequest{Tools: tools}, nil)
+}
+
+func (s *SessionToolsSuite) lookupOrder() SessionTool {
+	return SessionTool{Name: lookupOrder, Description: "find an order by its number",
+		Parameters: &map[string]any{"type": "object"}}
+}
+
+// toolSources is where each tool a session is offered came from, by name.
+func (s *SessionToolsSuite) toolSources(sessionID string) map[string]string {
+	return s.toolSourcesAs(s.serverClient, sessionID)
+}
+
+// toolSourcesAs is toolSources read by the client given.
+func (s *SessionToolsSuite) toolSourcesAs(as *testClient, sessionID string) map[string]string {
+	var offered OfferedTools
+	s.Require().Equal(http.StatusOK,
+		as.do(http.MethodGet, "/v1/agents/sessions/"+sessionID+"/tools", nil, &offered))
 	sources := map[string]string{}
 	for _, tool := range offered.Tools {
 		sources[tool.Name] = tool.Source
@@ -158,10 +548,10 @@ func (s *SessionToolsSuite) toolSources(sessionID string) map[string]string {
 
 func (s *SessionToolsSuite) TestASessionTheRouterLetGoOfListsWhatItWasOffered() {
 	id := s.utils.uuid()
-	s.Require().NoError(s.store.SaveSession(context.Background(), &store.AgentSession{
+	s.Require().NoError(s.store.Sessions.Upsert(context.Background(), &store.AgentSession{
 		ID: id, CustomerID: s.customerID(), AgentName: "support", AgentID: "support", State: store.SessionClosed,
 	}))
-	s.Require().NoError(s.store.SaveSessionTools(context.Background(), id, []store.ToolDefinition{
+	s.Require().NoError(s.store.SessionTools.Upsert(context.Background(), s.customerID(), id, []store.ToolDefinition{
 		{Name: "lookup_order", Description: "find an order by its number", Parameters: map[string]any{"type": "object"}},
 	}))
 

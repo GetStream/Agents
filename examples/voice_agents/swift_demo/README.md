@@ -18,8 +18,12 @@ app/                 the phone half: chat, voice, and tools that run on the devi
 Start the router and its Postgres and Redis, from the repo root, with `ROUTER_AUTH_MODE=proxy`
 in the repo `.env` so it trusts the customer and user ids it is given. Not `noauth`, which takes
 every caller for the backend: the phone's user would never join its own chat channel.
+In proxy mode the router starts without `ROUTER_DEV_KEK`, but connectors, channels and SIP
+trunks need it, and the default `api_key` mode refuses to start without it. So make one if
+`.env` has none, and only once: running it again leaves the secrets already stored unreadable.
 
 ```bash
+grep -q '^ROUTER_DEV_KEK=.' .env || echo "ROUTER_DEV_KEK=$(openssl rand -hex 32)" >> .env
 docker compose up --build
 ```
 
@@ -32,11 +36,9 @@ STREAM_ACCELERATION_CUSTOMER_ID=examples \
 go run ./configure
 ```
 
-A config belongs to one customer, and `compose.yaml` builds the dashboard with
-`NEXT_PUBLIC_CUSTOMER_ID: examples` — baked in at build time, since Next inlines a
-`NEXT_PUBLIC_` variable into the bundle. So store the agent under `examples` and it shows up
-on the dashboard; store it under anything else and the app will find it but
-[the agents page](http://localhost:3000/agents) will not. `Demo.customerID` in
+A config belongs to one customer. The Volt dashboard (see the `dashboard` skill) shows the
+configs of a numeric app id rather than `examples`, so store the agent under that id to see it
+there. `Demo.customerID` in
 `app/SwiftDemo/Demo.swift` has to match whatever you use here.
 
 ```
@@ -57,14 +59,12 @@ takes the secret of the Stream app the router runs in, and `Demo.streamAPIKey` t
 STREAM_API_SECRET=<the router's STREAM_API_SECRET> go run ./backend
 ```
 
-Then open `app/SwiftDemo.xcodeproj` in Xcode 27 and run it on a simulator. Ask about an order
-in the Chat tab or tap talk in the Voice tab. Xcode 27 because the app shows the conversation
-with Stream Chat's AI components (`StreamChatAI`), which need it to add with SPM. The app takes
-`stream-chat-swift` from its `develop` branch, because the voice glow (`AIVoiceGlowView`) is not
-in a released `StreamChatAI` yet.
+Then open `app/SwiftDemo.xcodeproj` in Xcode 26 or newer and run it on a simulator. Ask about an
+order in the Chat tab or tap talk in the Voice tab. The app shows the conversation with
+`StreamAgentsUI` and `StreamAgentsVoice`.
 
-The Chat tab asks for `xai/grok-4.7`, a model that streams its reasoning, so the router needs
-`XAI_API_KEY`; a call keeps the agent's faster model.
+The Chat tab runs on the agent's own model, as a call does: which model a session runs on is the
+backend's to choose, and the router refuses a device that names one.
 
 Knowledge needs `TURBOPUFFER_API_KEY` on the router. Without it the sync says so and carries on:
 the agent keeps its instructions and its skill and loses the returns policy, and the refund
@@ -98,24 +98,24 @@ nothing.
 - **Chat** is a text session: no call is joined, nothing is transcribed or spoken, and the
   replies still come through the same model with the same instructions, skills and knowledge a
   call would have had. The session is kept in a Stream Chat channel, which the router writes
-  and the app shows with Stream's AI components: the reply streaming in, the model's reasoning
-  as it thinks (`StreamingReasoningView`, reassembled from the live updates by
-  `LiveReasoning`), each tool call as it runs (`AIToolCallView`), and what the agent is doing
-  before it answers (`AITypingIndicatorView`). `AIComposerView` asks, dictates, and stops a
+  and the app shows with `AgentSessionView` and `MessageList`: the reply streaming in, the
+  model's reasoning as it thinks (`StreamingReasoningView`, reassembled from live updates by
+  `LiveReasoning`), each tool call as it runs (`ToolCallsPanel`), and what the agent is doing
+  before it answers (`DefaultSessionFooter`). `MessageComposer` asks, dictates, and stops a
   reply; `SuggestionsView` starts a conversation.
 - **Voice** starts a session, which puts the agent on a call, and joins it over Stream Video as
   the user `setUser` named, with the token `backend` signed. Note that `Session.id` addresses the router and `Session.call_id` is
   what the video SDK joins — they are not the same id. The agent is shown as Stream's voice
-  glow (`AIVoiceGlowView`): connecting while the call is joined, thinking while it answers, and
+  glow (`VoiceGlow`): connecting while the call is joined, thinking while it answers, and
   moving with whoever is talking, metered from the call's audio, with what is said captioned
   underneath. The style button at the top right of the Voice tab opens a sheet showing the glow
-  and Stream's voice wave (`AIVoiceWaveView`), each moving, to pick from.
+  and Stream's voice wave (`VoiceWave`), each moving, to pick from.
 - **`lookup_order`** is a tool the model calls that runs in `Demo.swift`. Its data never leaves
   the phone; the agent asks, and only sees the answer. Ask about order `A-1042` or `A-1043`.
   `configure` names it in `visible_tools`, which is what shows its call on the reply.
 - **`issue_refund`** asks first. Ask for a refund on `A-1042`: once the refund skill says it is
   owed, the agent calls it, and the call waits for you. In Chat the question is on the reply
-  (`AIToolApprovalView`); on a call it is a card under the glow (`AIToolApprovalCard`).
+  (`ToolApprovalCard`); on a call it is a card under the glow (`VoiceToolApprovalCard`).
   Refund and the tool runs; Not now and the agent is told you declined.
 
 ## No auth
