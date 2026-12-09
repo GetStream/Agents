@@ -25,7 +25,8 @@ type memory struct {
 	written map[string]store.LimitNotice
 	posted  map[string]bool
 	fail    error
-	names   map[string]store.Names
+	orgs    map[string]store.Organization
+	apps    map[string]store.App
 }
 
 func newMemory() *memory {
@@ -57,10 +58,22 @@ func (m *memory) MarkLimitPosted(_ context.Context, organization, kind string) e
 	return nil
 }
 
-func (m *memory) NamesOf(_ context.Context, organizationID, appID string) (store.Names, error) {
+func (m *memory) OrganizationByID(_ context.Context, id string) (store.Organization, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.names[organizationID+"/"+appID], nil
+	if org, ok := m.orgs[id]; ok {
+		return org, nil
+	}
+	return store.Organization{}, store.ErrNoOrganization
+}
+
+func (m *memory) AppByID(_ context.Context, id string) (store.App, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if app, ok := m.apps[id]; ok {
+		return app, nil
+	}
+	return store.App{}, store.ErrNoApp
 }
 
 func (m *memory) isPosted(key string) bool {
@@ -113,9 +126,10 @@ func TestTheFirstHitOfEachKindIsPostedOnce(t *testing.T) {
 	require.Len(t, slack.all(), 2, "another router finds it written")
 }
 
-func TestTheNoticeNamesTheOrganizationAndTheAppByTheirStoredNames(t *testing.T) {
+func TestTheNoticeNamesItsOrganizationAndItsApp(t *testing.T) {
 	db, slack := newMemory(), &posts{}
-	db.names = map[string]store.Names{"org-1/app-1": {Organization: "Acme Corp", App: "Acme Prod"}}
+	db.orgs = map[string]store.Organization{"org-1": {ID: "org-1", Name: "Acme Corp"}}
+	db.apps = map[string]store.App{"app-1": {ID: "app-1", OrganizationID: "org-1", Name: "Acme Prod"}}
 	notifier := New(db, slack, "prod", Links{}, slog.New(slog.DiscardHandler))
 	defer notifier.Close()
 
@@ -144,11 +158,11 @@ func TestTheMessageSaysWhetherTheWorkWasRefused(t *testing.T) {
 		Enforced: true, Message: "the organization's day spend hard limit of $5.00 is reached",
 	}
 	require.Equal(t, ":no_entry: Organization `org-1` was refused for the first time at Stream's spend hard limit."+
-		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice, store.Names{}))
+		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice, store.Organization{}, store.App{}))
 
 	notice.Enforced = false
-	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice, store.Names{}), "[STAGING] :eyes: Organization `org-1`"))
-	require.Contains(t, Message("staging", Links{}, notice, store.Names{}), "limits are in shadow, so the work was admitted")
+	require.True(t, strings.HasPrefix(Message("staging", Links{}, notice, store.Organization{}, store.App{}), "[STAGING] :eyes: Organization `org-1`"))
+	require.Contains(t, Message("staging", Links{}, notice, store.Organization{}, store.App{}), "limits are in shadow, so the work was admitted")
 }
 
 func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
@@ -156,16 +170,16 @@ func TestTheMessageLinksTheAppAndTheStaffPage(t *testing.T) {
 		Staff: "https://dash.example/internal/organizations/{organization}"}
 	notice := store.LimitNotice{OrganizationID: "5380", Kind: store.LimitNoCredit, AppID: "1733675", Message: "no credit"}
 
-	require.Contains(t, Message("staging", links, notice, store.Names{}), "\nApp: `1733675`\n"+
+	require.Contains(t, Message("staging", links, notice, store.Organization{}, store.App{}), "\nApp: `1733675`\n"+
 		"<https://dash.example/organization/5380/1733675/agents/|App> · <https://dash.example/internal/organizations/5380|Staff page>\n> no credit")
 
 	notice.AppID = ""
-	require.Contains(t, Message("staging", links, notice, store.Names{}), "\n<https://dash.example/internal/organizations/5380|Staff page>\n> no credit",
+	require.Contains(t, Message("staging", links, notice, store.Organization{}, store.App{}), "\n<https://dash.example/internal/organizations/5380|Staff page>\n> no credit",
 		"with no app, only what names none")
-	require.NotContains(t, Message("staging", Links{}, notice, store.Names{}), "<", "no templates, no links")
+	require.NotContains(t, Message("staging", Links{}, notice, store.Organization{}, store.App{}), "<", "no templates, no links")
 
 	notice.AppID = "a|b>c"
-	require.Contains(t, Message("staging", links, notice, store.Names{}), "/organization/5380/a%7Cb%3Ec/agents/|App>", "an id cannot break the link")
+	require.Contains(t, Message("staging", links, notice, store.Organization{}, store.App{}), "/organization/5380/a%7Cb%3Ec/agents/|App>", "an id cannot break the link")
 }
 
 func TestOnlyProductionIsNotTagged(t *testing.T) {
@@ -217,8 +231,8 @@ func TestTheAnomalyMessageIsTaggedAndLinksOnlyTheStaffPage(t *testing.T) {
 
 	require.Equal(t, "[STAGING] :chart_with_upwards_trend: Organization `org-1` spent $12.35 on 2026-03-10 (UTC), "+
 		"6.2x its median day of the 7 before ($2.00).\n<https://dash.example/internal/organizations/org-1|Staff page>",
-		AnomalyMessage("staging", links, anomaly, ""))
-	require.Contains(t, AnomalyMessage("staging", links, anomaly, "Acme Corp"), "Organization `org-1` (Acme Corp) spent $12.35")
-	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly, ""), "<",
+		AnomalyMessage("staging", links, anomaly, store.Organization{}))
+	require.Contains(t, AnomalyMessage("staging", links, anomaly, store.Organization{ID: "org-1", Name: "Acme Corp"}), "Organization `org-1` (Acme Corp) spent $12.35")
+	require.NotContains(t, AnomalyMessage("staging", Links{Staff: "https://dash.example/{organization}/{app}"}, anomaly, store.Organization{}), "<",
 		"a staff page naming an app links nothing: an anomaly has none")
 }

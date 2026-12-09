@@ -97,8 +97,14 @@ type customerContextKey struct{}
 // rate limit and a bill are counted against.
 type organizationContextKey struct{}
 
-// namesContextKey holds the organization's and the app's names as Stream's proxy gave them.
-type namesContextKey struct{}
+// ownerContextKey holds the organization and the app as Stream's proxy named them.
+type ownerContextKey struct{}
+
+// owner is the organization and the app a request was made for.
+type owner struct {
+	organization store.Organization
+	app          store.App
+}
 
 // serverSideContextKey holds whether the caller is a process the customer runs.
 type serverSideContextKey struct{}
@@ -1286,8 +1292,9 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 		if err == nil && principal.AppID != "" {
 			ctx := context.WithValue(r.Context(), customerContextKey{}, principal.AppID)
 			ctx = context.WithValue(ctx, organizationContextKey{}, principal.OrganizationID)
-			ctx = context.WithValue(ctx, namesContextKey{}, store.Names{
-				Organization: principal.OrganizationName, App: principal.AppName,
+			ctx = context.WithValue(ctx, ownerContextKey{}, owner{
+				organization: store.Organization{ID: principal.OrganizationID, Name: principal.OrganizationName},
+				app:          store.App{ID: principal.AppID, OrganizationID: principal.OrganizationID, Name: principal.AppName},
 			})
 			ctx = context.WithValue(ctx, serverSideContextKey{}, principal.ServerSide)
 			ctx = context.WithValue(ctx, kindContextKey{}, principal.Kind)
@@ -1480,11 +1487,11 @@ func OrganizationFrom(ctx context.Context) string {
 	return organizationID
 }
 
-// namesFrom returns the organization's and the app's names the request carried, empty
-// outside proxy mode or when the proxy gave none.
-func namesFrom(ctx context.Context) store.Names {
-	names, _ := ctx.Value(namesContextKey{}).(store.Names)
-	return names
+// ownerFrom returns the organization and the app the request was made for. Their names are
+// empty outside proxy mode or when the proxy gave none.
+func ownerFrom(ctx context.Context) owner {
+	held, _ := ctx.Value(ownerContextKey{}).(owner)
+	return held
 }
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather

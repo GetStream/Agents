@@ -7,6 +7,7 @@ package limitnotice
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -39,7 +40,8 @@ type Store interface {
 	NoteLimit(ctx context.Context, notice store.LimitNotice) (bool, error)
 	ClaimUnpostedLimits(ctx context.Context, stale time.Duration, limit int) ([]store.LimitNotice, error)
 	MarkLimitPosted(ctx context.Context, organization, kind string) error
-	NamesOf(ctx context.Context, organizationID, appID string) (store.Names, error)
+	OrganizationByID(ctx context.Context, id string) (store.Organization, error)
+	AppByID(ctx context.Context, id string) (store.App, error)
 }
 
 // Poster posts one message to the channel: *Slack.
@@ -158,12 +160,19 @@ func (n *Notifier) sweep(ctx context.Context) {
 }
 
 func (n *Notifier) post(ctx context.Context, notice store.LimitNotice) {
-	names, err := n.store.NamesOf(ctx, notice.OrganizationID, notice.AppID)
-	if err != nil {
-		n.logger.Warn("could not read the names of an organization that reached a money limit; posting its ids only",
+	org, err := n.store.OrganizationByID(ctx, notice.OrganizationID)
+	if err != nil && !errors.Is(err, store.ErrNoOrganization) {
+		n.logger.Warn("could not read an organization that reached a money limit; posting its id only",
 			"organization", notice.OrganizationID, "error", err)
 	}
-	if err := n.poster.Post(ctx, Message(n.environment, n.links, notice, names)); err != nil {
+	var app store.App
+	if notice.AppID != "" {
+		if app, err = n.store.AppByID(ctx, notice.AppID); err != nil && !errors.Is(err, store.ErrNoApp) {
+			n.logger.Warn("could not read the app that reached a money limit; posting its id only",
+				"app", notice.AppID, "error", err)
+		}
+	}
+	if err := n.poster.Post(ctx, Message(n.environment, n.links, notice, org, app)); err != nil {
 		n.logger.Error("could not post that an organization reached a money limit; it is retried",
 			"organization", notice.OrganizationID, "kind", notice.Kind, "error", err)
 		return
@@ -184,25 +193,25 @@ var limits = map[string]string{
 	store.LimitSpendLimit:     "one of its own spend limits",
 }
 
-// Message is the notice as it is posted, in Slack's mrkdwn, naming the organization and the
-// app by names where it has them. A notice from anywhere but production starts with its
-// environment, such as [STAGING], so the channel can tell them apart.
-func Message(environment string, links Links, notice store.LimitNotice, names store.Names) string {
+// Message is the notice as it is posted, in Slack's mrkdwn, naming its organization and its
+// app by org's and app's names where they have them. A notice from anywhere but production
+// starts with its environment, such as [STAGING], so the channel can tell them apart.
+func Message(environment string, links Links, notice store.LimitNotice, org store.Organization, app store.App) string {
 	limit := cmp.Or(limits[notice.Kind], notice.Kind)
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
 	if notice.Enforced {
 		fmt.Fprintf(&b, ":no_entry: Organization %s was refused for the first time at %s.",
-			named(notice.OrganizationID, names.Organization), limit)
+			named(notice.OrganizationID, org.Name), limit)
 	} else {
 		fmt.Fprintf(&b, ":eyes: Organization %s reached %s for the first time; limits are in shadow, so the work was admitted.",
-			named(notice.OrganizationID, names.Organization), limit)
+			named(notice.OrganizationID, org.Name), limit)
 	}
 	if notice.Tier != "" {
 		fmt.Fprintf(&b, "\nTier: %s", notice.Tier)
 	}
 	if notice.AppID != "" {
-		fmt.Fprintf(&b, "\nApp: %s", named(notice.AppID, names.App))
+		fmt.Fprintf(&b, "\nApp: %s", named(notice.AppID, app.Name))
 	}
 	var pages []string
 	if app := link(links.App, notice); app != "" {

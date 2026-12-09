@@ -224,8 +224,8 @@ func (s *Server) syncAgent(ctx context.Context, request *syncAgentRequest) (*syn
 		return nil, err
 	}
 	// For the operator's Slack notices; a sync is not refused for them.
-	names := namesFrom(ctx)
-	if err := s.store.SetNames(ctx, OrganizationFrom(ctx), names.Organization, customerID, names.App); err != nil {
+	caller := ownerFrom(ctx)
+	if err := s.store.SaveOrganizationAndApp(ctx, caller.organization, caller.app); err != nil {
 		s.logger.Warn("could not record the organization's and the app's names", "app", customerID, "error", err)
 	}
 

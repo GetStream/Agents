@@ -124,16 +124,23 @@ func (s *StoreSuite) TestKeyUseIsRecordedOncePerIntervalRatherThanPerRequest() {
 	s.True(keys[0].LastUsedAt.After(first))
 }
 
-func (s *StoreSuite) TestTheProxysNamesAreRecordedAndFollowARename() {
-	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "Acme Corp", "1737276", "Acme Prod"))
-	names, err := s.store.NamesOf(s.ctx, "1572268", "1737276")
+func (s *StoreSuite) TestTheProxysOrganizationAndAppAreSavedAndFollowARename() {
+	s.Require().NoError(s.store.SaveOrganizationAndApp(s.ctx, Organization{ID: "1572268", Name: "Acme Corp"}, App{ID: "1737276", Name: "Acme Prod"}))
+	org, err := s.store.OrganizationByID(s.ctx, "1572268")
 	s.Require().NoError(err)
-	s.Equal(Names{Organization: "Acme Corp", App: "Acme Prod"}, names)
+	s.Equal("Acme Corp", org.Name)
+	app, err := s.store.AppByID(s.ctx, "1737276")
+	s.Require().NoError(err)
+	s.Equal("Acme Prod", app.Name)
+	s.Equal("1572268", app.OrganizationID)
 
-	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "Acme Inc", "1737276", "Acme Live"))
-	names, err = s.store.NamesOf(s.ctx, "1572268", "1737276")
+	s.Require().NoError(s.store.SaveOrganizationAndApp(s.ctx, Organization{ID: "1572268", Name: "Acme Inc"}, App{ID: "1737276", Name: "Acme Live"}))
+	org, err = s.store.OrganizationByID(s.ctx, "1572268")
 	s.Require().NoError(err)
-	s.Equal(Names{Organization: "Acme Inc", App: "Acme Live"}, names)
+	s.Equal("Acme Inc", org.Name)
+	app, err = s.store.AppByID(s.ctx, "1737276")
+	s.Require().NoError(err)
+	s.Equal("Acme Live", app.Name)
 
 	settings, err := s.store.AppSettingsFor(s.ctx, "1737276")
 	s.Require().NoError(err)
@@ -141,23 +148,21 @@ func (s *StoreSuite) TestTheProxysNamesAreRecordedAndFollowARename() {
 }
 
 func (s *StoreSuite) TestAnAppTheProxyMovesFollowsItsOrganization() {
-	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "Acme Corp", "1737276", "Acme Prod"))
-	s.Require().NoError(s.store.SetNames(s.ctx, "1572269", "Globex", "1737276", "Acme Prod"))
+	s.Require().NoError(s.store.SaveOrganizationAndApp(s.ctx, Organization{ID: "1572268", Name: "Acme Corp"}, App{ID: "1737276", Name: "Acme Prod"}))
+	s.Require().NoError(s.store.SaveOrganizationAndApp(s.ctx, Organization{ID: "1572269", Name: "Globex"}, App{ID: "1737276", Name: "Acme Prod"}))
 
 	app, err := s.store.AppByID(s.ctx, "1737276")
 	s.Require().NoError(err)
 	s.Equal("1572269", app.OrganizationID)
 }
 
-func (s *StoreSuite) TestABlankNameIsNotRecorded() {
-	s.Require().NoError(s.store.SetNames(s.ctx, "1572268", "", "1737276", "Acme Prod"))
-	names, err := s.store.NamesOf(s.ctx, "1572268", "1737276")
-	s.Require().NoError(err)
-	s.Equal(Names{}, names)
+func (s *StoreSuite) TestAnOrganizationWithNoNameIsNotSaved() {
+	s.Require().NoError(s.store.SaveOrganizationAndApp(s.ctx, Organization{ID: "1572268"}, App{ID: "1737276", Name: "Acme Prod"}))
 
-	names, err = s.store.NamesOf(s.ctx, "", "")
-	s.Require().NoError(err)
-	s.Equal(Names{}, names, "nothing is no names rather than an error")
+	_, err := s.store.OrganizationByID(s.ctx, "1572268")
+	s.ErrorIs(err, ErrNoOrganization)
+	_, err = s.store.AppByID(s.ctx, "1737276")
+	s.ErrorIs(err, ErrNoApp)
 }
 
 func (s *StoreSuite) TestAnAppNeedsAnOrganizationAndAName() {

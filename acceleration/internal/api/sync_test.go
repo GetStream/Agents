@@ -64,17 +64,26 @@ func (s *ProxiedSyncSuite) syncNamed(organizationName, appName string) {
 		map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief."}, nil))
 }
 
-func (s *ProxiedSyncSuite) TestASyncRecordsTheNamesTheProxyGave() {
+func (s *ProxiedSyncSuite) TestASyncSavesTheOrganizationAndTheAppTheProxyNamed() {
 	s.syncNamed("Łódź %26 Co", "Acme Prod")
-
-	names, err := s.store.NamesOf(context.Background(), s.app.organization.ID, s.customerID())
-	s.Require().NoError(err)
-	s.Equal(store.Names{Organization: "Łódź & Co", App: "Acme Prod"}, names)
+	s.Equal("Łódź & Co", s.organizationName())
+	s.Equal("Acme Prod", s.appName())
 
 	s.syncNamed("Acme Corp", "Acme Live")
-	names, err = s.store.NamesOf(context.Background(), s.app.organization.ID, s.customerID())
+	s.Equal("Acme Corp", s.organizationName(), "a sync with the same hash still follows a rename")
+	s.Equal("Acme Live", s.appName())
+}
+
+func (s *ProxiedSyncSuite) organizationName() string {
+	org, err := s.store.OrganizationByID(context.Background(), s.app.organization.ID)
 	s.Require().NoError(err)
-	s.Equal(store.Names{Organization: "Acme Corp", App: "Acme Live"}, names, "a sync with the same hash still follows a rename")
+	return org.Name
+}
+
+func (s *ProxiedSyncSuite) appName() string {
+	app, err := s.store.AppByID(context.Background(), s.customerID())
+	s.Require().NoError(err)
+	return app.Name
 }
 
 func (s *SyncSuite) TestSyncingAnAgentStoresItsInstructionsAndSkills() {

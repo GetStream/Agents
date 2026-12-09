@@ -2,6 +2,7 @@ package limitnotice
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -227,12 +228,12 @@ func median(costs []int64, days int) int64 {
 }
 
 func (a *Anomalies) post(ctx context.Context, anomaly store.CostAnomaly) {
-	names, err := a.store.NamesOf(ctx, anomaly.OrganizationID, "")
-	if err != nil {
-		a.logger.Warn("could not read the name of an organization whose spend jumped; posting its id only",
+	org, err := a.store.OrganizationByID(ctx, anomaly.OrganizationID)
+	if err != nil && !errors.Is(err, store.ErrNoOrganization) {
+		a.logger.Warn("could not read an organization whose spend jumped; posting its id only",
 			"organization", anomaly.OrganizationID, "error", err)
 	}
-	if err := a.poster.Post(ctx, AnomalyMessage(a.environment, a.links, anomaly, names.Organization)); err != nil {
+	if err := a.poster.Post(ctx, AnomalyMessage(a.environment, a.links, anomaly, org)); err != nil {
 		a.logger.Error("could not post that an organization's spend jumped; it is retried",
 			"organization", anomaly.OrganizationID, "error", err)
 		return
@@ -247,11 +248,11 @@ func (a *Anomalies) post(ctx context.Context, anomaly store.CostAnomaly) {
 
 // AnomalyMessage is the anomaly as it is posted, in Slack's mrkdwn, tagged with its environment
 // as Message is.
-func AnomalyMessage(environment string, links Links, anomaly store.CostAnomaly, organizationName string) string {
+func AnomalyMessage(environment string, links Links, anomaly store.CostAnomaly, org store.Organization) string {
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
 	fmt.Fprintf(&b, ":chart_with_upwards_trend: Organization %s spent %s on %s (UTC), %.1fx its median day of the %d before (%s).",
-		named(anomaly.OrganizationID, organizationName), dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
+		named(anomaly.OrganizationID, org.Name), dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
 		float64(anomaly.SpentMicros)/float64(anomaly.BaselineMicros), anomalyDays, dollars(anomaly.BaselineMicros))
 	if staff := link(links.Staff, store.LimitNotice{OrganizationID: anomaly.OrganizationID}); staff != "" {
 		b.WriteString("\n<" + staff + "|Staff page>")
