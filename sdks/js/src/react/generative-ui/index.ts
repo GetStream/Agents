@@ -31,6 +31,7 @@ export {
   aiUIWords,
   isWebOrEmailLink,
   utf8ByteLength,
+  withoutSecretValues,
 } from "./helpers.js";
 export { AIUIHost, type AIUIHostOptions, useAIUIHostRefresh } from "./host.js";
 export { aiUIMediaSource, aiUIPublicMediaURL, type AIUIMediaURL, isPublicWebURL } from "./media.js";

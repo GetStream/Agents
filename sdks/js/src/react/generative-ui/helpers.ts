@@ -1,5 +1,27 @@
 // What the generated UI layer and its renderers share. Free of React and of any renderer's
 // packages, so what writes an agent's instructions on a server reads it too.
+import { isRecord } from "../internal/values.js";
+
+/**
+ * `value` without the person's secrets, such as a password they typed into an obscured field:
+ * each string that holds one has it cut out, wherever it is, so none reaches the agent or what
+ * is kept.
+ */
+export const withoutSecretValues = <T>(value: T, secrets: readonly string[]): T => {
+  const known = secrets.filter((secret) => secret !== "");
+  if (known.length === 0) return value;
+  const clean = (item: unknown): unknown => {
+    if (typeof item === "string") {
+      return known.reduce((text, secret) => text.split(secret).join(""), item);
+    }
+    if (Array.isArray(item)) return item.map(clean);
+    if (isRecord(item)) {
+      return Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, clean(entry)]));
+    }
+    return item;
+  };
+  return clean(value) as T;
+};
 
 /**
  * How many bytes `text` takes as UTF-8, as the agent's backend counts it. Counted here, since
