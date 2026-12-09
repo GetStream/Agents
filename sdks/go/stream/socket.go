@@ -2,6 +2,7 @@ package stream
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,13 +93,24 @@ func NewSocket(url string, headers http.Header, client *http.Client, logger *slo
 		}
 		if transport, ok := client.Transport.(*http.Transport); ok {
 			dialer.NetDialContext = transport.DialContext
-			dialer.TLSClientConfig = transport.TLSClientConfig
+			dialer.TLSClientConfig = socketTLS(transport)
 		}
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
 	return &Socket{url: url, headers: headers, dialer: &dialer, logger: logger}
+}
+
+// socketTLS is the TLS config of transport for a WebSocket handshake, which needs HTTP/1.1.
+// net/http adds h2 to the transport's own config at its first request, so the socket takes a copy
+// without it. Clone copies the config only after net/http has changed it, so the two never race.
+func socketTLS(transport *http.Transport) *tls.Config {
+	config := transport.Clone().TLSClientConfig
+	if config != nil {
+		config.NextProtos = nil
+	}
+	return config
 }
 
 // Open dials the router, returning what it said as a RouterError if it refuses the upgrade.
