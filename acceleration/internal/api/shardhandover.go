@@ -165,7 +165,8 @@ func (s *Server) inPolicyShard(w http.ResponseWriter, r *http.Request) bool {
 // time. It reports whether it answered w.
 func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bool {
 	edge := r.Header.Get(edgeRegionHeader)
-	if edge == "" || s.callbackURL == "" || s.store == nil || !s.routesByShard(r.Context()) {
+	// A request through this node's own gateway is served whatever its policy, so it reads none.
+	if edge == "" || s.callbackURL == "" || s.store == nil || !s.routesByShard(r.Context()) || edge == s.directory.Shard() {
 		return false
 	}
 	customer, ok := CustomerFrom(r.Context())
@@ -174,9 +175,10 @@ func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bo
 	}
 	policy, err := s.store.Apps.RoutingPolicy(r.Context(), customer, "")
 	if err != nil {
-		// We serve the request when the policy cannot be read, since it has already reached this region.
-		s.logger.Warn("could not read the routing policy of a request from a gateway", "app_id", customer, "error", err)
-		return false
+		// A strict app's request is not served on a guess, as its new work is not (placed).
+		s.logger.Error("could not read the routing policy of a request from a gateway", "app_id", customer, "error", err)
+		s.refuseLogged(w, r, errPolicyUnread)
+		return true
 	}
 	// This router names its own address only when it is inside the geography, since otherwise the
 	// caller would land outside it again. Allowed is nil for a policy that is not strict.

@@ -5,6 +5,8 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,13 +141,39 @@ func (s *WrongRegionSuite) TestAnEUOnlyAppIsNotSentToARouterOutsideTheEU() {
 	s.servedThrough(asiaGateway)
 }
 
-func (s *WrongRegionSuite) TestARequestWhosePolicyCannotBeReadIsServed() {
+// A strict app's request that came through a foreign gateway is not served on a guess.
+func (s *WrongRegionSuite) TestARequestThroughAForeignGatewayWhosePolicyCannotBeReadIsUnavailable() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 	s.failFirstQueries(`"settings"`, 1)
 
-	s.servedThrough(euShard)
+	answer := s.through(s.serverClient, euShard)
 
-	s.LessOrEqual(s.failing.left.Load(), int64(0), "the routing policy was never read")
+	s.Require().Equal(http.StatusServiceUnavailable, answer.StatusCode)
+	var refused ErrorResponse
+	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&refused))
+	s.Equal(errPolicyUnread.Code, refused.Error.Code)
+	s.Equal(errPolicyUnread.Message, refused.Error.Message)
+	s.Empty(answer.Header.Get(regionURLHeader))
+	s.True(slices.ContainsFunc(strings.Split(s.logged.String(), "\n"), func(line string) bool {
+		return strings.Contains(line, `msg="served a request"`) && strings.Contains(line, "status=503") &&
+			strings.Contains(line, "request_id="+answer.Header.Get(RequestIDHeader))
+	}), "the refusal has its access line")
+}
+
+// A request through this node's own gateway reads no policy, so a store failure there does not
+// stop it.
+func (s *WrongRegionSuite) TestARequestThroughThisShardsGatewayIsServedWhenThePolicyCannotBeRead() {
+	s.appPolicy(shardmap.PolicyUSOnly)
+	config := s.agent("")
+	s.failFirstQueries(`"settings"`, 1)
+
+	answer := s.through(s.serverClient, usShard)
+
+	s.Require().Equal(http.StatusOK, answer.StatusCode)
+	var configs []AgentConfig
+	s.Require().NoError(json.NewDecoder(answer.Body).Decode(&configs))
+	s.Require().Len(configs, 1)
+	s.Equal(config.ID, configs[0].Id)
 }
 
 // Stream cannot send a hook again somewhere else, so a hook through a foreign gateway is answered.
