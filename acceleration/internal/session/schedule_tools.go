@@ -11,6 +11,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
@@ -24,10 +25,10 @@ const (
 	updateScheduledTool   = "update_scheduled_task"
 	cancelScheduledTool   = "cancel_scheduled_task"
 	scheduledTaskNotFound = "scheduled_task_not_found"
-	tooManyTasks          = "too_many_tasks"
-	conflictCode          = "conflict"
-	taskChanged           = "task_changed"
-	serverSideOnly        = "server_side_only"
+	tooManyTasks          = errcode.TooManyTasks
+	conflictCode          = errcode.Conflict
+	taskChanged           = errcode.TaskChanged
+	serverSideOnly        = errcode.ServerSideOnly
 	unknownConfig         = "unknown_config"
 	scheduledTurnCode     = "scheduled_turn"
 )

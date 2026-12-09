@@ -1,0 +1,52 @@
+name: whispered-bargein-and-gain-swing
+description: "Caller speaks softly (-14 dB), barges in quietly (-16 dB) while the agent speaks at full volume, then asks a follow-up at normal 0 dB gain. Tests speech-gate sensitivity across wide mic gain swings."
+agent:
+  instructions: "You are a helpful store support assistant. Never delegate or pause to look anything up. Answer directly and concisely."
+  greeting: "Hi! How can I help today?"
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: soft_opening_request
+    speak: "Could you explain your return policy for electronics, clothing, and open-box items in detail?"
+    voice: caller_male
+    acoustics:
+      gain_db: -14
+      noise_db: -58
+    wait_response_after: true
+    expect:
+      heard_any_of: ["return", "policy", "electronics"]
+      responded: true
+
+  - id: quiet_bargein_at_minus_16db
+    after_agent_speech_ms: 1200
+    speak: "Excuse me, stop right there, I just need your Sunday store hours."
+    voice: caller_male
+    acoustics:
+      gain_db: -16
+      noise_db: -58
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2800
+      max_audio_cut_ms: 3400
+      heard_any_of: ["sunday", "hours", "stop"]
+      responded: true
+      response_any_of: ["sunday", "hours", "open", "close", "store"]
+      floor_active: true
+
+  - id: normal_gain_followup
+    delay_ms: 500
+    speak: "Great, and do you validate parking in the garage?"
+    voice: caller_male
+    acoustics:
+      gain_db: 0
+      noise_db: -58
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      heard_any_of: ["parking", "garage", "validate"]
+      responded: true
+      response_any_of: ["parking", "garage", "validate"]
+      floor_active: true

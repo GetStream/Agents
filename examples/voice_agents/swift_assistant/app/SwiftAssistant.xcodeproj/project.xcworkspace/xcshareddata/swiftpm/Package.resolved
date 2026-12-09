@@ -7,7 +7,7 @@
       "location" : "https://github.com/GetStream/stream-chat-swift",
       "state" : {
         "branch" : "develop",
-        "revision" : "be3e9db9a5ad93a36f4b6e2ddfe45c63edc1e4d9"
+        "revision" : "cf9079d7f35527998a4b5e4258608d981917300c"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/GetStream/stream-core-swift.git",
       "state" : {
-        "revision" : "527ac769e8ee8c4d8ca6e62eb8c320d290c090c1",
-        "version" : "0.15.0"
+        "revision" : "880e48dc91ea15de2f104ae4f6da38d185846a0d",
+        "version" : "0.18.0"
       }
     },
     {

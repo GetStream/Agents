@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -147,7 +148,7 @@ func (s *SearchSuite) TestACallerThatHangsUpMidSearchIsNoServerError() {
 	s.Require().NoError(err)
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.base()+"/v1/search", bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL(s.serverClient.base(), "/v1/search"), bytes.NewReader(encoded))
 	s.Require().NoError(err)
 	request.Header = s.serverClient.header.Clone()
 	request.Header.Set("Content-Type", "application/json")
@@ -191,6 +192,17 @@ func (s *SearchSuite) TestACostLabelThatIsNotOneIsRefused() {
 		Query: "how much does a call cost", Tags: &map[string]string{"not a key": "x"}})
 
 	s.Equal(http.StatusBadRequest, status)
+}
+
+func (s *SearchSuite) TestARouterWithNoSearchModelIsNotConfigured() {
+	streams := *s.streams
+	streams.Search = nil
+	node, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Streams = &streams })
+
+	status, body := s.serverClient.on(node).call(http.MethodPost, "/v1/search", SearchRequest{Query: "how much does a call cost"})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	s.Contains(string(body), `"code":"not_configured"`)
 }
 
 func (s *SearchSuite) TestAnybodyHoldingTheAppsKeyMayAskAQuestion() {

@@ -839,7 +839,7 @@ func (s *RoutingSuite) TestTagsAcceptWhateverKeysTheCustomerChooses() {
 
 func (s *RoutingSuite) TestTagsRejectTooManyLabels() {
 	tags := Tags{}
-	for i := range tagLimit + 1 {
+	for i := range TagLimit + 1 {
 		tags[fmt.Sprintf("key%d", i)] = "value"
 	}
 	s.ErrorContains(tags.Validate(), "at most 16 tags")
@@ -1195,7 +1195,7 @@ func (s *RoutingSuite) TestABuildFailureThatIsNotAnOverwriteStillFailsOver() {
 // writing to them.
 func (s *RoutingSuite) capturingStats(router *Router[*stubProvider]) *Writer {
 	router.recorder.Close()
-	writer := &Writer{live: &live.Client{}, queue: make(chan queued, 16)}
+	writer := &Writer{live: &live.Client{}, queue: make(chan *queued, 16)}
 	router.recorder = &Recorder{pricer: router.recorder.pricer, writer: writer}
 	return writer
 }

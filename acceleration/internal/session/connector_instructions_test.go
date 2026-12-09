@@ -24,6 +24,7 @@ type ConnectorInstructionsSuite struct {
 }
 
 func TestConnectorInstructionsSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConnectorInstructionsSuite))
 }
 

@@ -40,8 +40,7 @@ func (s *regionSuite) SetupTest() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/settings/app", func(w http.ResponseWriter, r *http.Request) {
 		if r.Host != s.host ||
-			r.Header.Get(stream.APIKeyHeader) != "test-key" ||
-			r.Header.Get(stream.AuthTypeHeader) != stream.AuthTypeJWT ||
+			r.URL.Query().Get(stream.APIKeyParam) != "test-key" ||
 			r.Header.Get(stream.AuthorizationHeader) == "" {
 			http.Error(w, "expected an authenticated regional request", http.StatusUnauthorized)
 			return
@@ -207,6 +206,13 @@ func refuseWith(code, region string) http.HandlerFunc {
 	return refuse(http.StatusForbidden, code, region)
 }
 
+// withoutQuery is a socket URL without the ?api_key= that an authenticated backend adds, so a
+// test compares only the router and the path.
+func withoutQuery(raw string) string {
+	before, _, _ := strings.Cut(raw, "?")
+	return before
+}
+
 func serveSettings(w http.ResponseWriter, _ *http.Request) {
 	answer(w, http.StatusOK, acceleration.AppSettings{Stream: acceleration.StreamSettings{
 		Tenancy: "app", WritesInto: "customer_app", ChannelType: "present", CallType: "present",
@@ -232,7 +238,7 @@ func (s *followSuite) TestARefusalIsRetriedOnTheNamedRegionAndThatRegionIsKept()
 	}
 
 	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
-	s.Equal("wss://"+otherHost+"/v1/stream", api.Backend().SocketURL("/v1/stream"))
+	s.Equal("wss://"+otherHost+"/v1/stream", withoutQuery(api.Backend().SocketURL("/v1/stream")))
 }
 
 func (s *followSuite) TestAClientMadeFromTheOneThatWasSentThereStartsThere() {
@@ -312,7 +318,7 @@ func (s *followSuite) TestAnAnswerThatIsNotAWrongRegionIsReturnedUntouched() {
 			s.Require().ErrorAs(err, &refused)
 			s.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusBadRequest}, refused.Status)
 			s.Equal([]string{homeHost}, s.hostsSeen())
-			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+			s.Equal("wss://"+homeHost+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 		})
 	}
 }
@@ -390,7 +396,7 @@ func (s *followSuite) TestASecondWrongRegionIsReturnedAndNothingIsKept() {
 	// Each call goes to its own host and then once to the host it was sent to, and neither
 	// answer moves the client.
 	s.Equal([]string{homeHost, otherHost, homeHost, otherHost}, s.hostsSeen())
-	s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+	s.Equal("wss://"+homeHost+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 }
 
 func (s *followSuite) TestASecondWrongRegionWithoutAnotherRegionKeepsNothing() {
@@ -413,7 +419,7 @@ func (s *followSuite) TestASecondWrongRegionWithoutAnotherRegionKeepsNothing() {
 			}
 
 			s.Equal([]string{homeHost, otherHost, homeHost, otherHost}, s.hostsSeen())
-			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+			s.Equal("wss://"+homeHost+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 		})
 	}
 }
@@ -433,7 +439,7 @@ func (s *followSuite) refusedTwiceOnRegion(backend stream.Backend) {
 	}
 
 	s.Equal([]string{regional, regional}, s.hostsSeen())
-	s.Equal("wss://"+regional+"/x", api.Backend().SocketURL("/x"))
+	s.Equal("wss://"+regional+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 }
 
 func (s *followSuite) TestABackendSetToARegionIsNotMoved() {
@@ -464,7 +470,7 @@ func (s *followSuite) TestAFailureOfTheRetryIsTheFailureReturned() {
 	s.Require().ErrorAs(err, &refused)
 	s.Equal(http.StatusUnauthorized, refused.Status)
 	// The region was right even though the credential was not, so the next call goes there.
-	s.Equal("wss://"+otherHost+"/x", api.Backend().SocketURL("/x"))
+	s.Equal("wss://"+otherHost+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 }
 
 func (s *followSuite) TestCallsAtTheSameTimeAllEndUpOnTheNamedRegion() {
@@ -577,7 +583,7 @@ func (s *followSuite) TestAFailureToReachEitherHostIsTheErrorReturned() {
 			_, err = api.Settings().App(s.T().Context())
 
 			s.ErrorContains(err, "connection reset")
-			s.Equal("wss://"+homeHost+"/x", api.Backend().SocketURL("/x"))
+			s.Equal("wss://"+homeHost+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 		})
 	}
 }
@@ -630,12 +636,12 @@ func (s *followSuite) TestABackendThatIsNeverResolvedKeepsTheRegion() {
 	s.Equal([]string{homeHost, otherHost, otherHost}, s.hostsSeen())
 	backend, err := pipeline.Backend()
 	s.Require().NoError(err)
-	s.Equal("wss://"+otherHost+"/x", backend.SocketURL("/x"))
+	s.Equal("wss://"+otherHost+"/x", withoutQuery(backend.SocketURL("/x")))
 }
 
 func (s *followSuite) TestACopyForAnotherAppOrRouterStartsAtItsOwnURL() {
 	s.hosts[homeHost] = func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(stream.APIKeyHeader) == s.app {
+		if r.URL.Query().Get(stream.APIKeyParam) == s.app {
 			refuseWith(stream.WrongRegionCode, "https://"+otherHost)(w, r)
 			return
 		}
@@ -657,9 +663,9 @@ func (s *followSuite) TestACopyForAnotherAppOrRouterStartsAtItsOwnURL() {
 	s.Require().NoError(err)
 
 	s.Equal([]string{homeHost, otherHost, homeHost, "router.example.com"}, s.hostsSeen())
-	s.Equal("wss://"+homeHost+"/x", anotherApp.SocketURL("/x"))
-	s.Equal("wss://router.example.com/x", anotherRouter.SocketURL("/x"))
-	s.Equal("wss://"+otherHost+"/x", api.Backend().SocketURL("/x"))
+	s.Equal("wss://"+homeHost+"/x", withoutQuery(anotherApp.SocketURL("/x")))
+	s.Equal("wss://router.example.com/x", withoutQuery(anotherRouter.SocketURL("/x")))
+	s.Equal("wss://"+otherHost+"/x", withoutQuery(api.Backend().SocketURL("/x")))
 }
 
 func (s *followSuite) TestAKeptRegionThatNamesItselfIsNotSentTheRequestTwice() {

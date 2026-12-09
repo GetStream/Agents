@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 import 'device_tools.dart';
 

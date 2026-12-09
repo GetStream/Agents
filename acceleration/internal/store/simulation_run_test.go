@@ -4,7 +4,21 @@ package store
 
 import (
 	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
+
+// Defect: the store stored the error of a run without its code.
+func (s *StoreSuite) TestARunFinishedWithAnErrorKeepsItsCode() {
+	run := s.startedRun("app", time.Minute)
+	run.State, run.Error, run.ErrorCode = SimulationErrored, "could not queue simulation run", errcode.InternalError
+
+	s.Require().NoError(s.store.SimulationRuns.Finish(s.ctx, run))
+
+	found, err := s.store.SimulationRuns.Get(s.ctx, "app", run.ID)
+	s.Require().NoError(err)
+	s.Equal(errcode.InternalError, found.ErrorCode)
+}
 
 func (s *StoreSuite) TestAnotherCustomersFinishOfASimulationRunIdChangesNothing() {
 	run := s.startedRun("app", time.Minute)
@@ -42,6 +56,7 @@ func (s *StoreSuite) TestARunWhoseRouterStoppedRenewingIsWrittenOff() {
 	found, err := s.store.SimulationRuns.Get(s.ctx, "app", run.ID)
 	s.Require().NoError(err)
 	s.Equal(SimulationErrored, found.State)
+	s.Equal(errcode.Unavailable, found.ErrorCode, "the run can be started again")
 	cases, err := s.store.SimulationCases.Select(s.ctx, run.ID)
 	s.Require().NoError(err)
 	s.Equal(SimulationCancelled, cases[0].State, "nobody is going to have the conversation")

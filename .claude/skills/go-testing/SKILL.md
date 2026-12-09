@@ -22,8 +22,19 @@ description: How Go tests are written in acceleration/ and sdks/go. Read before 
 Read the file for what you are testing:
 
 - [controllers.md](controllers.md): HTTP operations in `internal/api`, run against the whole router with `RouterSuite`. Who may call an endpoint, whose a resource is, fixtures, parallel suites.
-- [store.md](store.md): the models and queries in `internal/store`, run against Postgres with `StoreSuite`.
+- [store.md](store.md): the models and queries in `internal/store`, run against Postgres with `StoreSuite`, or any store-backed suite in other packages using `storetest.Suite`, `storetest.SeededSuite`, and `storetest.ShardedSuite`.
 - [ai-routing.md](ai-routing.md): STT, TTS, STS, LLM, search and the other AI providers and their routers. One shared suite per kind of AI that every provider embeds.
+
+## Parallel safety & guardrails
+
+Integration packages run in parallel (`go test -tags integration -p 4 -parallel 12 ./...`) against one shared Postgres server and one shared Redis server. Every new test suite must follow these rules (enforced automatically by `internal/testenv/conventions_test.go`):
+
+- **Database isolation**: never share a mutable database across suites or packages. Embed `storetest.Suite`, `storetest.SeededSuite`, or `storetest.ShardedSuite` (or clone a template via `storetest.*Database`) so each suite/worker gets its own cloned `_test` database (~15ms) with dirty-table cleanup instead of truncating all ~120 tables.
+- **Immutable seed data**: when tests need baseline organizations, apps, agent configs, or users, embed `storetest.SeededSuite` instead of inserting the same records in every test. Seed rows are inserted once into the template DB and locked with Postgres `BEFORE UPDATE/DELETE/TRUNCATE` triggers; read-only tests dirty zero tables, and child rows are cleaned between tests while seed rows remain intact.
+- **Redis DB 0 + key prefixes**: stay on Redis database `0` everywhere. Never select a non-zero Redis DB (`SelectDB`, `asynq.RedisClientOpt.DB`), never call `FLUSHDB`/`FLUSHALL`, and never scan with bare `KEYS *`. Isolate keys with `store.Redis.KeyPrefix` (and unique Asynq queue names per suite/process) and clean only your own prefix with `UNLINK`.
+- **Connection pool caps**: cap test Postgres pools (`MaxOpenConns: 5`, `MaxLockConns: 4` — handled automatically by `storetest.Suite`) and never set `SetMaxIdleConns(M)` lower than `SetMaxOpenConns(N)`, which causes TCP `TIME_WAIT` / `EOF` churn under parallel bursts.
+- **No process-global mutations in parallel tests**: never call `slog.SetDefault` or assert on `runtime.NumGoroutine` in a file that runs tests in parallel; pass an explicit `*slog.Logger` to the component under test instead.
+- **No global caches mutated per test**: keep batchers, retry trackers, and loggers per-instance (never package globals), and share read-only compilation caches (e.g. `wazero.NewCompilationCache`) across parallel tests.
 
 ## Before you push
 

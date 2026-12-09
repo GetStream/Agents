@@ -8,6 +8,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions/controller"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -60,8 +62,9 @@ type listSessionToolsResponse struct {
 
 // OfferedTools The tools a session's conversation model is offered, as they are sent to it.
 type OfferedTools struct {
-	Tools  []OfferedTool `json:"tools" doc:"Every tool, in the order the model is offered them."`
-	Tokens int64         `json:"tokens" doc:"Roughly what offering them all costs on every request, in tokens."`
+	Tools                []OfferedTool `json:"tools" doc:"Every tool, in the order the model is offered them."`
+	Tokens               int64         `json:"tokens" doc:"Roughly what offering them all costs on every request, in tokens."`
+	UngroupedWorkerTools *[]string     `json:"ungrouped_worker_tools,omitempty" doc:"The names of the tools a connected worker hosted when the session opened that the model is not offered, because no tool group of the agent names them. Absent for a session the router no longer holds."`
 }
 
 func (*OfferedTools) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -84,25 +87,21 @@ func (*OfferedTool) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 	return schema
 }
 
-func (s *Server) registerSessionTools(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerSessionTools(route *apirouting.Router) {
+	route.Get("/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listSessionTools",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/sessions/{id}/tools",
 		Summary:     "List the tools a session's model is offered",
 		Description: "The tools the conversation model is offered on every request, with the description " +
 			"and schema each is sent with: the agent's own, its connectors' and the built-in ones this " +
 			"session can carry out, each with where it came from. A worker's tools are here only if a " +
-			"worker hosting them was connected when the session opened, so a session missing them was " +
-			"opened while none was. A session the router no longer holds answers what it was offered " +
-			"when it last opened; one that ended before that was kept, or kept nothing, is a 404.",
+			"worker hosting them was connected when the session opened and a tool group of the agent " +
+			"names them; `ungrouped_worker_tools` names those that no group names. A session the router " +
+			"no longer holds answers what it was offered when it last opened; one that ended before that was kept, or kept nothing, is a 404.",
 		Responses: map[string]*huma.Response{"200": {Description: "The tools"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
-	}, s.listSessionTools)
-	register(api, huma.Operation{
+	}, s.listSessionTools))
+	route.Post("/agents/sessions/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "addSessionTools",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/sessions/{id}/tools",
 		Summary:       "Give a running session more of the caller's tools",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Declares tools on a running session as though they had been declared when it was " +
@@ -126,11 +125,9 @@ func (s *Server) registerSessionTools(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.addSessionTools)
-	register(api, huma.Operation{
+	}, s.addSessionTools))
+	route.Delete("/agents/sessions/{id}/tools/{name}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "removeSessionTool",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/sessions/{id}/tools/{name}",
 		Summary:       "Withdraw one of the caller's tools from a running session",
 		DefaultStatus: http.StatusNoContent,
 		Description: "The model is no longer offered the tool from the next turn. The change waits for " +
@@ -145,7 +142,7 @@ func (s *Server) registerSessionTools(api huma.API) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound},
 		Extensions: map[string]any{clientAccessibleExtension: true},
-	}, s.removeSessionTool)
+	}, s.removeSessionTool))
 }
 
 // addSessionTools gives a running session's caller more tools.
@@ -156,7 +153,7 @@ func (s *Server) addSessionTools(ctx context.Context, request *addSessionToolsRe
 	}
 	tools := make([]harness.Tool, 0, len(request.Body.Tools))
 	for _, tool := range request.Body.Tools {
-		tools = append(tools, toolOf(tool))
+		tools = append(tools, controller.ToHarnessTool(tool))
 	}
 	return nil, toolsChanged(live.AddTools(ctx, tools))
 }
@@ -197,7 +194,7 @@ func toolsChanged(err error) error {
 		return errToolsFixed
 	case errors.Is(err, agent.ErrSpeechEnded):
 		return unavailable(agent.ErrSpeechEnded.Error())
-	case dependencyFailed(err):
+	case session.DependencyFailed(err):
 		// A speech-to-speech model given its tools over its connection, which failed.
 		return err
 	default:
@@ -237,6 +234,10 @@ func (s *Server) listSessionTools(ctx context.Context, request *listSessionTools
 	}
 
 	offered := OfferedTools{Tools: []OfferedTool{}}
+	if found.Live != nil {
+		ungrouped := append([]string{}, found.Live.UngroupedWorkerTools()...)
+		offered.UngroupedWorkerTools = &ungrouped
+	}
 	for _, tool := range tools {
 		tokens := llm.ToolTokens(tool)
 		one := OfferedTool{

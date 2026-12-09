@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -102,8 +103,9 @@ type Stat struct {
 	// code. It is not stored: an estimate for it is counted as a cut, not as usage lost.
 	Interrupted bool
 	// HedgeLost marks a timeout that is the first of two hedged requests, still silent when the
-	// other answered. It is not stored, and its row and health are any timeout's: only
-	// router_requests_total counts it as hedge_lost, so a timeout there is a deadline run past.
+	// other answered. Its row and health are any timeout's: only router_requests_total counts it
+	// as hedge_lost, so a timeout there is a deadline run past, and the row's hedge_lost
+	// attribute (AttributeHedgeLost) keeps its agent log row from reading as a failure.
 	HedgeLost    bool
 	ErrorCode    string
 	ErrorMessage string
@@ -185,12 +187,14 @@ const (
 
 // Work started to cut latency and possibly thrown away is billed like any other, and tagged so
 // it can be found: AttributeSpeculation is the id every speculative reply to one turn of the
-// caller's shares, AttributeHedge the id of a request asked of two providers at once, and
-// AttributeKept "true" on the attempt whose response was used and "false" on one thrown away.
+// caller's shares, AttributeHedge the id of a request asked of two providers at once,
+// AttributeKept "true" on the attempt whose response was used and "false" on one thrown away,
+// and AttributeHedgeLost "true" on a hedge's first attempt that lost it in silence (HedgeLost).
 const (
 	AttributeSpeculation = "speculation"
 	AttributeHedge       = "hedge"
 	AttributeKept        = "kept"
+	AttributeHedgeLost   = store.HedgeLostAttribute
 )
 
 // MeasuredByRouter marks the stat's quantities as the router's own measure, which is the bill
@@ -234,7 +238,7 @@ const ErrorCancelled = store.ErrorCancelled
 // had said nothing when the other answered included, which counts against its provider's
 // health as a stall but is counted under its own outcome (Stat.HedgeLost). It failed, and what
 // the provider generated until then is billed.
-const ErrorTimeout = "timeout"
+const ErrorTimeout = errcode.Timeout
 
 // ErrorRefused is the ErrorCode of a response the prompt injection screen refused. The
 // provider answered as asked, so it is kept out of its health as a cancelled request is.
@@ -243,7 +247,7 @@ const ErrorRefused = store.ErrorRefused
 // ErrorKeyRefused is the ErrorCode of work on a customer's own key (BYOK) that the vendor refused
 // the key for: revoked, mistyped, or without access to the model. It is the customer's to fix,
 // and like every failure on their key it is kept out of the vendor's health.
-const ErrorKeyRefused = "key_refused"
+const ErrorKeyRefused = errcode.KeyRefused
 
 // Recorder prices stats and hands them to a Writer, which writes them to Postgres and Redis
 // off the request path. A conversation must never wait on a database, so recording only

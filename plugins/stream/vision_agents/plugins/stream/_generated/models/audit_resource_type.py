@@ -3,10 +3,12 @@ from enum import StrEnum
 
 class AuditResourceType(StrEnum):
     AGENT_CONFIG = "agent_config"
+    APP = "app"
     END_USER = "end_user"
     KNOWLEDGE = "knowledge"
     KNOWLEDGE_URL = "knowledge_url"
     LIMIT = "limit"
+    ORGANIZATION = "organization"
     PLUGIN = "plugin"
     POLICY = "policy"
     PRICE_LIST = "price_list"

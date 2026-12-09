@@ -1,5 +1,5 @@
 import SwiftUI
-import StreamAgents
+import StreamAgentsCore
 
 /// Talks to the agent, in writing or out loud.
 ///

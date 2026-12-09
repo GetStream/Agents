@@ -1,7 +1,7 @@
 import CoreLocation
 import EventKit
 import Foundation
-import StreamAgents
+import StreamAgentsCore
 
 /// What the agent can ask this phone: the time and place, the calendar and reminders, and to
 /// send an email from the person's Gmail.
@@ -140,7 +140,6 @@ enum DeviceTools {
         return "Added the reminder \"\(title)\"."
     }
 
-    /// A day as YYYY-MM-DD, in the person's timezone.
     /// Sends an email from the person's Gmail, once they say it may.
     ///
     /// Google's Gmail MCP server writes drafts but cannot send, so sending is a tool here: the
@@ -172,10 +171,11 @@ enum DeviceTools {
         guard !to.isEmpty, !body.isEmpty else {
             throw ToolFailure("An email needs someone to go to and a body.")
         }
-        _ = try await Gmail.send(to: to, subject: subject, body: body)
+        try await Gmail.send(to: to, subject: subject, body: body)
         return "Sent \"\(subject)\" to \(to) from their Gmail."
     }
 
+    /// A day as YYYY-MM-DD, in the person's timezone.
     private static let isoDay = Date.ISO8601FormatStyle(timeZone: .current).year().month().day()
 }
 

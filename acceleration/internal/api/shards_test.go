@@ -128,7 +128,7 @@ func (s *CrossShardSessionSuite) TestAnApprovalInAConversationOnlyAnotherCustome
 		Hold(s.T().Context(), "another-customer", 0, s.utils.uuid(), "", cid)
 	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/conversations/"+cid+"/tool_approvals", body)
 
-	s.Require().Equal(http.StatusNotFound, wantStatus)
+	s.Require().Equal(http.StatusConflict, wantStatus)
 	s.Equal(wantStatus, status, "the answer tells another customer's conversation from none")
 	s.Equal(wantMessage, message)
 	s.Empty(carried)

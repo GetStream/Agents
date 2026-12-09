@@ -247,7 +247,10 @@ type Manager struct {
 	// kickScheduler wakes the scheduled-task worker after a scheduling tool
 	// makes or changes a task (SetSchedulerKick); nil where no worker runs.
 	kickScheduler func()
-	closed        bool
+	// templates sends WhatsApp templates for a thread. It is set with SetWhatsAppTemplates; while it
+	// is nil, no session offers the tool.
+	templates WhatsAppTemplates
+	closed    bool
 	// stopping is set as Shutdown starts.
 	stopping atomic.Bool
 	// closing counts the sessions taken off the map whose Close has not returned. They are
@@ -422,6 +425,42 @@ func (m *Manager) channelTeam(ctx context.Context, spec Spec) (string, error) {
 	return spec.ConfigTeam, nil
 }
 
+// resolveThreadChannel keeps every session but the customer's backend out of a thread channel
+// (internal/channelbridge), and binds the backend's own text session there. An unset kind counts as a device.
+func (m *Manager) resolveThreadChannel(ctx context.Context, spec *Spec) (_ context.Context, barredChannel string) {
+	keyed := spec.KeyedAgentID()
+	folded := strings.ToLower(strings.TrimSpace(keyed))
+	if m.options.Store == nil || spec.ConversationID != "" || !strings.HasPrefix(folded, persistent.ThreadChannelPrefix) {
+		return ctx, ""
+	}
+	cid := streamapp.AgentChannelType + ":" + keyed
+	serverSide := spec.CallerKind.IsServer()
+	thread, err := m.options.Store.ChannelThreads.Get(ctx, folded)
+	if err != nil && !errors.Is(err, store.ErrNoChannelThread) {
+		// Whether it is a thread channel is not known, so a device is kept out of it.
+		m.logger.Error("could not tell whether an agent id names a thread channel", "channel", keyed, "error", err)
+		if !serverSide {
+			return ctx, cid
+		}
+		return ctx, ""
+	}
+	if err != nil || thread.CustomerID != spec.CustomerID {
+		return ctx, ""
+	}
+	if !serverSide {
+		return ctx, cid
+	}
+	// The backend opens the thread channel by its exact id, as at base.
+	if !spec.Text || !spec.PersistConversation || keyed != thread.ChannelID {
+		return ctx, ""
+	}
+	spec.ConversationID = cid
+	spec.Thread = true
+	// A resumed conversation names its own agent (Spec.Normalize).
+	spec.AgentID = ""
+	return persistent.RouterOpensThread(ctx, spec.ConversationID), ""
+}
+
 // Create joins a call and returns the session running it.
 //
 // The agent is joined before this returns, so a caller that gets a session back has one
@@ -430,6 +469,7 @@ func (m *Manager) channelTeam(ctx context.Context, spec Spec) (string, error) {
 func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure error) {
 	began := time.Now()
 	generated := spec.ID == ""
+	ctx, barredChannel := m.resolveThreadChannel(ctx, &spec)
 	if err := spec.Normalize(); err != nil {
 		return nil, stack.Wrap(err)
 	}
@@ -487,7 +527,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 			return nil, stack.Wrap(err)
 		}
 		// A session's channel is named after it, and a thread channel's id is taken by the
-		// external thread it holds. Compared case-folded, as threadConversation does.
+		// external thread it holds. Compared case-folded, as resolveThreadChannel does.
 		if folded := strings.ToLower(spec.ID); !taken && strings.HasPrefix(folded, persistent.ThreadChannelPrefix) {
 			// Why: to an end user's device every id shaped like a thread channel's is taken, so
 			// the answer does not tell it whether a thread channel has the id. Counted only
@@ -785,6 +825,11 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	created.toolCalls.approves = created.approves
 	created.toolCalls.titles = created.toolTitle
+	// The kept steps are titled as the live events are, from every tool the session offers:
+	// the workers' join the caller's below, after the conversation was told the caller's.
+	if conv != nil {
+		conv.TitleTools(created.toolTitle)
+	}
 	created.tools = newBridge(
 		time.Duration(spec.ToolTimeoutMs)*time.Millisecond,
 		spec.Tools,
@@ -798,7 +843,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	sources := map[string]ToolSource{}
 	markTools(sources, tools, ToolFromSession)
 	var callers agent.ToolRunner = created.tools
-	tools, callers = m.hostedTools(spec, loading, created.id, hostedProgress{created}, tools, callers)
+	tools, callers, created.ungroupedWorkerTools = m.hostedTools(spec, loading, created.id, hostedProgress{created}, tools, callers)
 	markTools(sources, tools[len(spec.Tools):], ToolFromWorker)
 	tools, callers = moderationTools(spec, stream, tools, callers)
 	if line != nil || m.reading(spec) || m.searching(spec) || spec.endsCalls() {
@@ -843,7 +888,22 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		}
 		scheduling.approvals.changed = created.trackToolCall
 		scheduling.approvals.wait = m.options.Connectors.ApprovalWait
+		scheduling.approvals.poll = m.options.Connectors.LoginPoll
 		created.scheduling = scheduling
+	}
+	templates, offered, err := m.templateRunner(ctx, spec, tools, conv)
+	if err != nil {
+		// The template tool is optional, so a failed lookup opens the session without it rather
+		// than leave the person's message unanswered.
+		m.logger.Warn("could not read the WhatsApp templates of a thread's line; the session opens without send_whatsapp_template",
+			"session", created.id, "channel", spec.ThreadChannel, "error", err)
+		created.templatesUnread = true
+	}
+	if templates != nil {
+		tools = append(tools, offered...)
+		templates.next = runner
+		runner = templates
+		created.templates = templates
 	}
 	// The dispatcher goes in front, so the names it opened are its own whatever else the
 	// session offers.
@@ -869,6 +929,12 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		runner = newProgressiveRunner(runner, created.summarised)
 	}
 	created.otherTools = slices.Clone(tools[len(spec.Tools):])
+	// A thread session that offers no tools is handed its replies as text unless a level set
+	// include_tools (Manager.restoring): some providers refuse a request whose history holds
+	// tool calls when it defines no tools. Only a thread session gets tool calls with it unset.
+	if spec.ResumeHistory.IncludeTools == nil && len(tools) == 0 {
+		previous = textOnly(previous)
+	}
 
 	var toolStarted func(agent.ToolStarted)
 	if conv != nil {
@@ -1043,16 +1109,17 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 
 	// A transcript is written into the conversation's channel, else the agent id's
 	// (chatlog.Options.Channel). One a device asked for under a thread channel's agent id is
-	// not written there (persistent.BarThread).
+	// not written there (resolveThreadChannel).
 	written := spec.ConversationID
 	if written == "" {
 		written = streamapp.AgentChannelType + ":" + spec.AgentID
 	}
+	barred := barredChannel != "" && barredChannel == written
 	// Where the transcript actually goes, as the transcript factory picks it.
-	if !persistent.Barred(ctx, written) {
+	if !barred {
 		created.transcribedInto = spec.TranscriptChannel()
 	}
-	if m.options.Transcript != nil && !spec.Incognito && !persistent.Barred(ctx, written) {
+	if m.options.Transcript != nil && !spec.Incognito && !barred {
 		// A transcript that cannot be opened is not a reason to refuse the call. What was
 		// said is worth keeping; it is not worth not having the conversation for.
 		created.transcribe = func(ctx context.Context, spec Spec) Transcript {
@@ -2172,6 +2239,7 @@ func (m *Manager) FlushRecords(ctx context.Context) error {
 // tasks, and what it taught the memory store. Whoever asks has to have checked the session is
 // the owner's, since one that ended is no longer here to check against.
 func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
+	started := time.Now()
 	if _, err := m.Close(id, owner); err != nil {
 		return err
 	}
@@ -2184,7 +2252,14 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	}
 	// The memories go before the row, so a store that fails keeps the session to delete again.
 	if m.options.Memory != nil && m.mayRemember(ctx, owner.CustomerID, id) {
-		if err := m.options.Memory.For(forgetting(ctx, owner.CustomerID)).ForgetRun(ctx, owner.CustomerID, id); err != nil {
+		// Why: a deletion forwarded to the node running the session is given 30 s by the node
+		// it reached first (forwardTimeout in internal/api), and closing the session can take
+		// most of it. The store waits for what it is still extracting only within what is left;
+		// one that runs out is unavailable (memoryFailed is given ctx, not this deadline), and
+		// the session is kept to delete again.
+		forgetCtx, cancel := context.WithDeadline(ctx, started.Add(deleteWithin))
+		defer cancel()
+		if _, err := m.options.Memory.For(forgetting(ctx, owner.CustomerID)).ForgetRun(forgetCtx, owner.CustomerID, id); err != nil {
 			return memoryFailed(ctx, err)
 		}
 	}
@@ -2198,6 +2273,10 @@ func (m *Manager) Delete(ctx context.Context, id string, owner Owner) error {
 	}
 	return m.options.Store.Sessions.Delete(ctx, owner.CustomerID, id)
 }
+
+// deleteWithin is how long after Delete starts the memory store has to forget the session, under
+// the 30 s a forwarded deletion is given, keeping the rest for deleting its tasks and its row.
+const deleteWithin = 25 * time.Second
 
 // mayRemember is whether a session could have taught the memory store anything. Only a row
 // saying it was opened without a memory user id says no: asking the store to forget is a
@@ -2216,13 +2295,14 @@ func (m *Manager) mayRemember(ctx context.Context, customerID, id string) bool {
 }
 
 // TruncateMemories deletes everything remembered about one of the customer's users, from
-// every session and every agent.
+// every session and every agent, and says how many memories it deleted: the user's, and those
+// of the guests the user claimed that were not moved to the user yet.
 //
 // The copies of the user's hidden branches go with them: they are what the user said as much
-// as what was learned from it.
-func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID string) error {
+// as what was learned from it. They are not memories, and are not counted.
+func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID string) (int, error) {
 	if m.options.Memory == nil {
-		return stack.Wrap(ErrNoMemory)
+		return 0, stack.Wrap(ErrNoMemory)
 	}
 	// A claimed guest's memories are the account's, moved or not: the guests of the moves
 	// naming the user are truncated with the user's. The moves are deleted only once that
@@ -2231,11 +2311,11 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 	truncating := []string{userID}
 	if m.options.Store != nil {
 		if _, err := m.options.Store.BranchMessages.DeleteUser(ctx, customerID, userID); err != nil {
-			return err
+			return 0, err
 		}
 		guests, err := m.options.Store.GuestMemoryMoves.Naming(ctx, customerID, userID)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		for _, guest := range guests {
 			if !slices.Contains(truncating, guest) {
@@ -2244,20 +2324,23 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 		}
 	}
 	owned := m.options.Memory.For(forgetting(ctx, customerID))
+	deletedMemories := 0
 	for _, truncated := range truncating {
-		if err := owned.Truncate(ctx, customerID, truncated); err != nil {
-			return memoryFailed(ctx, err)
+		count, err := owned.Truncate(ctx, customerID, truncated)
+		deletedMemories += count
+		if err != nil {
+			return deletedMemories, memoryFailed(ctx, err)
 		}
 	}
 	if m.options.Store == nil {
-		return nil
+		return deletedMemories, nil
 	}
 	// A pass that held its move through the truncate may have copied under the account since,
 	// and a move queued meanwhile names a guest not truncated yet: once the moves are gone,
 	// what they named is truncated again.
 	deleted, err := m.options.Store.GuestMemoryMoves.DeleteFor(ctx, customerID, userID)
 	if err != nil || len(deleted) == 0 {
-		return err
+		return deletedMemories, err
 	}
 	for _, guest := range deleted {
 		if !slices.Contains(truncating, guest) {
@@ -2265,20 +2348,35 @@ func (m *Manager) TruncateMemories(ctx context.Context, customerID, userID strin
 		}
 	}
 	for _, truncated := range truncating {
-		if err := owned.Truncate(ctx, customerID, truncated); err != nil {
-			return memoryFailed(ctx, err)
+		count, err := owned.Truncate(ctx, customerID, truncated)
+		deletedMemories += count
+		if err != nil {
+			return deletedMemories, memoryFailed(ctx, err)
 		}
 	}
-	return nil
+	return deletedMemories, nil
 }
 
-// ForgetSession deletes what one session learned. Whoever asks has to have checked the
-// session is the customer's: the id alone says nothing about whose it is.
-func (m *Manager) ForgetSession(ctx context.Context, customerID, sessionID string) error {
+// ForgetSession deletes what one session learned, and says how many memories it deleted.
+// Whoever asks has to have checked the session is the customer's: the id alone says nothing
+// about whose it is.
+func (m *Manager) ForgetSession(ctx context.Context, customerID, sessionID string) (int, error) {
 	if m.options.Memory == nil {
-		return stack.Wrap(ErrNoMemory)
+		return 0, stack.Wrap(ErrNoMemory)
 	}
-	return memoryFailed(ctx, m.options.Memory.For(forgetting(ctx, customerID)).ForgetRun(ctx, customerID, sessionID))
+	deleted, err := m.options.Memory.For(forgetting(ctx, customerID)).ForgetRun(ctx, customerID, sessionID)
+	return deleted, memoryFailed(ctx, err)
+}
+
+// ListMemories reads a page of what is remembered about one of the customer's users, or of
+// what one of its sessions learned. Whoever asks has to have checked that the caller may read
+// them: a user id or a session id alone says nothing about whose it is.
+func (m *Manager) ListMemories(ctx context.Context, customerID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	if m.options.Memory == nil {
+		return memory.Listed{}, stack.Wrap(ErrNoMemory)
+	}
+	listed, err := m.options.Memory.For(forgetting(ctx, customerID)).List(ctx, customerID, of, page)
+	return listed, memoryFailed(ctx, err)
 }
 
 // forgetting is who deleting a customer's memories is recorded for: the customer, and whoever
@@ -2301,16 +2399,21 @@ func (m *Manager) Shutdown() error {
 	m.mu.Unlock()
 
 	// Each close may wait for the agent to finish speaking, so every session stops being
-	// billed before the first of them is closed.
+	// billed before the first of them is closed, and all of them halt concurrently rather than
+	// serialising every finishWithin wait behind the previous session.
 	for _, found := range running {
 		found.runtime.Stop()
 	}
-	var failures []error
-	for _, found := range running {
-		if err := found.halt(); err != nil {
-			failures = append(failures, err)
-		}
+	failures := make([]error, len(running))
+	var halting sync.WaitGroup
+	for i, found := range running {
+		halting.Add(1)
+		go func(idx int, sess *Session) {
+			defer halting.Done()
+			failures[idx] = sess.halt()
+		}(i, found)
 	}
+	halting.Wait()
 	m.ended.Wait()
 
 	// The recorders go last so the endings those closes queued are written rather than

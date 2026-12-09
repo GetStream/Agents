@@ -34,6 +34,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/memory"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/searchrouter"
@@ -623,7 +624,7 @@ func (t *recordedTranscriber) Transcribe(_ context.Context, recording stt.Record
 		case refuseForMoney:
 			return stt.Transcription{}, fmt.Errorf("stub: %w", policy.ErrBudgetSpent)
 		case failToTranscribe:
-			return stt.Transcription{}, errors.New("stub: the provider answered 500")
+			return stt.Transcription{}, providerfailure.Wrap(errors.New("stub: the provider answered 500"))
 		}
 		transcription.Text = string(said)
 	}
@@ -1335,20 +1336,35 @@ func (m *keptMemories) Remember(_ context.Context, scope memory.Scope, _ []llm.M
 	return memory.Billed{Requests: 1}, nil
 }
 
-func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory.Billed, error) {
+func (m *keptMemories) Truncate(_ context.Context, appID, userID string) (memory.Forgot, error) {
 	m.mu.Lock()
 	fails := m.truncateFails
 	m.mu.Unlock()
 	if fails {
-		return memory.Billed{}, errors.New("kept: usage quota exceeded")
+		return memory.Forgot{}, errors.New("kept: usage quota exceeded")
 	}
-	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.UserID == userID })
-	return memory.Billed{Requests: 1}, nil
+	deleted := m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.UserID == userID })
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}, Deleted: deleted}, nil
 }
 
-func (m *keptMemories) ForgetRun(_ context.Context, appID, runID string) (memory.Billed, error) {
-	m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.RunID == runID })
-	return memory.Billed{Requests: 1}, nil
+func (m *keptMemories) ForgetRun(_ context.Context, appID, runID string) (memory.Forgot, error) {
+	deleted := m.forget(func(kept memory.Scope) bool { return kept.AppID == appID && kept.RunID == runID })
+	return memory.Forgot{Billed: memory.Billed{Requests: 1}, Deleted: deleted}, nil
+}
+
+// List pages through the memories of one app that of names, in the order they were kept.
+func (m *keptMemories) List(_ context.Context, appID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var matching []memory.Kept
+	for _, kept := range m.kept {
+		if kept.AppID == appID && (of.UserID == "" || kept.UserID == of.UserID) && (of.RunID == "" || kept.RunID == of.RunID) {
+			matching = append(matching, memory.Kept{ID: kept.Extra["id"], UserID: kept.UserID, RunID: kept.RunID, AgentID: kept.AgentID})
+		}
+	}
+	from := min((page.Number-1)*page.Size, len(matching))
+	to := min(from+page.Size, len(matching))
+	return memory.Listed{Memories: matching[from:to], More: to < len(matching), Billed: memory.Billed{Requests: 1}}, nil
 }
 
 // MoveUser copies what is kept under fromUserID to toUserID, then deletes the originals, as
@@ -1442,7 +1458,8 @@ func (m *keptMemories) ForgetTurns(_ context.Context, appID, runID string, turnI
 func (m *keptMemories) Provider() string { return "kept" }
 func (m *keptMemories) Close() error     { return nil }
 
-func (m *keptMemories) forget(matches func(memory.Scope) bool) {
+// forget deletes the memories that match, and says how many.
+func (m *keptMemories) forget(matches func(memory.Scope) bool) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	left := m.kept[:0]
@@ -1451,7 +1468,9 @@ func (m *keptMemories) forget(matches func(memory.Scope) bool) {
 			left = append(left, kept)
 		}
 	}
+	deleted := len(m.kept) - len(left)
 	m.kept = left
+	return deleted
 }
 
 // remaining is every memory still held.

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/blob"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -224,6 +225,7 @@ func (s *ServiceSuite) TestAProviderThatRefusedTheRecordingsIsNotOfferedTheVoice
 	s.Require().Len(bindings, 1)
 	s.Equal(store.VoiceFailed, bindings[0].State)
 	s.Equal(prepareFailed, bindings[0].Error, "the voice endpoints answer with the binding's error")
+	s.Equal(errcode.ModelFailed, bindings[0].ErrorCode)
 	for _, vendor := range []string{"too quiet", "req-8f2c", "clone-3.internal", "http 422", "elevenlabs"} {
 		s.NotContains(bindings[0].Error, vendor)
 	}

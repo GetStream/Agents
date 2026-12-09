@@ -5,6 +5,8 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 )
 
 // A failed job's reason is read back by its caller, so the job keeps the one it was finished
@@ -18,13 +20,31 @@ func (s *StoreSuite) TestAFinishedRecordingKeepsTheReasonItFailedWith() {
 		job := Recording{CustomerID: "acme", Modality: "stt"}
 		s.Require().NoError(s.store.Recordings.Insert(s.ctx, &job))
 
-		s.Require().NoError(s.store.Recordings.Finish(s.ctx, job.CustomerID, job.ID, "deepgram", "nova", nil, reason))
+		s.Require().NoError(s.store.Recordings.Finish(s.ctx, job.CustomerID, job.ID, "deepgram", "nova", nil, reason, ""))
 
 		found, err := s.store.Recordings.Get(s.ctx, "acme", job.ID)
 		s.Require().NoError(err)
 		s.Equal(status, found.Status, reason)
 		s.Equal(reason, found.Error)
 	}
+}
+
+// Defect: the store stored the reason of a failed job without its code. A client then had only
+// the text to identify the failure.
+func (s *StoreSuite) TestAFinishedRecordingKeepsTheCodeItFailedWith() {
+	failed, completed := Recording{CustomerID: "acme", Modality: "stt"}, Recording{CustomerID: "acme", Modality: "stt"}
+	s.Require().NoError(s.store.Recordings.Insert(s.ctx, &failed))
+	s.Require().NoError(s.store.Recordings.Insert(s.ctx, &completed))
+
+	s.Require().NoError(s.store.Recordings.Finish(s.ctx, "acme", failed.ID, "deepgram", "nova", nil, RecordingFailure, errcode.ModelFailed))
+	s.Require().NoError(s.store.Recordings.Finish(s.ctx, "acme", completed.ID, "deepgram", "nova", nil, "", ""))
+
+	found, err := s.store.Recordings.Get(s.ctx, "acme", failed.ID)
+	s.Require().NoError(err)
+	s.Equal(errcode.ModelFailed, found.ErrorCode)
+	found, err = s.store.Recordings.Get(s.ctx, "acme", completed.ID)
+	s.Require().NoError(err)
+	s.Empty(found.ErrorCode)
 }
 
 func (s *StoreSuite) TestRecordingQueryBudgets() {
@@ -36,7 +56,7 @@ func (s *StoreSuite) TestRecordingQueryBudgets() {
 	s.withinQueryBudgets([]queryBudget{
 		{"Recordings.Insert", 1, 0, func() error { return s.store.Recordings.Insert(s.ctx, recording) }},
 		{"Recordings.Finish", 1, 0, func() error {
-			return s.store.Recordings.Finish(s.ctx, recording.CustomerID, recording.ID, "stub", "stub-tts", json.RawMessage(`{}`), "")
+			return s.store.Recordings.Finish(s.ctx, recording.CustomerID, recording.ID, "stub", "stub-tts", json.RawMessage(`{}`), "", "")
 		}},
 		{"Recordings.Get", 1, 0, func() error { _, err := s.store.Recordings.Get(s.ctx, "app", recording.ID); return err }},
 	})
@@ -45,7 +65,7 @@ func (s *StoreSuite) TestRecordingQueryBudgets() {
 func (s *StoreSuite) TestAnotherCustomersWriteToARecordingIdChangesNothing() {
 	writes := map[string]func(id string) error{
 		"Finish": func(id string) error {
-			return s.store.Recordings.Finish(s.ctx, "somebody-else", id, "their-stt", "their-model", json.RawMessage(`{"text":"theirs"}`), "")
+			return s.store.Recordings.Finish(s.ctx, "somebody-else", id, "their-stt", "their-model", json.RawMessage(`{"text":"theirs"}`), "", "")
 		},
 	}
 	for name, write := range writes {

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// What a refusal says, read off a real HTTP peer: the router's envelope, or whatever else was in
 /// front of it.
@@ -9,7 +9,7 @@ import Testing
     /// A status `getSession` documents, the 500 every operation declares, and one it does not
     /// name read the same way.
     @Test(arguments: [
-        (404, "not_found", "session_not_found", "no session s1"),
+        (404, "not_found", "not_found", "no session s1"),
         (500, "internal", "internal_error", "something went wrong"),
         (429, "rate_limited", "rate_limited", "slow down"),
     ])

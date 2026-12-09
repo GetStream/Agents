@@ -72,7 +72,7 @@ class ConnectionsRouter:
         asked = await self._record(request)
         body = asked["body"]
         owner = body["owner"]
-        acting = request.headers.get(USER, "")
+        acting = _acting_user(request.headers)
         if owner["type"] == "app" and "user_id" in owner:
             return _refused(400, "an app-owned connection has no owner.user_id")
         if owner["type"] == "user" and (not acting or owner.get("user_id") != acting):
@@ -86,7 +86,7 @@ class ConnectionsRouter:
     async def _list(self, request: web.Request) -> web.Response:
         asked = await self._record(request)
         query = asked["query"]
-        acting = request.headers.get(USER, "")
+        acting = _acting_user(request.headers)
         owned = [
             row
             for row in self.connections
@@ -135,7 +135,7 @@ class ConnectionsRouter:
 
     def _reach(self, request: web.Request) -> Optional[dict[str, Any]]:
         """The connection the path names, if this caller may reach it."""
-        acting = request.headers.get(USER, "")
+        acting = _acting_user(request.headers)
         for row in self.connections:
             if row["id"] != request.match_info["id"]:
                 continue
@@ -179,6 +179,16 @@ def _claims(authorization: str) -> dict[str, Any]:
     return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
 
 
+def _acting_user(headers: Any) -> str:
+    auth = headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return ""
+    parts = auth.removeprefix("Bearer ").split(".")
+    if len(parts) != 3:
+        return ""
+    return str(_claims(auth).get("user_id", ""))
+
+
 @pytest.fixture
 async def router() -> AsyncIterator[ConnectionsRouter]:
     fake = ConnectionsRouter()
@@ -217,7 +227,7 @@ class TestConnections:
             "label": "work",
             "owner": {"type": "user", "user_id": "alice"},
         }
-        assert sent["headers"][USER] == "alice"
+        assert _acting_user(sent["headers"]) == "alice"
         assert created.owner.user_id == "alice"
         assert created.label == "work"
 
@@ -239,7 +249,7 @@ class TestConnections:
 
         sent = router.sent("POST", CONNECTIONS)
         assert sent["body"] == {"connector_id": "linear", "owner": {"type": "app"}}
-        assert sent["headers"][USER] == "jean"
+        assert _acting_user(sent["headers"]) == "jean"
 
     async def test_every_call_sends_the_user_it_names_and_an_app_call_sends_none(
         self, api: stream.Client, router: ConnectionsRouter
@@ -256,7 +266,8 @@ class TestConnections:
         await api.connections.delete(theirs.id)
 
         sent = [
-            (r["method"], r["path"], r["headers"].get(USER)) for r in router.requests
+            (r["method"], r["path"], _acting_user(r["headers"]) or None)
+            for r in router.requests
         ]
         assert sent == [
             ("POST", CONNECTIONS, "alice"),
@@ -275,7 +286,7 @@ class TestConnections:
         self, router: ConnectionsRouter
     ):
         # Behind the proxy a backend built for a user signs that user's own token; a call
-        # naming another user has to stay the app's, naming them in the header.
+        # naming another user signs a server token with user_id set to that user.
         api = stream.Client(
             backend=stream.Backend(
                 url=router.url,
@@ -290,9 +301,9 @@ class TestConnections:
         await api.connections.list()
 
         named, app = router.requests
-        assert named["headers"][USER] == "alice"
-        assert _claims(named["headers"]["Authorization"])["server"] is True
-        assert "user_id" not in _claims(named["headers"]["Authorization"])
+        assert USER not in named["headers"]
+        assert _claims(named["headers"]["Authorization"])["kind"] == "server"
+        assert _claims(named["headers"]["Authorization"])["user_id"] == "alice"
         # No user on the call: the client's own, as it signs for itself.
         assert USER not in app["headers"]
         assert _claims(app["headers"]["Authorization"])["user_id"] == "jean"
@@ -366,14 +377,21 @@ class TestConnections:
         assert [c.id for c in listed] == [row["id"] for row in reversed(wanted)]
         queries = [r["query"] for r in router.requests]
         assert queries == [
-            {"owner_type": "user", "connector_id": "linear", "limit": "200"},
             {
+                "api_key": "key",
+                "owner_type": "user",
+                "connector_id": "linear",
+                "limit": "200",
+            },
+            {
+                "api_key": "key",
                 "owner_type": "user",
                 "connector_id": "linear",
                 "limit": "200",
                 "cursor": "2",
             },
             {
+                "api_key": "key",
                 "owner_type": "user",
                 "connector_id": "linear",
                 "limit": "200",
@@ -390,7 +408,11 @@ class TestConnections:
         listed = await api.connections.list()
 
         assert [c.id for c in listed] == [apps["id"]]
-        assert router.requests[0]["query"] == {"owner_type": "app", "limit": "200"}
+        assert router.requests[0]["query"] == {
+            "api_key": "key",
+            "owner_type": "app",
+            "limit": "200",
+        }
 
     async def test_a_page_marked_more_without_a_cursor_ends_the_list(
         self, api: stream.Client, router: ConnectionsRouter
@@ -422,7 +444,7 @@ class TestConnections:
         await api.connections.delete(mine["id"], user_id="alice")
 
         sent = router.sent("DELETE", f"{CONNECTIONS}/{mine['id']}")
-        assert sent["query"] == {}
+        assert sent["query"] == {"api_key": "key"}
         assert router.connections == []
 
     @pytest.mark.parametrize("call", ["authorize", "get", "delete"])
@@ -501,9 +523,10 @@ class TestConnections:
 
         for sent in router.requests:
             assert sent["headers"]["Authorization"] == "Bearer jean-token"
-            assert sent["headers"]["Stream-Auth-Type"] == "jwt"
+            assert "Stream-Auth-Type" not in sent["headers"]
             assert USER not in sent["headers"]
         assert [r["query"] for r in router.requests][1] == {
+            "api_key": "key",
             "owner_type": "app",
             "limit": "200",
         }
@@ -511,8 +534,6 @@ class TestConnections:
     async def test_a_customer_id_client_still_names_a_user(
         self, router: ConnectionsRouter
     ):
-        # A router that trusts the customer id reads the user from the header; the client
-        # holds a token and no API key, and that call is not a device's.
         page = stream.Client(url=router.url, customer_id="acme").as_user(
             "jean", "jean-token"
         )
@@ -521,6 +542,8 @@ class TestConnections:
 
         sent = router.sent("POST", CONNECTIONS)
         assert sent["body"]["owner"] == {"type": "user", "user_id": "alice"}
-        assert sent["headers"][USER] == "alice"
-        assert sent["headers"]["X-Customer-Id"] == "acme"
-        assert "Authorization" not in sent["headers"]
+        assert USER not in sent["headers"]
+        assert "X-Customer-Id" not in sent["headers"]
+        claims = _claims(sent["headers"]["Authorization"])
+        assert claims["app_id"] == "acme"
+        assert claims["user_id"] == "alice"

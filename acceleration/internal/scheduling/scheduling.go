@@ -19,6 +19,8 @@ import (
 
 	"github.com/teambition/rrule-go"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -37,13 +39,13 @@ func fail(code, format string, args ...any) *Error {
 
 // The codes a schedule can be refused with.
 const (
-	CodeScheduleInPast   = "schedule_in_past"
-	CodeScheduleTooFar   = "schedule_too_far"
-	CodeInvalidTimezone  = "invalid_timezone"
-	CodeTimezoneUnknown  = "timezone_unknown"
-	CodeInvalidRepeat    = "invalid_repeat"
-	CodeIntervalTooShort = "interval_too_short"
-	CodeInvalidSchedule  = "invalid_schedule"
+	CodeScheduleInPast   = errcode.ScheduleInPast
+	CodeScheduleTooFar   = errcode.ScheduleTooFar
+	CodeInvalidTimezone  = errcode.InvalidTimezone
+	CodeTimezoneUnknown  = errcode.TimezoneUnknown
+	CodeInvalidRepeat    = errcode.InvalidRepeat
+	CodeIntervalTooShort = errcode.IntervalTooShort
+	CodeInvalidSchedule  = errcode.InvalidSchedule
 )
 
 // MinMove is the soonest a moved run (a snooze, or a next set by hand) may
@@ -195,7 +197,7 @@ func (s *Schedule) Location() *time.Location { return s.location }
 func LoadZone(name string) (*time.Location, error) {
 	loc, err := time.LoadLocation(strings.TrimSpace(name))
 	if err != nil || loc == time.Local {
-		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", name)
+		return nil, fail(CodeInvalidTimezone, "%q is not a timezone I know; use an IANA name such as Europe/Amsterdam", quote.Value(name))
 	}
 	return loc, nil
 }

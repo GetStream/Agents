@@ -122,8 +122,9 @@ class FunctionRegistry:
             needs_approval: A question a person answers before each call runs, such as
                 "Book flight {flight_id}?". Each {name} is an argument, filled in from the
                 call. On a voice call the agent asks it out loud and waits 15 seconds for a
-                yes; in writing the question goes to the app. Applies where Stream runs the
-                agent.
+                yes; in writing a tool hosted through dispatch runs without asking, so declare
+                a tool that must never run unasked there on the session, from the app, with an
+                approval. Applies where Stream runs the agent.
             display_title: What a call is doing, such as "Checking the weather", at most
                 80 characters, shown on the reply's tool call. Applies where Stream runs
                 the agent.

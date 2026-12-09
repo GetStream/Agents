@@ -15,7 +15,7 @@ import (
 // requests. A speed of nought is not "the voice's own speed", so speed is a pointer both
 // sides; a target of "" is nothing anybody meant, so a target is a plain string here.
 
-func sttOptionsOf(sent *SttOptions) options.STT {
+func toSTTOptions(sent *SttOptions) options.STT {
 	if sent == nil {
 		return options.STT{}
 	}
@@ -44,8 +44,8 @@ func sttOptionsOf(sent *SttOptions) options.STT {
 		ProfanityFilter: sent.ProfanityFilter,
 		Mode:            string(value(sent.Mode)),
 	}
-	held.DataPolicy = dataPolicyOf(sent.DataPolicy)
-	held.Overwrites = overwritesOf(sent.Overwrites)
+	held.DataPolicy = toDataPolicy(sent.DataPolicy)
+	held.Overwrites = toProviderOverwrites(sent.Overwrites)
 	return held
 }
 
@@ -89,7 +89,7 @@ func sttOptionsFor(held options.STT) *SttOptions {
 	return sent
 }
 
-func ttsOptionsOf(sent *TtsOptions) options.TTS {
+func toTTSOptions(sent *TtsOptions) options.TTS {
 	if sent == nil {
 		return options.TTS{}
 	}
@@ -107,8 +107,8 @@ func ttsOptionsOf(sent *TtsOptions) options.TTS {
 		Format:         value(sent.Format),
 		Pronunciations: value(sent.Pronunciations),
 		ChunkSchedule:  value(sent.ChunkSchedule),
-		DataPolicy:     dataPolicyOf(sent.DataPolicy),
-		Overwrites:     overwritesOf(sent.Overwrites),
+		DataPolicy:     toDataPolicy(sent.DataPolicy),
+		Overwrites:     toProviderOverwrites(sent.Overwrites),
 	}
 }
 
@@ -136,7 +136,7 @@ func ttsOptionsFor(held options.TTS) *TtsOptions {
 	return sent
 }
 
-func llmOptionsOf(sent *LlmOptions) options.LLM {
+func toLLMOptions(sent *LlmOptions) options.LLM {
 	if sent == nil {
 		return options.LLM{}
 	}
@@ -184,7 +184,7 @@ func llmOptionsFor(held options.LLM) *LlmOptions {
 	return sent
 }
 
-func stsOptionsOf(sent *StsOptions) options.STS {
+func toSTSOptions(sent *StsOptions) options.STS {
 	if sent == nil {
 		return options.STS{}
 	}
@@ -203,8 +203,8 @@ func stsOptionsOf(sent *StsOptions) options.STS {
 		Tools:             sent.Tools,
 		Text:              sent.Text,
 		Images:            sent.Images,
-		DataPolicy:        dataPolicyOf(sent.DataPolicy),
-		Overwrites:        overwritesOf(sent.Overwrites),
+		DataPolicy:        toDataPolicy(sent.DataPolicy),
+		Overwrites:        toProviderOverwrites(sent.Overwrites),
 	}
 }
 
@@ -233,7 +233,7 @@ func stsOptionsFor(held options.STS) *StsOptions {
 	return sent
 }
 
-func searchOptionsOf(sent *SearchOptions) options.Search {
+func toSearchOptions(sent *SearchOptions) options.Search {
 	if sent == nil {
 		return options.Search{}
 	}
@@ -301,9 +301,9 @@ func list[T any](items []T) *[]T {
 	return &items
 }
 
-// dataPolicyOf and dataPolicyFor move a policy between the two shapes. Both modalities
+// toDataPolicy and dataPolicyFor move a policy between the two shapes. Both modalities
 // that can be asked for one say it the same way, so they read it the same way too.
-func dataPolicyOf(sent *DataPolicy) options.DataPolicy {
+func toDataPolicy(sent *DataPolicy) options.DataPolicy {
 	if sent == nil {
 		return options.DataPolicy{}
 	}
@@ -325,10 +325,10 @@ func dataPolicyFor(held options.DataPolicy) *DataPolicy {
 	}
 }
 
-// overwritesOf carries an overwrite as text rather than as a decoded object because
+// toProviderOverwrites carries an overwrite as text rather than as a decoded object because
 // nothing here reads inside it: it is handed to whichever provider it names, which is the
 // only thing that knows what its own settings are called.
-func overwritesOf(sent *map[string]any) map[string]json.RawMessage {
+func toProviderOverwrites(sent *map[string]any) map[string]json.RawMessage {
 	blocks := value(sent)
 	if len(blocks) == 0 {
 		return nil

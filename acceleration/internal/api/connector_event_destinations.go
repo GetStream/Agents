@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/uuid"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/eventforward"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -128,11 +129,9 @@ type listEventDestinationsResponse struct {
 // registerEventDestinations declares the operations on a connector's event destinations. All
 // four are server-side only: a destination's secret is the app's backend's to hold, as every
 // connector operation is (registerConnectors).
-func (s *Server) registerEventDestinations(api huma.API) {
-	register(api, huma.Operation{
+func (s *Server) registerEventDestinations(route *apirouting.Router) {
+	route.Post("/agents/connectors/{id}/event-destinations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "createConnectorEventDestination",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/connectors/{id}/event-destinations",
 		Summary:       "Forward a connector's provider events to a URL",
 		DefaultStatus: http.StatusCreated,
 		Description: "Adds a URL the connector's raw provider events are forwarded to, for the " +
@@ -154,22 +153,18 @@ func (s *Server) registerEventDestinations(api huma.API) {
 		Responses: map[string]*huma.Response{"201": {Description: "The destination and its secret"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.createEventDestination)
-	register(api, huma.Operation{
+	}, s.createEventDestination))
+	route.Get("/agents/connectors/{id}/event-destinations", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectorEventDestinations",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/connectors/{id}/event-destinations",
 		Summary:     "List a connector's event destinations",
 		Description: "The connector's event destinations, newest first, without their secrets.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "A page of destinations"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listEventDestinations)
-	register(api, huma.Operation{
+	}, s.listEventDestinations))
+	route.Delete("/agents/connectors/{id}/event-destinations/{destination_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteConnectorEventDestination",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/connectors/{id}/event-destinations/{destination_id}",
 		Summary:       "Stop forwarding to an event destination",
 		DefaultStatus: http.StatusNoContent,
 		Description: "Removes the destination, and every forward to it not yet sent.\n\n" +
@@ -177,11 +172,9 @@ func (s *Server) registerEventDestinations(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"204": {Description: "The destination is removed"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.deleteEventDestination)
-	register(api, huma.Operation{
+	}, s.deleteEventDestination))
+	route.Post("/agents/connectors/{id}/event-destinations/{destination_id}/rotate-secret", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "rotateConnectorEventDestinationSecret",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connectors/{id}/event-destinations/{destination_id}/rotate-secret",
 		Summary:     "Rotate an event destination's signing secret",
 		Description: "Makes a new signing secret for the destination and returns it, once. For the " +
 			"next 24 hours every forward is signed with both the new and the old secret, space-" +
@@ -191,7 +184,7 @@ func (s *Server) registerEventDestinations(api huma.API) {
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The destination and its new secret"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
-	}, s.rotateEventDestinationSecret)
+	}, s.rotateEventDestinationSecret))
 }
 
 // createEventDestination adds a destination for a connector that takes provider events.
@@ -243,7 +236,7 @@ func (s *Server) createEventDestination(ctx context.Context, request *createEven
 		return nil, err
 	}
 	return &eventDestinationSecretResponse{Body: ConnectorEventDestinationSecret{
-		Destination: eventDestinationOf(destination), Secret: secret.Plain,
+		Destination: toEventDestination(destination), Secret: secret.Plain,
 	}}, nil
 }
 
@@ -267,7 +260,7 @@ func (s *Server) listEventDestinations(ctx context.Context, request *listEventDe
 	kept, more := page(found, store.EventDestinationLimit(request.Limit))
 	listed := ConnectorEventDestinationPage{Items: make([]ConnectorEventDestination, 0, len(kept)), HasMore: more}
 	for _, destination := range kept {
-		listed.Items = append(listed.Items, eventDestinationOf(destination))
+		listed.Items = append(listed.Items, toEventDestination(destination))
 	}
 	if more {
 		last := kept[len(kept)-1]
@@ -316,11 +309,11 @@ func (s *Server) rotateEventDestinationSecret(ctx context.Context, request *even
 		return nil, err
 	}
 	return &eventDestinationSecretResponse{Body: ConnectorEventDestinationSecret{
-		Destination: eventDestinationOf(destination), Secret: secret.Plain,
+		Destination: toEventDestination(destination), Secret: secret.Plain,
 	}}, nil
 }
 
-func eventDestinationOf(destination store.EventDestination) ConnectorEventDestination {
+func toEventDestination(destination store.EventDestination) ConnectorEventDestination {
 	shown := ConnectorEventDestination{
 		ID:          destination.ID,
 		ConnectorID: destination.ConnectorID,

@@ -392,6 +392,13 @@ func (s *PricingSuite) TestAnEntryHandedOutIsACopy() {
 	s.Equal(int64(2_002), list.Quote(item, Quantities{InputTokens: 1_001}).CostMicros)
 	again, _ := list.Entry(item)
 	s.Equal(entry, again)
+
+	listed := list.Entries()
+	listed[0].Rates[InputTokens] = perMillion(100)
+	listed[0].When["service_tier"] = "warp"
+	relisted := list.Entries()
+	s.Equal(perMillion(1), relisted[0].Rates[InputTokens])
+	s.Equal(map[string]string{"service_tier": "flex"}, relisted[0].When)
 }
 
 // TestAnEntryCanBeChangedWhileTheListQuotes is for the race detector: rows are priced from

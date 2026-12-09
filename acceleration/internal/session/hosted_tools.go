@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -24,7 +25,8 @@ type ToolHosts interface {
 func (m *Manager) HostTools(hosts ToolHosts) { m.hosts = hosts }
 
 // hostedTools adds what workers run for the session's agent to what the caller declared,
-// and returns the runner that sends those calls to them. A name the caller declared stays
+// and returns the runner that sends those calls to them, and the sorted names of the tools a
+// worker hosts that it left out because no group names them. A name the caller declared stays
 // the caller's: whoever opened the session is the one it asked to run it.
 //
 // The agent is the session's agent id, or failing that the name its config was opened by,
@@ -34,10 +36,11 @@ func (m *Manager) HostTools(hosts ToolHosts) { m.hosts = hosts }
 //
 // Tools hosted for every agent (dispatch.EveryAgent) come after the agent's own, and only
 // where a group of the session's config names them: registered once for the app, each agent
-// takes the ones its agent.yaml enables, so the others are not worth a warning.
-func (m *Manager) hostedTools(spec Spec, loading toolLoading, sessionID string, conversation dispatch.Progress, declared []harness.Tool, next agent.ToolRunner) ([]harness.Tool, agent.ToolRunner) {
+// takes the ones its agent.yaml enables, so the others are not worth a warning. They are still
+// among the names left out, which the session's tools list tells whoever set the agent up.
+func (m *Manager) hostedTools(spec Spec, loading toolLoading, sessionID string, conversation dispatch.Progress, declared []harness.Tool, next agent.ToolRunner) ([]harness.Tool, agent.ToolRunner, []string) {
 	if m.hosts == nil {
-		return declared, next
+		return declared, next, nil
 	}
 	var offered []dispatch.Tool
 	hostedAs := ""
@@ -79,26 +82,34 @@ func (m *Manager) hostedTools(spec Spec, loading toolLoading, sessionID string, 
 		}
 		offer(hostedAs, tool)
 	}
+	leftOut := slices.Clone(ungrouped)
 	if loading.configured {
 		everyAgent, _ := m.hosts.HostedTools(spec.CustomerID, dispatch.EveryAgent)
 		for _, tool := range everyAgent {
-			if !taken[tool.Name] && loading.grouped(tool.Name) {
+			switch {
+			case taken[tool.Name]:
+			case loading.grouped(tool.Name):
 				offer(dispatch.EveryAgent, tool)
+			default:
+				leftOut = append(leftOut, tool.Name)
 			}
 		}
 	}
+	// A name hosted for the agent and for every agent alike is left out once.
+	slices.Sort(leftOut)
+	leftOut = slices.Compact(leftOut)
 	if len(ungrouped) > 0 {
 		m.logger.Warn("not offering tools a worker hosts that no tool group of the agent's config names",
 			"session", sessionID, "agent", hostedAs, "tools", ungrouped)
 	}
 	if len(hosted) == 0 {
-		return declared, next
+		return declared, next, leftOut
 	}
 	m.logger.Info("offering tools a worker hosts", "session", sessionID, "agent", hostedAs, "tools", len(hosted))
 	return declared, &hostedRunner{
 		hosts: m.hosts, spec: spec, sessionID: sessionID, conversation: conversation, hostedAs: hosted, next: next,
 		logger: m.logger,
-	}
+	}, leftOut
 }
 
 // hostedRunner runs the tools a worker hosts through that worker, and hands the rest on.

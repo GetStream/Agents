@@ -2,6 +2,7 @@ package io.getstream.agents.android.core
 
 import io.getstream.agents.android.core.generated.AgentResponse as ResponseSchema
 import io.getstream.agents.android.core.generated.AgentResponseItem as ItemSchema
+import io.getstream.agents.android.core.generated.AudioSource as AudioSchema
 import io.getstream.agents.android.core.generated.GuestUser as GuestSchema
 import io.getstream.agents.android.core.generated.ImageSource as ImageSchema
 import io.getstream.agents.android.core.generated.Session as SessionSchema
@@ -309,6 +310,17 @@ public data class ImageSource(
                 null -> null
             },
         )
+}
+
+/**
+ * A voice note or audio clip handed to the model alongside (or instead of) text: a public
+ * HTTP(S) URL or a base64 audio data URI (`data:audio/mp4;base64,...`, at most 8 MiB).
+ */
+public data class AudioSource(
+    val url: String,
+) {
+    internal val schema: AudioSchema
+        get() = AudioSchema(url = url)
 }
 
 /** An empty map is the same as none: it is left off the wire. */

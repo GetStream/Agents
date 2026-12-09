@@ -43,10 +43,34 @@ public sealed class AgentTests : IDisposable
         Assert.Equal(["fr"], request.Languages!);
         Assert.Equal(2000, request.ToolTimeoutMs);
         Assert.Equal("support", request.Tags!["team"]);
-        Assert.Equal("ada", request.Memory!.UserId);
+        Assert.True(request.Memory!.Enabled);
+        Assert.Equal("ada", request.Memory.UserId);
         Assert.Equal(new Dictionary<string, string> { ["topic"] = "billing" }, request.Memory.Filter);
         Assert.Equal((null, "Billing"), (request.Incognito, request.Title));
         Assert.Equal(("billing_ada-1", "docs"), (request.Id, request.ProjectId));
+    }
+
+    [Theory]
+    [InlineData(null, "pro")]
+    [InlineData("", null)]
+    [InlineData("", "pro")]
+    public void AMemoryFilterNamingNoUserLeavesMemoryOff(string? user, string? plan)
+    {
+        var filter = new Dictionary<string, string>();
+        if (user is not null)
+        {
+            filter[Agent.UserKey] = user;
+        }
+        if (plan is not null)
+        {
+            filter["plan"] = plan;
+        }
+
+        var memory = Agent.MemoryOf(filter)!;
+
+        Assert.False(memory.Enabled);
+        Assert.Null(memory.UserId);
+        Assert.Equal(plan is null ? null : new Dictionary<string, string> { ["plan"] = plan }, memory.Filter);
     }
 
     [Fact]

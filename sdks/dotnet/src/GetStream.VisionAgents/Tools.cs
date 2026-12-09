@@ -31,7 +31,11 @@ public sealed class Tools
     /// <param name="displayTitle">At most 80 characters, shown on the reply's <c>ai_tool_call</c> attachment.</param>
     /// <param name="interruptible">Whether the person talking over the agent cancels a call in flight.</param>
     /// <param name="timeout">How long one call may take, in place of the session's tool timeout.</param>
-    /// <param name="approval">A question a person answers before each call runs, where each <c>{name}</c> is a parameter.</param>
+    /// <param name="approval">
+    /// A question a person answers before each call runs, where each <c>{name}</c> is a parameter. On a voice call
+    /// the agent asks it out loud and waits 15 seconds for a yes; in writing a tool hosted through dispatch runs
+    /// without asking, so declare a tool that must never run unasked there on the session, from the app, with an approval.
+    /// </param>
     public Tools Register<TArguments, TResult>(
         string name,
         string description,
@@ -74,7 +78,11 @@ public sealed class Tools
     /// <param name="displayTitle">At most 80 characters, shown on the reply's <c>ai_tool_call</c> attachment.</param>
     /// <param name="interruptible">Whether the person talking over the agent cancels a call in flight.</param>
     /// <param name="timeout">How long one call may take, in place of the session's tool timeout.</param>
-    /// <param name="approval">A question a person answers before each call runs, where each <c>{name}</c> is a parameter.</param>
+    /// <param name="approval">
+    /// A question a person answers before each call runs, where each <c>{name}</c> is a parameter. On a voice call
+    /// the agent asks it out loud and waits 15 seconds for a yes; in writing a tool hosted through dispatch runs
+    /// without asking, so declare a tool that must never run unasked there on the session, from the app, with an approval.
+    /// </param>
     public Tools Register(
         string name,
         string description,

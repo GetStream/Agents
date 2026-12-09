@@ -920,6 +920,7 @@ type Speech struct {
 	CompletedAt     *time.Time      `json:"completed_at,omitempty"`
 	CreatedAt       time.Time       `json:"created_at"`
 	Error           *string         `json:"error,omitempty"`
+	ErrorCode       *string         `json:"error_code,omitempty" doc:"The code of the error. A caller can use it to select an action. It is a code of the error envelope, for example invalid_request, model_failed or insufficient_credits. invalid_request means that the request has an error. The caller can correct the request. The field is absent when error is absent. An older job can have error and no error_code."`
 	Format          *string         `json:"format,omitempty" doc:"What the audio is encoded as, which is what was asked for." example:"mp3_44100_128"`
 	Id              string          `json:"id"`
 	Model           *string         `json:"model,omitempty"`

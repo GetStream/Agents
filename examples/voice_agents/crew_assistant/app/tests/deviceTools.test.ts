@@ -2,14 +2,12 @@ import { ToolCallContext } from '@stream-io/stream-agents';
 
 import { crewBackend } from '../agent/agents';
 import { currentConversation, phoneTimezone } from '../agent/crewTools';
-import { createDeviceTools } from '../agent/deviceTools';
+import { deviceTools } from '../agent/deviceTools';
 
-jest.mock('stream-chat-expo/ai-components', () => jest.requireActual('./sdkMock').aiComponentsMock());
 jest.mock('../agent/agents', () => ({ crewBackend: jest.fn(async () => ({ id: 'ticket-308' })) }));
 
 const call = (id: string) => new ToolCallContext({ id });
 const signal = () => new AbortController().signal;
-const create = () => createDeviceTools({ clientId: 'install', userId: 'crew-jordan' });
 
 describe('phoneTimezone', () => {
   afterEach(() => jest.restoreAllMocks());
@@ -31,9 +29,9 @@ describe('phoneTimezone', () => {
   });
 });
 
-describe('createDeviceTools', () => {
+describe('deviceTools', () => {
   it('asks the person first for every tool that acts in their name, and only for those', () => {
-    const tools = create().sessionTools();
+    const tools = deviceTools();
     expect(tools.approval('get_local_context')).toBeUndefined();
     for (const name of ['request_shift_swap', 'create_support_ticket', 'book_check_in']) {
       expect(tools.approval(name)).toEqual(expect.objectContaining({ title: expect.any(String) }));
@@ -41,7 +39,7 @@ describe('createDeviceTools', () => {
   });
 
   it('titles the step of every tool it declares', () => {
-    const declared = create().sessionTools().declared();
+    const declared = deviceTools().declared();
     expect(declared).toHaveLength(4);
     for (const tool of declared) {
       expect(tool).toEqual(expect.objectContaining({ display_title: expect.any(String) }));
@@ -56,9 +54,12 @@ describe('createDeviceTools', () => {
       .mockReturnValue({ timeZone: '' } as Intl.ResolvedDateTimeFormatOptions);
     jest.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(-120);
     const args = { asset: 'FRY-02', details: 'E-41 after a reset', summary: 'Fryer down' };
-    const output = await create()
-      .sessionTools()
-      .call('create_support_ticket', JSON.stringify(args), signal(), call('c1'));
+    const output = await deviceTools().call(
+      'create_support_ticket',
+      JSON.stringify(args),
+      signal(),
+      call('c1'),
+    );
     // The conversation and timezone it came from, where the person hears what the owner decided.
     expect(crewBackend).toHaveBeenCalledWith('crew/tickets', {
       body: { ...args, session_id: 'session-1', timezone: 'Etc/GMT-2' },
@@ -68,11 +69,14 @@ describe('createDeviceTools', () => {
     currentConversation.sessionId = undefined;
   });
 
-  it('answers an addressed call with what the runner reported', async () => {
-    const deviceTools = create();
-    deviceTools.addressed = true;
-    const asked = deviceTools.sessionTools().call('get_local_context', '{}', signal(), call('c2'));
-    await deviceTools.send('c2', { output: { timeZone: 'Europe/Skopje' } });
-    await expect(asked).resolves.toBe(JSON.stringify({ timeZone: 'Europe/Skopje' }));
+  it("answers a call of the phone's clock with its time zone and time", async () => {
+    jest
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ locale: 'en-US', timeZone: 'Europe/Skopje' } as Intl.ResolvedDateTimeFormatOptions);
+    const output = await deviceTools().call('get_local_context', '{}', signal(), call('c2'));
+    jest.restoreAllMocks();
+    expect(JSON.parse(output as string)).toEqual(
+      expect.objectContaining({ language: 'en-US', timeZone: 'Europe/Skopje', utc: expect.any(String) }),
+    );
   });
 });

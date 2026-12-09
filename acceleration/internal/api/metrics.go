@@ -98,9 +98,9 @@ const internalPrefix = "/internal/"
 //
 // It sits inside withTrace, which seeds the route context the mux fills in: the route label is
 // the template the request matched in routes, since its path carries session and config ids, a
-// series each. It sits outside withCustomer, withQuota and onOwningNode, so a refusal and a
-// request carried to the node running its session are counted too, the latter once: the node
-// it was handed to leaves it to this one.
+// series each. It sits outside wrapAppHTTP. So it also counts a refusal from the authentication,
+// from withQuota or from onOwningNode. It counts a request carried to the node running its
+// session once. That node leaves the counting to this one.
 func withMetrics(routes *chi.Mux, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The entry node counts a forwarded request, except one for a node-to-node /internal/ route:

@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -51,9 +53,9 @@ func TestASessionReportsTheTeamItsUsageIsCountedUnder(t *testing.T) {
 func TestASessionsTeamIsItsRequestsOverItsConfigsTag(t *testing.T) {
 	config := &store.AgentConfig{ID: "c", Tags: map[string]string{"team": "support"}}
 
-	require.Equal(t, "support", specOf(CreateSessionRequest{}, "acme", config).Team)
-	require.Equal(t, "finance", specOf(CreateSessionRequest{Team: new("finance")}, "acme", config).Team)
-	require.Empty(t, specOf(CreateSessionRequest{Tags: &map[string]string{"team": "sales"}}, "acme", nil).Team,
+	require.Equal(t, "support", testSessionSpec(CreateSessionRequest{}, "acme", config).Team)
+	require.Equal(t, "finance", testSessionSpec(CreateSessionRequest{Team: new("finance")}, "acme", config).Team)
+	require.Empty(t, testSessionSpec(CreateSessionRequest{Tags: &map[string]string{"team": "sales"}}, "acme", nil).Team,
 		"a session's own tags name no team")
 }
 
@@ -69,4 +71,20 @@ func TestAConfigsTeamTagIsATeamsName(t *testing.T) {
 
 	_, ok = teamTagComplaint(map[string]string{"team": "customer support"}, map[string]string{"team": "customer support"})
 	require.True(t, ok, "a tag the config already held is let through")
+}
+
+func TestATeamRefusalPointsAtTheTeamField(t *testing.T) {
+	for name, ctx := range map[string]context.Context{"malformed": backendAsking(), "not the signed one": backendAsking("team:sales")} {
+		team := "fin:ance"
+		if name != "malformed" {
+			team = "finance"
+		}
+		err := (&CreateSessionRequest{Team: &team}).Validate(ctx)
+
+		errs, ok := errors.AsType[field.Errors](err)
+		require.True(t, ok, name)
+		require.Len(t, errs, 1, name)
+		require.Equal(t, "team", errs[0].Field, name)
+		require.Contains(t, errs.Prefix("body").Error(), "(body.team:", name)
+	}
 }

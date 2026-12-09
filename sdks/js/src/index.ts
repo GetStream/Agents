@@ -20,22 +20,28 @@ export {
   type TokenSource,
   type UserTokenOptions,
   type VerifiedToken,
-  type HeaderWebSocketConstructor,
   type WebSocketConstructor,
-  type WebSocketInit,
   type WebSocketLike,
 } from "./backend.js";
 
 export {
   Client,
   type ClientOptions,
-  type Logger,
   type Method,
   type PathsWith,
   type RequestOptions,
   type Result,
   type Schemas,
 } from "./client.js";
+
+export {
+  agentsLoggerSystem,
+  LogLevelEnum,
+  type AgentsLoggerScope,
+  type ConfigureLoggersOptions,
+  type LogLevel,
+  type Sink,
+} from "./logger.js";
 
 export { AgentHandle } from "./handle.js";
 
@@ -86,6 +92,7 @@ export {
   AgentResponse,
   Items,
   Responses,
+  type AudioSource,
   type BranchResponseOptions,
   type Branching,
   type CreateResponseOptions,

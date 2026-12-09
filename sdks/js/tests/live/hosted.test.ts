@@ -1,14 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import WebSocketWithHeaders from "ws";
-
 import {
   Client,
   RouterError,
   Session,
   type AgentHandle,
-  type WebSocketConstructor,
 } from "../../src/index.js";
 import {
   close,
@@ -19,21 +16,6 @@ import {
   unreachable,
 } from "./target.js";
 import { signToken } from "../../src/backend.js";
-
-/**
- * A WebSocket that carries credentials in headers, which the standard one cannot.
- *
- * Only a server can do this, and through the proxy only a server can open a socket at
- * all. `ws` is a dev dependency here rather than one the package ships, so this is the
- * test's own doing and not something a caller inherits.
- */
-function authenticated(headers: Record<string, string>): WebSocketConstructor {
-  return class extends WebSocketWithHeaders {
-    constructor(url: string) {
-      super(url, { headers });
-    }
-  } as unknown as WebSocketConstructor;
-}
 
 /**
  * The SDK against the deployments a change is shipped to.
@@ -284,16 +266,13 @@ describe(
       await session.close();
     });
 
-    it("answers over the session socket when the credentials can go in headers", async (t) => {
-      // A server can send them, which is what makes this reachable at all today. The SDK
-      // takes the WebSocket to use, so supplying one is how a Node caller does it without
-      // the package growing a dependency for everybody.
+    it("answers over the session socket of a backend holding the secret", async (t) => {
+      // Node's own WebSocket carries the credential, as headers and as subprotocols.
       const page = new Client({
         url: acceleration,
         apiKey,
         apiSecret,
         authenticate: true,
-        webSocket: authenticated(await backend.backend.headers()),
       });
       const session = await Session.open(page, {
         agent_id: uniqueId("conv"),
@@ -344,7 +323,6 @@ describe(
         apiKey,
         apiSecret,
         authenticate: true,
-        webSocket: authenticated(await backend.backend.headers()),
       });
 
       const parent = await agentOf(page).sessions.create({

@@ -53,13 +53,17 @@ fn filter(user_id: Option<&str>) -> ConnectionFilter {
     }
 }
 
-/// Every `X-Stream-User-Id` a request carried.
-fn acting_users(seen: &Seen) -> Vec<&str> {
-    seen.headers
-        .get_all("x-stream-user-id")
-        .iter()
-        .map(|value| value.to_str().unwrap())
-        .collect()
+/// The `user_id` claim carried in the request's JWT, if any.
+fn acting_users(seen: &Seen) -> Vec<String> {
+    let auth = seen.header("authorization");
+    let token = auth.trim_start_matches("Bearer ");
+    if token.split('.').count() != 3 {
+        return Vec::new();
+    }
+    claims(token)["user_id"]
+        .as_str()
+        .map(|s| vec![s.to_string()])
+        .unwrap_or_default()
 }
 
 #[tokio::test]
@@ -212,12 +216,13 @@ async fn behind_the_proxy_a_user_is_named_by_the_header_beside_a_server_token() 
     };
     assert_eq!(acting_users(named), ["ada"]);
     let token = named.header("authorization").trim_start_matches("Bearer ");
-    assert_eq!(claims(token)["server"], json!(true));
-    assert_eq!(claims(token)["user_id"], Value::Null);
-    assert_eq!(acting_users(unnamed), Vec::<&str>::new());
+    assert_eq!(claims(token)["kind"], json!("server"));
+    assert_eq!(claims(token)["user_id"], json!("ada"));
+    assert_eq!(acting_users(unnamed), ["bob"]);
     let token = unnamed
         .header("authorization")
         .trim_start_matches("Bearer ");
+    assert_eq!(claims(token)["kind"], json!("authenticated"));
     assert_eq!(claims(token)["user_id"], json!("bob"));
 }
 
@@ -240,6 +245,7 @@ async fn authorizing_answers_where_and_how_long_the_consent_runs() {
             "conn_1",
             &AuthorizeOptions {
                 return_url: Some("https://app.example.com/connected".into()),
+                email: Some("ada@example.com".into()),
                 user_id: Some("ada".into()),
             },
         )
@@ -257,7 +263,7 @@ async fn authorizing_answers_where_and_how_long_the_consent_runs() {
     let seen = server.requests(Method::POST, "/v1/agents/connections/conn_1/authorizations");
     assert_eq!(
         seen[0].body,
-        json!({"return_url": "https://app.example.com/connected"})
+        json!({"return_url": "https://app.example.com/connected", "email": "ada@example.com"})
     );
     assert_eq!(seen[1].body, json!({}));
 }
@@ -300,11 +306,11 @@ async fn listing_reads_the_owners_connections_every_page() {
     assert_eq!(seen.len(), 2);
     assert_eq!(
         seen[0].query,
-        "owner_type=user&connector_id=linear&limit=200"
+        "api_key=key&owner_type=user&connector_id=linear&limit=200"
     );
     assert_eq!(
         seen[1].query,
-        "owner_type=user&connector_id=linear&limit=200&cursor=c1"
+        "api_key=key&owner_type=user&connector_id=linear&limit=200&cursor=c1"
     );
     for seen in &seen {
         assert_eq!(acting_users(seen), ["ada"]);
@@ -330,7 +336,7 @@ async fn the_apps_list_names_no_connector_unless_asked() {
 
     assert_eq!(listed.len(), 1);
     let seen = server.request(Method::GET, "/v1/agents/connections");
-    assert_eq!(seen.query, "owner_type=app&limit=200");
+    assert_eq!(seen.query, "api_key=key&owner_type=app&limit=200");
 }
 
 #[tokio::test]
@@ -351,7 +357,7 @@ async fn a_list_naming_an_empty_user_is_the_apps_not_a_users() {
         .unwrap();
 
     let seen = server.request(Method::GET, "/v1/agents/connections");
-    assert_eq!(seen.query, "owner_type=app&limit=200");
+    assert_eq!(seen.query, "api_key=key&owner_type=app&limit=200");
     assert_eq!(acting_users(&seen), Vec::<&str>::new());
 }
 
@@ -409,7 +415,7 @@ async fn deleting_a_connection_sends_no_force() {
         .unwrap();
 
     let seen = server.request(Method::DELETE, "/v1/agents/connections/conn_1");
-    assert_eq!(seen.query, "");
+    assert_eq!(seen.query, "api_key=key");
     assert_eq!(acting_users(&seen), ["ada"]);
 }
 
@@ -526,7 +532,8 @@ async fn a_device_naming_no_user_sends_what_it_always_did() {
     assert_eq!(seen.len(), 4);
     for seen in seen {
         assert_eq!(seen.header("authorization"), "Bearer jean-token");
-        assert_eq!(seen.header("stream-auth-type"), "jwt");
+        assert!(seen.query.contains("api_key=key"));
+        assert_eq!(seen.header("stream-auth-type"), "");
         assert!(acting_users(&seen).is_empty());
     }
 }
@@ -550,6 +557,7 @@ async fn a_customer_id_client_still_names_a_user() {
         json!({"type": "user", "user_id": "ada"})
     );
     assert_eq!(acting_users(&seen), ["ada"]);
-    assert_eq!(seen.header("x-customer-id"), "examples");
-    assert_eq!(seen.header("authorization"), "");
+    let c = claims(seen.header("authorization"));
+    assert_eq!(c["app_id"], "examples");
+    assert_eq!(c["kind"], "server");
 }

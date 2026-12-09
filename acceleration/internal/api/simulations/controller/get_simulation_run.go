@@ -45,5 +45,5 @@ func (c GetSimulationRun) Handle(ctx context.Context, in *payload.GetSimulationR
 	if err != nil {
 		return nil, err
 	}
-	return &payload.GetSimulationRunOutput{Body: payload.RunOf(run, cases)}, nil
+	return &payload.GetSimulationRunOutput{Body: payload.SimulationRunFromStore(run, cases)}, nil
 }

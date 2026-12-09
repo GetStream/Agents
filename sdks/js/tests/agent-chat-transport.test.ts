@@ -132,7 +132,7 @@ describe("agentChatTransport, branching", () => {
   });
 
   /**
-   * An AgentChat over a real stream-chat client (9, or 10 in the stream-chat 10 pass of CI's sdks
+   * An AgentChat over a real stream-chat client (10, or 9 in the stream-chat 9 pass of CI's sdks
    * job) reading the channel from the test router, and the transport, connected to a feed.
    */
   async function connected(

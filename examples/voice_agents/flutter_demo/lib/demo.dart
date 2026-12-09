@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io' show Platform;
 
 import 'package:http/http.dart' as http;
-import 'package:stream_agents/stream_agents.dart';
+import 'package:stream_agents_voice/stream_agents_voice.dart';
 
 /// Where the router is, where this app's own backend is, and the tools it answers itself.
 ///
@@ -51,12 +51,13 @@ abstract final class Demo {
   /// The user this device talks as, to whom a call waiting for approval is addressed.
   static const userId = 'demo-caller';
 
-  static final agents =
-      StreamAgents(url: routerUrl, customerId: customerId, apiKey: streamApiKey)
-        ..setUser(
-          const StreamUser(id: userId, name: 'Demo caller'),
-          token: _streamToken,
-        );
+  static final agents = StreamAgents(
+    url: routerUrl,
+    customerId: customerId,
+    apiKey: streamApiKey,
+    user: const StreamUser(id: userId, name: 'Demo caller'),
+    token: _streamToken,
+  );
 
   // Asks the backend for a Stream user token, which the chat and the call connect with.
   static Future<String> _streamToken() async {

@@ -455,6 +455,23 @@ func (s *RegionsSuite) TestAnEUAgentsKnowledgeIsWrittenInTheEUAndBilledAtItsEntr
 	s.Equal(s.pricedAt(pricingtest.Knowledge(pricing.RegionEU, false), row), row.CostMicros)
 }
 
+// A base kept only for its uploaded files, by a sync that sends no knowledge, still binds the
+// agent to the region it is kept in.
+func (s *RegionsSuite) TestASyncThatWouldMoveABaseKeptForItsUploadsIsRefused() {
+	name := "docs-" + s.utils.uuid()
+	documents := []map[string]string{{"source": "manual.pdf", "text": "Refunds take thirty days."}}
+	status, _, refusal := s.synced(map[string]any{"name": name, "llm": haiku, "knowledge": documents})
+	s.Require().Equal(http.StatusOK, status, refusal)
+	// As an upload stores it: its type is that of the file sent.
+	_, err := s.store.GlobalDB().NewRaw(`UPDATE knowledge_documents SET content_type = 'application/pdf' WHERE namespace = ?`, name).Exec(s.T().Context())
+	s.Require().NoError(err)
+
+	status, _, refusal = s.synced(map[string]any{"name": name, "region": pricing.RegionEU})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(refusal, fmt.Sprintf("the knowledge base %q is kept in us, and a knowledge base is never moved", name))
+}
+
 func (s *RegionsSuite) TestASyncThatWouldMoveTheAgentsKnowledgeBaseIsRefused() {
 	name := "docs-" + s.utils.uuid()
 	documents := []map[string]string{{"source": "refunds.md", "text": "Refunds take thirty days."}}
