@@ -1,3 +1,9 @@
+## Upcoming
+
+✅ Added
+
+- `AgentTool.timeout` and `SessionOptions.toolTimeout`, to give a tool, or a session's tools, longer than the router's 30 seconds, such as a tool that waits for a person's approval.
+
 ## 0.9.0
 
 Released with the repository's `v0.9.0`. Re-introduced as a standalone pure-Dart package with zero
