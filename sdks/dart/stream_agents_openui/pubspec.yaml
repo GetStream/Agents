@@ -23,9 +23,6 @@ dependencies:
   # The generative-UI host, AITheme, AIMarkdownBody, CodeBlockView and the network image and link
   # rule of `internal.dart`.
   stream_agents_ui: ^0.9.0
-  # TEMPORARY while the components move to the package's own controls; removed before the PR.
-  stream_core: ^0.5.2
-  stream_core_flutter: ^0.5.4
 
 dev_dependencies:
   # The charts' golden tests.
