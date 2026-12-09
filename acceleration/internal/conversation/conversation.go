@@ -1127,6 +1127,11 @@ func ownedBy(custom map[string]any, customer, agentID, caller string, kind auth.
 	if mode, present := custom["support_access"]; present {
 		switch mode {
 		case "members":
+			if caller == "" && kind == auth.KindServer {
+				// The backend passed the customer and agent check, so the conversation is its
+				// own. The missing user is its mistake.
+				return stack.Wrap(RefusedRead("shared conversations require a verified user"))
+			}
 			if owner == "" || caller == "" {
 				return stack.Wrap(notYours(RefusedRead("shared conversations require a verified user")))
 			}

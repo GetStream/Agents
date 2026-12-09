@@ -1786,6 +1786,33 @@ func TestASharedConversationIsNotYoursToAStrangerHeldOrNot(t *testing.T) {
 	}
 }
 
+// A backend that sends no user for a shared conversation of its own agent gets the reason, not
+// ErrNotYours: the conversation exists, and the missing user is the mistake.
+func TestABackendWithNoUserIsToldASharedConversationNeedsAUser(t *testing.T) {
+	ctx := WithCallerKind(t.Context(), auth.KindAuthenticated)
+	backend := WithCallerKind(t.Context(), auth.KindServer)
+	db, client := newChat(t)
+	s := NewForChat(client)
+	alice, _, _, err := s.OpenForCaller(ctx, "customer", "agent", "", "alice")
+	require.NoError(t, err)
+	cid := alice.CID()
+	db.mu.Lock()
+	db.channels[strings.TrimPrefix(cid, "agent:")]["custom"].(map[string]any)["support_access"] = "members"
+	db.mu.Unlock()
+	alice.Release()
+	s.Close()
+	s = NewForChat(client)
+	t.Cleanup(s.Close)
+
+	_, readErr := s.HistoryForCaller(backend, "customer", "agent", cid, "", "")
+	_, _, _, openErr := s.OpenForCaller(backend, "customer", "agent", cid, "")
+
+	for name, err := range map[string]error{"read": readErr, "open": openErr} {
+		require.NotErrorIs(t, err, ErrNotYours, name)
+		require.ErrorContains(t, err, "shared conversations require a verified user", name)
+	}
+}
+
 // The backend of the app gets ErrNotYours for a conversation that the service holds under another
 // owner than the owner in Chat.
 func TestABackendGetsNotYoursForAConversationHeldUnderAnotherOwnerThanInChat(t *testing.T) {

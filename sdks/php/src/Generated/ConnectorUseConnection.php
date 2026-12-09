@@ -11,6 +11,7 @@ use GetStream\VisionAgents\Json;
 final readonly class ConnectorUseConnection
 {
     public function __construct(
+        // The ID of the connection.
         public string $id,
     ) {
     }

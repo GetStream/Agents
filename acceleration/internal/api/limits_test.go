@@ -407,12 +407,12 @@ func (s *LimitsSuite) TestACategoryThatIsATeamIsRefusedAtCategory() {
 	s.Equal(map[string]string{"category": failure.Message}, failure.ExceptionFields)
 }
 
-func (s *LimitsSuite) TestAUsageReadWithATeamCategoryIsRefusedAtTheQueryCategory() {
-	status, failure := s.refusal(s.serverClient, http.MethodGet, "/v1/spend/limits/usage?subject=category&category=team:x", nil)
+func (s *LimitsSuite) TestAUsageReadWithATeamCategoryIsRefusedAtItsItemOfTheQueryCategory() {
+	status, failure := s.refusal(s.serverClient, http.MethodGet, "/v1/spend/limits/usage?subject=category&category=llm&category=team:x", nil)
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeUseTeam, failure.Code)
-	s.Equal(map[string]string{"query.category": failure.Message}, failure.ExceptionFields)
+	s.Equal(map[string]string{"query.category.1": failure.Message}, failure.ExceptionFields)
 }
 
 func (s *LimitsSuite) TestAnAppLimitAboveItsOrganizationsIsRefusedAtLimitMicros() {

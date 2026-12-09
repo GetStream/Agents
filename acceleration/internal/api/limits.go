@@ -636,7 +636,7 @@ func actorName(audit store.LimitAudit) string {
 // target is the subject, the level and the ids a write names, as the table keeps them. A team
 // is kept as the category team:<name>. A refusal names the key by keyField: api_key in a body,
 // api_key_id in a usage read's query. It reports the category at categoryField: category in a
-// body, query.category in the query of a usage read.
+// body, query.category.<index> in the query of a usage read.
 func target(sent LimitTarget, level LimitLevel, organization, keyField, categoryField string) (usage.SubjectRef, store.LimitLevel, error) {
 	ref := usage.SubjectRef{OrganizationID: organization, AppID: strings.TrimSpace(sent.AppId), APIKey: sent.ApiKey, UserID: sent.UserId}
 	if _, team := usage.TeamOf(sent.Category); team {
@@ -987,7 +987,7 @@ func (s *Server) limitUsage(ctx context.Context, organization string, billed boo
 	}
 	refs := make([]usage.SubjectRef, len(targets))
 	for i, sent := range targets {
-		if refs[i], err = usageTarget(sent, organization, "api_key_id", "query.category"); err != nil {
+		if refs[i], err = usageTarget(sent, organization, "api_key_id", fmt.Sprintf("query.category.%d", i)); err != nil {
 			return nil, err
 		}
 	}

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -9,6 +9,11 @@ from typing_extensions import Self
 
 from ..models.error_type import ErrorType
 from ..types import UNSET, Unset
+
+if TYPE_CHECKING:
+    from ..models.error_context import ErrorContext
+    from ..models.error_detail_exception_fields import ErrorDetailExceptionFields
+
 
 T = TypeVar("T", bound="ErrorDetail")
 
@@ -33,32 +38,37 @@ class ErrorDetail:
             answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody
             answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or
             canceled. The router refuses to open the session. If the status came while the agent joined the call, the router
-            ends the session immediately. The router keeps the session as ended), no_oauth_client (a 400: a consent found no
-            OAuth client for the connector. The message names each way that the app can give the connector a client),
-            invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a
-            session under an agent config got a function that no tool group of the config names. The message names the
-            function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that
-            costs money until the organization adds credit. The router still serves a model that costs nothing),
-            system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit
-            does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached
-            (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a
-            key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router
-            refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops
-            only that user. Retry-After contains the number of seconds until the window of the limit ends),
-            spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with
-            the other routers. Until it can, the router refuses work that costs money. The router still serves a model that
-            costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget.
-            Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the
-            same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit
-            at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend
-            limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts
-            with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the
-            future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is
-            the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. The limit field
-            contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not
-            reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an
-            agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the
-            organization. The message names the tier and the limit), account_suspended (a 403: the organization is
+            ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone
+            vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once),
+            call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out,
+            a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with
+            the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes
+            for the day, so the router refused a call or a transfer. The minutes are available again the next day),
+            no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the
+            app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a
+            session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the
+            config names. The message names the function), insufficient_credits (a 402: the credit of the organization is
+            spent. The router refuses work that costs money until the organization adds credit. The router still serves a
+            model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the
+            day or the month. The credit does not change this. The message gives the interval, the amount and the time of
+            the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be
+            on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its
+            reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the
+            request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the
+            limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the
+            organization with the other routers. Until it can, the router refuses work that costs money. The router still
+            serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a
+            policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit
+            of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject
+            already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the
+            subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a
+            category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a
+            grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20
+            live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the
+            work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that
+            the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the
+            same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits
+            of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is
             suspended. The router refuses each request until Stream restores the organization. This includes a request for a
             model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the
             maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503:
@@ -107,16 +117,20 @@ class ErrorDetail:
             authentication 401, payment_required 402, permission 403, not_found 404, method_not_allowed 405, not_acceptable
             406, conflict 409, gone 410, payload_too_large 413, unsupported_media_type 415, rate_limited 429, internal 500,
             unavailable 503, timeout 504.
-        limit (str | Unset): Which limit refused the work, present with tier_limit_reached only: country, per_day,
-            recipients_per_day or concurrent for a call or a transfer, sandbox_network, sandbox_cpu, sandbox_memory_gb or
-            sandbox_disk_gb for an agent config's sandbox. More may be added.
+        context (ErrorContext | Unset):
+        exception_fields (ErrorDetailExceptionFields | Unset): The fields of the request that the failure is about. It
+            is present with any code when the failure is about one or more fields. Each key is the path of a field in the
+            JSON of the request. The path is the names of the field and of the objects that contain it, joined with dots. An
+            array index is a name in the path (skills.0.name). The path of a query parameter starts with query.
+            (query.limit). Each value is a text to show at that field. Most values are a sentence for a person.
     """
 
     code: str
     doc_url: str
     message: str
     type_: ErrorType
-    limit: str | Unset = UNSET
+    context: ErrorContext | Unset = UNSET
+    exception_fields: ErrorDetailExceptionFields | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -128,7 +142,13 @@ class ErrorDetail:
 
         type_ = self.type_.value
 
-        limit = self.limit
+        context: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.context, Unset):
+            context = self.context.to_dict()
+
+        exception_fields: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.exception_fields, Unset):
+            exception_fields = self.exception_fields.to_dict()
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -140,13 +160,18 @@ class ErrorDetail:
                 "type": type_,
             }
         )
-        if limit is not UNSET:
-            field_dict["limit"] = limit
+        if context is not UNSET:
+            field_dict["context"] = context
+        if exception_fields is not UNSET:
+            field_dict["exception_fields"] = exception_fields
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.error_context import ErrorContext
+        from ..models.error_detail_exception_fields import ErrorDetailExceptionFields
+
         d = dict(src_dict)
         code = d.pop("code")
 
@@ -156,14 +181,27 @@ class ErrorDetail:
 
         type_ = ErrorType._decode(d.pop("type"))
 
-        limit = d.pop("limit", UNSET)
+        _context = d.pop("context", UNSET)
+        context: ErrorContext | Unset
+        if isinstance(_context, Unset):
+            context = UNSET
+        else:
+            context = ErrorContext.from_dict(_context)
+
+        _exception_fields = d.pop("exception_fields", UNSET)
+        exception_fields: ErrorDetailExceptionFields | Unset
+        if isinstance(_exception_fields, Unset):
+            exception_fields = UNSET
+        else:
+            exception_fields = ErrorDetailExceptionFields.from_dict(_exception_fields)
 
         error_detail = cls(
             code=code,
             doc_url=doc_url,
             message=message,
             type_=type_,
-            limit=limit,
+            context=context,
+            exception_fields=exception_fields,
         )
 
         error_detail.additional_properties = d

@@ -141,7 +141,7 @@ func (s *Server) registerConversations(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Conversation messages, oldest first, with an older-page cursor"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConversationMessages))
 	route.Get("/agents/conversations/{cid}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConversationCommand",

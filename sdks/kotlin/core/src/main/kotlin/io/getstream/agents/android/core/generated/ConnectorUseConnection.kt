@@ -36,12 +36,13 @@ import kotlinx.serialization.encoding.Encoder
 /**
  * 
  *
- * @param id 
+ * @param id The ID of the connection.
  */
 @Serializable
 
 internal data class ConnectorUseConnection (
 
+    /* The ID of the connection. */
     @SerialName(value = "id")
     val id: kotlin.String
 

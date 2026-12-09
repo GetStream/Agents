@@ -14,7 +14,7 @@ T = TypeVar("T", bound="ConnectorUseConnection")
 class ConnectorUseConnection:
     """
     Attributes:
-        id (str):
+        id (str): The ID of the connection.
     """
 
     id: str
