@@ -783,6 +783,20 @@ func (s *SpecSuite) TestARouterSessionWithNoPersonKeepsItsConfigsFeatures() {
 	s.True(spec.Scheduling.Enabled)
 }
 
+// The router's session for a Chat guest has no caller kind, so Create marks it as the backend's. No device carries
+// it on: the guest still loses the camera of the vision skill.
+func (s *SpecSuite) TestTheRoutersSessionForAChatGuestGoesWithoutTheCameraOfItsSkills() {
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
+	spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+	spec.Origin, spec.Text, spec.SearchTarget = OriginRouter, true, noSearch
+	spec.ForPerson(auth.KindGuest)
+	spec.BackendOpened = !DeviceKind(spec.CallerKind)
+
+	s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec))
+
+	s.False(s.captures(manager, spec), "the vision skill's camera")
+}
+
 // asGuestsRun makes the parent's session one that a scheduled run opened for a guest's task.
 func asGuestsRun(spec *Spec) {
 	spec.Caller, spec.CallerKind = routing.Caller{UserID: "guest-1", ServerSide: true, Guest: true}, auth.KindGuest

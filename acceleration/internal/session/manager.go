@@ -3128,9 +3128,10 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	}
 	set := permission.For(spec.checkedKind(), caller)
 	// Reading the skills costs a store query, so only a caller that may lose session.video pays it, and never in off mode.
-	// A device that carries on a backend's session keeps its config's features, so it is not checked.
+	// A device that carries on a backend's session keeps its config's features, so it is not checked. A run has no
+	// device that carries it on, even when Create marked it as the backend's for want of a caller kind.
 	mode := m.options.Permissions.Mode(spec.CustomerID)
-	if mode != config.PermissionsOff && (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+	if mode != config.PermissionsOff && (run || endUserKind(*spec) && !spec.BackendOpened) && !set.Can(permission.SessionVideo) {
 		captures, checked, err := m.capturing(ctx, *spec)
 		// A skill that cannot be read counts as capturing video only in enforce, where that drops the camera. In shadow
 		// it would report a camera that a session without a subagent never had.
