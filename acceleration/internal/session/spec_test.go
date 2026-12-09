@@ -1016,6 +1016,21 @@ func (s *SpecSuite) TestAFailedSkillReadRefusesNoSessionInShadowOrOff() {
 	}
 }
 
+// The backend and a signed-in user may use the camera, so the check reads no skills for them and their
+// session keeps the camera of the vision skill. A read for them would cost every session a store query.
+func (s *SpecSuite) TestTheCheckReadsNoSkillsForTheBackendOrASignedInUser() {
+	manager := &Manager{options: ManagerOptions{Permissions: testPermissions}}
+	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
+		spec := FromConfig(store.AgentConfig{Skills: []string{"vision"}})
+		spec.Text, spec.SearchTarget, spec.Caller, spec.CallerKind = true, noSearch, routing.Caller{UserID: "u", ServerSide: kind == auth.KindServer}, kind
+
+		s.Require().NoError(manager.checkPermissions(s.T().Context(), &spec), kind)
+
+		s.Nil(spec.checkedSkills, kind)
+		s.True(s.captures(manager, spec), kind)
+	}
+}
+
 // When the check cannot read the skills, they count as capturing, so a guest's session still loses
 // the camera. A session that loads its skills gets the error from the second read.
 func (s *SpecSuite) TestAGuestsSessionWhoseSkillsCannotBeReadLosesTheCameraAndFailsOnLoad() {

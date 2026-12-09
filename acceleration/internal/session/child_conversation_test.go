@@ -324,6 +324,27 @@ func (s *ChildConversationSuite) TestAGuestsSessionLoadsAScriptSkillWithoutTheSa
 	s.True(offered)
 }
 
+// TestASessionNobodyTookTheSandboxFromRefusesAScriptSkillWithoutOne is the control for the guest
+// above: the backend and a signed-in user keep the rule that a skill which runs scripts needs a sandbox.
+func (s *ChildConversationSuite) TestASessionNobodyTookTheSandboxFromRefusesAScriptSkillWithoutOne() {
+	config := store.AgentConfig{CustomerID: s.customerID, Name: "forms-" + uuid.NewString(), Mode: store.AgentModeText,
+		Models: store.AgentModels{LLM: "en-low-latency"}, Skills: []string{"pdf"}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(s.ctx, &config))
+	s.Require().NoError(s.store.Skills.Insert(s.ctx, &store.Skill{CustomerID: s.customerID, ConfigID: config.ID, Name: "pdf",
+		Description: "fills in PDF forms", Instructions: "Run the script.", Files: map[string]string{"scripts/fill.py": "print(1)"}}))
+	for _, kind := range []auth.Kind{auth.KindServer, auth.KindAuthenticated} {
+		spec := FromConfig(config)
+		spec.Text, spec.Caller, spec.CallerKind = true, routing.Caller{UserID: "u-1", ServerSide: kind == auth.KindServer}, kind
+
+		opened, err := s.manager.Create(s.ctx, spec)
+		if err == nil {
+			_ = opened.Close()
+		}
+
+		s.ErrorContains(err, "needs a sandbox", kind)
+	}
+}
+
 // TestASessionLoadsTheSkillsItsOwnCheckRead: the backend edits a skill to capture video between the
 // check of a guest's session and the load. The session must load what the check read, or the guest
 // would get the camera. A later check reads again, so a carry-on by the backend sees the edit.
