@@ -28,6 +28,7 @@ type LimitNotice struct {
 	OrganizationName string     `bun:"organization_name,notnull"`
 	Kind             string     `bun:"kind,pk"`
 	AppID            string     `bun:"app_id,notnull"`
+	AppName          string     `bun:"app_name,notnull"`
 	Tier             string     `bun:"tier,notnull"`
 	Enforced         bool       `bun:"enforced,notnull"`
 	Message          string     `bun:"message,notnull"`

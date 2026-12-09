@@ -134,7 +134,7 @@ func (n *Notifier) note(ctx context.Context, hit policy.LimitHit) {
 		}
 	}
 	notice := store.LimitNotice{
-		OrganizationID: hit.OrganizationID, OrganizationName: orgName, Kind: hit.Kind, AppID: hit.AppID, Tier: hit.Tier,
+		OrganizationID: hit.OrganizationID, OrganizationName: orgName, Kind: hit.Kind, AppID: hit.AppID, AppName: hit.AppName, Tier: hit.Tier,
 		Enforced: hit.Enforced, Message: hit.Message,
 	}
 	written, err := n.store.NoteLimit(ctx, notice)
@@ -195,7 +195,7 @@ var limits = map[string]string{
 // production starts with its environment, such as [STAGING], so the channel can tell them apart.
 func Message(environment string, links Links, notice store.LimitNotice) string {
 	limit := cmp.Or(limits[notice.Kind], notice.Kind)
-	org := formatOrganization(notice.OrganizationID, notice.OrganizationName)
+	org := formatNamed(notice.OrganizationID, notice.OrganizationName)
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
 	if notice.Enforced {
@@ -209,7 +209,7 @@ func Message(environment string, links Links, notice store.LimitNotice) string {
 		fmt.Fprintf(&b, "\nTier: %s", notice.Tier)
 	}
 	if notice.AppID != "" {
-		fmt.Fprintf(&b, "\nApp: `%s`", notice.AppID)
+		fmt.Fprintf(&b, "\nApp: %s", formatNamed(notice.AppID, notice.AppName))
 	}
 	var pages []string
 	if app := link(links.App, notice); app != "" {
@@ -253,17 +253,17 @@ func EnvironmentTag(environment string) string {
 	return "[" + strings.ToUpper(environment) + "] "
 }
 
-// formatOrganization formats an organization id with its Slack-escaped display name when known:
-// "`1571929` (Acme Corp)", or "`1571929`" when no name is available.
-func formatOrganization(id, name string) string {
+// formatNamed formats an organization's or an app's id with its Slack-escaped display name when
+// known: "`1571929` (Acme Corp)", or "`1571929`" when no name is available.
+func formatNamed(id, name string) string {
 	if escaped := escapeSlack(name); escaped != "" {
 		return fmt.Sprintf("`%s` (%s)", id, escaped)
 	}
 	return fmt.Sprintf("`%s`", id)
 }
 
-// escapeSlack strips control characters and escapes Slack mrkdwn control characters so an
-// organization name cannot inject a link, mention or line break.
+// escapeSlack strips control characters and escapes Slack mrkdwn control characters so a
+// display name cannot inject a link, mention or line break.
 func escapeSlack(text string) string {
 	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

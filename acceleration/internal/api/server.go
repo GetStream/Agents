@@ -1298,6 +1298,7 @@ func (s *Server) withCustomer(next http.Handler) http.Handler {
 			r = r.WithContext(ctx)
 			s.policies.Join(principal.AppID, principal.OrganizationID, principal.OrganizationTier)
 			s.policies.SeeOrganizationName(principal.OrganizationID, principal.OrganizationName)
+			s.policies.SeeAppName(principal.AppID, principal.AppName)
 			s.recordUser(ctx, principal)
 			s.recordEmail(ctx, principal)
 			s.keepServerToken(ctx, r, principal.AppID)

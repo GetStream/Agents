@@ -257,7 +257,7 @@ func AnomalyMessage(environment string, links Links, anomaly store.CostAnomaly) 
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
 	fmt.Fprintf(&b, ":chart_with_upwards_trend: Organization %s spent %s on %s (UTC), %.1fx its median day of the %d before (%s).",
-		formatOrganization(anomaly.OrganizationID, anomaly.OrganizationName),
+		formatNamed(anomaly.OrganizationID, anomaly.OrganizationName),
 		dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
 		float64(anomaly.SpentMicros)/float64(anomaly.BaselineMicros), anomalyDays, dollars(anomaly.BaselineMicros))
 	if staff := link(links.Staff, store.LimitNotice{OrganizationID: anomaly.OrganizationID}); staff != "" {

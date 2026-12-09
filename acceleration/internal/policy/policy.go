@@ -122,6 +122,7 @@ type LimitHit struct {
 	OrganizationID   string
 	OrganizationName string
 	AppID            string
+	AppName          string
 	Tier             string
 	// Kind is store.LimitNoCredit, store.LimitSpendHardLimit or store.LimitSpendLimit.
 	Kind string
@@ -216,6 +217,9 @@ type Enforcer struct {
 	// and what it last wrote to organization_names.
 	namesMu sync.Mutex
 	names   map[string]nameSeen
+	// appNames is each app's display name as this process last saw it from a request, by app
+	// id. Kept in memory only: a money limit is hit by a request, which named it.
+	appNames sync.Map
 	// now is the clock the tiers are kept by.
 	now func() time.Time
 	// userQuotaLogs throttles (quota.Throttle) the line a user's own quota that cannot be read logs, to once a minute per customer.
@@ -502,6 +506,23 @@ func (e *Enforcer) writeOrganizationName(organizationID, name string, seenAt, wr
 			e.logger.Error("could not record an organization's name", "organization", organizationID, "error", err)
 		}
 	}()
+}
+
+// SeeAppName keeps the display name a request named for an app. Empty names none.
+func (e *Enforcer) SeeAppName(appID, name string) {
+	if e == nil || appID == "" || name == "" {
+		return
+	}
+	if held, ok := e.appNames.Load(appID); !ok || held.(string) != name {
+		e.appNames.Store(appID, name)
+	}
+}
+
+// knownAppName is the display name this process last saw the app by, without reading anything.
+func (e *Enforcer) knownAppName(appID string) string {
+	held, _ := e.appNames.Load(appID)
+	name, _ := held.(string)
+	return name
 }
 
 // knownOrganizationName is the display name this process last knew the organization by,

@@ -64,14 +64,15 @@ func ParseMode(value string) (Mode, error) {
 }
 
 const (
-	// OrganizationHeader, OrganizationNameHeader and AppHeader are what the proxy names the
-	// caller in. They are read in Proxy mode and ignored entirely in APIKey mode, where the
-	// key decides who the caller is and a header would only be a way around it.
-	// OrganizationNameHeader carries the organization's display name, percent-encoded as UTF-8
-	// when it is not printable ASCII or holds a %.
+	// OrganizationHeader, OrganizationNameHeader, AppHeader and AppNameHeader are what the
+	// proxy names the caller in. They are read in Proxy mode and ignored entirely in APIKey
+	// mode, where the key decides who the caller is and a header would only be a way around it.
+	// OrganizationNameHeader and AppNameHeader carry the organization's and the app's display
+	// names, percent-encoded as UTF-8 when they are not printable ASCII or hold a %.
 	OrganizationHeader     = "X-Stream-Organization-Id"
 	OrganizationNameHeader = "X-Stream-Organization-Name"
 	AppHeader              = "X-Stream-App-Id"
+	AppNameHeader          = "X-Stream-App-Name"
 	// ServerTokenHeader is a server token the proxy minted for the app it named, and
 	// ServerTokenKeyHeader the app's key it goes with. The router acts in the app with it
 	// when it holds none of the app's secrets.
@@ -126,7 +127,8 @@ const (
 	UsageCategoriesHeader = "X-Stream-Usage-Categories"
 )
 
-const organizationNameLimit = 200
+// displayNameLimit is the most bytes of an organization's or an app's display name kept.
+const displayNameLimit = 200
 
 // decodeHeaderText reads a header that may carry percent-encoded UTF-8 (as stream-accelerate's
 // headerText writes it), strips control characters, trims surrounding whitespace, and caps at
@@ -243,6 +245,9 @@ type Principal struct {
 	// OrganizationName is the organization's display name as the proxy named it. Empty in
 	// every other mode or when the proxy did not name one.
 	OrganizationName string
+	// AppName is the app's display name as the proxy named it. Empty in every other mode or
+	// when the proxy did not name one.
+	AppName string
 	// UsageCategories are what the customer counts the request's usage under, sorted, each
 	// once, the user's team among them as team:<name>. Nil names none.
 	UsageCategories []string
@@ -422,8 +427,9 @@ func (p proxied) Authenticate(_ context.Context, r *http.Request) (Principal, er
 	}
 	principal := Principal{
 		OrganizationID:   strings.TrimSpace(r.Header.Get(OrganizationHeader)),
-		OrganizationName: decodeHeaderText(r.Header.Get(OrganizationNameHeader), organizationNameLimit),
+		OrganizationName: decodeHeaderText(r.Header.Get(OrganizationNameHeader), displayNameLimit),
 		AppID:            app,
+		AppName:          decodeHeaderText(r.Header.Get(AppNameHeader), displayNameLimit),
 		UserID:           named,
 		Kind:             kind,
 		ServerSide:       kind == KindServer,

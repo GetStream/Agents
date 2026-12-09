@@ -141,6 +141,24 @@ func TestTheMessageSaysWhetherTheWorkWasRefused(t *testing.T) {
 	notice.OrganizationName = "Acme & <Friends>\nInc"
 	require.Equal(t, ":no_entry: Organization `org-1` (Acme &amp; &lt;Friends&gt; Inc) was refused for the first time at Stream's spend hard limit."+
 		"\nTier: free\nApp: `app-1`\n> the organization's day spend hard limit of $5.00 is reached", Message("prod", Links{}, notice))
+
+	notice.AppName = "<!here> Prod"
+	require.Contains(t, Message("prod", Links{}, notice), "\nApp: `app-1` (&lt;!here&gt; Prod)\n")
+}
+
+func TestTheNotifierNamesTheAppTheHitNamed(t *testing.T) {
+	db, slack := newMemory(), &posts{}
+	notifier := New(db, slack, "prod", Links{}, slog.New(slog.DiscardHandler))
+	defer notifier.Close()
+
+	notifier.Hit(policy.LimitHit{
+		OrganizationID: "org-1", OrganizationName: "Acme Corp", AppID: "app-1", AppName: "Acme Prod",
+		Kind: store.LimitNoCredit, Enforced: true, Message: "no credit",
+	})
+
+	require.Eventually(t, func() bool { return db.isPosted("org-1/no_credit") }, 2*time.Second, 5*time.Millisecond)
+	require.Equal(t, []string{":no_entry: Organization `org-1` (Acme Corp) was refused for the first time at its credit " +
+		"(the balance is spent).\nApp: `app-1` (Acme Prod)\n> no credit"}, slack.all())
 }
 
 func TestTheNotifierResolvesTheOrganizationNameFromTheStoreWhenMissingOnTheHit(t *testing.T) {

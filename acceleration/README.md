@@ -268,7 +268,9 @@ keeps the row: a year of request rows pointing at a deleted key is unattributabl
 by `X-Stream-User-Id` and the sort of caller by `Stream-Auth-Type`. Nothing is verified, so
 it is only safe where a proxy in front has already authenticated the caller and nothing
 else can reach the router. That proxy owns rate limiting, and it has to overwrite all four
-rather than pass a caller's own through.
+rather than pass a caller's own through. It may also send `X-Stream-Organization-Name` and
+`X-Stream-App-Name`, display names percent-encoded where they are not printable ASCII, which
+the router only uses to name the organization and the app in its Slack notices.
 
 `noauth` reads `X-Customer-Id`, or a `customer_id` query parameter on a socket since a
 browser WebSocket carries no headers, and takes every caller for that customer's own

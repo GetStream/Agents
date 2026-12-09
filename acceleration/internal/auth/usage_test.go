@@ -38,6 +38,7 @@ func proxiedRequest(categories string) *http.Request {
 	r.Header.Set(UserHeader, "user-1")
 	r.Header.Set(APIKeyIDHeader, "key-a")
 	r.Header.Set(OrganizationNameHeader, "Acme Corp")
+	r.Header.Set(AppNameHeader, "Acme Prod")
 	r.Header.Set(TierHeader, "tier-a")
 	if categories != "" {
 		r.Header.Set(UsageCategoriesHeader, categories)
@@ -52,6 +53,7 @@ func TestTheProxyNamesTheKeyTierAndCategories(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "key-a", principal.APIKey)
 	require.Equal(t, "Acme Corp", principal.OrganizationName)
+	require.Equal(t, "Acme Prod", principal.AppName)
 	require.Equal(t, "tier-a", principal.OrganizationTier)
 	require.Equal(t, []string{"project:onboarding", "team:finance"}, principal.UsageCategories)
 }
@@ -80,6 +82,7 @@ func TestAKeyedRequestNamesItsKey(t *testing.T) {
 	require.Equal(t, usageKey, principal.APIKey)
 	require.Empty(t, principal.OrganizationTier, "only the proxy names a tier")
 	require.Empty(t, principal.OrganizationName, "only the proxy names an organization")
+	require.Empty(t, principal.AppName, "only the proxy names an app")
 }
 
 func TestATokensCategoriesAndTeamAreRead(t *testing.T) {
