@@ -1,18 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/stream_agents_openui.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 import 'openui_test_app.dart';
 
 // A host whose sends, links, tools and saved state the test reads.
-final class _Host with AIUIHosting {
-  _Host({this.components = const [], this.tools = const {}});
+final class _Host implements AIUIHosting {
+  _Host({this.components = const [], this.tools = const {}, this.schemes = const {'http', 'https', 'mailto'}});
 
   @override
   final List<AIUIComponent<Object?>> components;
+
+  /// The schemes of the links [canOpen] lets open.
+  final Set<String> schemes;
 
   final Map<String, Object? Function(Map<String, Object?> arguments)> tools;
   final sent = <AIUIAction>[];
@@ -33,6 +36,17 @@ final class _Host with AIUIHosting {
     if (tool == null) throw AIUIToolException('No tool named $name');
     return tool(arguments);
   }
+
+  @override
+  AIUIComponent<Object?>? component(String name) {
+    for (final component in components) {
+      if (component.definition.name == name) return component;
+    }
+    return null;
+  }
+
+  @override
+  bool canOpen(Uri url) => schemes.contains(url.scheme);
 
   @override
   void open(Uri url) => opened.add(url);
@@ -136,8 +150,8 @@ void main() {
     test('give the fence and the instructions, with the app instructions first', () {
       final renderer = OpenUIRenderer(instructions: 'Answer trips as UI.');
       final capabilities = renderer.capabilities(const [], const [
-        AIToolDefinition(name: 'list_trips', description: 'Lists trips.', isReadOnly: true),
-        AIToolDefinition(name: 'book_trip', description: 'Books a trip.'),
+        AIUIToolDefinition(name: 'list_trips', description: 'Lists trips.', isReadOnly: true),
+        AIUIToolDefinition(name: 'book_trip', description: 'Books a trip.'),
       ]);
 
       expect(capabilities.keys, ['fence', 'instructions']);
@@ -302,7 +316,7 @@ void main() {
       addTearDown(engine.dispose);
       await _pump(tester, engine, _doc('root = Stack([Button("", @ToAssistant("Next"))])'));
 
-      await tester.tap(find.byType(StreamButton).first);
+      await tester.tap(find.byType(OpenUIButton).first);
 
       expect(host.sent.single.label, 'Continue');
       expect(host.sent.single.payload, {'message': 'Next'});
@@ -313,9 +327,9 @@ void main() {
       final engine = OpenUIRenderer(library: OpenUILibrary.standard).createEngine(host);
       addTearDown(engine.dispose);
       final view = engine.view(_doc('root = Stack([Button("", @ToAssistant("Next"))])'), 'r1')!;
-      await tester.pumpWidget(testApp(AITranslationsScope(translations: const _Dutch(), child: view)));
+      await tester.pumpWidget(testApp(OpenUITranslationsScope(translations: const _Dutch(), child: view)));
 
-      await tester.tap(find.byType(StreamButton).first);
+      await tester.tap(find.byType(OpenUIButton).first);
 
       expect(host.sent.single.label, 'Doorgaan');
     });
@@ -327,21 +341,21 @@ void main() {
       final engine = OpenUIRenderer(library: OpenUILibrary.standard).createEngine(host);
       addTearDown(engine.dispose);
       final document = _doc('root = Stack([Button("", @ToAssistant("Next"))])');
-      Widget app(AITranslations translations) => testApp(
-        AITranslationsScope(
+      Widget app(OpenUITranslations translations) => testApp(
+        OpenUITranslationsScope(
           translations: translations,
           child: Builder(builder: (_) => engine.view(document, 'r1')!),
         ),
       );
-      await tester.pumpWidget(app(const DefaultAITranslations()));
+      await tester.pumpWidget(app(const DefaultOpenUITranslations()));
       await tester.pumpWidget(app(const _Dutch()));
 
-      await tester.tap(find.byType(StreamButton).first);
+      await tester.tap(find.byType(OpenUIButton).first);
 
       expect(host.sent.single.label, 'Doorgaan');
     });
 
-    testWidgets('a web, email or phone link opens through the host, never as an action', (tester) async {
+    testWidgets('a web or email link opens through the host, never as an action', (tester) async {
       final host = _Host();
       final engine = OpenUIRenderer(library: OpenUILibrary.standard).createEngine(host);
       addTearDown(engine.dispose);
@@ -349,17 +363,31 @@ void main() {
         tester,
         engine,
         _doc(
-          'root = Stack([Button("Web", @OpenUrl("https://getstream.io")), Button("Tel", @OpenUrl("tel:+1555")), '
-          'Button("Bad", @OpenUrl("getstream.io")), Button("App", @OpenUrl("intent://x#Intent;end"))])',
+          'root = Stack([Button("Web", @OpenUrl("https://getstream.io")), Button("Mail", @OpenUrl("mailto:hi@getstream.io")), '
+          'Button("Tel", @OpenUrl("tel:+1555")), Button("Bad", @OpenUrl("getstream.io")), '
+          'Button("App", @OpenUrl("intent://x#Intent;end"))])',
         ),
       );
 
       await tester.tap(find.text('Web'));
+      await tester.tap(find.text('Mail'));
       await tester.tap(find.text('Tel'));
       await tester.tap(find.text('Bad'));
       await tester.tap(find.text('App'));
 
-      expect(host.opened, [Uri.parse('https://getstream.io'), Uri.parse('tel:+1555')]);
+      expect(host.opened, [Uri.parse('https://getstream.io'), Uri.parse('mailto:hi@getstream.io')]);
+      expect(host.sent, isEmpty);
+    });
+
+    testWidgets("a link the host can't open isn't opened", (tester) async {
+      final host = _Host(schemes: const {'mailto'});
+      final engine = OpenUIRenderer(library: OpenUILibrary.standard).createEngine(host);
+      addTearDown(engine.dispose);
+      await _pump(tester, engine, _doc('root = Stack([Button("Web", @OpenUrl("https://getstream.io"))])'));
+
+      await tester.tap(find.text('Web'));
+
+      expect(host.opened, isEmpty);
       expect(host.sent, isEmpty);
     });
 
@@ -724,33 +752,55 @@ void main() {
     // it every 5 seconds, shown by a host whose tool records the replies that
     // ask.
     Future<List<int>> openHistory(WidgetTester tester) async {
-      final tool = _ReplyTool();
-      final host = AIUIHost(renderers: [OpenUIRenderer()], tools: [tool], send: (_) async {});
+      final replies = <int>[];
+      final tool = AgentTool(
+        name: 'list',
+        description: 'Lists',
+        run: (arguments) async {
+          replies.add((arguments['reply']! as num).toInt());
+          return '[]';
+        },
+      );
+      final host = AIUIHost(renderers: [OpenUIRenderer()], tools: [tool], readOnlyTools: {'list'}, send: (_) async {});
       addTearDown(host.dispose);
       final messages = <AIMessage>[
         for (var i = 0; i < 100; i++) ...[
-          _User('u$i'),
-          _Reply(
-            'r$i',
-            AIUIDocument(
+          AIMessage(id: 'u$i', role: MessageRole.user, text: 'Question $i'),
+          AIMessage(
+            id: 'r$i',
+            role: MessageRole.assistant,
+            text: 'Here is the list.',
+            uiDocument: AIUIDocument(
               format: AIUIFormat.openUI,
               content: 'q = Query("list", {"reply": $i}, [], 5)\nroot = Card([CardHeader("Reply $i")])',
             ),
           ),
         ],
       ];
+      host.receive(messages);
+      // The newest message first, at the bottom, as a conversation lists them.
+      final newestFirst = messages.reversed.toList();
       await tester.pumpWidget(
         testApp(
           SizedBox(
             height: 600,
-            child: AIConversationView(messages: messages, ui: host),
+            child: ListView.builder(
+              reverse: true,
+              itemCount: newestFirst.length,
+              itemBuilder: (context, index) {
+                final message = newestFirst[index];
+                final document = message.uiDocument;
+                if (document == null) return SizedBox(height: 48, child: Text(message.text));
+                return AIUIView(host: host, document: document, messageId: message.id);
+              },
+            ),
           ),
         ),
       );
       // The conversation opens at its end once its turns are laid out.
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 1));
-      return tool.replies;
+      return replies;
     }
 
     // The replies whose view is in the tree, on screen or about to be.
@@ -783,9 +833,15 @@ void main() {
       final atEnd = built();
       replies.clear();
 
-      final list = find.descendant(of: find.byType(AIConversationView), matching: find.byType(Scrollable)).first;
+      final list = find.byType(Scrollable).first;
       final position = tester.state<ScrollableState>(list).position;
-      position.jumpTo(position.minScrollExtent);
+      // The list is reversed, so its first turns are at its far end, whose
+      // extent grows as the turns before it are laid out.
+      for (var i = 0; i < 100 && find.text('Reply 0', skipOffstage: false).evaluate().isEmpty; i++) {
+        position.jumpTo(position.maxScrollExtent);
+        await tester.pump();
+      }
+      position.jumpTo(position.maxScrollExtent);
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 1));
       final atStart = built();
@@ -818,51 +874,8 @@ void main() {
   });
 }
 
-// A tool that records which reply each call came from.
-final class _ReplyTool extends AIResultClientTool {
-  final replies = <int>[];
-
-  @override
-  AIToolDefinition get definition => const AIToolDefinition(name: 'list', description: 'Lists', isReadOnly: true);
-
-  @override
-  Future<AIClientToolResult> run(AIToolCallPart call) async {
-    replies.add((call.arguments!['reply']! as num).toInt());
-    return AIClientToolResult.completed(const <Object?>[]);
-  }
-}
-
-final class _Reply with AIMessage {
-  _Reply(this.id, this.uiDocument);
-
-  @override
-  final String id;
-
-  @override
-  AIMessageRole get role => AIMessageRole.assistant;
-
-  @override
-  String get text => 'Here is the list.';
-
-  @override
-  final AIUIDocument uiDocument;
-}
-
-final class _User with AIMessage {
-  _User(this.id);
-
-  @override
-  final String id;
-
-  @override
-  AIMessageRole get role => AIMessageRole.user;
-
-  @override
-  String get text => 'Question $id';
-}
-
 // Dutch, for the label of a control without one; every other string is English.
-final class _Dutch extends DefaultAITranslations {
+final class _Dutch extends DefaultOpenUITranslations {
   const _Dutch();
 
   @override

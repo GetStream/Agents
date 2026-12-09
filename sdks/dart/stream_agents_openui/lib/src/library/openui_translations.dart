@@ -17,8 +17,8 @@ import 'package:stream_agents_openui/src/library/support/openui_number_format.da
 /// example with `intl`'s `NumberFormat`. [DefaultOpenUITranslations] writes
 /// them as the program does, such as `1500` and `12.5`.
 ///
-/// The texts of the components `stream_chat_flutter_ai` draws, such as a
-/// code block's copy button, come from its `AITranslations`.
+/// The texts of the views `stream_agents_ui` draws, such as a code block's
+/// copy button, come from that package.
 ///
 /// **Consider implementing this class**, rather than extending
 /// [DefaultOpenUITranslations]:
@@ -197,6 +197,10 @@ abstract class OpenUITranslations {
 
   /// The error of a field whose value doesn't match its `pattern` rule.
   String get validationPattern;
+
+  /// The message sent when the person taps a control that has no label of
+  /// its own, such as a button without text.
+  String get uiActionUntitled;
 }
 
 /// The English texts the OpenUI components ship, and what they draw when
@@ -328,6 +332,9 @@ class DefaultOpenUITranslations extends OpenUITranslations {
 
   @override
   String get validationPattern => 'Invalid format';
+
+  @override
+  String get uiActionUntitled => 'Continue';
 }
 
 /// Pins [translations] for the OpenUI components below it, whatever the

@@ -1,10 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart' show AIUILinkSchemes;
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/core/openui_runtime.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
+import 'package:stream_agents_ui/internal.dart' show isOpenableLink;
 
 /// Signature for the function a reply's media loads through: the URL to load
 /// for [url], or `null` to load nothing.
@@ -52,7 +52,7 @@ void openOpenUILink(BuildContext context, String? href) {
 }
 
 /// The URL of [href] when it is well formed, a scheme then no whitespace or
-/// control characters, and its scheme is one [AIUILinkSchemes] allows, and `null`
+/// control characters, and [isOpenableLink] lets it open, and `null`
 /// otherwise.
 ///
 /// The agent writes every link, so a link to another app or a file never
@@ -63,7 +63,7 @@ void openOpenUILink(BuildContext context, String? href) {
 Uri? openableOpenUILink(String? href) {
   if (href == null || !_wellFormed.hasMatch(href)) return null;
   final url = Uri.tryParse(href);
-  return url != null && AIUILinkSchemes.allows(url) ? url : null;
+  return url != null && isOpenableLink(url) ? url : null;
 }
 
 // A scheme, then anything but whitespace and control characters.

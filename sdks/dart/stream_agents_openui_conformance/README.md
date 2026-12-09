@@ -8,6 +8,9 @@ flutter test                      # every suite, from this directory
 flutter test --tags conformance   # the same, as the suites are tagged
 ```
 
+The suites and fixtures are copied from Stream Chat AI's `stream_chat_flutter_ai_openui_conformance` at
+`01fa8b1f0ad96bc10153a563fc20bdde27df7119` by `sdks/dart/tool/copy_genui_sources.sh`; the fixtures are unchanged.
+
 ## What they check
 
 Each case reads a program and compares what the package's core gives with what OpenUI's own TypeScript implementation
@@ -29,7 +32,8 @@ the same suites.
 
 ## What is vendored
 
-- [`test/upstream`](test/upstream) — the OpenUI Lang 1.0 specification and its fixtures, unchanged, with their
-  license (MIT).
+- [`test/upstream`](test/upstream) — the OpenUI Lang 1.0 specification and its fixtures from
+  [thesysdev/openui](https://github.com/thesysdev/openui) at `729ac8bbdf60a1cfe914f4a02683bce6262fe245`, used
+  unchanged, with their license (MIT).
 - [`test/generated`](test/generated) — what OpenUI's own implementation gives for a corpus of programs; its README
   says how they were produced.

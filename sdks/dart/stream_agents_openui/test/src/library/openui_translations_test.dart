@@ -7,7 +7,6 @@ import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
 import 'package:stream_agents_openui/src/view/openui_view.dart';
-import 'package:stream_core_flutter/core.dart';
 
 import '../openui_test_app.dart';
 
@@ -464,7 +463,7 @@ void main() {
 
   testWidgets("a scope's translations reach the viewer an ImageGallery opens", (tester) async {
     await _pumpIn(tester, 'root = Card([ImageGallery([{src: "https://a.dev/1.png", alt: "One"}])])', const _German());
-    await tester.tap(find.byType(StreamNetworkImage));
+    await tester.tap(find.byType(Image).first);
     await tester.pumpAndSettle();
 
     expect(find.byTooltip('Fertig'), findsOneWidget);
@@ -482,7 +481,7 @@ void main() {
 
   testWidgets("the scrim of an ImageGallery's viewer is labelled as a dismissal", (tester) async {
     await _pumpIn(tester, 'root = Card([ImageGallery([{src: "https://a.dev/1.png", alt: "One"}])])', null);
-    await tester.tap(find.byType(StreamNetworkImage));
+    await tester.tap(find.byType(Image).first);
     await tester.pumpAndSettle();
 
     final barriers = tester

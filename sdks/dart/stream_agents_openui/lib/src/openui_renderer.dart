@@ -1,11 +1,12 @@
 import 'package:flutter/foundation.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_openui/src/core/openui_library_definition.dart';
 import 'package:stream_agents_openui/src/engine/openui_engine.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
+import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/openui_error.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 /// Signature for the function that gets a problem with a reply's OpenUI, with
 /// the id of the reply it is in.
@@ -34,10 +35,10 @@ typedef OpenUIErrorHandler = void Function(OpenUIError error, String messageId);
 /// entered for as long as the host keeps the reply.
 ///
 /// A tap on a control sends an [AIUIAction] named after the action, labeled
-/// with the control's label or [AITranslations.uiActionUntitled]; its payload
+/// with the control's label or [OpenUITranslations.uiActionUntitled]; its payload
 /// carries the action's `context`, `params`, `message` and form values, never
-/// a password. A web, email or phone link ([AIUILinkSchemes]) goes to
-/// [AIUIHosting.open], which decides whether it opens. Queries, once the reply is written, and mutations
+/// a password. A link opens with [AIUIHosting.open] when
+/// [AIUIHosting.canOpen] lets it. Queries, once the reply is written, and mutations
 /// run as the host's tools; a reply's queries run and refresh only while it
 /// is on screen and the app is in the foreground.
 ///
@@ -83,7 +84,7 @@ final class OpenUIRenderer extends AIUIRenderer {
   /// Overrides for the look of every reply's components, layered over the
   /// nearest [OpenUITheme], or `null` for none.
   ///
-  /// What neither sets comes from the app's Stream theme when the reply is
+  /// What neither sets comes from the app's `AITheme` when the reply is
   /// built.
   final OpenUIThemeData? theme;
 
@@ -132,7 +133,7 @@ final class OpenUIRenderer extends AIUIRenderer {
   /// [OpenUILibrary.removing] isn't in it. The same arguments always give the
   /// same instructions.
   @override
-  Map<String, Object?> capabilities(List<AIUIComponent<Object?>> components, List<AIToolDefinition> tools) {
+  Map<String, Object?> capabilities(List<AIUIComponent<Object?>> components, List<AIUIToolDefinition> tools) {
     final definitions = <Map<String, Object?>>[];
     for (final component in components) {
       try {
@@ -152,7 +153,7 @@ final class OpenUIRenderer extends AIUIRenderer {
             tool.name,
             description: tool.description,
             isReadOnly: tool.isReadOnly,
-            inputSchema: tool.parameters,
+            inputSchema: tool.inputSchema,
           ),
       ],
     );

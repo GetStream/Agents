@@ -7,6 +7,7 @@ import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
+import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/view/openui_stream_theme.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
 import 'package:stream_core_flutter/core.dart';
@@ -32,8 +33,8 @@ class OpenUIView extends StatelessWidget {
   /// what neither sets comes from the [StreamTheme] around.
   ///
   /// Media loads from the URL [mediaUrl] gives for it; only web links load
-  /// unless it is given another function. A web, email or phone link a person
-  /// taps ([AIUILinkSchemes]) goes to [onOpenLink], which decides whether it opens;
+  /// unless it is given another function. A web or email link a person
+  /// taps goes to [onOpenLink], which decides whether it opens;
   /// without it, no link opens. What a component's builder throws goes to
   /// [FlutterError.reportError], then to [onBuildError] when it is given.
   const OpenUIView({
@@ -67,7 +68,7 @@ class OpenUIView extends StatelessWidget {
 
   /// The function that gets, each time the view builds, the label of an
   /// action from a control without one, in the app's language
-  /// ([AITranslations.uiActionUntitled]), or `null`.
+  /// ([OpenUITranslations.uiActionUntitled]), or `null`.
   final ValueChanged<String>? onUntitledLabel;
 
   // The component types without a builder each runtime has reported.
@@ -78,7 +79,7 @@ class OpenUIView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    onUntitledLabel?.call(AITranslations.of(context).uiActionUntitled);
+    onUntitledLabel?.call(OpenUITranslations.of(context).uiActionUntitled);
     final data = OpenUITheme.of(context).merge(theme);
     final resolved = OpenUIResolvedTheme.fromData(data, StreamTheme.of(context));
     return OpenUITheme(

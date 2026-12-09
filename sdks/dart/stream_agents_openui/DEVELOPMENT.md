@@ -1,0 +1,61 @@
+# Developing stream_agents_openui
+
+## Source
+
+This package is a copy of `stream_chat_flutter_ai_openui` from
+[GetStream/stream-chat-flutter-ai](https://github.com/GetStream/stream-chat-flutter-ai), at
+`01fa8b1f0ad96bc10153a563fc20bdde27df7119`. Its charts (`lib/src/chart`, `test/src/chart`) are
+`stream_chat_flutter_ai`'s `lib/src/chart` and `lib/src/theme/components/chart_theme.dart`, with
+their tests, at the same commit.
+
+The copy was made by `sdks/dart/tool/copy_genui_sources.sh`, which copies the files with `cp -R`
+and renames only package names and import paths; nothing was copied by hand. Every later change
+is a commit of its own. The conformance suites are a package of their own,
+`stream_agents_openui_conformance`.
+
+## Files that differ from the source
+
+Beyond the renames the copy script makes:
+
+- `lib/src/openui_renderer.dart`, `lib/src/engine/openui_engine.dart`,
+  `lib/src/view/openui_view_scope.dart`, `lib/stream_agents_openui.dart`: the host comes from
+  `stream_agents_ui`. `AIToolDefinition` is `AIUIToolDefinition`, whose `parameters` is
+  `inputSchema`. `AIUILinkSchemes` is gone: a link opens with `host.open` when `host.canOpen`
+  lets it, and a link is offered at all only when `isOpenableLink` (from
+  `stream_agents_ui/internal.dart`) lets it, so `tel` links no longer open by default.
+- `lib/src/library/openui_translations.dart`: gains `uiActionUntitled` (`Continue`), which was
+  Chat AI's `AITranslations.uiActionUntitled`; `lib/src/view/openui_view.dart` reads it there.
+- `lib/src/core/runtime/sort_key.dart` (new) and `builtins.dart`: `@Sort`'s key,
+  `openUISortKey`, is `stream_core`'s `normalizeStringForSort` inlined, with the `diacritic`
+  package's replacement map (BSD, its notice kept in the file), so `stream_core` is not a
+  dependency. It folds case and accents as before.
+- `lib/src/library/support/openui_icon_map.dart`: Lucide names map to Material's rounded
+  `Icons`, ported from Android's table (`sdks/kotlin/openui/.../icons/LucideIcons.kt`) and its
+  category fallbacks, plus the names the source's table had that Android's lacks. The lookup
+  keeps the source's loose matching.
+- `lib/src/library/controls/` (new): the control kit below, in place of the Stream design system.
+- Tests: `test/src/openui_renderer_test.dart` (a test host that implements `AIUIHosting`, the
+  link rule, `OpenUITranslations`, the conversation test on `AIUIHost` and `AIUIView`),
+  `test/src/library/openui_translations_test.dart`, `test/src/library/support/openui_icon_map_test.dart`,
+  `test/src/core/runtime/sort_key_test.dart` (new).
+
+## Control kit
+
+`lib/src/library/controls/controls.dart` exports it; nothing in it is public. Each widget reads the
+theme from `OpenUIViewScope.of(context).theme`. Material 3 only.
+
+- `enum OpenUIButtonKind { filled, outlined, text }`; `enum OpenUIButtonSize { small, medium, large }` (32, 40, 48 high).
+- `ButtonStyle openUIButtonStyle(OpenUIResolvedTheme theme, {OpenUIButtonKind kind = filled, OpenUIButtonSize size = medium, bool destructive = false, bool iconOnly = false, OutlinedBorder? shape})`
+- `OpenUIButton({kind, size, destructive, shape, required VoidCallback? onPressed, required Widget child})`; `OpenUIButton.icon({kind, size, destructive, shape, required onPressed, required Widget icon, String? tooltip})`
+- `InputDecoration openUIInputDecoration(OpenUIResolvedTheme theme, {String? labelText, String? hintText, String? helperText, String? errorText, bool hasError = false, Widget? suffixIcon, bool small = false})`
+- `TextStyle openUIFieldTextStyle(OpenUIResolvedTheme theme, {bool small = false})`; `OpenUIHelperText(String text, {bool error = false})`
+- `OpenUICheckbox({required bool value, required ValueChanged<bool>? onChanged})`; `OpenUISwitch({required value, required onChanged})`
+- `OpenUIListTile({required Widget title, Widget? subtitle, Widget? leading, Widget? trailing, bool selected = false, VoidCallback? onTap})`
+- `typedef OpenUISheetBuilder = Widget Function(BuildContext, ScrollController)`
+- `ModalBottomSheetRoute<T> openUISheetRoute<T>(BuildContext context, {required OpenUISheetBuilder builder, bool isDismissible = true})`: captures the themes at `context`
+- `Future<T?> showOpenUISheet<T>(BuildContext context, {required OpenUISheetBuilder builder, String? title, bool isDismissible = true})`; `OpenUISheetHeader({required Widget title, VoidCallback? onClose})`
+- `Future<void> showOpenUIMediaViewer(BuildContext context, {required WidgetBuilder builder})`: full screen, root navigator, themes captured
+- `OpenUIMediaViewer({required Widget child, Widget? header, Widget? footer, bool showChrome = true})`; `OpenUIZoomableMedia({required Widget child})` (`InteractiveViewer`, up to 4x)
+- `enum OpenUISpinnerSize { xs, sm, md, lg }` (16, 20, 24, 32); `OpenUISpinner({OpenUISpinnerSize size = sm, Color? color})`
+- Network images: `AINetworkImage` from `package:stream_agents_ui/internal.dart`.
+- Icons: `IconData openUIIconOf(String name, [String? category])` and `String? openUIIconLabel(String name)` in `support/openui_icon_map.dart`.
