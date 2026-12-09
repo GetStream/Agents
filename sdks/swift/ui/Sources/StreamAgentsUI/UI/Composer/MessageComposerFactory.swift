@@ -6,7 +6,7 @@ import SwiftUI
 
 /// A factory protocol that controls which views are rendered inside ``MessageComposer``.
 ///
-/// `MessageComposerFactory` gives you five independent extension points, each backed by
+/// `MessageComposerFactory` gives you six independent extension points, each backed by
 /// a default implementation so you only need to override the slots you want to change:
 ///
 /// | Slot | Default |
@@ -14,6 +14,7 @@ import SwiftUI
 /// | Leading (left of the input field) | ``AddAttachmentsButton`` |
 /// | Input (the text field area) | ``MessageComposerInputView`` |
 /// | Input trailing (inside the field, while it is empty) | ``SpeechToTextButton`` |
+/// | Recording (above the input, while it dictates) | ``DictationRecordingView`` |
 /// | Trailing (right of the input field) | `EmptyView` |
 /// | Picker (attachment sheet) | `MessageComposerPickerView` |
 ///
@@ -39,7 +40,7 @@ import SwiftUI
 /// MessageComposer(state: state, viewFactory: MyComposerFactory())
 /// ```
 ///
-/// All five `make*` methods have default implementations provided by the protocol
+/// All six `make*` methods have default implementations provided by the protocol
 /// extension on `MessageComposerFactory`, so conforming types are free to override none,
 /// some, or all of them.
 @available(iOS 15.0, macOS 12.0, *)
@@ -77,12 +78,23 @@ public protocol MessageComposerFactory {
     associatedtype ComposerInputTrailingViewType: View
     /// Returns the view rendered inside the text field, after the text, while the field
     /// is empty and no response is generating. It gives way to the send button once there
-    /// is text, and to the stop button while a response is generating.
+    /// is text or while it dictates, and to the stop button while a response is generating.
+    /// It stays in place, hidden, while it dictates, so it can go on writing what is heard.
     ///
     /// The default implementation renders ``SpeechToTextButton``, which dictates into the
     /// field. Return `EmptyView` to leave dictation out.
     /// - Parameter options: Composer state and speech handler.
     func makeComposerInputTrailingView(options: MessageComposerInputTrailingViewOptions) -> ComposerInputTrailingViewType
+
+    /// The view type returned by ``makeComposerRecordingView(options:)``.
+    associatedtype ComposerRecordingViewType: View
+    /// Returns the row shown above the input view while the composer dictates.
+    ///
+    /// The default implementation renders ``DictationRecordingView``: a button that cancels,
+    /// the microphone's level, and how long it has been recording. The transcript goes into
+    /// the text field as it arrives, and the field's send button sends it.
+    /// - Parameter options: The speech handler, when it started recording, and the cancel action.
+    func makeComposerRecordingView(options: MessageComposerRecordingViewOptions) -> ComposerRecordingViewType
 
     /// The view type returned by ``makeComposerPickerView(options:)``.
     associatedtype ComposerPickerViewType: View
@@ -127,6 +139,10 @@ public extension MessageComposerFactory {
         ) { newText in
             options.composerState.text = newText
         }
+    }
+
+    func makeComposerRecordingView(options: MessageComposerRecordingViewOptions) -> some View {
+        DictationRecordingView(options: options)
     }
 
     func makeComposerPickerView(options: MessageComposerPickerViewOptions) -> some View {

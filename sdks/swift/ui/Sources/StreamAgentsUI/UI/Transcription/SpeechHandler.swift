@@ -16,6 +16,11 @@ public final class SpeechHandler: NSObject, ObservableObject {
     @Published var transcript: String = ""
     @Published var authorizationStatus: SFSpeechRecognizerAuthorizationStatus = .notDetermined
     @Published var lastError: Error?
+    /// The microphone's level while it dictates, from 0 (silence) to 1, read from the audio it
+    /// records. It changes with every buffer, so it isn't published: read it on a timeline.
+    public var audioLevel: Float {
+        level.value
+    }
 
     // Configuration
     var locale: Locale = Locale(identifier: "en-US")
@@ -29,6 +34,8 @@ public final class SpeechHandler: NSObject, ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     // When the person last spoke: written from the audio thread, read on the main actor.
     private let lastSpeech = AllocatedUnfairLock(Date.distantPast)
+    // The level of the last audio heard, from the same thread to the same reader.
+    private let level = AllocatedUnfairLock<Float>(0)
     private var monitorTask: Task<Void, Never>?
     private var interruptionObserver: NSObjectProtocol?
     // Incremented by each start and stop, so what an earlier start still hears back, and what
@@ -104,6 +111,7 @@ public final class SpeechHandler: NSObject, ObservableObject {
 
             // Fresh engine so the next session never inherits stale AVAudioEngine state.
             audioEngine = AVAudioEngine()
+            level.value = 0
         }
 
         // Lets other apps' audio, which the session silenced, play again. While the session is
@@ -221,7 +229,7 @@ public final class SpeechHandler: NSObject, ObservableObject {
             onBus: 0,
             bufferSize: 1024,
             format: format,
-            block: Self.audioTap(feeding: request, lastSpeech: lastSpeech)
+            block: Self.audioTap(feeding: request, lastSpeech: lastSpeech, level: level)
         )
 
         audioEngine.prepare()
@@ -238,6 +246,7 @@ public final class SpeechHandler: NSObject, ObservableObject {
 
         transcript = ""
         lastSpeech.value = Date()
+        level.value = 0
 
         recognitionTask = recognizer.recognitionTask(
             with: request,
@@ -266,7 +275,8 @@ public final class SpeechHandler: NSObject, ObservableObject {
 
     private nonisolated static func audioTap(
         feeding request: SFSpeechAudioBufferRecognitionRequest,
-        lastSpeech: AllocatedUnfairLock<Date>
+        lastSpeech: AllocatedUnfairLock<Date>,
+        level: AllocatedUnfairLock<Float>
     ) -> AVAudioNodeTapBlock {
         { buffer, _ in
             request.append(buffer)
@@ -274,10 +284,20 @@ public final class SpeechHandler: NSObject, ObservableObject {
             guard frameCount > 0, let channelData = buffer.floatChannelData?[0] else { return }
             var sum: Float = 0
             for i in 0..<frameCount { sum += channelData[i] * channelData[i] }
-            if sqrt(sum / Float(frameCount)) > 0.01 {
+            let rms = sqrt(sum / Float(frameCount))
+            level.value = Self.audioLevel(rms: rms)
+            if rms > 0.01 {
                 lastSpeech.value = Date()
             }
         }
+    }
+
+    // How loud a buffer is, from 0 at -50 dBFS to 1 at -10 dBFS. Its loudness in decibels, since
+    // speech sits low on a linear scale, and a meter of it would barely move.
+    nonisolated static func audioLevel(rms: Float) -> Float {
+        guard rms > 0 else { return 0 }
+        let decibels = 20 * log10(rms)
+        return min(max((decibels + 50) / 40, 0), 1)
     }
 
     private nonisolated static func recognitionHandler(
