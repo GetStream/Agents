@@ -3129,8 +3129,8 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	set := permission.For(spec.checkedKind(), caller)
 	// Reading the skills costs a store query, so only a caller that may lose session.video pays it, and never in off mode.
 	// A device that carries on a backend's session keeps its config's features, so it is not checked. A run is checked
-	// even if Create marked its session as the backend's. Create does that for the router's session for a person,
-	// which has no caller kind.
+	// even if its session is marked as the backend's. Create marks it so when the session has no caller kind (the
+	// router's session for a person), and when a run carries on a session the backend opened.
 	mode := m.options.Permissions.Mode(spec.CustomerID)
 	if mode != config.PermissionsOff && (run || endUserKind(*spec) && !spec.BackendOpened) && !set.Can(permission.SessionVideo) {
 		captures, checked, err := m.capturing(ctx, *spec)
