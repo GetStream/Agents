@@ -1,0 +1,32 @@
+import type { AIToolApproval } from "@stream-io/stream-agents/chat";
+import type { VoiceToolApproval } from "@stream-io/stream-agents/video";
+import React from "react";
+
+import { ToolApprovalCard } from "../tools/ToolApprovalCard";
+
+export type VoiceToolApprovalCardProps = {
+  /** What a tool asks before it runs, and how the answer is getting on: `voice.state`'s `pendingApproval`. */
+  readonly approval: VoiceToolApproval;
+  /** Answers it, such as `voice.decideTool(approval.request.id, allowed)`. */
+  readonly onDecide: (allowed: boolean) => void;
+};
+
+/**
+ * A tool's question, asked over the call: the tool runs only once it is allowed. The counterpart
+ * of iOS's `VoiceToolApprovalCard`.
+ */
+export const VoiceToolApprovalCard = ({ approval, onDecide }: VoiceToolApprovalCardProps) => {
+  const { request, isSending, failed } = approval;
+  const shown: AIToolApproval = {
+    id: request.id,
+    title: request.approval.title,
+    message: request.approval.message ?? "",
+    reason: request.reason || undefined,
+    allowTitle: request.approval.allowTitle,
+    declineTitle: request.approval.declineTitle,
+    decision: undefined,
+    isSending,
+    failed,
+  };
+  return <ToolApprovalCard approval={shown} onDecide={onDecide} />;
+};

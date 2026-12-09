@@ -313,7 +313,7 @@ what is committed.
 
 The public API is dumped to `core/api/core.api`, and `apiCheck` fails when the release classes
 and the dump differ. A change to the public API regenerates the dump in the same PR, with the
-README's Docker command running `./gradlew :core:apiDump`, and the reviewer reads its diff as the
+Docker command in `sdks/kotlin/DEVELOPMENT.md` running `./gradlew :core:apiDump`, and the reviewer reads its diff as the
 API change. The validator's own wiring needs the `kotlin-android` plugin, which AGP 9 replaces, so
 `core/build.gradle.kts` registers its tasks by hand.
 
@@ -321,7 +321,7 @@ Wait on a condition with a deadline (`until { ... }`), never a fixed delay. A co
 must see an event has to be subscribed before the frame is sent: start it with
 `CoroutineStart.UNDISPATCHED`, or it races the socket.
 
-Docker only; the commands are in the README. Build output stays under `build/` and `.gradle/`,
+Docker only; the commands are in `sdks/kotlin/DEVELOPMENT.md`. Build output stays under `build/` and `.gradle/`,
 which `sdks/kotlin/.gitignore` covers.
 
 ## Reviewing a change

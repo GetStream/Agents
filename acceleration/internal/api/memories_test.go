@@ -109,6 +109,179 @@ func (s *MemoriesSuite) TestOnlyTheAppsOwnBackendMayForgetAUser() {
 	})
 }
 
+func (s *MemoriesSuite) TestADeleteSaysHowManyMemoriesItRemoved() {
+	user := s.utils.uuid()
+	s.remembered(user)
+	s.remembered(user)
+	opened := s.client.createSession(textSession(nil))
+	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: opened.Id})
+
+	s.Equal("2", s.deletedCount("/v1/agents/users/"+user+"/memories"))
+	s.Equal("1", s.deletedCount("/v1/agents/sessions/"+opened.Id+"/memories"))
+	s.Equal("0", s.deletedCount("/v1/agents/users/"+s.utils.uuid()+"/memories"), "a user nothing is known about")
+}
+
+// deletedCount deletes the memories at path as the app's backend, and is the count the 204
+// carries.
+func (s *MemoriesSuite) deletedCount(path string) string {
+	response := s.serverClient.raw(http.MethodDelete, path, nil)
+	defer response.Body.Close()
+	s.Require().Equal(http.StatusNoContent, response.StatusCode, "an empty 204, as SDKs already released expect")
+	return response.Header.Get("X-Deleted-Count")
+}
+
+func (s *MemoriesSuite) TestABackendListsWhatIsRememberedAboutAUser() {
+	user := s.utils.uuid()
+	first, second := s.remembered(user), s.remembered(user)
+	s.remembered(s.utils.uuid())
+	s.remember(memory.Scope{AppID: s.utils.uuid(), UserID: user, RunID: s.utils.uuid()})
+
+	page := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories")
+
+	s.Equal([]string{first.RunID, second.RunID}, sessionsOf(page), "the user's own, in this app only")
+	for _, item := range page.Items {
+		s.Equal(user, item.UserId)
+	}
+	s.False(page.HasMore)
+}
+
+func (s *MemoriesSuite) TestAUserListsTheirOwnMemories() {
+	mine := s.remembered(s.client.userID)
+
+	page := s.listed(s.client, "/v1/agents/users/"+s.client.userID+"/memories?limit=200")
+
+	s.Contains(sessionsOf(page), mine.RunID)
+	for _, item := range page.Items {
+		s.Equal(s.client.userID, item.UserId)
+	}
+}
+
+func (s *MemoriesSuite) TestADeviceListsNoOtherUsersMemories() {
+	// Memories are kept by user id alone, so a guest going by a user's id would read the
+	// user's: a guest's own are read by its backend.
+	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
+		other := s.remembered(s.utils.uuid())
+		s.Equal(http.StatusBadRequest, device.do(http.MethodGet, "/v1/agents/users/"+other.UserID+"/memories", nil, nil),
+			"%s naming another user", device.kind)
+	}
+	s.Equal(http.StatusBadRequest, s.guestClient.do(http.MethodGet, "/v1/agents/users/"+s.guestClient.userID+"/memories", nil, nil),
+		"a guest naming its own id")
+}
+
+func (s *MemoriesSuite) TestAUsersMemoriesArePagedThrough() {
+	user := s.utils.uuid()
+	for range 3 {
+		s.remembered(user)
+	}
+
+	first := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories?limit=2")
+	s.Require().True(first.HasMore)
+	s.Require().NotNil(first.NextCursor)
+	rest := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories?limit=2&cursor="+*first.NextCursor)
+
+	s.Len(first.Items, 2)
+	s.Len(rest.Items, 1)
+	s.False(rest.HasMore)
+	s.Nil(rest.NextCursor)
+}
+
+func (s *MemoriesSuite) TestACursorKeepsItsPageSize() {
+	user := s.utils.uuid()
+	for range 3 {
+		s.remembered(user)
+	}
+	first := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories?limit=1")
+	s.Require().NotNil(first.NextCursor)
+
+	rest := s.listed(s.serverClient, "/v1/agents/users/"+user+"/memories?cursor="+*first.NextCursor)
+
+	s.Len(rest.Items, 1, "the second page of one")
+	s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
+		"/v1/agents/users/"+user+"/memories?limit=2&cursor="+*first.NextCursor, nil, nil), "another size would skip memories")
+}
+
+func (s *MemoriesSuite) TestACursorOutsideTheListsPagesIsRefused() {
+	user := s.utils.uuid()
+	for _, position := range []memoryCursor{{Page: 0, Size: 50}, {Page: -1, Size: 50}, {Page: 2, Size: 0}, {Page: 2, Size: 201}} {
+		s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
+			"/v1/agents/users/"+user+"/memories?cursor="+*encodeCursor(position), nil, nil), "%+v", position)
+	}
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
+		"/v1/agents/users/"+user+"/memories?cursor="+*encodeCursor(memoryCursor{Page: 2, Size: 200}), nil, nil))
+}
+
+func (s *MemoriesSuite) TestNoUserIdHoldingTheWildcardIsListedOrForgotten() {
+	// The memory store reads "*" as any user, so it would list or delete every user's.
+	kept := s.remembered(s.utils.uuid())
+	for _, user := range []string{"*", "ali*", "%2A"} {
+		s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet, "/v1/agents/users/"+user+"/memories", nil, nil), user)
+		s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+user+"/memories", nil, nil), user)
+	}
+
+	s.True(s.isRemembered(kept))
+}
+
+func (s *MemoriesSuite) TestACallerNamingTheWildcardListsNoneOfItsSessionsMemories() {
+	wild := s.data.claiming("*")
+	opened := wild.createSession(textSession(nil))
+	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.utils.uuid(), RunID: opened.Id})
+
+	s.Equal(http.StatusBadRequest, wild.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
+}
+
+func (s *MemoriesSuite) TestACursorTheListDidNotHandOutIsRefused() {
+	s.Equal(http.StatusBadRequest, s.serverClient.do(http.MethodGet,
+		"/v1/agents/users/"+s.utils.uuid()+"/memories?cursor=not-a-cursor", nil, nil))
+}
+
+func (s *MemoriesSuite) TestABackendListsWhatASessionLearned() {
+	opened := s.client.createSession(textSession(nil))
+	learned := memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: opened.Id}
+	s.remember(learned)
+	s.remembered(s.client.userID)
+
+	page := s.listed(s.serverClient, "/v1/agents/sessions/"+opened.Id+"/memories")
+
+	s.Equal([]string{opened.Id}, sessionsOf(page), "only what this session learned")
+}
+
+func (s *MemoriesSuite) TestAUserListsOnlyTheirOwnMemoriesOfTheirSession() {
+	opened := s.client.createSession(textSession(nil))
+	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: opened.Id})
+	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.utils.uuid(), RunID: opened.Id})
+
+	page := s.listed(s.client, "/v1/agents/sessions/"+opened.Id+"/memories")
+
+	s.Require().Len(page.Items, 1)
+	s.Equal(s.client.userID, page.Items[0].UserId)
+}
+
+func (s *MemoriesSuite) TestAnotherUsersSessionMemoriesAreNotListed() {
+	opened := s.client.createSession(textSession(nil))
+	s.remember(memory.Scope{AppID: s.customerID(), UserID: s.client.userID, RunID: opened.Id})
+
+	s.Equal(http.StatusNotFound, s.data.createUser().do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil))
+	s.assertHiddenFromOtherApps(func(as *testClient) int {
+		return as.do(http.MethodGet, "/v1/agents/sessions/"+opened.Id+"/memories", nil, nil)
+	})
+}
+
+// listed is the page of memories as reads path.
+func (s *MemoriesSuite) listed(as *testClient, path string) MemoryPage {
+	var page MemoryPage
+	s.Require().Equal(http.StatusOK, as.do(http.MethodGet, path, nil, &page))
+	return page
+}
+
+// sessionsOf is the session each listed memory was learned in, in the order listed.
+func sessionsOf(page MemoryPage) []string {
+	sessions := []string{}
+	for _, item := range page.Items {
+		sessions = append(sessions, value(item.SessionId))
+	}
+	return sessions
+}
+
 // remembered is a memory about a user of the suite's app, as one of its sessions would
 // have left behind.
 func (s *MemoriesSuite) remembered(user string) memory.Scope {

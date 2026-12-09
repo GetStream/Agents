@@ -951,6 +951,9 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	for _, binding := range result.Connected {
 		said += "\n\n" + binding + justConnected
 	}
+	if result.Refused != nil {
+		said += "\n\n" + refusedLine
+	}
 	for _, grant := range result.Reconnect {
 		said += fmt.Sprintf("\n\nIf this code got 401 from %s, the user's %s connection is on an older version of its connector, which gives code no access: "+
 			"ask the user to reconnect %s. The reconnect takes effect only from their next session, "+
@@ -959,6 +962,14 @@ func HandBack(ctx context.Context, publish sandbox.Publisher, result sandbox.Res
 	}
 	return said, published
 }
+
+// refusedLine is what HandBack tells the model of a run whose output suggests the sandbox's
+// proxy refused a connection (sandbox.Result.Refused). The person the model talks to may be the
+// customer's end user, and the code may have fetched a page written to make it ask, so it names
+// no host, no setting and no command. The main agent's run_code puts those in the developer's
+// agent log row (agent.ToolRan.Refused); a skill's run_code emits no ToolRan, so it has no row.
+const refusedLine = "The output suggests the sandbox refused a connection this code opened: that host or port " +
+	"is not one this agent's code may reach. Use another way, or answer without it."
 
 // unconnectedLine and justConnected begin and end the lines HandBack adds for a late grant,
 // each of which tells the model to run the same code again once the user has connected

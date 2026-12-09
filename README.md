@@ -228,12 +228,28 @@ custom connector. See the [connectors docs](https://getstream.io/agents/docs/con
 * Commerce: Shopify, Instacart
 * Analytics: BigQuery, Metabase
 
-## Benchmarks (coming soon)
+## Benchmarks
 
-* Agent development speed
-* Edge performance
-* Agent concurrency
-* Voice benchmark
+The open-source [agents-benchmark](https://github.com/GetStream/agents-benchmark) repo tracks voice
+and chat latency, RTC audio/video latency, concurrency, SDK size, and agentic build speed (how fast
+you can build an app with Claude Code, Cursor, etc.).
+
+Latest voice & RTC run (Dec 8, 2026, `us-east4` server, 96 voice calls & 420 RTC probes across
+US-East, US-West, and EU, 0 errors, identical Deepgram Flux + GPT-6 Luna + Inworld TTS stack):
+
+* **Voice agent TTFA p50:** Stream Agents was **281–481 ms faster than LiveKit** across all three
+  regions (`1638–1778 ms` vs `1919–2139 ms`), and faster on TTFA average (`1770–2053 ms` vs
+  `2060–2134 ms`) and total turn time p50 (`6380–6619 ms` vs `6837–7439 ms`).
+* **Audio RTC latency:** Stream Video Edge was faster than LiveKit Cloud in all three regions
+  (`3.4–10.4 ms` vs `5.2–11.7 ms` RTT avg) with tighter p95 jitter; 640x360 VP8 video RTC was
+  closely matched (`10.5–16.9 ms` vs `9.7–16.9 ms` RTT avg).
+* **Mobile SDK binary size (`arm64` download delta):** Closely matched between Stream Video RTC
+  and LiveKit on Android (+8.24 MB vs +7.51 MB), iOS (+9.04 MB vs +8.49 MB), Flutter (+8.21 MB vs
+  +8.17 MB), and React Native (+7.05 MB vs +6.32 MB).
+
+See the [Stream Agents benchmarks guide](https://getstream.io/agents/docs/benchmarks/) and full
+reproducible reports in
+[github.com/GetStream/agents-benchmark](https://github.com/GetStream/agents-benchmark).
 
 ## Alternatives
 

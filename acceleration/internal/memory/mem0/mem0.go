@@ -359,33 +359,69 @@ func (s *Store) noteQueued(ctx context.Context, scope memory.Scope, marker, even
 // user id and is left: it is never recalled, and ForgetRun deletes it with its session.
 //
 // Like ForgetRun, it first waits for the user's adds mem0 is still extracting, in any session.
-func (s *Store) Truncate(ctx context.Context, appID, userID string) (memory.Billed, error) {
+func (s *Store) Truncate(ctx context.Context, appID, userID string) (memory.Forgot, error) {
 	if appID == "" || userID == "" {
-		return memory.Billed{}, stack.Wrap(errors.New("mem0: truncating needs an app id and a user id"))
+		return memory.Forgot{}, stack.Wrap(errors.New("mem0: truncating needs an app id and a user id"))
 	}
 	who := memory.Scope{AppID: appID, UserID: userID}
 	settling, err := s.settle(ctx, who, notesOfUser(userID))
 	if err != nil {
-		return settling, err
+		return memory.Forgot{Billed: settling}, err
 	}
 	deleting, err := s.deleteMatching(ctx, who, map[string]any{"app_id": appID, "user_id": userID})
-	return memory.Billed{Requests: settling.Requests + deleting.Requests}, err
+	deleting.Requests += settling.Requests
+	return deleting, err
 }
 
 // ForgetRun deletes what one session of one app taught mem0. It first waits for the adds of the
 // session that mem0 is still extracting (settle): one written after the deletion listed the
 // session's memories would be kept, and recalled by the user's next session.
-func (s *Store) ForgetRun(ctx context.Context, appID, runID string) (memory.Billed, error) {
+func (s *Store) ForgetRun(ctx context.Context, appID, runID string) (memory.Forgot, error) {
 	if appID == "" || runID == "" {
-		return memory.Billed{}, stack.Wrap(errors.New("mem0: forgetting a session needs an app id and a run id"))
+		return memory.Forgot{}, stack.Wrap(errors.New("mem0: forgetting a session needs an app id and a run id"))
 	}
 	who := memory.Scope{AppID: appID, RunID: runID}
 	settling, err := s.settle(ctx, who, notesOfRun(runID))
 	if err != nil {
-		return settling, err
+		return memory.Forgot{Billed: settling}, err
 	}
 	deleting, err := s.deleteMatching(ctx, who, map[string]any{"app_id": appID, "run_id": runID})
-	return memory.Billed{Requests: settling.Requests + deleting.Requests}, err
+	deleting.Requests += settling.Requests
+	return deleting, err
+}
+
+// List reads one page of what mem0 knows about one user of one app, of what one session of it
+// learned, or of what one session learned about one user, as mem0 orders it. Only the app's own memories are read: the app id is always
+// in the filter.
+func (s *Store) List(ctx context.Context, appID string, of memory.Of, page memory.Page) (memory.Listed, error) {
+	filters := map[string]any{"app_id": appID}
+	who := memory.Scope{AppID: appID, UserID: of.UserID, RunID: of.RunID}
+	if appID == "" || (of.UserID == "" && of.RunID == "") {
+		return memory.Listed{}, stack.Wrap(errors.New("mem0: listing needs an app id and a user id or a run id"))
+	}
+	if of.UserID != "" {
+		filters["user_id"] = of.UserID
+	}
+	if of.RunID != "" {
+		filters["run_id"] = of.RunID
+	}
+	var listed keptResponse
+	path := fmt.Sprintf("/v3/memories/?page=%d&page_size=%d", max(page.Number, 1), min(max(page.Size, 1), listPageSize))
+	if err := s.call(ctx, opList, who, http.MethodPost, path, listRequest{Filters: filters}, &listed); err != nil {
+		return memory.Listed{}, err
+	}
+	answer := memory.Listed{
+		Memories: make([]memory.Kept, 0, len(listed.Results)),
+		More:     listed.Next != nil && *listed.Next != "" && len(listed.Results) > 0,
+		Billed:   memory.Billed{Requests: 1},
+	}
+	for _, kept := range listed.Results {
+		answer.Memories = append(answer.Memories, memory.Kept{
+			ID: kept.ID, Text: kept.Memory, UserID: kept.UserID, RunID: kept.SessionID, AgentID: kept.AgentID,
+			CreatedAt: kept.CreatedAt, UpdatedAt: kept.UpdatedAt,
+		})
+	}
+	return answer, nil
 }
 
 // settle waits until mem0 has finished every add Pending notes under of, and drops the notes of
@@ -778,8 +814,8 @@ func (s *Store) listAll(ctx context.Context, who memory.Scope, filters map[strin
 // mem0's delete-all endpoint takes one entity and ignores the rest, so asked for an app and
 // a run it deletes the whole app. Listing by filter and deleting by id is the only way to
 // delete exactly what was asked for.
-func (s *Store) deleteMatching(ctx context.Context, who memory.Scope, filters map[string]any) (memory.Billed, error) {
-	var billed memory.Billed
+func (s *Store) deleteMatching(ctx context.Context, who memory.Scope, filters map[string]any) (memory.Forgot, error) {
+	var billed memory.Forgot
 	deleted := map[string]bool{}
 	for {
 		var page listResponse
@@ -809,6 +845,7 @@ func (s *Store) deleteMatching(ctx context.Context, who memory.Scope, filters ma
 			return billed, err
 		}
 		billed.Requests++
+		billed.Deleted += len(batch.Memories)
 	}
 }
 
@@ -826,6 +863,19 @@ func (s *Store) Close() error { return nil }
 // failure is not logged here: every caller logs the error returned, which carries what mem0
 // answered.
 func (s *Store) call(ctx context.Context, op string, who memory.Scope, method, path string, body, into any) error {
+	// Why: mem0's filters read "*" as any value, so an id holding one, such as a user id an
+	// app or a caller chose, would reach every user's memories, to list or to delete.
+	var filters map[string]any
+	switch request := body.(type) {
+	case listRequest:
+		filters = request.Filters
+	case searchRequest:
+		filters = request.Filters
+	}
+	if err := refuseWildcards(filters); err != nil {
+		return err
+	}
+
 	// A read sends no body.
 	var encoded []byte
 	if body != nil {
@@ -926,6 +976,8 @@ func resultCount(into any) (int, bool) {
 		return len(decoded.Results), true
 	case *listResponse:
 		return len(decoded.Results), true
+	case *keptResponse:
+		return len(decoded.Results), true
 	}
 	return 0, false
 }
@@ -1010,6 +1062,16 @@ type searchResponse struct {
 	} `json:"results"`
 }
 
+// refuseWildcards refuses filters with an id holding mem0's wildcard, "*".
+func refuseWildcards(filters map[string]any) error {
+	for key, value := range filters {
+		if id, ok := value.(string); ok && strings.Contains(id, memory.Wildcard) {
+			return stack.Wrap(fmt.Errorf("mem0: %s %q holds the wildcard %q, which would match every id", key, id, memory.Wildcard))
+		}
+	}
+	return nil
+}
+
 type listRequest struct {
 	Filters map[string]any `json:"filters"`
 }
@@ -1024,11 +1086,25 @@ type listResponse struct {
 type listedMemory struct {
 	ID       string         `json:"id"`
 	Memory   string         `json:"memory"`
+	UserID   string         `json:"user_id"`
 	AgentID  string         `json:"agent_id"`
 	Metadata map[string]any `json:"metadata"`
 	// SessionID is the run the memory was learned in, which mem0 returns under this name.
 	SessionID      string `json:"session_id"`
 	ExpirationDate string `json:"expiration_date"`
+}
+
+// keptResponse is a page of a listing List answers with, its memories with when they were
+// stored. It is decoded apart from listResponse so a timestamp mem0 writes in another form
+// fails the listing, not a deletion or a move.
+type keptResponse struct {
+	Results []struct {
+		listedMemory
+		// CreatedAt is when mem0 stored it, and UpdatedAt when it last rewrote it.
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+	} `json:"results"`
+	Next *string `json:"next"`
 }
 
 // copyRequest adds a memory as it is, under another user: infer off stores the text without

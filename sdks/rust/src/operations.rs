@@ -1919,6 +1919,23 @@ impl Client {
         )
         .await
     }
+    /// What one session taught the memory store
+    ///
+    /// `GET /v1/agents/sessions/{id}/memories` (`listSessionMemories`).
+    pub async fn list_session_memories(
+        &self,
+        id: &str,
+        query: &ListSessionMemoriesQuery,
+    ) -> Result<types::MemoryPage> {
+        self.send(
+            Method::GET,
+            &format!("/v1/agents/sessions/{id}/memories", id = segment(id)),
+            Some(query),
+            None::<&()>,
+            "listSessionMemories",
+        )
+        .await
+    }
     /// Delete what one session remembered
     ///
     /// `DELETE /v1/agents/sessions/{id}/memories` (`deleteSessionMemories`).
@@ -2479,6 +2496,26 @@ impl Client {
             None::<&()>,
             None::<&()>,
             "deleteUserConnections",
+        )
+        .await
+    }
+    /// What is remembered about one user
+    ///
+    /// `GET /v1/agents/users/{user_id}/memories` (`listUserMemories`).
+    pub async fn list_user_memories(
+        &self,
+        user_id: &str,
+        query: &ListUserMemoriesQuery,
+    ) -> Result<types::MemoryPage> {
+        self.send(
+            Method::GET,
+            &format!(
+                "/v1/agents/users/{user_id}/memories",
+                user_id = segment(user_id)
+            ),
+            Some(query),
+            None::<&()>,
+            "listUserMemories",
         )
         .await
     }
@@ -4867,6 +4904,16 @@ pub struct ListScheduledTaskRunsQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
 }
+/// The query string `listSessionMemories` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ListSessionMemoriesQuery {
+    /// Up to 200. Omitted is 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// The next_cursor of the previous page. Omitted is the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
 /// The query string `listResponses` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ListResponsesQuery {
@@ -4930,6 +4977,16 @@ pub struct ListSkillsQuery {
     /// Only the skills belonging to this agent config. Omit for every skill the customer has, across all of their agents.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_id: Option<String>,
+}
+/// The query string `listUserMemories` takes. A field left `None` is left out.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct ListUserMemoriesQuery {
+    /// Up to 200. Omitted is 50.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// The next_cursor of the previous page. Omitted is the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 /// The query string `listLibraryVoices` takes. A field left `None` is left out.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
