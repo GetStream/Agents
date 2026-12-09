@@ -38,6 +38,8 @@ final readonly class LlmOptions
         // auto, none, required, or the name of a tool the model must call. Which tools exist is per-request, since th...
         public ?string $toolChoice = null,
         public ?string $verbosity = null,
+        // The region in which a standalone model stream runs. Defaults to us. If the model has no instance in the sel...
+        public ?string $region = null,
     ) {
     }
 
@@ -58,6 +60,7 @@ final readonly class LlmOptions
             temperature: array_key_exists('temperature', $data) && $data['temperature'] !== null ? Json::float($data, 'temperature') : null,
             toolChoice: array_key_exists('tool_choice', $data) && $data['tool_choice'] !== null ? Json::string($data, 'tool_choice') : null,
             verbosity: array_key_exists('verbosity', $data) && $data['verbosity'] !== null ? Json::string($data, 'verbosity') : null,
+            region: array_key_exists('region', $data) && $data['region'] !== null ? Json::string($data, 'region') : null,
         );
     }
 
@@ -101,6 +104,9 @@ final readonly class LlmOptions
         }
         if ($this->verbosity !== null) {
             $out['verbosity'] = $this->verbosity;
+        }
+        if ($this->region !== null) {
+            $out['region'] = $this->region;
         }
         return $out;
     }

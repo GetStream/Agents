@@ -499,8 +499,12 @@ func (s *Server) streamLLM(
 	request routing.Request,
 	held options.LLM,
 ) error {
+	if err := (options.DataPolicy{Region: held.Region}).Validate(); err != nil {
+		return startRefused{err}
+	}
 	session, err := s.streams.LLM.Start(ctx, llmrouter.Request{
 		CustomerID:    request.CustomerID,
+		Region:        held.Region,
 		Caller:        request.Caller,
 		AgentID:       request.AgentID,
 		CallID:        request.CallID,

@@ -8497,6 +8497,9 @@ pub struct LlmOptions {
     ///How long the model may think before answering, on the models that think.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub reasoning_effort: ::std::option::Option<LlmOptionsReasoningEffort>,
+    ///The region in which a standalone model stream runs. Defaults to us. If the model has no instance in the selected region, the stream is refused.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub region: ::std::option::Option<::std::string::String>,
     ///Keep the response on the provider so a later one can continue from it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub store: ::std::option::Option<bool>,
@@ -8562,6 +8565,8 @@ impl ::std::convert::TryFrom<::std::string::String> for LlmOptionsFormat {
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
 pub enum LlmOptionsReasoningEffort {
+    #[serde(rename = "none")]
+    None,
     #[serde(rename = "minimal")]
     Minimal,
     #[serde(rename = "low")]
@@ -8577,6 +8582,7 @@ pub enum LlmOptionsReasoningEffort {
 impl ::std::fmt::Display for LlmOptionsReasoningEffort {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         match *self {
+            Self::None => f.write_str("none"),
             Self::Minimal => f.write_str("minimal"),
             Self::Low => f.write_str("low"),
             Self::Medium => f.write_str("medium"),
@@ -8589,6 +8595,7 @@ impl ::std::str::FromStr for LlmOptionsReasoningEffort {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
         match value {
+            "none" => Ok(Self::None),
             "minimal" => Ok(Self::Minimal),
             "low" => Ok(Self::Low),
             "medium" => Ok(Self::Medium),

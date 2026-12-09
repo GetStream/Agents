@@ -41,6 +41,8 @@ class LlmOptions:
             tool_choice (str | Unset): auto, none, required, or the name of a tool the model must call. Which tools exist is
                 per-request, since they change with the turn.
             verbosity (LlmOptionsVerbosity | Unset):
+            region (str | Unset): The region in which a standalone model stream runs. Defaults to us. If the model has no
+                instance in the selected region, the stream is refused. Example: in.
     """
 
     format_: LlmOptionsFormat | Unset = UNSET
@@ -54,6 +56,7 @@ class LlmOptions:
     temperature: float | Unset = UNSET
     tool_choice: str | Unset = UNSET
     verbosity: LlmOptionsVerbosity | Unset = UNSET
+    region: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -89,6 +92,8 @@ class LlmOptions:
         if not isinstance(self.verbosity, Unset):
             verbosity = self.verbosity.value
 
+        region = self.region
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -114,6 +119,8 @@ class LlmOptions:
             field_dict["tool_choice"] = tool_choice
         if verbosity is not UNSET:
             field_dict["verbosity"] = verbosity
+        if region is not UNSET:
+            field_dict["region"] = region
 
         return field_dict
 
@@ -164,6 +171,8 @@ class LlmOptions:
         else:
             verbosity = LlmOptionsVerbosity._decode(_verbosity)
 
+        region = d.pop("region", UNSET)
+
         llm_options = cls(
             format_=format_,
             max_output_tokens=max_output_tokens,
@@ -176,6 +185,7 @@ class LlmOptions:
             temperature=temperature,
             tool_choice=tool_choice,
             verbosity=verbosity,
+            region=region,
         )
 
         llm_options.additional_properties = d

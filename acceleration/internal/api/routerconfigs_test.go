@@ -33,7 +33,7 @@ func (s *RouterConfigsSuite) TestARouterConfigSurvivesBeingStoredAndReadBack() {
 			"diarize": true, "keyterms": []string{"perioperative"},
 		},
 		"tts": map[string]any{"target": "en-low-latency", "voice": "aurora", "speed": 1.1},
-		"llm": map[string]any{"providers": []string{"stub/stub-model", "llm-flow"}, "temperature": 0.2},
+		"llm": map[string]any{"providers": []string{"stub/stub-model", "llm-flow"}, "temperature": 0.2, "region": "in", "reasoning_effort": "none"},
 		"search": map[string]any{
 			"providers": []string{"stub/stub-model", "en-low-latency"},
 			"depth":     "standard", "include_domains": []string{"nice.org.uk"},
@@ -53,6 +53,8 @@ func (s *RouterConfigsSuite) TestARouterConfigSurvivesBeingStoredAndReadBack() {
 	s.Require().NotNil(read.Tts)
 	s.InDelta(1.1, value(read.Tts.Speed), 0.001)
 	s.Require().NotNil(read.Llm)
+	s.Equal("in", value(read.Llm.Region))
+	s.Equal(LlmOptionsReasoningEffortNone, value(read.Llm.ReasoningEffort))
 	s.InDelta(0.2, value(read.Llm.Temperature), 0.001)
 	s.Equal([]string{"stub/stub-model", "llm-flow"}, value(read.Llm.Providers))
 	s.Require().NotNil(read.Search)

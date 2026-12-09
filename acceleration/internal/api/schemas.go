@@ -515,7 +515,8 @@ type LlmOptions struct {
 	Metadata        *map[string]string         `json:"metadata,omitempty" doc:"Passed to the provider untouched, for the providers that store it."`
 	PromptCacheKey  *string                    `json:"prompt_cache_key,omitempty" doc:"What a cached prompt prefix is keyed by. Requests sharing a key and a prefix are read from the cache rather than charged in full."`
 	Providers       *[]string                  `json:"providers,omitempty" doc:"A priority list of where to try, in the order given, which wins over target when it holds anything. Each entry is a provider name, a provider/model or a capability shortcut, expanded where it stands. A response that fails is answered by the next entry that will have it."`
-	ReasoningEffort *LlmOptionsReasoningEffort `json:"reasoning_effort,omitempty" doc:"How long the model may think before answering, on the models that think." enum:"minimal,low,medium,high"`
+	ReasoningEffort *LlmOptionsReasoningEffort `json:"reasoning_effort,omitempty" doc:"How long the model may think before answering, on the models that think." enum:"none,minimal,low,medium,high"`
+	Region          *string                    `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens" example:"in" doc:"The region in which a standalone model stream runs. Defaults to us. If the model has no instance in the selected region, the stream is refused."`
 	Store           *bool                      `json:"store,omitempty" doc:"Keep the response on the provider so a later one can continue from it."`
 	Target          *string                    `json:"target,omitempty" doc:"A provider/model or a capability shortcut." example:"llm-fast"`
 	Temperature     *float32                   `json:"temperature,omitempty"`

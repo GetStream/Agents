@@ -570,6 +570,8 @@ func (o TTS) Terms() []Term {
 // things, so nothing here has to be translated on the way through.
 type LLM struct {
 	Target string `json:"target,omitempty"`
+	// Region selects the instance for a standalone model stream. An agent uses its own region.
+	Region string `json:"region,omitempty"`
 	// Providers is a priority list of where to try, in the order given, on the same terms
 	// as the other modalities. Empty leaves the choice to Target.
 	Providers       []string `json:"providers,omitempty"`
@@ -595,6 +597,7 @@ var PromptCacheTTLs = map[string]time.Duration{"5m": 5 * time.Minute, "1h": time
 func (o LLM) Merge(over LLM) LLM {
 	merged := o
 	overwrite(&merged.Target, over.Target)
+	overwrite(&merged.Region, over.Region)
 	overwriteSlice(&merged.Providers, over.Providers)
 	overwrite(&merged.Instructions, over.Instructions)
 	overwritePointer(&merged.MaxOutputTokens, over.MaxOutputTokens)

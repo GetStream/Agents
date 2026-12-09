@@ -10307,10 +10307,16 @@ namespace GetStream.VisionAgents.Models
         /// <summary>
         /// How long the model may think before answering, on the models that think.
         /// <br/>
-        /// <br/>One of `minimal`, `low`, `medium`, `high`.
+        /// <br/>One of `none`, `minimal`, `low`, `medium`, `high`.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("reasoning_effort")]
         public string? ReasoningEffort { get; set; } = default!;
+
+        /// <summary>
+        /// The region in which a standalone model stream runs. Defaults to us. If the model has no instance in the selected region, the stream is refused.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("region")]
+        public string? Region { get; set; } = default!;
 
         /// <summary>
         /// Keep the response on the provider so a later one can continue from it.

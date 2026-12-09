@@ -2776,7 +2776,7 @@ module GetStream
           required: %w[config_id user_id].freeze, open: false
         }.freeze,
         "LlmOptions" => {
-          properties: %w[format max_output_tokens metadata prompt_cache_key providers reasoning_effort store target temperature tool_choice verbosity].freeze,
+          properties: %w[format max_output_tokens metadata prompt_cache_key providers reasoning_effort region store target temperature tool_choice verbosity].freeze,
           required: [].freeze, open: false
         }.freeze,
         "ManageLimitGrantInput" => {

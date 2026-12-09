@@ -184,6 +184,13 @@ func (s *StreamsSuite) TestATargetInTheOptionBlockIsEnoughToRoute() {
 	s.Equal("started", started["type"], "the options sent outright name the target, as the SDKs send them")
 }
 
+func (s *StreamsSuite) TestAModelStreamNeverUsesAnInstanceOutsideItsRegion() {
+	answering := s.start("/v1/llm/stream", frame{"llm": frame{"target": "echo/echo-model", "region": "in"}})
+	refused := s.nextFrame(answering)
+	s.Equal("error", refused["type"])
+	s.Contains(refused["error"], "no candidate in region in")
+}
+
 func (s *StreamsSuite) TestAFrameNamingNothingToRouteToIsRefused() {
 	// A target for another modality says nothing about where this socket's audio goes.
 	listening := s.start("/v1/stt/stream", frame{"tts": frame{"target": "en-low-latency"}})

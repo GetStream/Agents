@@ -50,8 +50,28 @@ Needs a `.env` with:
 STREAM_API_KEY=your_stream_key
 STREAM_API_SECRET=your_stream_secret
 STREAM_ACCELERATION_URL=http://localhost:8080
-STREAM_ACCELERATION_CUSTOMER_ID=examples
 ```
+
+For an authenticated router, leave `STREAM_ACCELERATION_CUSTOMER_ID` unset so the SDK
+sends a signed request. Set it to `examples` only when running a local router in
+`noauth` mode.
 
 `agent.sync()` finds the directory `agent.yaml` marks and stores it before the call;
 `.agent_sync` records the md5, so a second run over the same files sends nothing.
+
+## Use Gnani for the whole conversation
+
+On a router with Prisma, Evon and Timbre enabled, set `GNANI_API_KEY` in the router’s environment and use this `agent.yaml` with the same example.
+
+```yaml
+name: simple_voice_ai
+mode: voice
+region: in
+sts: ""
+stt: gnani/prisma-v3.0
+llm: gnani/evon-v3.5
+tts: gnani/timbre-v3.0
+voice: Shivani
+```
+
+Rebuild and restart the local router after adding the providers, then run `uv run simple_voice_ai.py` as above. Ask “What is the capital of France?” and listen for the spoken answer. Prisma sends the transcript when you finish speaking. Evon answers with thinking off by default, and Timbre streams the reply in the selected voice.

@@ -142,6 +142,7 @@ func toLLMOptions(sent *LlmOptions) options.LLM {
 	}
 	return options.LLM{
 		Target:          value(sent.Target),
+		Region:          value(sent.Region),
 		Providers:       value(sent.Providers),
 		MaxOutputTokens: sent.MaxOutputTokens,
 		Temperature:     wider(sent.Temperature),
@@ -158,6 +159,7 @@ func toLLMOptions(sent *LlmOptions) options.LLM {
 func llmOptionsFor(held options.LLM) *LlmOptions {
 	sent := &LlmOptions{
 		Target:          optional(held.Target),
+		Region:          optional(held.Region),
 		Providers:       list(held.Providers),
 		MaxOutputTokens: held.MaxOutputTokens,
 		Temperature:     narrower(held.Temperature),
@@ -434,6 +436,7 @@ const (
 	LlmOptionsReasoningEffortLow     LlmOptionsReasoningEffort = "low"
 	LlmOptionsReasoningEffortMedium  LlmOptionsReasoningEffort = "medium"
 	LlmOptionsReasoningEffortMinimal LlmOptionsReasoningEffort = "minimal"
+	LlmOptionsReasoningEffortNone    LlmOptionsReasoningEffort = "none"
 )
 
 // Valid indicates whether the value is a known member of the LlmOptionsReasoningEffort enum.
@@ -446,6 +449,8 @@ func (e LlmOptionsReasoningEffort) Valid() bool {
 	case LlmOptionsReasoningEffortMedium:
 		return true
 	case LlmOptionsReasoningEffortMinimal:
+		return true
+	case LlmOptionsReasoningEffortNone:
 		return true
 	default:
 		return false

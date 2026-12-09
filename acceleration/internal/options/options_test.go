@@ -149,6 +149,12 @@ func (s *OptionsSuite) TestValidateRejectsAnOverwriteWithNoProvider() {
 	)
 }
 
+func (s *OptionsSuite) TestAModelStreamKeepsItsStoredRegionUnlessItNamesAnother() {
+	stored := LLM{Region: "in"}
+	s.Equal("in", stored.Merge(LLM{}).Region)
+	s.Equal("eu", stored.Merge(LLM{Region: "eu"}).Region)
+}
+
 func (s *OptionsSuite) TestMergeWritesAPriorityListOverTheStoredOne() {
 	stored := STT{Providers: []string{"deepgram", "grok"}}
 

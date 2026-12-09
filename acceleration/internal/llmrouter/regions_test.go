@@ -165,3 +165,19 @@ func (s *LLMRouterSuite) TestDefaultConfigServesEUShortcutsAndModels() {
 		s.Truef(ok, "expected %s to be available in EU", target)
 	}
 }
+
+func (s *LLMRouterSuite) TestEvonIsServedInIndia() {
+	s.T().Setenv("GNANI_API_KEY", "test-key")
+	router := s.newRouter()
+
+	request := Request{CustomerID: "acme", Target: "gnani/evon-v3.5"}
+	_, err := router.Start(s.ctx, request)
+	s.ErrorContains(err, "no candidate in region us")
+
+	request.Region = pricing.RegionIN
+	session, err := router.Start(s.ctx, request)
+	s.Require().NoError(err)
+	defer session.Close()
+	s.Equal("gnani", session.Provider())
+	s.Equal("evon-v3.5", session.Model())
+}

@@ -1960,6 +1960,7 @@ const (
 	LlmOptionsReasoningEffortLow     LlmOptionsReasoningEffort = "low"
 	LlmOptionsReasoningEffortMedium  LlmOptionsReasoningEffort = "medium"
 	LlmOptionsReasoningEffortMinimal LlmOptionsReasoningEffort = "minimal"
+	LlmOptionsReasoningEffortNone    LlmOptionsReasoningEffort = "none"
 )
 
 // Valid indicates whether the value is a known member of the LlmOptionsReasoningEffort enum.
@@ -1972,6 +1973,8 @@ func (e LlmOptionsReasoningEffort) Valid() bool {
 	case LlmOptionsReasoningEffortMedium:
 		return true
 	case LlmOptionsReasoningEffortMinimal:
+		return true
+	case LlmOptionsReasoningEffortNone:
 		return true
 	default:
 		return false
@@ -8179,6 +8182,11 @@ type LlmOptions struct {
 
 	// ReasoningEffort How long the model may think before answering, on the models that think.
 	ReasoningEffort *LlmOptionsReasoningEffort `json:"reasoning_effort,omitempty"`
+
+	// Region The region in which a standalone model stream runs. Defaults to us. If the model has no instance in the selected region, the stream is refused.
+	//
+	// Example: in
+	Region *string `json:"region,omitempty"`
 
 	// Store Keep the response on the provider so a later one can continue from it.
 	Store *bool `json:"store,omitempty"`

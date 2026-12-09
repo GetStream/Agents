@@ -183,6 +183,7 @@ the other commands that read them there.
 | `INWORLD_API_KEY`       | Inworld credentials, used by TTS 2 Flash and the STT-1 transcriber |
 | `FISH_API_KEY`          | Fish Audio credentials                                     |
 | `FISH_VOICE_ID`         | Optional Fish reference id to clone a voice from           |
+| `GNANI_API_KEY`         | [Gnani Evon v3.5](internal/llm/gnani/README.md) credentials for the India region |
 | `OPENAI_API_KEY`        | OpenAI credentials                                         |
 | `GOOGLE_API_KEY`        | Gemini credentials, from AI Studio; used by the LLM and the transcriber |
 | `BASETEN_API_KEY`       | Baseten credentials, for the Model APIs and both deployments |

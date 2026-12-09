@@ -8644,7 +8644,12 @@ export type components = {
              * @description How long the model may think before answering, on the models that think.
              * @enum {string}
              */
-            readonly reasoning_effort?: "minimal" | "low" | "medium" | "high";
+            readonly reasoning_effort?: "none" | "minimal" | "low" | "medium" | "high";
+            /**
+             * @description The region in which a standalone model stream runs. Defaults to us. If the model has no instance in the selected region, the stream is refused.
+             * @example in
+             */
+            readonly region?: string;
             /** @description Keep the response on the provider so a later one can continue from it. */
             readonly store?: boolean;
             /**

@@ -108,7 +108,7 @@ func (s *Suite) AskOn(provider llm.LLM, params llm.ResponseParams) (llm.Response
 // forcedTool is the tool choice that makes the suite's model call a tool: required where
 // it honours that, and auto where it does not, which leaves it to the instructions.
 func (s *Suite) forcedTool() string {
-	if s.LLM.Capabilities().Validate(llm.ResponseParams{ToolChoice: "required"}) != nil {
+	if s.LLM.Capabilities().Validate(llm.ResponseParams{ToolChoice: "required", Tools: []llm.Tool{weatherTool}}) != nil {
 		return "auto"
 	}
 	return "required"

@@ -36,6 +36,8 @@ type Capabilities struct {
 	// A provider that would quietly answer required as auto lists only what it keeps, so
 	// a request that depends on the rest is refused rather than weakened.
 	ToolChoices []string
+	// RequiredToolMustBeAlone is set when "required" forces the only tool offered.
+	RequiredToolMustBeAlone bool
 	// Store reports whether the provider keeps a response for a later one to continue
 	// from, which is what makes PreviousResponseID mean anything.
 	Store bool
@@ -80,6 +82,9 @@ func (c Capabilities) Validate(params ResponseParams) error {
 	if choice := params.ToolChoice; choice != "" && len(c.ToolChoices) > 0 && !slices.Contains(c.ToolChoices, choice) {
 		return stack.Wrap(fmt.Errorf("llm: tool choice %q is not one of %s",
 			choice, strings.Join(c.ToolChoices, ", ")))
+	}
+	if c.RequiredToolMustBeAlone && params.ToolChoice == "required" && len(params.Tools) != 1 {
+		return stack.Wrap(fmt.Errorf("llm: tool choice %q requires exactly one tool on this model", params.ToolChoice))
 	}
 	if params.Conversation != "" && params.PreviousResponseID != "" {
 		return stack.Wrap(fmt.Errorf("llm: a response continues from a conversation or from a previous response, not both"))

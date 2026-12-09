@@ -18,6 +18,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemma"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gmicloud"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gnani"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/inceptron"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/ionet"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/meta"
@@ -101,6 +102,12 @@ func DefaultRegistry() *Registry {
 
 	registry.Register(mistral.ProviderName, func(spec routing.Spec) (Provider, error) {
 		return Started(mistral.New(mistral.Options{Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, Logger: spec.Logger}))
+	}, instanced...)
+
+	registry.Register(gnani.ProviderName, func(spec routing.Spec) (Provider, error) {
+		return Started(gnani.New(gnani.Options{
+			Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL, Thinking: spec.Thinking, Logger: spec.Logger,
+		}))
 	}, instanced...)
 
 	registry.Register(gemma.ProviderName, func(spec routing.Spec) (Provider, error) {
