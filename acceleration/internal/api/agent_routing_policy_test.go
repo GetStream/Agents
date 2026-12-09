@@ -364,6 +364,30 @@ func (s *ChildAgentsSuite) TestAChildOutsideItsStrictParentsGeographyIsAFailedTo
 	s.Equal(len(fanned), strings.Count(run.FinalText, "tool: That did not work: the tool failed"), run.FinalText)
 }
 
+// Catches a parent deleted while it runs reading as a failed call: its app's policy decides then,
+// so a child inside the app's geography still answers.
+func (s *ChildAgentsSuite) TestAChildRunsUnderItsAppsPolicyWhenItsParentWasDeletedMeanwhile() {
+	var child AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "agent-" + s.utils.uuid(), "mode": "text", "llm": "answering/answering-model", "region": "eu",
+	}, &child))
+	var created AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "lead-" + s.utils.uuid(), "mode": "text", "llm": "retiring/retiring-model", "region": "eu",
+		"agents": []ChildAgent{{Config: child.Name, Tool: "ask"}},
+	}, &created))
+	parent := created.Id
+	s.setAppPolicy(shardmap.PolicyEUOnly)
+	s.retire = func() {
+		s.Require().NoError(s.store.AgentConfigs.Delete(context.Background(), s.customerID(), parent))
+	}
+
+	run := s.run(CreateRunRequest{ConfigId: parent, Input: "review this"})
+
+	s.NotContains(run.FinalText, "That did not work", run.FinalText)
+	s.Contains(run.FinalText, "tool: answered in the eu", run.FinalText)
+}
+
 // An agent whose knowledge base is kept outside its app's geography cannot move there, since a
 // knowledge base is never moved: the refusal says to create a new agent, not to set its region.
 func (s *RegionsSuite) TestAnAgentWhoseKnowledgeBaseIsKeptOutsideItsAppsGeographyIsToldToCreateANewOne() {
