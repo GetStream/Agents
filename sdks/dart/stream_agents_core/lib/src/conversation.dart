@@ -131,7 +131,11 @@ final class Turn {
   /// Empty on a participant's turn.
   final List<TurnStep> steps;
 
-  /// Whether the agent answered with nothing left to come, or was cut off.
+  /// Whether the agent is done with the turn.
+  ///
+  /// It answered with no tools or work left to come, the turn that carries it on after them
+  /// began, every call of it was stopped, it was interrupted, or the model failed writing it. A
+  /// turn whose tools are still running is not.
   final bool isDone;
 
   /// The tools the agent called in this turn, in the order it called them.
@@ -351,7 +355,8 @@ final class Listening extends ConversationState {
   const Listening._();
 }
 
-/// The model is answering.
+/// The model is answering, which a reply waiting on its tools or work is still doing until the
+/// turn that carries it on is done.
 final class Responding extends ConversationState {
   const Responding._();
 }
@@ -395,7 +400,10 @@ final class Conversation {
       _cut = const {},
       _unheard = const {},
       _unspoken = const {},
-      _echoed = const [];
+      _echoed = const [],
+      isOnCall = false,
+      _owed = const {},
+      _onCallReports = 0;
 
   const Conversation._(
     this.turns,
@@ -408,6 +416,9 @@ final class Conversation {
     this._unheard,
     this._unspoken,
     this._echoed,
+    this.isOnCall,
+    this._owed,
+    this._onCallReports,
   );
 
   /// Oldest first. The agent's turn in flight is the last entry and grows as deltas arrive.
@@ -420,8 +431,14 @@ final class Conversation {
   ///
   /// Reported rather than thrown, because nobody is awaiting the socket. Branch on its
   /// [ReportedException.code] and [ReportedException.context] rather than its words. The next
-  /// question, the next line heard or the next reply clears it.
+  /// question, or the next reply, clears it.
   final AgentsException? failure;
+
+  /// Whether the agent is on the session's call, as the session and its socket last said it.
+  ///
+  /// A `joined` says so each time voice starts or stops, on this device or any other. False for
+  /// a conversation in writing, and for one with nothing to say so.
+  final bool isOnCall;
 
   /// What each turn's UI block has written so far, unmerged, until the turn's UI is settled.
   final Map<String, _PendingUI> _uiWritten;
@@ -451,6 +468,19 @@ final class Conversation {
   /// On a call the router hears a typed question back before it answers it, so that
   /// `responding` is not another question of the same words being answered unheard.
   final List<String> _echoed;
+
+  /// The agent's replies that ended with tools or work still to come, by turn id.
+  ///
+  /// The agent is still on them until the turn that carries them on begins, or until one of
+  /// their calls was stopped and none is still running or waiting, since no turn carries on a
+  /// call the router stopped.
+  final Set<String> _owed;
+
+  /// How many `joined` frames said whether the agent is on the call.
+  ///
+  /// The answer to a request brings back the session as it was before the ones read since the
+  /// request was sent.
+  final int _onCallReports;
 
   /// Whatever the caller typed, shown before the router has confirmed hearing it.
   ///
@@ -484,6 +514,24 @@ final class Conversation {
   Conversation withState(ConversationState state) =>
       state == this.state ? this : _with(state: state);
 
+  /// How many `joined` frames have said whether the agent is on the call, to hand to
+  /// [onCallAnswering] once the answer to a request sent now comes back.
+  @internal
+  int get onCallReports => _onCallReports;
+
+  /// The conversation with the agent on the session's call, or off it.
+  @internal
+  Conversation onCall(bool isOnCall) =>
+      isOnCall == this.isOnCall ? this : _with(isOnCall: isOnCall);
+
+  /// Whether the agent is on the call, once the answer to a request sent when [onCallReports]
+  /// was [askedAfter] comes back with [callId] as its session's call.
+  ///
+  /// As that answer says, unless a `joined` read since says so more lately, which then stands.
+  @internal
+  bool onCallAnswering(String callId, {required int askedAfter}) =>
+      _onCallReports == askedAfter ? callId.isNotEmpty : isOnCall;
+
   /// Folds one event in.
   ///
   /// An event with no bearing on the transcript, and one this SDK has never heard of, both
@@ -499,7 +547,6 @@ final class Conversation {
         if (typed != null) {
           return _with(
             state: _resting,
-            failure: null,
             unheard: {..._unheard}..remove(typed),
             echoed: [..._echoed, event.text.trim()],
           );
@@ -515,22 +562,36 @@ final class Conversation {
             ),
           ],
           state: _resting,
-          failure: null,
         );
 
       case AgentEventKind.hearing:
         return withState(ConversationState.listening);
 
       case AgentEventKind.responding:
-        return _answering(_text(event['prompt']))
+        final answered = _answering(_text(event['prompt']));
+        // A turn an early frame already began is the one there, and a second copy would split
+        // the reply. One delivered again for a turn already done carries nothing on.
+        final begun = turns.reversed
+            .where((turn) => turn.id == event.turnId && turn.speaker.isAgent)
+            .firstOrNull;
+        if (begun != null && begun.isDone) {
+          return answered._with(failure: null);
+        }
+        // It is the turn that carries on the replies still owed their work, which are done with.
+        var carried = answered;
+        for (final turnId in _owed) {
+          if (turnId != event.turnId) carried = carried._ended(turnId, now);
+        }
+        return carried
             ._with(
-              turns: [
-                ...turns,
-                Turn(id: event.turnId, speaker: Speaker.agent, text: '', at: now),
-              ],
+              turns: begun == null
+                  ? [
+                      ...carried.turns,
+                      Turn(id: event.turnId, speaker: Speaker.agent, text: '', at: now),
+                    ]
+                  : null,
               state: ConversationState.responding,
               failure: null,
-              uiWritten: _uiWritten.containsKey(event.turnId) ? _without(event.turnId) : null,
             )
             ._resumed(event.turnId, now);
 
@@ -562,11 +623,17 @@ final class Conversation {
         }
         // Only a call's first frame starts a turn this never saw begin, as any other event that
         // begins something does; a later one for such a turn is left alone.
-        return _amend(
+        final tracked = _amend(
           call.turnId,
           (turn) => turn._tracked(call, now),
           startingAt: event.kind == AgentEventKind.toolCallStarted ? now : null,
         );
+        // Stopped rather than declined, which the model answers: the router asks for no reply to
+        // a call it stopped, so once none of the reply's calls is out, no turn carries it on.
+        if (_isStopped(call) && _owed.contains(call.turnId) && !tracked._isCalling(call.turnId)) {
+          return tracked._ended(call.turnId, now)._rested;
+        }
+        return tracked;
 
       case AgentEventKind.uiDelta:
         final delta = _text(event['delta']);
@@ -590,10 +657,7 @@ final class Conversation {
         final updated = format == TurnUI.openUI && !delta.contains('\n')
             ? written
             : written._writeUI(event.turnId, now, pending, _Keep.finished);
-        final nextState = state is Working ? state : ConversationState.responding;
-        return failure == null
-            ? updated.withState(nextState)
-            : updated._with(state: nextState, failure: null);
+        return updated.withState(state is Working ? state : ConversationState.responding);
 
       case AgentEventKind.uiCompleted:
         final format = _text(event['format']);
@@ -619,12 +683,25 @@ final class Conversation {
         final written = event.text.isEmpty
             ? settled
             : settled._write(event.turnId, now, (_) => event.text, event.text);
-        // A reply whose tools or work are still to come is carried on by a turn of its own.
+        // A reply whose tools or work are still to come is carried on by a turn of its own, and
+        // stays open until that turn begins: the agent is still on it.
         final done = event['pending_work'] != true;
-        return written
+        final settledTurn = written
             ._resumed(event.turnId, null)
-            ._amend(event.turnId, (turn) => done ? turn._finished(now) : turn._settled(now))
-            .withState(_resting);
+            ._amend(event.turnId, (turn) => done ? turn._finished(now) : turn._settled(now));
+        final Conversation owing;
+        if (done) {
+          owing = settledTurn._owing(event.turnId, false);
+        } else if (settledTurn._hasStopped(event.turnId) && !settledTurn._isCalling(event.turnId)) {
+          // A call of it was stopped before this came, and none is still out: as after a call
+          // stopped later, no turn carries it on.
+          owing = settledTurn._ended(event.turnId, now);
+        } else if (settledTurn.turns.any((t) => t.id == event.turnId && t.speaker.isAgent)) {
+          owing = settledTurn._owing(event.turnId, true);
+        } else {
+          owing = settledTurn;
+        }
+        return owing.withState(owing._resting);
 
       case AgentEventKind.delegated:
         final delegated = [
@@ -643,19 +720,26 @@ final class Conversation {
           return this;
         }
         final left = [..._delegated]..removeAt(index);
+        var settled = _with(delegated: left);
+        // The last one settled with nothing to tell: no turn carries on the replies that waited
+        // only on it. One with a call that was not stopped is still answered.
+        if (left.isEmpty && !_owesReply(event)) {
+          for (final turnId in _owed) {
+            if (_callsOf(turnId).every(_isStopped)) settled = settled._ended(turnId, now);
+          }
+        }
         // Somebody talking, a reply being written and a conversation that ended carry on.
         if (state is! Working) {
-          return _with(delegated: left);
+          return settled;
         }
-        return _with(
-          state: left.isNotEmpty
-              ? Working(_skills(left))
-              // The last one settled with something to tell: the agent answers with it.
-              : _owesReply(event)
-              ? ConversationState.responding
-              : ConversationState.idle,
-          delegated: left,
-        );
+        if (left.isNotEmpty) {
+          return settled._with(state: Working(_skills(left)));
+        }
+        // The last one settled with something to tell: the agent answers with it.
+        if (_owesReply(event)) {
+          return settled._with(state: ConversationState.responding);
+        }
+        return settled.withState(settled._resting);
 
       case AgentEventKind.said:
         // A line the agent says as written, such as a call's greeting, which a voice reports in
@@ -687,7 +771,8 @@ final class Conversation {
           );
         }
         final ended = _ended(event.turnId, now)._cutOff(event.turnId);
-        return (unspoken == null ? ended : ended._with(unspoken: unspoken)).withState(_resting);
+        final cut = unspoken == null ? ended : ended._with(unspoken: unspoken);
+        return cut.withState(cut._resting);
 
       case AgentEventKind.error:
         // Flagged by the prompt injection screen, or held because the screen could not check it
@@ -697,7 +782,11 @@ final class Conversation {
             error.code == 'prompt_injection' || error.code == 'prompt_injection_unchecked'
             ? _refused()
             : this;
-        return refused._with(
+        // The model failed writing the reply, so nothing more of it comes. Another part failing,
+        // such as the hearing or the voice, ends no reply, and neither does an error naming no
+        // part, which is the router refusing a frame it could not read.
+        final failed = _text(event['context']) == 'llm' ? refused._endedOpenReplies(now) : refused;
+        return failed._with(
           failure: ReportedException(
             code: error.code,
             type: error.type,
@@ -707,8 +796,36 @@ final class Conversation {
           ),
         );
 
+      case AgentEventKind.joined:
+        // Sent each time voice starts or stops, `on_call` saying which: the one frame that says
+        // so of a change made on another device. A router from before it sends none.
+        // A call that ended carries on none of its replies still owed their work, but those
+        // with a call still running or waiting, which settles as usual: on a call every reply
+        // is owed while the agent speaks it, and nothing would carry it on after. Only the
+        // change from on a call to off one ends a call: each text agent's `joined` says off.
+        if (event['on_call'] case final bool onCall) {
+          final reported = _with(isOnCall: onCall, onCallReports: _onCallReports + 1);
+          final spoken = onCall || !isOnCall
+              ? const <String>[]
+              : [
+                  for (final turnId in _owed)
+                    if (!_isCalling(turnId)) turnId,
+                ];
+          if (spoken.isEmpty) return reported;
+          final ended = spoken.fold(
+            reported,
+            (conversation, turnId) => conversation._ended(turnId, now),
+          );
+          return ended.state == ConversationState.responding
+              ? ended.withState(ended._resting)
+              : ended;
+        }
+        return this;
+
       case AgentEventKind.left:
-        return _with(state: ConversationState.ended, delegated: const []);
+        // The router sends only the `left` of the agent the session is on, never that of one a
+        // switch of voice moved off, so this is the agent leaving the conversation.
+        return _with(state: ConversationState.ended, delegated: const [], owed: const {});
 
       case AgentEventKind.resumed:
         // A socket opened again after missing frames the router no longer has: a reply still
@@ -722,7 +839,7 @@ final class Conversation {
         if (event['complete'] != false || asked != null && !_settledCommands.contains(asked)) {
           return this;
         }
-        var ended = _with(delegated: const []);
+        var ended = _with(delegated: const [], owed: const {});
         for (final turn in turns) {
           if (turn.speaker.isAgent && !turn.isDone) {
             ended = ended._ended(turn.id, now);
@@ -739,10 +856,54 @@ final class Conversation {
   /// its reply will come.
   static const _settledCommands = {'completed', 'failed', 'cancelled', 'interrupted'};
 
-  /// What the agent is doing between replies: working on what it handed to skills, or waiting
-  /// to be spoken to.
-  ConversationState get _resting =>
-      _delegated.isEmpty ? ConversationState.idle : Working(_skills(_delegated));
+  /// What the agent is doing between replies: working on what it handed to skills, still on a
+  /// reply whose tools or work are to come, or waiting to be spoken to.
+  ConversationState get _resting => _delegated.isNotEmpty
+      ? Working(_skills(_delegated))
+      : _owed.isNotEmpty
+      ? ConversationState.responding
+      : ConversationState.idle;
+
+  /// This conversation, resting as [_resting] says, unless somebody is talking or it is over.
+  Conversation get _rested => state is Listening || state is Ended ? this : withState(_resting);
+
+  /// This conversation with agent turn [turnId] owed its work, or no longer.
+  Conversation _owing(String turnId, bool owed) {
+    if (_owed.contains(turnId) == owed) return this;
+    return _with(owed: owed ? {..._owed, turnId} : ({..._owed}..remove(turnId)));
+  }
+
+  /// Whether [call] was stopped by the router, rather than declined, which the model answers.
+  static bool _isStopped(ToolCallState call) =>
+      call.status == ToolCallStatus.cancelled && call.rejectedAt == null;
+
+  /// The tool calls of agent turn [turnId].
+  Iterable<ToolCallState> _callsOf(String turnId) =>
+      turns.reversed
+          .where((turn) => turn.id == turnId && turn.speaker.isAgent)
+          .firstOrNull
+          ?.toolCalls ??
+      const [];
+
+  /// Whether a call of agent turn [turnId] is still running or waiting for a person.
+  bool _isCalling(String turnId) => _callsOf(turnId).any(
+    (call) => call.status == ToolCallStatus.inProgress || call.status == ToolCallStatus.waiting,
+  );
+
+  /// Whether a call of agent turn [turnId] was stopped.
+  bool _hasStopped(String turnId) => _callsOf(turnId).any(_isStopped);
+
+  /// Every agent turn still open ended, with what it wrote so far, as a turn cut off: none of
+  /// them is carried on. The agent rests, unless somebody is talking or it is over.
+  Conversation _endedOpenReplies(DateTime now) {
+    var ended = _with(owed: const {});
+    for (final turn in turns) {
+      if (turn.speaker.isAgent && !turn.isDone) {
+        ended = ended._ended(turn.id, now)._cutOff(turn.id);
+      }
+    }
+    return ended._rested;
+  }
 
   /// Whether the router follows a settled task with a reply: for an answer, a question, a
   /// failure, or work cancelled for running out of time. The other cancellations mean the
@@ -838,8 +999,11 @@ final class Conversation {
     return _with(resumedAt: {..._resumedAt, turnId: at});
   }
 
-  Conversation _ended(String turnId, DateTime now) =>
-      _settleUI(turnId, now)._resumed(turnId, null)._amend(turnId, (turn) => turn._finished(now));
+  /// Ends agent turn [turnId]: its UI settled, the turn done, and no longer owed its work.
+  Conversation _ended(String turnId, DateTime now) => _owing(
+    turnId,
+    false,
+  )._settleUI(turnId, now)._resumed(turnId, null)._amend(turnId, (turn) => turn._finished(now));
 
   /// What a refused reply streamed is not the answer: its text and UI go, as from a kept
   /// conversation, and its steps stay.
@@ -934,6 +1098,9 @@ final class Conversation {
     Set<String>? unheard,
     Set<String>? unspoken,
     List<String>? echoed,
+    bool? isOnCall,
+    Set<String>? owed,
+    int? onCallReports,
   }) => Conversation._(
     turns ?? this.turns,
     state ?? this.state,
@@ -945,6 +1112,9 @@ final class Conversation {
     unheard ?? _unheard,
     unspoken ?? _unspoken,
     echoed ?? _echoed,
+    isOnCall ?? this.isOnCall,
+    owed ?? _owed,
+    onCallReports ?? _onCallReports,
   );
 
   List<Object?> get _props => [
@@ -958,12 +1128,17 @@ final class Conversation {
     _unheard,
     _unspoken,
     _echoed,
+    isOnCall,
+    _owed,
+    _onCallReports,
   ];
 
   /// The UI written so far, [_resumedAt], the turns cut off, the questions not heard back yet,
-  /// the lines said as written that nobody has heard yet and the echoes not answered yet count,
-  /// or a frame that changes only them would be lost to a holder that skips equal values, and the
-  /// next one would land on stale state.
+  /// the lines said as written that nobody has heard yet, the echoes not answered yet, the
+  /// replies owed their work and the `joined` frames read count, or a frame that changes only
+  /// them would be lost to a holder that skips equal values, and the next one would land on stale
+  /// state. [isOnCall] counts for the same reason: a `joined` from another device may change
+  /// nothing else.
   @override
   bool operator ==(Object other) =>
       identical(this, other) || (other is Conversation && deepEquals(_props, other._props));

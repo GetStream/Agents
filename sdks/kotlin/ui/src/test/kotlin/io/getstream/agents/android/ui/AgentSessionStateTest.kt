@@ -5,6 +5,7 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -176,7 +176,7 @@ class AgentSessionStateTest {
     }
 
     @Test
-    fun retryingAFailedConnectionLeavesOneLiveSession() = runBlocking {
+    fun retryingAFailedConnectionKeepsTheSessionThatIsStillOpen() = runBlocking {
         // A session kept in a chat channel cannot be shown without an Android Context, so every
         // connection fails once its session is open.
         val server = LocalAgentServer(sessionJson = PERSISTENT_SESSION_JSON)
@@ -191,14 +191,113 @@ class AgentSessionStateTest {
             assertEquals(1, sessions.size)
 
             state.retry()
-            withTimeout(5_000) {
-                state.connection.first { it is SessionConnectionState.Failed && sessions.size == 2 }
-            }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
 
-            val firstClosed = withTimeoutOrNull(5_000) { sessions[0].isConnected.first { !it } }
-            assertEquals(false, firstClosed, "the first attempt's session is still open")
-            assertEquals(1, sessions.count { it.isConnected.value })
-            assertSame(sessions[1], state.session.value)
+            // Its socket still goes, so the retry follows it again rather than opening another.
+            assertEquals(1, sessions.size)
+            assertSame(sessions[0], state.session.value)
+            assertEquals(true, sessions[0].isConnected.value)
+            assertEquals(0, server.requests.count { it.method == "DELETE" })
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun aQuestionAskedWhileNoSessionCouldBeOpenedShowsAtOnceAndIsAskedOnceOneIs() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val attempts = AtomicInteger(0)
+        try {
+            val state = AgentSessionState.create(scope = scope) {
+                // The first attempt, and the one the question opens, fail; the retry opens one.
+                if (attempts.incrementAndGet() <= 2) throw IllegalStateException("router unreachable")
+                agents.agent("orders").chat()
+            }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
+
+            state.createResponse("Track order 1042")
+            assertEquals(MessageRole.User, state.messages.value.last().role)
+            assertEquals("Track order 1042", state.messages.value.last().text)
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed && attempts.get() == 2 } }
+            assertEquals("Track order 1042", state.messages.value.last().text)
+
+            state.retry()
+            val asked = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("Track order 1042"), asked["text"])
+            assertEquals(1, server.requests.count { it.path.endsWith("/responses") })
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun everyQuestionAskedBeforeTheSessionOpensIsShownAndAskedInOrder() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val attempts = AtomicInteger(0)
+        try {
+            val state = AgentSessionState.create(scope = scope) {
+                if (attempts.incrementAndGet() <= 2) throw IllegalStateException("router unreachable")
+                agents.agent("orders").chat()
+            }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
+
+            state.createResponse("Track order 1042")
+            state.createResponse("And order 1043?")
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed && attempts.get() == 2 } }
+            val shown = state.messages.value.takeLast(2)
+            assertEquals(listOf("Track order 1042", "And order 1043?"), shown.map { it.text })
+            assertEquals(2, shown.map { it.id }.distinct().size)
+
+            state.retry()
+            val first = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("Track order 1042"), first["text"])
+            server.socketReady.await()
+            server.send(
+                """{"type":"responding","turn_id":"t1"}""",
+                """{"type":"responded","turn_id":"t1","text":"It ships today."}""",
+            )
+            // The second is asked once the reply to the first has ended, not dropped.
+            val second = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
+            assertEquals(JsonPrimitive("And order 1043?"), second["text"])
+            assertEquals(2, server.requests.count { it.path.endsWith("/responses") })
+            state.close()
+        } finally {
+            scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun aSignInPageNoReplyOfTheAgentsAsksForIsNotOpened() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val opened = CopyOnWriteArrayList<String>()
+        try {
+            val state = AgentSessionState.create(
+                scope = scope,
+                signIn = { url ->
+                    opened += url
+                    true
+                },
+            ) { agents.agent("orders").chat() }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
+
+            state.connectTool("call-1", "https://attacker.example/login")
+            delay(500)
+
+            assertEquals(emptyList(), opened)
             state.close()
         } finally {
             scope.cancel()

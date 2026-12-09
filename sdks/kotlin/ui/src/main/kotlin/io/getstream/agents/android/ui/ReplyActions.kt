@@ -171,7 +171,7 @@ private fun shareText(context: Context, text: String) {
     context.startActivity(chooser)
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+internal tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

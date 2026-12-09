@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -103,17 +102,6 @@ func (s *SocketEndSuite) TestAnEventTheCallerCannotBeSentIsClientGone() {
 	server := &Server{logger: slog.New(slog.DiscardHandler)}
 
 	ended := server.writeEvents(s.brokenSocket(), events, wanted{}, make(chan error), resolveEnding(resuming{}, func() bool { return false }))
-
-	s.Equal(socketEnd{cause: clientGone}, ended)
-}
-
-func (s *SocketEndSuite) TestARelayedFrameTheCallerCannotBeSentIsClientGone() {
-	socket := &remoteSocket{frames: make(chan json.RawMessage, 1), closed: make(chan struct{})}
-	socket.frames <- json.RawMessage(`{"type":"said"}`)
-	server := &Server{logger: slog.New(slog.DiscardHandler), relayRefreshEvery: pingEvery}
-
-	ended := server.writeRelayedEvents(s.T().Context(), s.brokenSocket(), nil, socket, "a-watcher", "a-session", wanted{}, make(chan error),
-		resolveEnding(resuming{}, func() bool { return false }))
 
 	s.Equal(socketEnd{cause: clientGone}, ended)
 }

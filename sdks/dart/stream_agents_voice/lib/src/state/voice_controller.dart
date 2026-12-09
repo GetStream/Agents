@@ -397,8 +397,9 @@ final class VoiceController extends ChangeNotifier {
   /// Leaves the active voice call.
   ///
   /// When attached to a chat session ([_ownsSession] is false), also calls
-  /// [AgentSession.stopVoice] concurrently (ignoring already-stopped errors) while keeping the
-  /// chat session open. When standalone, closes the owned voice session.
+  /// [AgentSession.stopVoice] concurrently (ignoring already-stopped errors) while the agent is
+  /// still on the call ([AgentSession.isOnCall]), keeping the chat session open. When standalone,
+  /// closes the owned voice session.
   Future<void> leave() => _stop(endSession: _ownsSession);
 
   /// Leaves the active voice call and ends the underlying [AgentSession].
@@ -498,7 +499,9 @@ final class VoiceController extends ChangeNotifier {
     if (_openSession != null) {
       await Future.wait([
         if (activeVoice != null) activeVoice.leave().then<void>((_) {}, onError: (Object _) {}),
-        if (activeSession != null)
+        // An agent that already left, as when voice stopped on another device, is not taken off
+        // again, which would end a call started since.
+        if (activeSession != null && activeSession.isOnCall)
           activeSession.stopVoice().then<void>((_) {}, onError: (Object _) {}),
       ]);
       return;

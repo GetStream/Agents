@@ -94,6 +94,18 @@ export const defaultAgentStrings = {
   voiceListening: "Listening",
   voiceThinking: "Thinking",
   voiceSpeaking: "Speaking",
+  voiceWorkingOn: (skills: readonly string[]) => `Working on ${skills.join(" and ")}`,
+  talk: "Talk",
+  startVoiceCall: "Start voice call",
+  retryVoiceCall: "Retry voice call",
+  muteMicrophone: "Mute microphone",
+  unmuteMicrophone: "Unmute microphone",
+  hangUp: "Hang up",
+  microphoneNeeded: "Microphone permission is required to talk to the agent.",
+  agentCantHear: "The agent can't hear you right now: speech recognition isn't working.",
+  agentCantAnswer: "The agent can't answer right now: its model isn't working.",
+  agentCantSpeak: "The agent can't speak right now: its voice isn't working.",
+  agentFailed: "Something went wrong on the agent's side.",
 };
 
 /** The words the views show: `defaultAgentStrings`, or an app's own. */
