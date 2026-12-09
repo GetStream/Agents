@@ -43,6 +43,12 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
 - `lib/src/catalog/basic/a2ui_modal.dart`: sheet is `a2uiSheetRoute` and `A2UISheetHeader`; no `StreamComponentFactory`.
 - `test/src/catalog/basic/a2ui_{image,video,modal}_test.dart`: on `AINetworkImage`, `BottomSheet`, `A2UISheetHeader`;
   the decode-width tests call `a2uiDecodeWidth`; the app-builder tests are gone.
+- `lib/src/catalog/basic/a2ui_{button,check_box,choice_picker,text_field,date_time_input}.dart`: on the control kit
+  (`a2uiButton`, `Checkbox` in `a2uiCheckboxTheme`, `TextField` in `a2uiInputDecoration`, `A2UIFieldFrame`); a
+  text field draws its label above itself for every variant and reads its placeholder as the node's hint.
+- `lib/src/catalog/basic/a2ui_input.dart`: `a2uiStreamFieldDecoration` and `A2UIStreamFieldFrame` are gone (the kit has them).
+- `test/src/catalog/basic/a2ui_{button,check_box,choice_picker,text_field,date_time_input,flex_fills}_test.dart`: on
+  `FilledButton`, `IconButton`, `Checkbox`, `TextField`, `A2UIFieldFrame`; the app-builder and text-input-theme tests are gone.
 
 New:
 

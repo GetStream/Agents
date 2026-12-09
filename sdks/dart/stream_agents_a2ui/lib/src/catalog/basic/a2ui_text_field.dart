@@ -2,17 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_input.dart';
+import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `TextField`: its `label` over a field that writes each change the
 /// person makes to its `value`.
-///
-/// The field is the Stream design system's [StreamTextInput], so the builder an
-/// app registers for text inputs through [StreamComponentFactory] draws it
-/// instead; an `obscured` field never goes to that builder, so a secret stays
-/// hidden, and is drawn in the same style.
 ///
 /// The `variant` chooses the field: `longText` for several lines,
 /// `number` for a number keyboard, `obscured` for a secret such as a
@@ -21,8 +16,7 @@ import 'package:stream_core_flutter/core.dart';
 /// `placeholder` while it is empty, and an `obscured` one its label when it has
 /// no placeholder.
 ///
-/// The field is read as the design system reads it: by its label, with its
-/// placeholder as a hint.
+/// The field is read by its label, with its placeholder as a hint.
 ///
 /// While the person types, the field keeps what they typed; a change from
 /// elsewhere, such as from the agent, replaces it once the field isn't being
@@ -96,101 +90,66 @@ class _A2UITextFieldState extends State<_A2UITextField> {
     final isObscured = variant == 'obscured';
     final isLong = variant == 'longText';
     final canEdit = a2uiCanEdit(scope);
-    final hint = placeholder ?? (label.isEmpty ? null : label);
+    final hint = isObscured ? placeholder ?? (label.isEmpty ? null : label) : placeholder;
     final labelStyle = theme.label.copyWith(color: hasError ? theme.error : theme.secondaryText);
     return A2UIInputWidth(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // The design system's field shows its own label, and is read by it.
-          if (isObscured && label.isNotEmpty)
+          // The label is read with the field, through its semantics node.
+          if (label.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(bottom: _labelSpacing),
               child: ExcludeSemantics(child: Text(label, style: labelStyle)),
             ),
           Opacity(
             opacity: canEdit ? 1 : a2uiReadOnlyOpacity,
-            child: isObscured
-                ? MergeSemantics(
-                    child: Semantics(
-                      label: label,
-                      child: _buildObscured(
-                        context,
-                        hint: hint,
-                        readsHint: placeholder != null,
-                        hasError: hasError,
-                        canEdit: canEdit,
-                      ),
-                    ),
-                  )
+            child: MergeSemantics(
+              child: Semantics(
+                label: label,
+                hint: placeholder,
                 // The field needs a Material around it, which a surface may
                 // not have.
-                : Material(
-                    type: MaterialType.transparency,
-                    child: StreamTextInput(
-                      controller: _controller,
-                      labelText: label.isEmpty ? null : label,
-                      style: StreamTextInputStyle(labelStyle: labelStyle),
-                      focusNode: _focusNode,
-                      onChanged: _handleChange,
-                      readOnly: !canEdit,
-                      hintText: placeholder,
-                      helperState: hasError ? StreamHelperState.error : null,
-                      autocorrect: true,
-                      // Whatever the person types is kept as typed.
-                      inputFormatters: const [],
-                      textCapitalization: TextCapitalization.none,
-                      keyboardType: switch (variant) {
-                        'number' => const TextInputType.numberWithOptions(signed: true, decimal: true),
-                        'longText' => TextInputType.multiline,
-                        _ => TextInputType.text,
-                      },
-                      textInputAction: isLong ? TextInputAction.newline : TextInputAction.done,
-                      maxLines: isLong ? null : 1,
-                      minLines: isLong ? _longTextMinLines : 1,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focusNode,
+                    onChanged: _handleChange,
+                    readOnly: !canEdit,
+                    obscureText: isObscured,
+                    // A secret is never suggested or corrected.
+                    enableSuggestions: !isObscured,
+                    autocorrect: !isObscured,
+                    // Whatever the person types is kept as typed.
+                    inputFormatters: const [],
+                    textCapitalization: TextCapitalization.none,
+                    keyboardType: switch (variant) {
+                      'number' => const TextInputType.numberWithOptions(signed: true, decimal: true),
+                      'longText' => TextInputType.multiline,
+                      _ => TextInputType.text,
+                    },
+                    textInputAction: isLong ? TextInputAction.newline : TextInputAction.done,
+                    maxLines: isObscured || !isLong ? 1 : null,
+                    minLines: isLong ? _longTextMinLines : 1,
+                    style: theme.body.copyWith(color: theme.text),
+                    cursorColor: hasError ? theme.error : theme.accent,
+                    decoration: a2uiInputDecoration(
+                      theme,
+                      // An obscured field with no placeholder shows its label.
+                      // The semantics node above reads the placeholder.
+                      hintText: hint,
+                      readsHint: false,
+                      hasError: hasError,
                     ),
                   ),
+                ),
+              ),
+            ),
           ),
           A2UIValidationMessages(failures: failures, theme: theme),
         ],
-      ),
-    );
-  }
-
-  // A secret field, drawn as the design system draws fields from its theme,
-  // with the design system's defaults where the theme sets nothing, but never
-  // by an app's text input builder, which could show the secret.
-  Widget _buildObscured(
-    BuildContext context, {
-    required String? hint,
-    required bool readsHint,
-    required bool hasError,
-    required bool canEdit,
-  }) {
-    final colors = context.streamColorScheme;
-    final text = context.streamTextTheme;
-    final style = context.streamTextInputTheme.style;
-    final textStyle = WidgetStateProperty.resolveAs<TextStyle?>(style?.textStyle, const {});
-    return Material(
-      type: MaterialType.transparency,
-      child: TextField(
-        controller: _controller,
-        focusNode: _focusNode,
-        onChanged: _handleChange,
-        readOnly: !canEdit,
-        obscureText: true,
-        enableSuggestions: false,
-        autocorrect: false,
-        textInputAction: TextInputAction.done,
-        style: textStyle ?? text.bodyDefault.copyWith(color: colors.textPrimary),
-        cursorColor: hasError
-            ? style?.cursorErrorColor ?? colors.accentError
-            : style?.cursorColor ?? colors.accentPrimary,
-        cursorWidth: style?.cursorWidth ?? 2,
-        cursorHeight: style?.cursorHeight,
-        cursorRadius: style?.cursorRadius,
-        decoration: a2uiStreamFieldDecoration(context, hint: hint, readsHint: readsHint, hasError: hasError),
       ),
     );
   }

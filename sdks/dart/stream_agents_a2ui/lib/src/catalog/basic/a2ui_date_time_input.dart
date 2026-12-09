@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_input.dart';
+import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
 
 /// Builds a `DateTimeInput`: its `label` over a field showing its `value` in
@@ -80,7 +81,8 @@ Widget buildA2UIDateTimeInput(BuildContext context, A2UIComponentScope scope) {
             opacity: canEdit ? 1 : a2uiReadOnlyOpacity,
             child: Center(
               heightFactor: 1,
-              child: A2UIStreamFieldFrame(
+              child: A2UIFieldFrame(
+                theme: theme,
                 hasError: hasError,
                 child: Row(
                   spacing: _iconSpacing,

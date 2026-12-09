@@ -5,15 +5,15 @@ import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_fill.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_input.dart';
+import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
-import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `ChoicePicker`: its `label` over its `options`, of which the
 /// person picks one, or several with the `multipleSelection` variant; the
 /// picked values are written to its `value` as a list.
 ///
-/// The options are rows with a radio button, or with the Stream design system's
-/// [StreamCheckbox], as a `CheckBox` has, when several can be picked, or
+/// The options are rows with a radio button, or with a Material [Checkbox],
+/// as a `CheckBox` has, when several can be picked, or
 /// capsules side by side with the `chips` display style, the picked ones in
 /// [A2UIThemeData.accent]. Picking the picked option of a single choice keeps it
 /// picked. With `filterable`, a search field above the options shows only those
@@ -118,7 +118,7 @@ class _A2UIChoicePickerState extends State<_A2UIChoicePicker> {
             ExcludeSemantics(
               child: Text(label, style: theme.label.copyWith(color: theme.secondaryText)),
             ),
-          if (isFilterable) _filterField(context),
+          if (isFilterable) _filterField(context, theme),
           if (isChips)
             Wrap(spacing: _chipSpacing, children: [for (final option in shown) optionOf(option)])
           else
@@ -142,15 +142,16 @@ class _A2UIChoicePickerState extends State<_A2UIChoicePicker> {
     return A2UIInputWidth(child: content);
   }
 
-  // The search field above the options: the design system's text input, with
-  // the app's text input builder and theme.
-  Widget _filterField(BuildContext context) {
+  // The search field above the options.
+  Widget _filterField(BuildContext context, A2UIResolvedTheme theme) {
     // The input needs a Material around it, which a surface may not have.
     return Material(
       type: MaterialType.transparency,
-      child: StreamTextInput(
+      child: TextField(
         controller: _filter,
-        hintText: MaterialLocalizations.of(context).searchFieldLabel,
+        style: theme.body.copyWith(color: theme.text),
+        cursorColor: theme.accent,
+        decoration: a2uiInputDecoration(theme, hintText: MaterialLocalizations.of(context).searchFieldLabel),
         textInputAction: TextInputAction.search,
       ),
     );
@@ -191,7 +192,14 @@ class _Row extends StatelessWidget {
             child: ExcludeSemantics(
               // Drawn enabled when read-only, so the picker's fade alone shows
               // it; it picks nothing then.
-              child: StreamCheckbox(value: isPicked, onChanged: (_) => onTap?.call()),
+              // The box needs a Material around it, which a surface may not have.
+              child: Material(
+                type: MaterialType.transparency,
+                child: CheckboxTheme(
+                  data: a2uiCheckboxTheme(theme),
+                  child: Checkbox(value: isPicked, onChanged: (_) => onTap?.call()),
+                ),
+              ),
             ),
           )
         : Icon(
