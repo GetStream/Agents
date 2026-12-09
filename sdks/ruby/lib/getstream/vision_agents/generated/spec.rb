@@ -2332,7 +2332,7 @@ module GetStream
           required: [].freeze, open: false
         }.freeze,
         "Connector" => {
-          properties: %w[category channel client created_at custom description id identity inputs name owner_email provider_app rate_limit_per redirect_uri refresh_ttl_seconds revision revoke_on_delete sandbox schemes scopes sensitive setup sources sync_hash tool_sources].freeze,
+          properties: %w[bound_by category channel client created_at custom description id identity inputs name owner_email provider_app rate_limit_per redirect_uri refresh_ttl_seconds revision revoke_on_delete sandbox schemes scopes sensitive setup sources sync_hash tool_sources].freeze,
           required: %w[id revision name custom schemes inputs scopes sources client channel created_at].freeze, open: false
         }.freeze,
         "ConnectorAuditCredential" => {
@@ -2354,6 +2354,10 @@ module GetStream
         "ConnectorBindingPolicy" => {
           properties: %w[cancellable on_interrupt pre_speech].freeze,
           required: [].freeze, open: false
+        }.freeze,
+        "ConnectorBindingUse" => {
+          properties: %w[config_id config_name name].freeze,
+          required: %w[config_id config_name name].freeze, open: false
         }.freeze,
         "ConnectorClient" => {
           properties: %w[alg auth_method registration].freeze,
@@ -2708,8 +2712,8 @@ module GetStream
           required: %w[consent].freeze, open: false
         }.freeze,
         "LeftOutConnector" => {
-          properties: %w[connection connector_id name].freeze,
-          required: %w[name connector_id connection].freeze, open: false
+          properties: %w[connection connector_id name reason].freeze,
+          required: %w[name connector_id].freeze, open: false
         }.freeze,
         "LibraryVoice" => {
           properties: %w[accent description gender id language name own preview provider tags].freeze,
@@ -3371,8 +3375,12 @@ module GetStream
           properties: %w[approved_at custom display_title duration_ms error progress rejected_at started_at status tool tool_call_id turn_id type].freeze,
           required: %w[type tool_call_id tool turn_id status started_at duration_ms].freeze, open: false
         }.freeze,
+        "ToolDefinition" => {
+          properties: %w[approval description display_title name parameters].freeze,
+          required: %w[name description].freeze, open: false
+        }.freeze,
         "ToolGroup" => {
-          properties: %w[loading name output_retention tools].freeze,
+          properties: %w[definitions loading name output_retention tools].freeze,
           required: %w[name tools].freeze, open: false
         }.freeze,
         "ToolResultCommand" => {
