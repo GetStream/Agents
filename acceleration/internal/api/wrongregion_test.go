@@ -141,9 +141,10 @@ func (s *WrongRegionSuite) TestAUSOnlyAppsNewSessionThroughAnEUGatewayIsRefused(
 func (s *WrongRegionSuite) TestAUSOnlyAppsSocketThroughAnEUGatewayIsRefusedAtTheHandshake() {
 	s.appPolicy(shardmap.PolicyUSOnly)
 
-	_, status := s.serverClient.with(wireEdgeRegionHeader, euShard).watch("/v1/agents/socket")
+	status, message := s.serverClient.with(wireEdgeRegionHeader, euShard).refusal("/v1/agents/socket")
 
 	s.Equal(http.StatusForbidden, status)
+	s.Contains(message, `"`+regionURL+`"`, "another refusal of the handshake passed for the wrong_region one")
 }
 
 // The refusal gets an access log line and a count, with the request id the caller was sent.
