@@ -257,10 +257,9 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
-	// CallbackURL is the public address of this region's routers only, which telephony vendors
-	// call back on. Config gives it with no trailing slash. Empty means PublicURL. An app kept in
-	// one geography is told to use it when its request reached a gateway outside that geography.
-	// When it is empty, such a request is served.
+	// CallbackURL is the public address of this region's routers, which telephony vendors call
+	// back on, with no trailing slash. Empty means PublicURL, and then no request is refused with
+	// wrong_region.
 	CallbackURL string
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.

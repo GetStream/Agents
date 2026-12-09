@@ -133,7 +133,7 @@ const (
 	codeBillingNotEnabled = "billing_not_enabled"
 	// A number another app holds where this one's lines are made (phone.go).
 	codePhoneNumberHeldElsewhere = "phone_number_held_elsewhere"
-	// A request of an app kept in one geography that reached a gateway outside it (shardhandover.go).
+	// An app kept in one geography sent a request through a gateway outside it.
 	codeWrongRegion = "wrong_region"
 )
 

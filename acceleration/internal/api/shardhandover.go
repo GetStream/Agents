@@ -57,8 +57,8 @@ var errPolicyUnread = unavailable("could not read which regions this agent's wor
 var errSocketElsewhere = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
 	Message: "this agent's work is kept in another region: open the socket in that region"}
 
-// edgeRegionHeader names the region of the gateway a request reached first. Only our gateway
-// sets it, after it has carried the request to the app's own region.
+// edgeRegionHeader is the region of the gateway that received the request first. Our gateway adds
+// it when it forwards the request to the app's own region.
 const edgeRegionHeader = "X-Stream-Edge-Region"
 
 // regionURLHeader is the address of this region's routers, sent with a wrong_region refusal so an
@@ -159,10 +159,8 @@ func (s *Server) inPolicyShard(w http.ResponseWriter, r *http.Request) bool {
 	return len(place.shards) > 0 && s.carriedToPlace(w, r, place, body)
 }
 
-// refusedAtForeignEdge answers 403 wrong_region to a request of an app whose routing policy keeps
-// its work in one geography, when the request reached a gateway outside that geography. The foreign
-// gateway has already seen the request, so the caller is told to use this region's own address next
-// time. It reports whether it answered w.
+// refusedAtForeignEdge answers 403 wrong_region when a request of an app kept in one geography came
+// through a gateway outside it. It reports whether it answered w.
 func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bool {
 	edge := r.Header.Get(edgeRegionHeader)
 	// A request through this node's own gateway is served whatever its policy, so it reads none.
@@ -188,8 +186,8 @@ func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bo
 		s.refuseLogged(w, r, errPolicyUnread)
 		return true
 	}
-	// This router names its own address only when it is inside the geography, since otherwise the
-	// caller would land outside it again. Allowed is nil for a policy that is not strict.
+	// Serve the request when this router is outside the geography too: its address would send the
+	// caller outside it again. Allowed is empty for a policy that is not strict.
 	allowed := s.shards.Allowed(policy)
 	if slices.Contains(allowed, edge) || !slices.Contains(allowed, s.directory.Shard()) {
 		return false

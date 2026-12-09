@@ -66,12 +66,9 @@ type Config struct {
 	// them. Zero means listen on Addr.
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
-	// RegionPublicURL is the public address of this region's routers only, such as
-	// https://region-1.router.example.com. Telephony vendors get it for a call's callbacks and a
-	// Twilio number's webhook, so they call back the region that placed the call. Empty means
-	// vendors get PublicURL. A request of an app kept in one geography that reached a
-	// gateway outside it is refused and told to use this address. When it is empty, such a request
-	// is served.
+	// RegionPublicURL is the public address of this region's routers, such as
+	// https://region-1.router.example.com. Telephony vendors call back on it. Empty means they use
+	// PublicURL, and a request through a foreign gateway is served.
 	RegionPublicURL string `koanf:"region_public_url"`
 	LogLevel        string `koanf:"log_level"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
