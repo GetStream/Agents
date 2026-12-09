@@ -270,10 +270,12 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if err != nil && !errors.Is(err, store.ErrNoAgentConfig) {
 		return nil, err
 	}
-	// A router older than ui_instructions kept a sync's hash and dropped them, so the same sync
-	// sent again with UI the config lacks is written rather than found unchanged.
+	// A router older than ui_instructions or routing_policy kept a sync's hash and dropped them, so
+	// the same sync sent again with a UI or a policy the config lacks is written rather than found
+	// unchanged.
 	missingUI := value(body.UiInstructions) != "" && existing.UIInstructions == ""
-	if found && existing.SyncHash == hash && !missingUI {
+	policyDiffers := body.RoutingPolicy != nil && string(*body.RoutingPolicy) != existing.RoutingPolicy
+	if found && existing.SyncHash == hash && !missingUI && !policyDiffers {
 		drifted, err := s.driftedSinceSync(ctx, customerID, existing.ID, body)
 		if err != nil {
 			return nil, err

@@ -378,3 +378,18 @@ func (s *RegionsSuite) TestAnAgentWhoseKnowledgeBaseIsKeptOutsideItsAppsGeograph
 	s.Contains(message, "its knowledge base is kept in us and never moves, so create a new agent with region eu")
 	s.NotContains(message, "set region to eu")
 }
+
+// Catches a sync of the same hash that answers "unchanged" for a config an older router stored
+// without the policy: the SDK then fails on every start until agent.yaml changes.
+func (s *ConfigsSuite) TestASyncOfTheSameHashStoresARoutingPolicyTheStoredConfigLacks() {
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "resident-" + s.utils.uuid(), Mode: store.AgentModeVoice,
+		SyncHash: "v1"}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
+
+	var synced SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": config.Name, "hash": "v1", "routing_policy": "us_only"}, &synced))
+
+	s.False(synced.Unchanged)
+	s.storedPolicy(config.ID, "us_only")
+}
