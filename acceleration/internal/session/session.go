@@ -2875,17 +2875,17 @@ func (m *Manager) skills(ctx context.Context, spec Spec) (harness.Skills, error)
 // capture video.
 //
 // A failed read does not refuse the session, because a voice session with no subagent never loads its
-// skills. Manager.skills reads them again when the session loads them, and returns the error then. Until
-// then the skills count as capturing, so a device that may not use the camera still loses it.
-func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, *harness.Skills) {
+// skills. Manager.skills reads them again when the session loads them, and returns the error then. The
+// caller decides what a skill it could not read counts as.
+func (m *Manager) capturing(ctx context.Context, spec Spec) (bool, *harness.Skills, error) {
 	if len(spec.SkillNames) == 0 {
-		return false, nil
+		return false, nil, nil
 	}
 	named, err := m.namedSkills(ctx, spec.CustomerID, spec.ConfigID, spec.SkillNames)
 	if err != nil {
-		return true, nil
+		return false, nil, err
 	}
-	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo }), &named
+	return slices.ContainsFunc(named.Skills, func(skill harness.Skill) bool { return skill.CaptureVideo }), &named, nil
 }
 
 // namedSkills looks up skills by name, against the config's own and the built-in set.

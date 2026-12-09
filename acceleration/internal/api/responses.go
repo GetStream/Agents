@@ -114,6 +114,11 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 			return nil, refusal
 		}
 	}
+	if request.Body.Audio != nil {
+		if refusal, refused := s.requestRefusal(ctx, permission.ResponseAudio); refused {
+			return nil, refusal
+		}
+	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
 	if failure != nil {
 		return nil, failure
