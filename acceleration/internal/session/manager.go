@@ -3092,23 +3092,29 @@ func (m *Manager) checkFeatures(ctx context.Context, spec *Spec, table []guarded
 	// A permission the carried-on session already used is not checked again. Permissions are not
 	// stored, so a fork of that session is checked in full (see Forked).
 	inherited := spec.inherited()
-	asked, configured := spec.featuresIn(table)
-	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
+	spec.checkedSkills = nil
 	caller, run := spec.Caller, spec.runForDevice()
+	if run {
+		caller.ServerSide = false
+	}
+	set := permission.For(spec.CallerKind, caller)
+	// Reading the skills costs a store query. Only a caller that may lose session.video pays it. A device
+	// that carries on a backend's session keeps what its config turned on, so it is not checked.
+	if (run || endUserKind(*spec)) && !spec.BackendOpened && !set.Can(permission.SessionVideo) {
+		spec.configCaptures, spec.checkedSkills = m.capturing(ctx, *spec)
+	}
+	served := slices.DeleteFunc(slices.Clone(table), func(feature guardedFeature) bool {
+		return feature.served != nil && !feature.served(m, *spec)
+	})
+	asked, configured := spec.featuresIn(served)
+	spec.inheritedPermissions, spec.inheritedTools, spec.backendChose = nil, nil, false
 	if !run && !endUserKind(*spec) {
 		return nil
 	}
 	if run {
 		// The run acts for the router, so it is never refused. A device's task can send turns into
 		// the session, so the session drops the features that device may not use.
-		caller.ServerSide, asked = false, permission.Features{}
-	}
-	set := permission.For(spec.CallerKind, caller)
-	// The agent config can turn search on only when this deployment routes search.
-	if !m.searching(*spec) {
-		configured = slices.DeleteFunc(configured, func(name permission.Name) bool {
-			return name == permission.SearchRun
-		})
+		asked = permission.Features{}
 	}
 	result := m.options.Permissions.Session(ctx, set, asked, configured, inherited, spec.CustomerID, spec.ID)
 	if err := spec.dropIn(table, result.Drop()); err != nil {

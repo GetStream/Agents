@@ -109,6 +109,11 @@ func (s *Server) createResponse(ctx context.Context, request *createResponseRequ
 		}
 		return s.branchResponse(ctx, request.Id, request.Body)
 	}
+	if len(value(request.Body.Videos)) > 0 {
+		if refusal, refused := s.requestRefusal(ctx, permission.ResponseVideos); refused {
+			return nil, refusal
+		}
+	}
 	found, sent, failure := s.sessionToAnswer(ctx, request.Id)
 	if failure != nil {
 		return nil, failure

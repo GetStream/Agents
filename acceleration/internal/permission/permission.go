@@ -32,6 +32,9 @@ const (
 	TaskRead          Name = "task.read"
 	TaskManage        Name = "task.manage"
 	SearchRun         Name = "search.run"
+	SandboxRun        Name = "sandbox.run"
+	ImageGenerate     Name = "image.generate"
+	AgentDelegate     Name = "agent.delegate"
 )
 
 // All lists every permission, in the order they are declared. Signed-in kinds do not read it,
@@ -40,7 +43,7 @@ var All = []Name{
 	SessionCreate, SessionRead, SessionList, SessionUpdate, SessionStop, SessionDelete,
 	SessionVoice, SessionVideo, SessionMemory, SessionIncognito, SessionNavigate,
 	SessionConnectors, SessionTools, ToolApprove, TurnCreate, TurnRewrite,
-	TaskRead, TaskManage, SearchRun,
+	TaskRead, TaskManage, SearchRun, SandboxRun, ImageGenerate, AgentDelegate,
 }
 
 // permissions is what one caller kind may do.
@@ -197,6 +200,10 @@ var Operations = map[string][]Name{
 // Only the body tells it apart, so its handler asks for it.
 const ReplaceResponse = "createResponse.replaces"
 
-// Variants lists the permissions of an operation that only its body tells apart, beside those of
-// the operation itself. A regenerate or an edit rewrites the conversation, as activateResponse does.
-var Variants = map[string][]Name{ReplaceResponse: {TurnRewrite}}
+// ResponseVideos is createResponse with videos. Its handler asks for it, since only the body tells it apart.
+const ResponseVideos = "createResponse.videos"
+
+// Variants lists the permissions that only a request body tells apart, besides those of the operation
+// itself. Regenerating or editing a response rewrites the conversation, so it needs turn.rewrite. A
+// clip's frames show the agent what a camera saw, so a clip needs session.video.
+var Variants = map[string][]Name{ReplaceResponse: {TurnRewrite}, ResponseVideos: {SessionVideo}}
