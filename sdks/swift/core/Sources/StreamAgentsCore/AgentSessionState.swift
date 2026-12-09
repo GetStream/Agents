@@ -68,8 +68,9 @@ public final class AgentSessionState: ObservableObject {
     package func callLeft() async { await driver?.callLeft() }
 
     /// Asks the agent `text`, with the photos at `attachments`, each shrunk to 1280 pixels on
-    /// its longest side; any other file fails the question. A question with no text and nothing
-    /// attached is not asked. A session not opened yet is opened first.
+    /// its longest side and compressed until the question fits the router's limit, off the main
+    /// actor; any other file fails the question. A question with no text and nothing attached is
+    /// not asked. A session not opened yet is opened first.
     ///
     /// - Parameters:
     ///   - reasoningEffort: How long the model may think first, one of the efforts the session's
@@ -332,7 +333,7 @@ private final class LiveChat: Driver {
                     }
                     return
                 }
-                let encoded = try await MessageFeed.attachments(attempt.attachments)
+                let encoded = try await MessageFeed.attachments(of: attempt)
                 try await session.responses.create(
                     attempt.text, images: encoded.images, audio: encoded.audio,
                     reasoningEffort: attempt.reasoningEffort, uiAction: attempt.uiAction)

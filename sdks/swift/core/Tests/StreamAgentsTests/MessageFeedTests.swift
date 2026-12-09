@@ -1,7 +1,9 @@
 import Foundation
+import ImageIO
 import StreamCore
 import Testing
 import UIKit
+import UniformTypeIdentifiers
 
 @testable import StreamAgentsCore
 
@@ -308,16 +310,138 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(MessageFeed.isAudioFile(audio1))
         #expect(!MessageFeed.isAudioFile(video))
 
-        let encoded = try await MessageFeed.attachments([photo, audio1])
+        let encoded = try await MessageFeed.attachments(of: .init(text: "", attachments: [photo, audio1]))
         #expect(encoded.images.count == 1)
         let audio = try #require(encoded.audio)
         #expect(audio.url == "data:audio/mp4;base64," + audioBytes.base64EncodedString())
 
         await #expect(throws: AgentsError.self) {
-            _ = try await MessageFeed.attachments([audio1, audio2])
+            _ = try await MessageFeed.attachments(of: .init(text: "", attachments: [audio1, audio2]))
         }
         await #expect(throws: AgentsError.self) {
-            _ = try await MessageFeed.attachments([video])
+            _ = try await MessageFeed.attachments(of: .init(text: "", attachments: [video]))
         }
+    }
+
+    /// Three photos as a phone's camera takes them are more than the router takes in one
+    /// question: it answers 413 to one over 1 MiB, or over 12 MiB with a voice note, which counts
+    /// too. Each photo is shrunk until the whole request fits, and still reads at 1280 pixels on
+    /// its longest side, the right way up, without where it was taken.
+    @Test(arguments: [0, 8 << 20])
+    func threeFullSizePhotosFitTheRoutersLimit(voiceNoteBytes: Int) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var attachments = try [CGImagePropertyOrientation.right, .up, .up].enumerated().map { index, orientation in
+            let photo = folder.appendingPathComponent("IMG_000\(index + 1).JPG")
+            try Self.cameraPhoto(seed: UInt64(index + 1), orientation: orientation).write(to: photo)
+            return photo
+        }
+        if voiceNoteBytes > 0 {
+            let note = folder.appendingPathComponent("note.m4a")
+            try Data(count: voiceNoteBytes).write(to: note)
+            attachments.append(note)
+        }
+        // Made after the photos: its streams end 30 s after it starts.
+        let server = try RouterServer(upgrades: [.frames([], then: .open)])
+        defer { server.listener.cancel() }
+        let session = AgentSession(
+            backend: Backend(url: try await server.url(), customerID: "test"),
+            session: Session(
+                .init(
+                    agentId: "agent-7", callId: "", callType: "agent", createdAt: Date(), id: "s1",
+                    modality: .text, state: .live, text: true, userId: "jlahey")),
+            tools: [])
+        let state = AgentSessionState.fromSession(session)
+        defer {
+            Task {
+                await state.close()
+                await session.close()
+            }
+        }
+
+        state.createResponse("What's in these photos?", attachments: attachments)
+
+        var requests = server.requests.makeAsyncIterator()
+        var asked: RouterServer.Request?
+        while asked == nil, let request = try await requests.next() {
+            if request.path == "/v1/agents/sessions/s1/responses" { asked = request }
+        }
+        let question = try #require(asked)
+        let length = try #require(Int(question.headers["content-length"] ?? ""))
+        let limit = voiceNoteBytes > 0 ? 12 << 20 : 1 << 20
+        #expect(length <= limit)
+        #expect((question.body["audio"] != nil) == (voiceNoteBytes > 0))
+        let prefix = "data:image/jpeg;base64,"
+        let images = try #require(question.body["images"]?.arrayValue).map { $0["url"]?.stringValue ?? "" }
+        #expect(images.count == 3)
+        var sizes: [CGSize] = []
+        for url in images {
+            #expect(url.hasPrefix(prefix))
+            let jpeg = try #require(Data(base64Encoded: String(url.dropFirst(prefix.count))))
+            let source = try #require(CGImageSourceCreateWithData(jpeg as CFData, nil))
+            let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+            #expect(properties[kCGImagePropertyGPSDictionary] == nil, "where it was taken stays on the phone")
+            #expect((properties[kCGImagePropertyOrientation] as? Int ?? 1) == 1, "turned in its pixels")
+            sizes.append(
+                CGSize(
+                    width: properties[kCGImagePropertyPixelWidth] as? Int ?? 0,
+                    height: properties[kCGImagePropertyPixelHeight] as? Int ?? 0))
+        }
+        #expect(sizes == [CGSize(width: 960, height: 1280), CGSize(width: 1280, height: 960), CGSize(width: 1280, height: 960)])
+    }
+
+    /// A photo as a phone's camera takes one: 4032 by 3024, a JPEG of several megabytes with
+    /// detail everywhere, so it shrinks no better than a real one, taken in Amsterdam and turned
+    /// by `orientation`. Its noise is drawn at a third of the size and scaled up, so it outlasts
+    /// the shrink, and is the same for the same `seed`.
+    private static func cameraPhoto(seed: UInt64, orientation: CGImagePropertyOrientation) throws -> Data {
+        let (width, height) = (1344, 1008)
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        var state = seed
+        pixels.withUnsafeMutableBufferPointer { pixels in
+            for y in 0..<height {
+                for x in 0..<width {
+                    // SplitMix64.
+                    state &+= 0x9E37_79B9_7F4A_7C15
+                    var bits = state
+                    bits = (bits ^ (bits >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                    bits = (bits ^ (bits >> 27)) &* 0x94D0_49BB_1331_11EB
+                    bits ^= bits >> 31
+                    let index = (y * width + x) * 4
+                    pixels[index] = UInt8(clamping: x * 255 / width + Int(bits & 0x3F) - 32)
+                    pixels[index + 1] = UInt8(clamping: y * 255 / height + Int(bits >> 16 & 0x3F) - 32)
+                    pixels[index + 2] = UInt8(clamping: 128 + Int(bits >> 32 & 0x3F) - 32)
+                }
+            }
+        }
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.noneSkipLast.rawValue
+        let noise = try #require(
+            pixels.withUnsafeMutableBytes { bytes in
+                CGContext(
+                    data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: space, bitmapInfo: info)?.makeImage()
+            })
+        let camera = try #require(
+            CGContext(
+                data: nil, width: width * 3, height: height * 3, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                bitmapInfo: info))
+        camera.interpolationQuality = .none
+        camera.draw(noise, in: CGRect(x: 0, y: 0, width: width * 3, height: height * 3))
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(
+            destination, try #require(camera.makeImage()),
+            [
+                kCGImageDestinationLossyCompressionQuality: 0.9,
+                kCGImagePropertyOrientation: orientation.rawValue,
+                kCGImagePropertyGPSDictionary: [
+                    kCGImagePropertyGPSLatitude: 52.3676, kCGImagePropertyGPSLatitudeRef: "N",
+                    kCGImagePropertyGPSLongitude: 4.9041, kCGImagePropertyGPSLongitudeRef: "E",
+                ],
+            ] as CFDictionary)
+        try #require(CGImageDestinationFinalize(destination))
+        return data as Data
     }
 }

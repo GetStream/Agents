@@ -146,6 +146,16 @@ final class MessageFeed {
     /// Maximum size accepted by the router for an inline audio attachment (8 MiB).
     private nonisolated static let maxAudioBytes = 8 * 1024 * 1024
 
+    /// The most a question may be before the router refuses it with a 413: 1 MiB without a voice
+    /// note (`maxBodyWithoutAudio` in the router's `internal/api/voicenotes.go`, which counts its
+    /// text and photos), and 12 MiB in all with one (`maxInlineAudioBody` in
+    /// `internal/api/recordings.go`). The whole request is held to it here, its JSON included.
+    private nonisolated static let maxQuestionBytes = 1 << 20
+    private nonisolated static let maxQuestionBytesWithAudio = 12 << 20
+
+    /// The JPEG qualities a question's photos are tried at, best first, until the question fits.
+    private nonisolated static let photoQualities: [CGFloat] = [0.7, 0.6, 0.5, 0.4, 0.3]
+
     /// Known audio file extensions and their MIME types.
     private nonisolated static let audioMimeTypes: [String: String] = [
         "m4a": "audio/mp4",
@@ -165,15 +175,22 @@ final class MessageFeed {
         audioMimeTypes[file.pathExtension.lowercased()] != nil
     }
 
-    /// Encodes local attachment URLs for `Responses.create`: images as JPEG data URIs (at most
-    /// 1280 pixels on their longest side) and at most one audio clip as a base64 data URI (up to
-    /// 8 MiB). Throws for an unsupported file or more than one audio attachment.
-    @concurrent nonisolated static func attachments(_ files: [URL]) async throws -> (
+    /// Encodes the files `attempt` attaches for `Responses.create`: images as JPEG data URIs (at
+    /// most 1280 pixels on their longest side, drawn the right way up, with none of their
+    /// metadata, such as where they were taken) and at most one audio clip as a base64 data URI
+    /// (up to 8 MiB). The photos are compressed a step at a time until the whole question fits
+    /// the router's limit; one that still does not, such as one with many photos, is sent at the
+    /// last step, for the router to refuse. Throws for an unsupported file or more than one audio
+    /// attachment.
+    @concurrent nonisolated static func attachments(of attempt: SessionChat.Attempt) async throws -> (
         images: [ImageSource], audio: AudioInput?
     ) {
-        var images: [ImageSource] = []
+        func unsupported(_ file: URL) -> AgentsError {
+            AgentsError.configuration("\(file.lastPathComponent) is not a supported image or audio file")
+        }
+        var photos: [(file: URL, image: UIImage)] = []
         var audio: AudioInput?
-        for file in files {
+        for file in attempt.attachments {
             if let mimeType = audioMimeTypes[file.pathExtension.lowercased()] {
                 guard audio == nil else {
                     throw AgentsError.configuration("at most one audio clip can be attached per message")
@@ -189,14 +206,22 @@ final class MessageFeed {
                 }
                 audio = AudioInput(url: "data:\(mimeType);base64," + data.base64EncodedString())
             } else {
-                guard let image = UIImage(contentsOfFile: file.path),
-                    let jpeg = resized(image, longestSide: 1280).jpegData(compressionQuality: 0.7)
-                else {
-                    throw AgentsError.configuration(
-                        "\(file.lastPathComponent) is not a supported image or audio file")
-                }
-                images.append(ImageSource(url: "data:image/jpeg;base64," + jpeg.base64EncodedString()))
+                guard let image = UIImage(contentsOfFile: file.path) else { throw unsupported(file) }
+                photos.append((file, resized(image, longestSide: 1280)))
             }
+        }
+        guard !photos.isEmpty else { return ([], audio) }
+        let limit = audio == nil ? maxQuestionBytes : maxQuestionBytesWithAudio
+        var images: [ImageSource] = []
+        for quality in photoQualities {
+            images = try photos.map { file, image in
+                guard let jpeg = image.jpegData(compressionQuality: quality) else { throw unsupported(file) }
+                return ImageSource(url: "data:image/jpeg;base64," + jpeg.base64EncodedString())
+            }
+            let question = Responses.body(
+                attempt.text, images: images, audio: audio, reasoningEffort: attempt.reasoningEffort,
+                uiAction: attempt.uiAction)
+            if try JSONEncoder.default.encode(question).count <= limit { break }
         }
         return (images, audio)
     }

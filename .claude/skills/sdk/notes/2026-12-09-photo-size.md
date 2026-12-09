@@ -1,0 +1,5 @@
+A question with photos no longer fails with the router's 413 when the photos are large. The router refuses a question whose text and photos are over 1 MiB, or whose whole body is over 12 MiB when it carries a voice note (`maxBodyWithoutAudio` in `internal/api/voicenotes.go`, `maxInlineAudioBody` in `internal/api/recordings.go`), and three photos at 1280 pixels and JPEG quality 0.7 were already more than that. Each photo is still shrunk to 1280 pixels on its longest side, drawn the right way up and without its metadata (where it was taken included), then encoded at JPEG quality 0.7, 0.6, 0.5, 0.4 and 0.3 in turn, every photo at the same quality, until the whole request body, as the client encodes it, fits the limit. The voice note counts toward the 12 MiB. A question that does not fit even at 0.3 is sent anyway, and the router's 413 is shown as the router wrote it. The work runs off the main thread.
+
+Swift does this in `MessageFeed.attachments(of:)` (StreamAgentsCore), which `AgentSessionState.createResponse` calls.
+
+Other SDKs need to fit a question's photos to the router's limit the same way: Kotlin, Dart, React and React Native.
