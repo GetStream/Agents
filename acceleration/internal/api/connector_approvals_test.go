@@ -553,7 +553,7 @@ func patterned(alias string, patterns ...string) map[string]any {
 	return binding
 }
 
-// sensitiveBeside answers a new config of the internal app binding the internal connector and beside.
+// sensitiveBeside answers a new config of the internal app that binds the internal connector and the connectors passed as beside.
 func (s *ConfigsSuite) sensitiveBeside(beside ...map[string]any) (int, string) {
 	s.useInternalApp()
 	return s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "athena",

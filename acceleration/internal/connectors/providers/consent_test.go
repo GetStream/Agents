@@ -529,10 +529,9 @@ func (s *ConsentSuite) TestLinearAppRefreshPolicyRotatesWithAThirtyMinuteGraceAn
 	s.Equal(core.Duration(24*time.Hour), refresh.AccessTTL)
 }
 
-// The internal connector uses the client a staff member registered for the app: its issuer and
-// endpoints are pinned, so the MCP endpoint's metadata is not read and nothing is registered. The
-// secret goes as HTTP Basic, and openid asks for an id_token, whose sub is the account and whose
-// email owner_email checks.
+// The internal connector uses the client that a staff member registered for the app. Its issuer is
+// pinned, so no metadata is read and no client is registered. The secret goes as HTTP Basic, and
+// openid asks for an id_token, whose sub is the account.
 func (s *ConsentSuite) TestAnInternalConnectorConnectsWithTheAppsClientAtItsPinnedIssuer() {
 	srv := fakeprovider.New(s.T(), fakeprovider.OpenID)
 	resolved := s.atFake(srv, s.resolveIn(internaltest.FS, internaltest.ID, nil))
@@ -577,8 +576,7 @@ func (s *ConsentSuite) TestAnInternalConnectorWithoutTheAppsClientIsRefusedRathe
 	s.Equal(0, srv.Hits(fakeprovider.PathRegister))
 }
 
-// No built-in revokes its grant when a connection is deleted, since revoking on delete for every
-// connector is its own gated step (AI-1546). A manifest opts in with revoke_on_delete.
+// No built-in revokes its grant when a connection is deleted. A manifest opts in with revoke_on_delete.
 func (s *ConsentSuite) TestNoBuiltInRevokesItsGrantWhenAConnectionIsDeleted() {
 	files, err := fs.Glob(providers.FS, "*.yaml")
 	s.Require().NoError(err)

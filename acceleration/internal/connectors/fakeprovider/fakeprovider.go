@@ -199,11 +199,8 @@ const (
 	// (core/testdata/recorded/salesforce.token.json). That the client credentials response
 	// carries it too is unverified.
 	IdentityURL Personality = "identity_url"
-	// OpenID adds an id_token to a code exchange whose consent asked for the openid scope (OIDC
-	// Core 3.1.3.3): HS256, 10 minutes, with iss the server, sub the user who consented, aud the
-	// client, exp and iat (OIDC Core 2), and email, their address (Email, OIDC Core 5.1). Never
-	// on a refresh. Signed with a key of the fake's own, which a client
-	// that took the token from the token endpoint does not check (OIDC Core 3.1.3.7, item 6).
+	// OpenID adds an id_token with the user's email to a code exchange whose consent asked for openid.
+	// A refresh gets none. The token is signed with the fake's own key, which a client does not check.
 	OpenID Personality = "openid"
 	// SlackChannel plays Slack as an inbound channel (channel.go): Deliver posts an Events API
 	// event signed as Slack signs it (docs.slack.dev/authentication/verifying-requests-from-slack),
