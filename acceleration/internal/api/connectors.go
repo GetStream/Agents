@@ -459,7 +459,9 @@ func (s *Server) registerConnectors(route *apirouting.Router) {
 			"with a 409 naming them, unless force is set: then its connections are deleted as a " +
 			"forced connection delete deletes one, credentials dropped at once, and the " +
 			"bindings are left in place. With revoke_on_delete, a forced delete first revokes " +
-			"each connection's grant at the provider. If it cannot read every grant in time, it " +
+			"each connection's grant at the provider. Every forced delete first reads which " +
+			"grants to revoke. If that read fails, it changes nothing and answers 500, even when " +
+			"no revision sets revoke_on_delete. If it cannot read every grant in time, it " +
 			"changes nothing and answers 503: try again. A connection whose tokens cannot be read " +
 			"blocks it with a 500: delete that connection first, then the connector. That delete " +
 			"revokes nothing, so the provider keeps the grant. If an agent config binds the " +
@@ -686,32 +688,37 @@ func (s *Server) deleteConnector(ctx context.Context, request *deleteConnectorRe
 	var revoked []store.ConnectorConnection
 	var held map[string]core.CredentialState
 	if request.Force {
-		// A forced delete runs to the end once it starts, even when the caller hangs up. If it
-		// stopped part way, some grants would stay live at the provider after the delete
-		// dropped their tokens.
-		ctx = context.WithoutCancel(ctx)
-		reads, cancel := context.WithTimeout(ctx, s.forcedDeleteWait)
+		detached := context.WithoutCancel(ctx)
+		reads, cancel := context.WithTimeout(detached, s.forcedDeleteWait)
 		defer cancel()
 		granted, err := s.store.ConnectorConnections.SelectGrantedOfCustomConnector(reads, customerID, request.ID)
 		if err != nil {
 			// A read that fails once the bound ran out is the same wait as one that ends late.
-			if s.forcedDeleteRanOut(ctx, reads, request.ID) {
+			if s.forcedDeleteRanOut(detached, reads, request.ID) {
 				return nil, errForcedDeleteWait(request.ID)
 			}
 			return nil, err
 		}
-		var unread error
-		held, unread = s.readRevocableGrants(reads, granted)
-		// A grant left unread would lose its tokens to the delete and stay live at the provider,
-		// so the delete is refused before it revokes anything.
-		// The driver can fail a read at the deadline before reads says it is done.
-		if s.forcedDeleteRanOut(ctx, reads, request.ID) {
-			return nil, errForcedDeleteWait(request.ID)
+		// With no grant to revoke, the delete stays on the caller's context, so a caller who
+		// hangs up still stops it.
+		if len(granted) > 0 {
+			// A forced delete that revokes runs to the end once it starts, even when the caller
+			// hangs up. If it stopped part way, some grants would stay live at the provider after
+			// the delete dropped their tokens.
+			ctx = detached
+			var unread error
+			held, unread = s.readRevocableGrants(reads, granted)
+			// A grant left unread would lose its tokens to the delete and stay live at the
+			// provider, so the delete is refused before it revokes anything.
+			// The driver can fail a read at the deadline before reads says it is done.
+			if s.forcedDeleteRanOut(ctx, reads, request.ID) {
+				return nil, errForcedDeleteWait(request.ID)
+			}
+			if unread != nil {
+				return nil, unread
+			}
+			revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 		}
-		if unread != nil {
-			return nil, unread
-		}
-		revoked = s.revokeGrants(ctx, granted, held, "connector_delete")
 	}
 	deleted, err := s.store.ConnectorDefinitions.Delete(ctx, customerID, request.ID, request.Force)
 	if err != nil {

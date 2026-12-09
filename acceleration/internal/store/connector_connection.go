@@ -681,19 +681,22 @@ func (r *ConnectorConnections) SelectGrantedOfClient(ctx context.Context, custom
 }
 
 // SelectGrantedOfCustomConnector is every live connection to one of the customer's own
-// definitions that holds credentials, oldest first: the grants a forced
-// ConnectorDefinitions.Delete drops. A built-in's id finds none, since its delete is refused.
+// definitions that holds credentials and was made from a revision that sets revoke_on_delete,
+// oldest first: the grants a forced ConnectorDefinitions.Delete revokes before it drops them. A
+// built-in's id finds none, since its delete is refused.
 func (r *ConnectorConnections) SelectGrantedOfCustomConnector(ctx context.Context, customerID, connectorID string) ([]ConnectorConnection, error) {
 	var connections []ConnectorConnection
-	own := r.store.global.NewSelect().Model((*ConnectorDefinition)(nil)).ColumnExpr("1").
+	revokes := r.store.global.NewSelect().Model((*ConnectorDefinition)(nil)).ColumnExpr("1").
 		Where("cd.customer_id = cc.customer_id").
-		Where("cd.id = cc.connector_id")
+		Where("cd.id = cc.connector_id").
+		Where("cd.revision = cc.definition_revision").
+		Where("cd.manifest->'revoke_on_delete' = 'true'::jsonb")
 	err := r.store.global.NewSelect().Model(&connections).
 		Where("cc.customer_id = ?", customerID).
 		Where("cc.connector_id = ?", connectorID).
 		Where("cc.deleted_at IS NULL").
 		Where("cc.credentials_sealed <> ''::bytea").
-		Where("EXISTS (?)", own).
+		Where("EXISTS (?)", revokes).
 		Order("cc.created_at", "cc.id").
 		Scan(ctx)
 	if err != nil {

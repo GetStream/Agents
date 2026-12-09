@@ -820,6 +820,88 @@ func (s *AuthorizationsSuite) TestAForcedDeleteOfACustomConnectorWithoutRevokeOn
 	s.Len(s.provider.Revoked(), revoked)
 }
 
+// The control: a forced delete of a custom connector without revoke_on_delete has no grant to
+// revoke, so a caller who hangs up while the store's delete waits for its lock stops it, as before
+// revoke_on_delete: a 500, and the connector and both connections stay.
+func (s *AuthorizationsSuite) TestAForcedDeleteWithoutRevokeOnDeleteStopsWhenItsCallerHangsUp() {
+	connector := s.customAtFake(func(*core.CustomConnector) {})
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	tx := s.lockDefinition(connector)
+	defer func() { _ = tx.Rollback() }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- s.serveDeleteAnswer(ctx, "/v1/agents/connectors/"+connector+"?force=true") }()
+
+	s.deleteWaitingOn(tx)
+	cancel()
+	s.Require().NoError(tx.Rollback())
+	answer := <-answered
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.assertForcedDeleteChangedNothing(connector, ids, before)
+}
+
+// The control: a forced delete of a custom connector without revoke_on_delete reads no revision of
+// it, so a revision read that would fail changes nothing: the connector and its connections are
+// deleted, as before revoke_on_delete.
+func (s *AuthorizationsSuite) TestAForcedDeleteWithoutRevokeOnDeleteReadsNoRevision() {
+	connector := s.customAtFake(func(*core.CustomConnector) {})
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failFirstQueries("(id = '"+connector+"') AND (revision = 1) LIMIT 1", 2)
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertConnectorDeleted(connector, ids)
+}
+
+// A forced delete reads which grants to revoke before it deletes anything, even for a connector
+// without revoke_on_delete, so a failure of that read is a 500 that changes nothing. Before
+// revoke_on_delete the same delete answered 204.
+func (s *AuthorizationsSuite) TestAForcedDeleteWithoutRevokeOnDeleteWhoseGrantReadFailsChangesNothing() {
+	connector := s.customAtFake(func(*core.CustomConnector) {})
+	ids := s.connectedAppConnections(connector, 2)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.onGrantRead(func(ctx context.Context) context.Context {
+		failed, cancel := context.WithCancel(ctx)
+		cancel()
+		return failed
+	})
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Equal(http.StatusInternalServerError, answer.Code, answer.Body.String())
+	s.Contains(answer.Body.String(), `"code":"internal_error"`)
+	s.onGrantRead(nil)
+	s.assertForcedDeleteChangedNothing(connector, ids, before)
+}
+
+// A forced delete reads and revokes only the grants of connections made from a revision that sets
+// revoke_on_delete. A connection made from an earlier revision without it is not read, so a read
+// of that revision that would fail does not stop the delete, and its grant is left at the provider.
+func (s *AuthorizationsSuite) TestAForcedDeleteRevokesOnlyTheConnectionsWhoseRevisionOptsIn() {
+	connector := s.customAtFake(func(*core.CustomConnector) {})
+	earlier := s.connectedAppConnections(connector, 1)[0]
+	s.customAtFake(func(c *core.CustomConnector) { c.ID, c.RevokeOnDelete = connector, true })
+	opted := s.connectedAppConnections(connector, 1)[0]
+	s.Require().Equal(1, s.get(earlier).DefinitionRevision)
+	s.Require().Equal(2, s.get(opted).DefinitionRevision)
+	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
+	s.failFirstQueries("(id = '"+connector+"') AND (revision = 1) LIMIT 1", 2)
+
+	answer := s.forcedDeleteWithin(connector, 10*time.Second)
+
+	s.Require().Equal(http.StatusNoContent, answer.Code, answer.Body.String())
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
+	s.assertConnectorDeleted(connector, []string{earlier, opted})
+}
+
 // A delete that is not forced is refused while the connector has a connection, and revokes nothing.
 func (s *AuthorizationsSuite) TestAnUnforcedDeleteOfACustomConnectorWithRevokeOnDeleteRevokesNothing() {
 	connector := s.customAtFake(func(c *core.CustomConnector) { c.RevokeOnDelete = true })
