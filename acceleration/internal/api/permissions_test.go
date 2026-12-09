@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -244,6 +245,29 @@ func (s *PermissionsSuite) TestARespondFrameNeedsThePermissionsOfCreateResponse(
 	s.Equal(errcode.PermissionDenied, refused["code"])
 	s.Equal("llm", refused["context"], "a client stops waiting for the reply")
 	s.Contains(refused["error"], `"turn.create"`)
+}
+
+// Without a check, a caller that may read a session but not start a turn would cut off the agent's
+// reply through the socket.
+func (s *PermissionsSuite) TestAnInterruptFrameNeedsThePermissionsOfCreateResponse() {
+	request := textSession(nil)
+	request.Llm = pointerTo("slow/slow-model")
+	opened := s.serverClient.createSession(request)
+	command := s.utils.uuid()
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/respond",
+		RespondRequest{RequestId: &command, Text: "First question"}, nil))
+	events := s.serverClient.opens("/v1/agents/sessions/" + opened.Id + "/events")
+
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "interrupt", CommandID: command})
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "interrupt"})
+
+	refused := s.await(events, "error")
+	s.Equal(errcode.PermissionDenied, refused["code"])
+	s.Contains(refused["error"], `"turn.create"`)
+	var receipt CommandReceipt
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
+		"/v1/agents/sessions/"+opened.Id+"/commands/"+url.PathEscape(command), nil, &receipt))
+	s.Equal("thinking", receipt.State, "the reply went on")
 }
 
 // Without a check of each frame, a caller that may read a session but not stop it would stop it
@@ -700,7 +724,7 @@ func (s *ShadowPermissionsSuite) TestAFrameThatNeedsOnlyTheSocketIsNotCountedAga
 	before := testutil.ToFloat64(counted)
 	opened := s.serverClient.createSession(offTheRecord())
 
-	s.applyAsAReader(opened.Id, watcherCommand{Type: "interrupt"})
+	s.applyAsAReader(opened.Id, watcherCommand{Type: "tool_hold"})
 
 	s.Equal(0.0, testutil.ToFloat64(counted)-before)
 }

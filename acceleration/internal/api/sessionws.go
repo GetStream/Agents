@@ -725,8 +725,9 @@ var frameChecks = map[string]frameCheck{
 	// say has its own refusal for every device.
 	"say": {operation: permission.WatchSession},
 	// A refused respond is reported as a failed reply, so a client stops waiting for one.
-	"respond":   {operation: permission.CreateResponse, context: "llm"},
-	"interrupt": {operation: permission.WatchSession},
+	"respond": {operation: permission.CreateResponse, context: "llm"},
+	// interrupt stops the agent's reply, so it needs what starting one needs.
+	"interrupt": {operation: permission.CreateResponse, context: "command"},
 	"close":     {operation: permission.StopSession, context: "command"},
 }
 
