@@ -669,6 +669,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}}, nil
 }
 
+// Validate refuses a tool definition that its group cannot hold.
+func (r *SyncAgentRequest) Validate(context.Context) error {
+	return toolDefinitionErrors(r.Tools).Err()
+}
+
 // syncComplaint reports what is wrong with the settings a directory declared, if
 // anything. It is the same reading configComplaint does, since a directory decides the
 // same things a config written by hand does.
