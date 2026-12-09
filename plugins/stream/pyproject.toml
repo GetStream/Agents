@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Python SDK for Stream Agents: run tools for your agents, manage sessions, and call the Stream Agents API"
 readme = "README.md"
 keywords = ["stream", "acceleration", "routing", "LLM", "STT", "TTS", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "vision-agents>=0.9.0",
     "aiohttp>=3.10",
     "httpx>=0.27",
     "attrs>=23.2",

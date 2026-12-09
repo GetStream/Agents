@@ -262,7 +262,7 @@ and the answer arrives when it comes back.
 `agent.chat(agent_id)` answers in a conversation that already exists rather than in one of
 the agent's own, which is how a message written to a channel is answered where it was asked.
 
-See [the docs agent](../../examples/text_agents/docs_agent) for the whole thing, including
+See [the docs agent](https://github.com/GetStream/Agents/tree/main/examples/old/12_docs_agent_example) for the whole thing, including
 reading this repo's markdown into a knowledge base.
 
 A config can also be named rather than looked up by id, which is what an agent usually
@@ -521,7 +521,7 @@ A placed call is held by a session, and the answered leg lands in its call,
 gets every caller a session of their own: the `InboundCall` dispatch hands over names it in
 `session_id`.
 
-See [example 13](../../examples/old/13_outbound_call_example) for the whole thing.
+See [example 13](https://github.com/GetStream/Agents/tree/main/examples/old/13_outbound_call_example) for the whole thing.
 
 ## One modality at a time
 
@@ -647,7 +647,7 @@ example `<ask skill="vision" frames="2">What changed?</ask>`.
 
 Roboflow continues processing independently. Its observations retain raw frames and
 separately timestamped predictions; unavailable prediction/frame alignment is stated
-explicitly. See the [standalone image example](../../examples/video_agents/describe_image).
+explicitly. See the [standalone image example](https://github.com/GetStream/Agents/tree/main/examples/video_agents/describe_image).
 
 On the session socket, `get_video_frames` is a reserved capture request carrying a task
 ID, source, acceptance timestamp and limit. The matching `tool_result` carries ordered
