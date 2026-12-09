@@ -36,10 +36,10 @@ void main() {
       expect(_colorOf(tester, 'Ohrid'), _brand.textPrimaryColor);
     });
 
-    testWidgets("draws its surface in the brand's surface color", (tester) async {
+    testWidgets("draws its surface in the brand's subtle surface color", (tester) async {
       await _pumpCard(tester, aiTheme: _brand);
 
-      expect(_cardColor(tester), _brand.surfaceColor);
+      expect(_cardColor(tester), _brand.surfaceSubtleColor);
     });
 
     testWidgets("draws its divider in the brand's border color", (tester) async {
@@ -82,12 +82,12 @@ void main() {
   });
 
   group('dark mode', () {
-    testWidgets("gives a card the dark brand theme's surface", (tester) async {
+    testWidgets("gives a card the dark brand theme's subtle surface", (tester) async {
       final dark = AITheme.brand(primary: _primary, brightness: Brightness.dark);
 
       await _pumpCard(tester, aiTheme: dark, brightness: Brightness.dark);
 
-      expect(_cardColor(tester), dark.surfaceColor);
+      expect(_cardColor(tester), dark.surfaceSubtleColor);
     });
 
     testWidgets("gives a card's text the dark brand theme's text color", (tester) async {
@@ -101,7 +101,48 @@ void main() {
     testWidgets('follows a dark Material theme with no AITheme of its own', (tester) async {
       await _pumpCard(tester, brightness: Brightness.dark, withAITheme: false);
 
-      expect(_cardColor(tester), AITheme.dark().surfaceColor);
+      expect(_cardColor(tester), AITheme.dark().surfaceSubtleColor);
+    });
+
+    testWidgets("outlines a card's field and fills its unpicked chips apart from the card", (tester) async {
+      final dark = AITheme.dark();
+      final processor = A2UIProcessor(catalogs: A2UICatalogs());
+      addTearDown(processor.dispose);
+      processor.apply([
+        createSurface([
+          {'id': 'root', 'component': 'Card', 'child': 'column'},
+          {
+            'id': 'column',
+            'component': 'Column',
+            'children': ['name', 'guests'],
+          },
+          {'id': 'name', 'component': 'TextField', 'label': 'Name', 'value': 'Ana'},
+          {
+            'id': 'guests',
+            'component': 'ChoicePicker',
+            'label': 'Guests',
+            'displayStyle': 'chips',
+            'options': [
+              {'label': '2 guests', 'value': '2'},
+              {'label': '6 guests', 'value': '6'},
+            ],
+            'value': <Object?>[],
+          },
+        ]),
+      ]);
+      await tester.pumpWidget(surfaceApp(processor.surface('s')!, aiTheme: dark, brightness: Brightness.dark));
+
+      final field = tester.widget<TextField>(find.byType(TextField)).decoration!;
+      final chip = tester.widget<DecoratedBox>(
+        find.ancestor(of: find.text('6 guests'), matching: find.byType(DecoratedBox)).first,
+      );
+      // The dark theme's border is its surface's color: on a card of that color
+      // the field and the chips would not show.
+      expect(_cardColor(tester), dark.surfaceSubtleColor);
+      expect(field.enabledBorder!.borderSide.color, dark.borderColor);
+      expect((chip.decoration as ShapeDecoration).color, dark.surfaceColor);
+      expect(dark.borderColor, isNot(dark.surfaceSubtleColor));
+      expect(dark.surfaceColor, isNot(dark.surfaceSubtleColor));
     });
 
     testWidgets('changes the colors when the app switches from light to dark', (tester) async {
@@ -111,7 +152,7 @@ void main() {
       await _pumpCard(tester, brightness: Brightness.dark, withAITheme: false);
       await tester.pumpAndSettle();
 
-      expect((light, _cardColor(tester)), (AITheme.light().surfaceColor, AITheme.dark().surfaceColor));
+      expect((light, _cardColor(tester)), (AITheme.light().surfaceSubtleColor, AITheme.dark().surfaceSubtleColor));
     });
   });
 
@@ -133,8 +174,8 @@ void main() {
       ('color on the accent', (t) => t.onAccent, (ai) => ai.onPrimaryColor),
       ('text color', (t) => t.text, (ai) => ai.textPrimaryColor),
       ('secondary text color', (t) => t.secondaryText, (ai) => ai.textSecondaryColor),
-      ('surface', (t) => t.surface, (ai) => ai.surfaceColor),
-      ('subtle surface', (t) => t.subtleSurface, (ai) => ai.surfaceSubtleColor),
+      ('surface', (t) => t.surface, (ai) => ai.surfaceSubtleColor),
+      ('subtle surface', (t) => t.subtleSurface, (ai) => ai.surfaceColor),
       ('border', (t) => t.border, (ai) => ai.borderColor),
       ('error color', (t) => t.error, (ai) => ai.errorColor),
       ('warning color', (t) => t.warning, (ai) => ai.warningColor),

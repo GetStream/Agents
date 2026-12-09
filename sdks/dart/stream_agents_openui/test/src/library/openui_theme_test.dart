@@ -215,8 +215,8 @@ void main() {
         expect(c.text, ai.textPrimaryColor);
         expect(c.secondaryText, ai.textSecondaryColor);
         expect(c.tertiaryText, ai.textTertiaryColor);
-        expect(c.surface, ai.surfaceColor);
-        expect(c.sunkenSurface, ai.backgroundColor);
+        expect(c.surface, ai.surfaceSubtleColor);
+        expect(c.sunkenSurface, ai.surfaceColor);
         expect(c.subtleFill, ai.surfaceSubtleColor);
         expect(c.border, ai.borderColor);
         expect(c.success, ai.successColor);

@@ -96,11 +96,11 @@ class A2UIThemeData with Diagnosticable {
   /// [AITheme.textSecondaryColor].
   final Color? secondaryText;
 
-  /// The background of cards. Defaults to [AITheme.surfaceColor].
+  /// The background of cards. Defaults to [AITheme.surfaceSubtleColor].
   final Color? surface;
 
   /// The background of buttons, fields and options, and of images while they
-  /// load. Defaults to [AITheme.surfaceSubtleColor].
+  /// load. Defaults to [AITheme.surfaceColor].
   final Color? subtleSurface;
 
   /// The color of dividers and outlines. Defaults to [AITheme.borderColor].

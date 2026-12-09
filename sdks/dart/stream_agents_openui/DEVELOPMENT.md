@@ -51,8 +51,9 @@ Beyond the renames the copy script makes:
   `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`.
 - `lib/src/library/openui_theme.dart`, `openui_theme_ai_theme.dart` (new, a part of it),
   `openui_resolved_theme.dart`, `openui_component_scope.dart`, `lib/src/openui_renderer.dart`:
-  `OpenUIThemeData.fromAITheme(AITheme, ThemeData)` (the sunken surface is the `AITheme`'s
-  `backgroundColor`, so it stays apart from the subtle fill), the counterpart of Swift's
+  `OpenUIThemeData.fromAITheme(AITheme, ThemeData)` (a card is the `AITheme`'s
+  `surfaceSubtleColor` and the sunken surface its `surfaceColor`, as the source's card and surface
+  tokens, so the dark theme's border and chips show on a card), the counterpart of Swift's
   `OpenUITheme(appearance:)`, replaces `OpenUIThemeData.defaults(StreamTheme)`: colors from the
   `AITheme`, the body from its `assistantTextStyle`, the other styles from the Material
   `TextTheme`, spacing and radii of the SDK's own cards. `OpenUIResolvedTheme.fromData` takes a

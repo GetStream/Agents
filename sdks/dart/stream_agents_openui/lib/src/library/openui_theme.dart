@@ -202,14 +202,15 @@ class OpenUIThemeData with Diagnosticable {
   /// Defaults to [AITheme.textTertiaryColor].
   final Color? tertiaryText;
 
-  /// The background of cards.
+  /// The background of cards, and of the fields in them.
   ///
-  /// Defaults to [AITheme.surfaceColor].
+  /// Defaults to [AITheme.surfaceSubtleColor].
   final Color? surface;
 
-  /// The background of parts set into a card, such as a sunken card.
+  /// The background of parts set into a card, such as a sunken card or a
+  /// choice chip.
   ///
-  /// Defaults to [AITheme.backgroundColor], the conversation's canvas.
+  /// Defaults to [AITheme.surfaceColor].
   final Color? sunkenSurface;
 
   /// A light fill, such as the background of inline code.

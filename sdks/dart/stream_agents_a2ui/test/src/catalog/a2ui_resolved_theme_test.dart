@@ -130,7 +130,7 @@ void main() {
       A2UIThemeData.fromAITheme(AITheme.dark(), ThemeData(brightness: Brightness.dark)),
     );
 
-    expect(dark.surface, AITheme.dark().surfaceColor);
+    expect(dark.surface, AITheme.dark().surfaceSubtleColor);
     expect(dark.surface, isNot(_resolve().surface));
   });
 

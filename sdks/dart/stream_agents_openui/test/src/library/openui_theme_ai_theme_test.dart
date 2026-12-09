@@ -16,6 +16,16 @@ const _card = '''
 root = Card([CardHeader("Title"), TextContent("Read [go](https://getstream.io)"), Buttons([Button("Send", @ToAssistant("Send"))])])
 ''';
 
+// A card with a form of a select, a date and chips, none chosen.
+const _form = '''
+root = Card([form])
+form = Form("book", buttons, [name, date, guests])
+name = FormControl("Name", Select("name", [SelectItem("ana", "Ana")], "Select reservation name"))
+date = FormControl("Date", DatePicker("date"))
+guests = FormControl("Guests", Chips("guests", "single", [ChipItem("2", "2 guests"), ChipItem("6", "6 guests")]))
+buttons = Buttons([Button("Book", @ToAssistant("Book"))])
+''';
+
 // Every value of [data] but the chart palette, by name.
 Map<String, Object?> _values(OpenUIThemeData d) => {
   'accent': d.accent,
@@ -110,8 +120,8 @@ void main() {
       expect(data.text, ai.textPrimaryColor);
       expect(data.secondaryText, ai.textSecondaryColor);
       expect(data.tertiaryText, ai.textTertiaryColor);
-      expect(data.surface, ai.surfaceColor);
-      expect(data.sunkenSurface, ai.backgroundColor);
+      expect(data.surface, ai.surfaceSubtleColor);
+      expect(data.sunkenSurface, ai.surfaceColor);
       expect(data.sunkenSurface, isNot(data.subtleFill));
       expect(data.subtleFill, ai.surfaceSubtleColor);
       expect(data.border, ai.borderColor);
@@ -125,9 +135,12 @@ void main() {
       final dark = OpenUIThemeData.fromAITheme(const AITheme(primaryColor: _brand), ThemeData.dark());
 
       expect(dark.accent, _brand);
-      expect(dark.surface, AITheme.dark().surfaceColor);
+      expect(dark.surface, AITheme.dark().surfaceSubtleColor);
       expect(dark.text, AITheme.dark().textPrimaryColor);
-      expect(OpenUIThemeData.fromAITheme(const AITheme(), ThemeData.light()).surface, AITheme.light().surfaceColor);
+      expect(
+        OpenUIThemeData.fromAITheme(const AITheme(), ThemeData.light()).surface,
+        AITheme.light().surfaceSubtleColor,
+      );
     });
 
     test('takes the body from the assistant text and the other styles from the Material text theme', () {
@@ -162,7 +175,7 @@ void main() {
       expect(_styleOf(tester, 'go').color, _brand);
       expect(_styleOf(tester, 'Title').color, ai.textPrimaryColor);
       final card = _cardDecoration(tester);
-      expect(card.color, ai.surfaceColor);
+      expect(card.color, ai.surfaceSubtleColor);
       final border = ai.borderColor!;
       expect((card.border! as Border).top.color, border.withValues(alpha: border.a * 0.6));
     });
@@ -201,23 +214,52 @@ void main() {
       final light = AITheme.brand(primary: _brand);
       final dark = AITheme.brand(primary: _brand, brightness: Brightness.dark);
       await _pumpCard(tester, appTheme: light.toThemeData());
-      expect(_cardDecoration(tester).color, light.surfaceColor);
+      expect(_cardDecoration(tester).color, light.surfaceSubtleColor);
 
       await _pumpCard(tester, appTheme: dark.toThemeData());
       // The app animates to its new theme.
       await tester.pump(const Duration(seconds: 1));
 
-      expect(_cardDecoration(tester).color, dark.surfaceColor);
+      expect(_cardDecoration(tester).color, dark.surfaceSubtleColor);
       expect(_styleOf(tester, 'Title').color, dark.textPrimaryColor);
       expect(_buttonColor(tester), _brand);
-      expect(dark.surfaceColor, isNot(light.surfaceColor));
+      expect(dark.surfaceSubtleColor, isNot(light.surfaceSubtleColor));
     });
 
     testWidgets('follows a dark Material theme without an AITheme', (tester) async {
       await _pumpCard(tester, appTheme: ThemeData.dark());
 
-      expect(_cardDecoration(tester).color, AITheme.dark().surfaceColor);
+      expect(_cardDecoration(tester).color, AITheme.dark().surfaceSubtleColor);
       expect(_buttonColor(tester), AITheme.dark().primaryColor);
+    });
+  });
+
+  group('a form in a card under AITheme.dark', () {
+    testWidgets('outlines its fields and fills its unchosen chips apart from the card', (tester) async {
+      final dark = AITheme.dark();
+      final runtime = testRuntime();
+      addTearDown(runtime.dispose);
+      await pumpOpenUI(
+        tester,
+        runtime,
+        program: _form,
+        appTheme: ThemeData(brightness: Brightness.dark, extensions: [dark]),
+      );
+
+      final fields = tester.widgetList<TextField>(find.byType(TextField)).map((field) => field.decoration!).toList();
+      final chip = tester.widget<DecoratedBox>(
+        find.ancestor(of: find.text('6 guests'), matching: find.byType(DecoratedBox)).first,
+      );
+      // The dark theme's border is its surface's color: on a card of that color
+      // the fields and the chips would not show.
+      expect(_cardDecoration(tester).color, dark.surfaceSubtleColor);
+      expect(fields, hasLength(2));
+      for (final field in fields) {
+        expect((field.enabledBorder!.borderSide.color, field.fillColor), (dark.borderColor, dark.surfaceSubtleColor));
+      }
+      expect((chip.decoration as BoxDecoration).color, dark.surfaceColor);
+      expect(dark.borderColor, isNot(dark.surfaceSubtleColor));
+      expect(dark.surfaceColor, isNot(dark.surfaceSubtleColor));
     });
   });
 }

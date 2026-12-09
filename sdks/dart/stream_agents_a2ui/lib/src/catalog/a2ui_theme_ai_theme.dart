@@ -23,8 +23,12 @@ A2UIThemeData a2uiThemeDataFromAITheme(AITheme ai, ThemeData material) {
     onAccent: ai.onPrimaryColor ?? material.colorScheme.onPrimary,
     text: ai.textPrimaryColor ?? material.colorScheme.onSurface,
     secondaryText: ai.textSecondaryColor ?? material.colorScheme.onSurfaceVariant,
-    surface: ai.surfaceColor ?? material.colorScheme.surfaceContainer,
-    subtleSurface: ai.surfaceSubtleColor ?? material.colorScheme.surfaceContainerLow,
+    // A card is the subtle surface and what is set into it the surface, as
+    // the SDK's own cards are drawn and as the source's Stream theme had them:
+    // the border is drawn to show against the subtle surface, and in the dark
+    // theme it is the surface's own color.
+    surface: ai.surfaceSubtleColor ?? material.colorScheme.surfaceContainerLow,
+    subtleSurface: ai.surfaceColor ?? material.colorScheme.surfaceContainer,
     border: ai.borderColor ?? material.colorScheme.outline,
     error: ai.errorColor ?? material.colorScheme.error,
     warning: ai.warningColor ?? material.colorScheme.tertiary,

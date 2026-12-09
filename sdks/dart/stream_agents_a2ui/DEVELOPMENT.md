@@ -76,7 +76,9 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
 New:
 
 - `lib/src/catalog/a2ui_theme_ai_theme.dart`: the counterpart of Swift's `A2UITheme+AIAppearance.swift`. The styles it
-  takes from the Material `TextTheme` drop their letter spacing, as the source's had none.
+  takes from the Material `TextTheme` drop their letter spacing, as the source's had none. A card is the `AITheme`'s
+  `surfaceSubtleColor` and the subtle surface its `surfaceColor`, as the source's card and surface tokens, so the dark
+  theme's border and chips show on a card.
 - `test/src/catalog/a2ui_theme_ai_theme_test.dart`: a card under `AITheme.brand`, overrides, dark mode, no null field.
 - `lib/src/catalog/controls/`: the control kit, below.
 - `DEVELOPMENT.md`: this file.

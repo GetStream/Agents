@@ -29,10 +29,12 @@ OpenUIThemeData _fromAITheme(AITheme ai, ThemeData material) {
     text: ai.textPrimaryColor ?? base.textPrimaryColor!,
     secondaryText: ai.textSecondaryColor ?? base.textSecondaryColor!,
     tertiaryText: ai.textTertiaryColor ?? base.textTertiaryColor!,
-    surface: ai.surfaceColor ?? base.surfaceColor!,
-    // The canvas, so a part set into a card is apart from both the card and
-    // the subtle fill, as in the source's Stream theme.
-    sunkenSurface: ai.backgroundColor ?? base.backgroundColor!,
+    // A card is the subtle surface and what is set into it the surface, as
+    // the SDK's own cards are drawn and as the source's Stream theme had them:
+    // the border is drawn to show against the subtle surface, and in the dark
+    // theme it is the surface's own color.
+    surface: ai.surfaceSubtleColor ?? base.surfaceSubtleColor!,
+    sunkenSurface: ai.surfaceColor ?? base.surfaceColor!,
     subtleFill: ai.surfaceSubtleColor ?? base.surfaceSubtleColor!,
     border: ai.borderColor ?? base.borderColor!,
     success: ai.successColor ?? base.successColor!,
