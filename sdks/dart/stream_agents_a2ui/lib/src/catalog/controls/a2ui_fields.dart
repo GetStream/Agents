@@ -2,7 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
 
-/// The [InputDecoration] of a text field in [theme]: an outline in
+/// The [InputDecoration] of a text field in [theme], with no fill: an outline in
 /// [A2UIResolvedTheme.border], [A2UIResolvedTheme.accent] while focused and
 /// [A2UIResolvedTheme.error] when [hasError] or there is an [errorText], with
 /// [A2UIResolvedTheme.controlCornerRadius] corners.
@@ -34,8 +34,6 @@ InputDecoration a2uiInputDecoration(
   final border = outline(showsError ? theme.error : theme.border);
   return InputDecoration(
     isDense: true,
-    filled: true,
-    fillColor: theme.surface,
     contentPadding: a2uiFieldPadding,
     hintText: readsHint ? hintText : null,
     hintStyle: theme.body.copyWith(color: theme.secondaryText),
@@ -89,17 +87,20 @@ class A2UIFieldFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      clipBehavior: Clip.hardEdge,
-      decoration: ShapeDecoration(
-        color: theme.surface,
-        shape: RoundedRectangleBorder(
-          side: BorderSide(color: hasError ? theme.error : theme.border),
-          borderRadius: BorderRadius.circular(theme.controlCornerRadius),
+    final radius = BorderRadius.circular(theme.controlCornerRadius);
+    // The outline is drawn over the padding, as a text field's is, so the frame
+    // is as tall as a text field holding the same line.
+    return ClipRRect(
+      borderRadius: radius,
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          shape: RoundedRectangleBorder(
+            side: BorderSide(color: hasError ? theme.error : theme.border),
+            borderRadius: radius,
+          ),
         ),
+        child: Padding(padding: a2uiFieldPadding, child: child),
       ),
-      padding: a2uiFieldPadding,
-      child: child,
     );
   }
 }

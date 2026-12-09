@@ -16,10 +16,10 @@ void main() {
     expect(find.text(const DefaultMaterialLocalizations().formatShortDate(DateTime(2026, 10, 2))), findsOneWidget);
   });
 
-  testWidgets('an input is filled with the surface color', (tester) async {
+  testWidgets('an input has no fill, as a text field', (tester) async {
     await pumpSurface(tester, components: [_input()], data: {'day': '2026-10-02'});
 
-    expect(_frameOf(tester).color, lightTheme().surface);
+    expect(_frameOf(tester).color, isNull);
   });
 
   testWidgets('an input is outlined in the border color', (tester) async {
@@ -511,8 +511,8 @@ const _required = [
 ];
 
 ShapeDecoration _frameOf(WidgetTester tester) {
-  final frame = find.descendant(of: find.byType(A2UIFieldFrame), matching: find.byType(Container));
-  return tester.widget<Container>(frame).decoration! as ShapeDecoration;
+  final frame = find.descendant(of: find.byType(A2UIFieldFrame), matching: find.byType(DecoratedBox));
+  return tester.widget<DecoratedBox>(frame.first).decoration as ShapeDecoration;
 }
 
 Object? _value(A2UIProcessor processor) => processor.surface('s')!.read('/day');

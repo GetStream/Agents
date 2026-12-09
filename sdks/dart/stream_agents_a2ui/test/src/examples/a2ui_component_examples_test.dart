@@ -8,11 +8,11 @@ import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 
 import '../a2ui_test_app.dart';
 
-// The gallery's component examples, `example/assets/components/<name>.json`
+// The gallery's component examples, `test/fixtures/components/<name>.json`
 // (every component has one: see `a2ui_docs_test.dart`), build their surfaces and show them. A few of them show an edge case on
 // purpose, so what they report is listed here: nothing else may be reported.
 void main() {
-  final files = Directory('example/assets/components').listSync().whereType<File>().toList()
+  final files = Directory('test/fixtures/components').listSync().whereType<File>().toList()
     ..sort((a, b) => a.path.compareTo(b.path));
 
   for (final file in files) {

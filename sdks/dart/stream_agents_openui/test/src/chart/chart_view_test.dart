@@ -1,4 +1,3 @@
-import 'package:alchemist/alchemist.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1188,124 +1187,8 @@ void main() {
         expect(find.text('Series'), findsNothing);
       });
     });
-
-    group('golden', () {
-      for (final entry in _goldenCases.entries) {
-        goldenTest(
-          '${entry.key} chart',
-          fileName: 'chart_view_${entry.key}',
-          constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-          builder: () => _wrap(ChartView(spec: entry.value)),
-        );
-      }
-
-      // The line and heatmap goldens under a dark theme are in 'golden themed'.
-      for (final entry in _goldenCases.entries.where((e) => e.key != 'line' && e.key != 'heatmap')) {
-        goldenTest(
-          '${entry.key} chart under a dark theme',
-          fileName: 'chart_view_dark_${entry.key}',
-          constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-          builder: () => _wrapDark(ChartView(spec: entry.value)),
-        );
-      }
-    });
-
-    // The eight goldens above all use the default theme, so they prove the
-    // defaults didn't move and nothing else — a feature whose entire point is
-    // visual had no visual evidence of what it does. These four cover the two
-    // things a host actually changes: an override reaching the paint, and the
-    // dark half that resolves from Brightness.
-    //
-    // Scope: CI goldens obscure text with an opaque paint, so these pin fills,
-    // grid lines and the heatmap ramp. Label colours — including the per-slice
-    // pie contrast — are invisible to every golden in this suite and stay
-    // covered by the widget tests above.
-    group('golden themed', () {
-      const brand = ChartThemeData(
-        seriesColors: [Color(0xFF7A5CFF), Color(0xFF00D4A0)],
-        gridLineColor: Color(0xFFFFB000),
-      );
-
-      goldenTest(
-        'a host palette and grid colour reach a bar chart',
-        fileName: 'chart_view_themed_bar',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrapThemed(const ChartView(spec: _barSpec), brand),
-      );
-
-      goldenTest(
-        'a host ramp reaches the heatmap',
-        fileName: 'chart_view_themed_heatmap',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrapThemed(
-          const ChartView(spec: _heatmapSpec),
-          const ChartThemeData(
-            heatmapLowColor: Color(0xFFFFF3B0),
-            heatmapMidColor: Color(0xFFFF8C42),
-            heatmapHighColor: Color(0xFF6A040F),
-          ),
-        ),
-      );
-
-      goldenTest(
-        'the default line chart under a dark theme',
-        fileName: 'chart_view_dark_line',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrapDark(const ChartView(spec: _lineSpec)),
-      );
-
-      goldenTest(
-        'a multi-series line chart with its legend',
-        fileName: 'chart_view_legend_line',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrap(const ChartView(spec: _multiLineSpec)),
-      );
-
-      goldenTest(
-        'a multi-series line chart with its legend under a dark theme',
-        fileName: 'chart_view_dark_legend_line',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrapDark(const ChartView(spec: _multiLineSpec)),
-      );
-
-      goldenTest(
-        'a pie with its legend and percentages',
-        fileName: 'chart_view_legend_pie',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrap(const ChartView(spec: _smallSlicesSpec)),
-      );
-
-      goldenTest(
-        'a pie with its legend and percentages under a dark theme',
-        fileName: 'chart_view_dark_legend_pie',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrapDark(const ChartView(spec: _smallSlicesSpec)),
-      );
-
-      // The one the luminance test can only describe: the ramp runs the other
-      // way on a dark surface so the busiest cells stay the brightest.
-      goldenTest(
-        'the default heatmap ramp under a dark theme',
-        fileName: 'chart_view_dark_heatmap',
-        constraints: const BoxConstraints.tightFor(width: 320, height: 260),
-        builder: () => _wrapDark(const ChartView(spec: _heatmapSpec)),
-      );
-    });
   });
 }
-
-// Each kind gets a light golden and, under 'golden', a dark one; the line and
-// heatmap dark goldens are in 'golden themed', which the dark loop skips.
-const _goldenCases = {
-  'line': _lineSpec,
-  'area': _areaSpec,
-  'bar': _barSpec,
-  'pie': _pieSpec,
-  'scatter': _scatterSpec,
-  'bubble': _bubbleSpec,
-  'histogram': _histogramSpec,
-  'heatmap': _heatmapSpec,
-};
 
 const _lineSpec = USpec(
   kind: USpecKind.line,

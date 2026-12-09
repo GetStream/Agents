@@ -129,42 +129,45 @@ void main() {
   testWidgets('an image that cannot load leaves its box empty', (tester) async {
     await _pumpImage(tester);
 
-    final empty = _widget(tester).errorBuilder!(tester.element(_image));
+    final empty = _widget(tester).errorBuilder!(tester.element(_image), StateError('No image.'), null);
 
     expect(empty, isA<SizedBox>().having((box) => box.child, 'child', isNull));
   });
 
-  int decodeWidth(WidgetTester tester, {double? width = 72, double height = 72, required BoxFit fit}) =>
-      a2uiDecodeWidth(tester.element(_image), width: width, height: height, fit: fit);
-
-  for (final fit in [BoxFit.contain, BoxFit.scaleDown]) {
+  for (final fit in ['contain', 'scaleDown']) {
     testWidgets('an image that fits by $fit is decoded as wide as its box', (tester) async {
-      await _pumpImage(tester, variant: 'smallFeature');
+      await _pumpImage(tester, variant: 'smallFeature', fit: fit);
 
-      expect(decodeWidth(tester, fit: fit), (72 * tester.view.devicePixelRatio).ceil());
+      expect(_widget(tester).cacheWidth, (72 * tester.view.devicePixelRatio).ceil());
     });
   }
 
-  for (final fit in [BoxFit.cover, BoxFit.fill]) {
+  for (final fit in ['cover', 'fill']) {
     testWidgets('an image that fits by $fit is decoded twice as wide as its box', (tester) async {
-      await _pumpImage(tester, variant: 'smallFeature');
+      await _pumpImage(tester, variant: 'smallFeature', fit: fit);
 
-      expect(decodeWidth(tester, fit: fit), (2 * 72 * tester.view.devicePixelRatio).ceil());
+      expect(_widget(tester).cacheWidth, (2 * 72 * tester.view.devicePixelRatio).ceil());
     });
   }
 
-  testWidgets('an image that fits by none is decoded no wider than the ceiling', (tester) async {
-    await _pumpImage(tester);
+  testWidgets('an image without a fit is decoded twice as wide as its box', (tester) async {
+    await _pumpImage(tester, variant: 'smallFeature');
 
-    expect(decodeWidth(tester, fit: BoxFit.none), a2uiMaxDecodeWidth);
+    expect(_widget(tester).cacheWidth, (2 * 72 * tester.view.devicePixelRatio).ceil());
   });
 
-  testWidgets('a box with no width is decoded as wide as the screen', (tester) async {
+  testWidgets('an image that fits by none is decoded no wider than the ceiling', (tester) async {
+    await _pumpImage(tester, fit: 'none');
+
+    expect(_widget(tester).cacheWidth, a2uiMaxDecodeWidth);
+  });
+
+  testWidgets('a header image is decoded as wide as the screen', (tester) async {
     tester.view.physicalSize = const Size(1200, 1800);
     addTearDown(tester.view.resetPhysicalSize);
     await _pumpImage(tester, variant: 'header', fit: 'contain');
 
-    expect(decodeWidth(tester, width: null, height: 200, fit: BoxFit.contain), 1200);
+    expect(_widget(tester).cacheWidth, 1200);
   });
 
   testWidgets('an image is decoded no wider than the ceiling, however wide its box', (tester) async {
@@ -172,7 +175,13 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     await _pumpImage(tester, variant: 'header', fit: 'cover');
 
-    expect(decodeWidth(tester, width: null, height: 200, fit: BoxFit.cover), a2uiMaxDecodeWidth);
+    expect(_widget(tester).cacheWidth, a2uiMaxDecodeWidth);
+  });
+
+  testWidgets('an image is decoded with its aspect ratio kept', (tester) async {
+    await _pumpImage(tester);
+
+    expect(_widget(tester).cacheHeight, isNull);
   });
 
   testWidgets("an image's description is its label", (tester) async {

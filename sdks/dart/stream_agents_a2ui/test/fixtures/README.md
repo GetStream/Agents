@@ -39,3 +39,6 @@
   `add_reminder`. Every section but the catalog's JSON reads the same in the package; the catalog's JSON is written
   by the A2UI core library the package uses, so only its components, functions and the app component's schema are
   compared.
+- `components/` — the gallery's component examples, one per component (GetStream/stream-chat-flutter-ai @
+  `01fa8b1`, `packages/stream_chat_flutter_ai_a2ui/example/assets/components/`), unchanged: this package has no
+  example app.

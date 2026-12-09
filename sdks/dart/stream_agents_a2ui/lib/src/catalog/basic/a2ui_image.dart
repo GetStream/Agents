@@ -11,9 +11,9 @@ import 'package:stream_agents_ui/internal.dart';
 /// `variant` sets and that the image never changes, scaled into it as its
 /// `fit` says.
 ///
-/// The image is drawn with [AINetworkImage]. [a2uiDecodeWidth] says the
-/// width its box needs to be decoded at, never wider than
-/// [a2uiMaxDecodeWidth].
+/// The image is drawn with [AINetworkImage]. It is decoded at a width its box
+/// needs rather than at its own size, and never wider than
+/// [a2uiMaxDecodeWidth] (see [a2uiDecodeWidth]).
 ///
 /// The box shows the subtle surface color, with a spinner while the image
 /// loads. An image that can't load, whose URL has no scheme, or whose URL the
@@ -156,10 +156,11 @@ class A2UIImageView extends StatelessWidget {
         source.toString(),
         width: footprint.width,
         height: footprint.height,
+        cacheWidth: a2uiDecodeWidth(context, width: footprint.width, height: footprint.height, fit: fit),
         fit: fit,
         loadingBuilder: (context) => const A2UISpinner(),
-        errorBuilder: (context) {
-          a2uiDebugLogOnce("The Image '$source' failed to load.");
+        errorBuilder: (context, error, stackTrace) {
+          a2uiDebugLogOnce("The Image '$source' failed to load: $error");
           return const SizedBox.shrink();
         },
       ),

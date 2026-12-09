@@ -64,8 +64,7 @@ Beyond the renames the copy script makes:
   `chart_strings.dart`, the four chart texts of Chat AI's `AITranslations`, English in
   `DefaultChartStrings`). `ChartTheme.of` no longer reads `AITheme`; what neither sets comes
   from the Material `Theme` instead of `StreamTheme`. `chart_theme_lerp.dart` (new) copies the
-  `theme_lerp` helpers. The goldens under `test/src/chart` were regenerated for the Material
-  defaults.
+  `theme_lerp` helpers.
 - `lib/src/library/components/openui_charts.dart`: passes the OpenUI theme's colors and body
   style as the chart's `defaults`, and `OpenUITranslations`' chart texts as its `strings`.
 - `lib/src/library/openui_translations.dart`: gains `unnamedChartSeries`, `unnamedChartSlice`
@@ -78,7 +77,7 @@ Beyond the renames the copy script makes:
 - `lib/src/library/support/openui_support.dart`: `OpenUIRemoteImage` passes
   `openUIDecodeWidth` to `AINetworkImage` as `cacheWidth`, as the source did to
   `StreamNetworkImage`.
-- Tests: `test/flutter_test_config.dart` is `stream_chat_flutter_ai`'s; the gallery test reads the
+- Tests: the gallery test reads the
   example gallery from `test/fixtures/gallery/` (this package has no example app) and draws it in
   an `AIUIView`; `tel` links are not offered (see above); the IconButton tests find the
   `OutlinedButton` of its default `secondary` variant; spacing, icons and the image placeholder
@@ -87,6 +86,9 @@ Beyond the renames the copy script makes:
   link rule, `OpenUITranslations`, the conversation test on `AIUIHost` and `AIUIView`),
   `test/src/library/openui_translations_test.dart`, `test/src/library/support/openui_icon_map_test.dart`,
   `test/src/core/runtime/sort_key_test.dart` (new).
+- Golden tests removed: `test/src/chart/chart_view_kinds_golden_test.dart`, the `golden` and
+  `golden themed` groups of `chart_view_test.dart`, `test/src/chart/goldens/` and
+  `test/flutter_test_config.dart`.
 
 ## Control kit
 

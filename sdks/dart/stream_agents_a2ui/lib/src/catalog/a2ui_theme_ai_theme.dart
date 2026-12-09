@@ -28,16 +28,19 @@ A2UIThemeData a2uiThemeDataFromAITheme(AITheme ai, ThemeData material) {
     border: ai.borderColor ?? material.colorScheme.outline,
     error: ai.errorColor ?? material.colorScheme.error,
     warning: ai.warningColor ?? material.colorScheme.tertiary,
-    body: _colorless(ai.assistantTextStyle ?? text.bodyMedium!),
-    caption: _colorless(text.bodySmall!),
-    label: _colorless(text.labelLarge!),
+    body: switch (ai.assistantTextStyle) {
+      final style? => _colorless(style),
+      null => _colorless(text.bodyMedium!, keepsLetterSpacing: false),
+    },
+    caption: _colorless(text.bodySmall!, keepsLetterSpacing: false),
+    label: _colorless(text.labelLarge!, keepsLetterSpacing: false),
     headings: [
-      _colorless(text.headlineSmall!.copyWith(fontWeight: FontWeight.w700)),
-      _colorless(text.titleLarge!.copyWith(fontWeight: FontWeight.w700)),
-      _colorless(text.titleMedium!.copyWith(fontWeight: FontWeight.w600)),
-      _colorless(text.titleSmall!.copyWith(fontWeight: FontWeight.w600)),
-      _colorless(text.titleSmall!),
-      _colorless(text.labelLarge!.copyWith(fontWeight: FontWeight.w600)),
+      _colorless(text.headlineSmall!.copyWith(fontWeight: FontWeight.w700), keepsLetterSpacing: false),
+      _colorless(text.titleLarge!.copyWith(fontWeight: FontWeight.w700), keepsLetterSpacing: false),
+      _colorless(text.titleMedium!.copyWith(fontWeight: FontWeight.w600), keepsLetterSpacing: false),
+      _colorless(text.titleSmall!.copyWith(fontWeight: FontWeight.w600), keepsLetterSpacing: false),
+      _colorless(text.titleSmall!, keepsLetterSpacing: false),
+      _colorless(text.labelLarge!.copyWith(fontWeight: FontWeight.w600), keepsLetterSpacing: false),
     ],
     cornerRadius: _cardRadius,
     buttonCornerRadius: _buttonRadius,
@@ -47,14 +50,19 @@ A2UIThemeData a2uiThemeDataFromAITheme(AITheme ai, ThemeData material) {
 
 // [style] without its color, so text drawn with it takes the color around it,
 // such as the color of text on a button.
-TextStyle _colorless(TextStyle style) {
+//
+// A Material style loses its letter spacing too ([keepsLetterSpacing] false),
+// as the source's text styles had none: a row gives a text the width it
+// measures, and with letter spacing that width can fall short of the text's
+// by a rounding error, wrapping a heading that fits onto a second line.
+TextStyle _colorless(TextStyle style, {bool keepsLetterSpacing = true}) {
   return TextStyle(
     inherit: style.inherit,
     backgroundColor: style.backgroundColor,
     fontSize: style.fontSize,
     fontWeight: style.fontWeight,
     fontStyle: style.fontStyle,
-    letterSpacing: style.letterSpacing,
+    letterSpacing: keepsLetterSpacing ? style.letterSpacing : null,
     wordSpacing: style.wordSpacing,
     textBaseline: style.textBaseline,
     height: style.height,
