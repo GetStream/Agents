@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "numpy>=2.2.6,<2.3",
     "httpx>=0.28.1,<1",
     "onnxruntime>=1.24.3,<2",
@@ -33,7 +33,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

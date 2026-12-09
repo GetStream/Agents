@@ -6,8 +6,8 @@ from typing import Any, AsyncIterator, Iterator, Literal
 import numpy as np
 
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
-from vision_agents.core.warmup import Warmable
+from stream_agents.core import tts
+from stream_agents.core.warmup import Warmable
 
 from pocket_tts import TTSModel
 

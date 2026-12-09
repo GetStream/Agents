@@ -6,8 +6,8 @@ import av
 from PIL import Image
 from aiortc import MediaStreamTrack, VideoStreamTrack
 
-from vision_agents.core.utils.video_queue import VideoLatestNQueue
-from vision_agents.core.utils.video_utils import resize_frame
+from stream_agents.core.utils.video_queue import VideoLatestNQueue
+from stream_agents.core.utils.video_utils import resize_frame
 
 logger = logging.getLogger(__name__)
 

@@ -14,7 +14,7 @@ import os
 import sys
 
 from dotenv import load_dotenv
-from vision_agents.core.llm.realtime import (
+from stream_agents.core.llm.realtime import (
     RealtimeAgentSpeechEnded,
     RealtimeAgentSpeechStarted,
     RealtimeAgentTranscript,

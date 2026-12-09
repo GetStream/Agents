@@ -9,7 +9,7 @@ import aiohttp
 import numpy as np
 
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 try:
     from pydub import AudioSegment

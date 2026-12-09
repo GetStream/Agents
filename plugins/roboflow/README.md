@@ -14,7 +14,7 @@ uv add vision-agents-plugins-roboflow
 
 ```python
 from vision_agents.plugins import roboflow
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 # A Roboflow processor for cloud inference and
 # pre-trained models from Roboflow Universe https://universe.roboflow.com/.

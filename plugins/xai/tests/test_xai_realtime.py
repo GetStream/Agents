@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from dotenv import load_dotenv
 from getstream.video.rtc import PcmData
-from vision_agents.core.llm.realtime import RealtimeAudioOutput
+from stream_agents.core.llm.realtime import RealtimeAudioOutput
 from vision_agents.plugins.xai import Realtime
 
 load_dotenv()

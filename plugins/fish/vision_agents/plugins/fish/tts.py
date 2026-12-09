@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Iterator, Optional
 from fish_audio_sdk import Session, TTSRequest
 from fish_audio_sdk.schemas import Backends
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 if TYPE_CHECKING:
     from fish_audio_sdk.schemas import Backends

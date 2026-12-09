@@ -10,13 +10,13 @@ import av
 import torch
 from PIL import Image
 from transformers import AutoModelForCausalLM
-from vision_agents.core import llm
-from vision_agents.core.agents.agent_types import AgentOptions, default_agent_options
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_queue import VideoLatestNQueue
-from vision_agents.core.warmup import Warmable
+from stream_agents.core import llm
+from stream_agents.core.agents.agent_types import AgentOptions, default_agent_options
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_queue import VideoLatestNQueue
+from stream_agents.core.warmup import Warmable
 from vision_agents.plugins.moondream.moondream_utils import (
     handle_device,
     resolve_revision,

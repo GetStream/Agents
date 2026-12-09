@@ -1,8 +1,8 @@
 import pytest
 from deepgram.listen.v2.types import ListenV2TurnInfo, ListenV2TurnInfoWordsItem
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import Transcript
-from vision_agents.core.turn_detection import TurnEnded
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import Transcript
+from stream_agents.core.turn_detection import TurnEnded
 from vision_agents.plugins import deepgram
 
 

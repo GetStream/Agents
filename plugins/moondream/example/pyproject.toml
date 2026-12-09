@@ -4,9 +4,8 @@ version = "0.1.0"
 description = "Example using Moondream Detect and VLM with Vision Agents"
 requires-python = ">=3.11,<3.14"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "vision-agents-plugins-moondream",
-    "vision-agents-plugins-getstream",
     "vision-agents-plugins-deepgram",
     "vision-agents-plugins-elevenlabs",
     "vision-agents-plugins-vogent",
@@ -14,9 +13,8 @@ dependencies = [
 ]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+"stream-agents" = { path = "../../../plugins/stream" }
 vision-agents-plugins-moondream = { workspace = true }
-vision-agents-plugins-getstream = { workspace = true }
 vision-agents-plugins-deepgram = { workspace = true }
 vision-agents-plugins-elevenlabs = { workspace = true }
 vision-agents-plugins-vogent = { workspace = true }

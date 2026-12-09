@@ -23,11 +23,11 @@ from openai.types.realtime import (
 from openai.types.realtime.realtime_transcription_session_audio_input_turn_detection_param import (
     SemanticVad,
 )
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.instructions import Instructions
-from vision_agents.core.llm import realtime
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.instructions import Instructions
+from stream_agents.core.llm import realtime
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 from .rtc_manager import INWORLD_API_BASE, RTCManager
 from .tool_utils import convert_tools_to_openai_format, parse_tool_arguments

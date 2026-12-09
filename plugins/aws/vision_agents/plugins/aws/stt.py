@@ -24,10 +24,10 @@ from aws_sdk_transcribe_streaming.models import (
 from getstream.video.rtc import PcmData
 from smithy_core.aio.eventstream import DuplexEventStream
 from smithy_core.aio.interfaces.eventstream import EventPublisher, EventReceiver
-from vision_agents.core import stt
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import TranscriptResponse
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core import stt
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import TranscriptResponse
+from stream_agents.core.utils.utils import cancel_and_wait
 
 from ._credentials import Boto3CredentialsResolver
 

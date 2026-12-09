@@ -31,7 +31,7 @@ Talk to an agent in 5 minutes. You'll need Docker, an `.env` with `TENCENT_SDK_A
 ## Usage in your own code
 
 ```python
-from vision_agents.core import Agent, User
+from stream_agents.core import Agent, User
 from vision_agents.plugins import tencent
 
 agent_user = User(id="agent-1", name="Agent")

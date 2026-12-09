@@ -22,8 +22,8 @@ from google.genai.types import (
     Transcription,
     TurnCoverage,
 )
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.realtime import (
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.realtime import (
     RealtimeAgentSpeechEnded,
     RealtimeAgentSpeechStarted,
     RealtimeAgentTranscript,
@@ -33,8 +33,8 @@ from vision_agents.core.llm.realtime import (
     RealtimeUserSpeechStarted,
     RealtimeUserTranscript,
 )
-from vision_agents.core.utils.audio_input_pacer import AudioInputPacer
-from vision_agents.core.utils.audio_input_direct import AudioInputDirect
+from stream_agents.core.utils.audio_input_pacer import AudioInputPacer
+from stream_agents.core.utils.audio_input_direct import AudioInputDirect
 from vision_agents.plugins.gemini import (
     LIVE_EXTENDED_THINKING_MODEL,
     GeminiModelUnavailableError,

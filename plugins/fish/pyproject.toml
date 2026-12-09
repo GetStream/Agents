@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Fish Audio TTS and STT integration for Vision Agents"
 readme = "README.md"
 keywords = ["fish-audio", "TTS", "STT", "text-to-speech", "speech-to-text", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "fish-audio-sdk>=1.3.0,<2",
 ]
 
@@ -31,7 +31,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

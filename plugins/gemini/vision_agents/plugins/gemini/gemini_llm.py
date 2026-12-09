@@ -11,15 +11,15 @@ from google.genai.types import (
     MediaResolution,
     ThinkingLevel,
 )
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem
 from .utils import convert_tools_to_provider_format
 
 from .tools import GeminiTool
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents.conversation import Message
+    from stream_agents.core.agents.conversation import Message
 
 
 logger = logging.getLogger(__name__)
@@ -400,7 +400,7 @@ class GeminiLLM(LLM):
 
     @staticmethod
     def _normalize_message(gemini_input) -> List["Message"]:
-        from vision_agents.core.agents.conversation import Message
+        from stream_agents.core.agents.conversation import Message
 
         # standardize on input
         if isinstance(gemini_input, str):

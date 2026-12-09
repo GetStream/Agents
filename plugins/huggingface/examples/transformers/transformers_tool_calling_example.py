@@ -22,9 +22,10 @@ import asyncio
 import logging
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, getstream
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram
 from vision_agents.plugins.huggingface.transformers_llm import TransformersLLM
 
 logger = logging.getLogger(__name__)

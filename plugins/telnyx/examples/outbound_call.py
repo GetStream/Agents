@@ -15,9 +15,10 @@ import uuid
 import uvicorn
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request, WebSocket
-from vision_agents.core import Agent, User
-from vision_agents.plugins import gemini, getstream, telnyx
-from vision_agents.plugins.getstream.stream_edge_transport import StreamEdge
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import gemini, telnyx
+from stream_agents.getstream.stream_edge_transport import StreamEdge
 from vision_agents.plugins.telnyx.example_helpers import (
     TelnyxClient,
     TelnyxConfig,

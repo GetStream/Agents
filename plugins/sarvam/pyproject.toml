@@ -19,10 +19,10 @@ keywords = [
     "voice agents",
     "agents",
 ]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "vision-agents-plugins-openai",
     "aiohttp>=3.13.3",
 ]
@@ -43,7 +43,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 vision-agents-plugins-openai = { workspace = true }
 
 [dependency-groups]

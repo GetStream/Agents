@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Telnyx plugin for Vision Agents - phone calls with media streaming, plus LLM, STT and TTS"
 readme = "README.md"
 keywords = ["telnyx", "telephony", "phone", "LLM", "STT", "TTS", "speech-to-text", "text-to-speech", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "vision-agents-plugins-openai",
     "numpy>=1.24.0", # capped at <2.0 via workspace override in root pyproject.toml
     "cryptography>=44.0.0",
@@ -35,7 +35,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 vision-agents-plugins-openai = { workspace = true }
 
 [dependency-groups]

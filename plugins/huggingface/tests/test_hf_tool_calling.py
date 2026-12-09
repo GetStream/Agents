@@ -163,7 +163,7 @@ class TestRunToolCallLoop:
         )
         llm._sanitize_tool_output = MagicMock(side_effect=lambda v: str(v))
 
-        from vision_agents.core.llm.llm import LLMResponseEvent
+        from stream_agents.core.llm.llm import LLMResponseEvent
 
         round1_response = LLMResponseEvent(original=None, text="round1")
         round2_response = LLMResponseEvent(original=None, text="final answer")
@@ -222,7 +222,7 @@ class TestRunToolCallLoop:
         )
         llm._sanitize_tool_output = MagicMock(side_effect=lambda v: str(v))
 
-        from vision_agents.core.llm.llm import LLMResponseEvent
+        from stream_agents.core.llm.llm import LLMResponseEvent
 
         final = LLMResponseEvent(original=None, text="done")
 

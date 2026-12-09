@@ -35,7 +35,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client import AsyncQdrantClient
 from qdrant_client import models
 
-from vision_agents.core.rag import RAG, Document
+from stream_agents.core.rag import RAG, Document
 
 logger = logging.getLogger(__name__)
 

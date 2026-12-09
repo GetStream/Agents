@@ -27,9 +27,10 @@ The `openai.LLM()` class uses OpenAI's [Responses API](https://platform.openai.c
 To work with models via legacy [Chat Completions API](https://platform.openai.com/docs/api-reference/chat), see the [Chat Completions models](#chat-completions-models) section.
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, getstream, cartesia, smart_turn, openai
+from stream_agents.core import User, Agent
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, cartesia, smart_turn, openai
 
 agent = Agent(
     edge=getstream.Edge(),
@@ -48,8 +49,9 @@ Realtime audio and video communication is also supported via `Realtime` class.
 In this mode, the model handles audio and video processing directly without the need for TTS and STT services.
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.plugins import getstream, openai
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import openai
 
 agent = Agent(
     edge=getstream.Edge(),
@@ -69,8 +71,9 @@ They are compatible with popular inference backends such as vLLM, TGI, and Ollam
 For example, you can use them to interact with Qwen 3 VL visual model hosted on [Baseten](https://www.baseten.co/):
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.plugins import deepgram, getstream, elevenlabs, vogent, openai
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs, vogent, openai
 
 # Instantiate the visual model wrapper
 llm = openai.ChatCompletionsVLM(model="qwen3vl")

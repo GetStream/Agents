@@ -16,9 +16,9 @@ from openai.types.chat.chat_completion_chunk import (
     ChatCompletionChunk,
     ChoiceDeltaToolCall,
 )
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
 
 logger = logging.getLogger(__name__)
 

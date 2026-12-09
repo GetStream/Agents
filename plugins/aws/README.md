@@ -17,8 +17,9 @@ uv add vision-agents-plugins-aws
 The AWS plugin supports various Bedrock models including Qwen, Claude, and others. Claude models also support vision/image inputs.
 
 ```python
-from vision_agents.core import Agent, User
-from vision_agents.plugins import aws, getstream, cartesia, deepgram, smart_turn
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import aws, cartesia, deepgram, smart_turn
 
 agent = Agent(
     edge=getstream.Edge(),
@@ -59,8 +60,9 @@ response = await llm.converse(
 AWS Nova 2 Sonic provides realtime speech-to-speech capabilities with automatic reconnection logic. The default model is `amazon.nova-2-sonic-v1:0`.
 
 ```python
-from vision_agents.core import Agent, User
-from vision_agents.plugins import aws, getstream
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import aws
 
 agent = Agent(
     edge=getstream.Edge(),

@@ -9,11 +9,11 @@ import aiortc
 import av
 import moondream as md
 from PIL import Image
-from vision_agents.core import llm
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_queue import VideoLatestNQueue
+from stream_agents.core import llm
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_queue import VideoLatestNQueue
 
 logger = logging.getLogger(__name__)
 

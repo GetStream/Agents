@@ -11,11 +11,11 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from av import VideoFrame
-from vision_agents.testing import answer, collect_simple_response
-from vision_agents.core.agents.conversation import Conversation, InMemoryConversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import SEVERAL_SPEAKERS
-from vision_agents.core.llm import LLM as BaseLLM
+from stream_agents.testing import answer, collect_simple_response
+from stream_agents.core.agents.conversation import Conversation, InMemoryConversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import SEVERAL_SPEAKERS
+from stream_agents.core.llm import LLM as BaseLLM
 from vision_agents.plugins.huggingface import LLM, VLM
 
 from conftest import skip_blockbuster

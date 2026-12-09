@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import TypedDict
 
-from vision_agents.core.events import VideoProcessorDetectionEvent
+from stream_agents.core.events import VideoProcessorDetectionEvent
 
 
 class DetectedObject(TypedDict):

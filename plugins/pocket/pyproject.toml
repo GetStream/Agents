@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Pocket TTS integration for Vision Agents - lightweight CPU-based text-to-speech"
 readme = "README.md"
 keywords = ["pocket-tts", "TTS", "text-to-speech", "AI", "voice agents", "agents", "kyutai"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "pocket-tts>=1.1.1",
 ]
 
@@ -31,7 +31,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

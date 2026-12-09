@@ -19,7 +19,7 @@ from typing import Any, AsyncIterator, Optional
 
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
 from vision_agents.plugins.openai import ChatCompletionsLLM
 
 logger = logging.getLogger(__name__)

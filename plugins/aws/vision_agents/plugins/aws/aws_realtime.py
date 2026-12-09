@@ -18,15 +18,15 @@ from aws_sdk_bedrock_runtime.models import (
 )
 from getstream.video.rtc import PcmData
 from getstream.video.rtc.audio_track import AudioStreamTrack
-from vision_agents.core.agents.agent_types import AgentOptions
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import realtime
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.exceptions import log_task_exception
-from vision_agents.core.utils.utils import cancel_and_wait
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.agents.agent_types import AgentOptions
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import realtime
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.exceptions import log_task_exception
+from stream_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
+from stream_agents.core.warmup import Warmable
 
 from ._credentials import Boto3CredentialsResolver
 

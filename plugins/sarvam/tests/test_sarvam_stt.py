@@ -7,9 +7,9 @@ import os
 import pytest
 from dotenv import load_dotenv
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import Transcript
-from vision_agents.core.turn_detection import TurnEnded, TurnStarted
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import Transcript
+from stream_agents.core.turn_detection import TurnEnded, TurnStarted
 from vision_agents.plugins.sarvam import STT
 
 load_dotenv()

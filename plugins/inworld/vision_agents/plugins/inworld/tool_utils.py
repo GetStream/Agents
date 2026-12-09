@@ -6,7 +6,7 @@ schema and argument format are identical to OpenAI's Realtime API.
 
 import json
 
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
 
 
 def convert_tools_to_openai_format(

@@ -5,10 +5,10 @@ import os
 import pytest
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
-from vision_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.agents.conversation import InMemoryConversation
 from vision_agents.plugins import inworld
 from vision_agents.plugins.inworld.llm import INWORLD_BASE_URL
-from vision_agents.testing import collect_simple_response
+from stream_agents.testing import collect_simple_response
 
 load_dotenv()
 

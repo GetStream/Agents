@@ -3,10 +3,10 @@ import logging
 import numpy as np
 import pytest
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.turn_detection import TurnEnded, TurnStarted
-from vision_agents.core.vad.silero import SileroVADSession
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.turn_detection import TurnEnded, TurnStarted
+from stream_agents.core.vad.silero import SileroVADSession
 from vision_agents.plugins.vogent.vogent_turn_detection import (
     DetectorLifecycle,
     UtteranceState,

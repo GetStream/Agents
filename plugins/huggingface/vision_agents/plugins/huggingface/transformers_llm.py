@@ -37,9 +37,9 @@ from transformers import (
     StoppingCriteriaList,
     TextStreamer,
 )
-from vision_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
+from stream_agents.core.warmup import Warmable
 
 from . import events
 from ._tool_call_loop import convert_tools_to_chat_completions_format

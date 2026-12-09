@@ -7,10 +7,10 @@ name = "vision-agents-plugins-qwen"
 dynamic = ["version"]
 description = "Qwen Omni plugin for vision agents"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "numpy",
     "websockets>=15.0.1",
 ]
@@ -28,7 +28,7 @@ raw-options = { root = "..", search_parent_directories = true, fallback_version 
 packages = ["vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

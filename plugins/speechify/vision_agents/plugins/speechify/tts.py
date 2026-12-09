@@ -3,7 +3,7 @@ import os
 from typing import AsyncIterator, Iterator, Optional
 
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 from speechify import AsyncSpeechify
 

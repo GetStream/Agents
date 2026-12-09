@@ -25,8 +25,9 @@ import asyncio
 from uuid import uuid4
 from dotenv import load_dotenv
 
-from vision_agents.core import User, Agent
-from vision_agents.plugins import anam, deepgram, elevenlabs, getstream, gemini
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import anam, deepgram, elevenlabs, gemini
 
 load_dotenv()
 

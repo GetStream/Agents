@@ -32,10 +32,11 @@ import random
 from typing import Any, AsyncIterator, Optional
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.plugins import deepgram, getstream, inworld
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, inworld
 
 load_dotenv()
 

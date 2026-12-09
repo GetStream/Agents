@@ -21,9 +21,10 @@ uv add vision-agents-plugins-mistral
 ## Usage
 
 ```python
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, gemini, getstream, mistral
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, gemini, mistral
 
 
 async def create_agent(**kwargs) -> Agent:

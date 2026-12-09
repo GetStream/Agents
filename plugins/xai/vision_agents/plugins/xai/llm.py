@@ -3,9 +3,9 @@ import logging
 import time
 from typing import Any, AsyncIterator
 
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
 from xai_sdk import AsyncClient
 from xai_sdk.aio.chat import Chat
 from xai_sdk.chat import Response, system, tool, tool_result, user

@@ -22,8 +22,9 @@ uv add vision-agents-plugins-qwen
 ## Usage
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.plugins import getstream, qwen
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import qwen
 
 agent = Agent(
     edge=getstream.Edge(),

@@ -3,7 +3,7 @@ import uuid
 import pytest
 from dotenv import load_dotenv
 
-from vision_agents.core.rag import Document
+from stream_agents.core.rag import Document
 from vision_agents.plugins.qdrant import QdrantRAG
 from testcontainers.qdrant import QdrantContainer
 

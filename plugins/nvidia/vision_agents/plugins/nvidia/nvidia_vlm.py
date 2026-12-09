@@ -9,10 +9,10 @@ from typing import AsyncIterator, Optional, cast
 import aiohttp
 import av
 from aiortc.mediastreams import MediaStreamTrack, VideoStreamTrack
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal, VideoLLM
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_utils import frame_to_jpeg_bytes
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal, VideoLLM
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_utils import frame_to_jpeg_bytes
 
 logger = logging.getLogger(__name__)
 

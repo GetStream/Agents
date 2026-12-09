@@ -123,7 +123,7 @@ vlm = huggingface.TransformersVLM(
 Runs detection models like RT-DETRv2 on video frames and emits `DetectionCompletedEvent` with bounding boxes.
 
 ```python
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 from vision_agents.plugins import huggingface
 
 processor = huggingface.TransformersDetectionProcessor(

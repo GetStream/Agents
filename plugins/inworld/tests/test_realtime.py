@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 from dotenv import load_dotenv
-from vision_agents.core.llm.realtime import RealtimeAgentTranscript, RealtimeAudioOutput
+from stream_agents.core.llm.realtime import RealtimeAgentTranscript, RealtimeAudioOutput
 from vision_agents.plugins import inworld
 from vision_agents.plugins.inworld.tool_utils import convert_tools_to_openai_format
 

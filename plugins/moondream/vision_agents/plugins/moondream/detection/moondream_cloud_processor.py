@@ -10,8 +10,8 @@ import cv2
 import moondream as md
 import numpy as np
 from PIL import Image
-from vision_agents.core.processors.base_processor import VideoProcessorPublisher
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.processors.base_processor import VideoProcessorPublisher
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 from vision_agents.plugins.moondream.detection.moondream_video_track import (
     MoondreamVideoTrack,
 )

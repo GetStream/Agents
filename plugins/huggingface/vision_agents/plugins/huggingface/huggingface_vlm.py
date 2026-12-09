@@ -7,11 +7,11 @@ import av
 from aiortc.mediastreams import MediaStreamTrack, VideoStreamTrack
 from huggingface_hub import AsyncInferenceClient
 from huggingface_hub.inference._providers import PROVIDER_OR_POLICY_T
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal, VideoLLM
-from vision_agents.core.llm.llm_types import ToolSchema
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_utils import frame_to_jpeg_bytes
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal, VideoLLM
+from stream_agents.core.llm.llm_types import ToolSchema
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_utils import frame_to_jpeg_bytes
 
 from . import events
 from ._hf_tool_calling import convert_tools_to_hf_format, create_hf_response

@@ -12,8 +12,8 @@ import pytest
 import torch
 from av import VideoFrame
 from conftest import skip_blockbuster, skip_if_huggingface_model_unavailable
-from vision_agents.testing import collect_simple_response
-from vision_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.testing import collect_simple_response
+from stream_agents.core.agents.conversation import InMemoryConversation
 from vision_agents.plugins.huggingface.transformers_vlm import (
     TransformersVLM,
     VLMResources,

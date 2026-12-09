@@ -18,9 +18,9 @@ import TLSSigAPIv2
 from dotenv import load_dotenv
 from getstream.video.rtc import AudioStreamTrack
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.agents.conversation import Conversation, InMemoryConversation
-from vision_agents.core.edge import Call, EdgeTransport, events
-from vision_agents.core.edge.types import Connection, Participant, TrackType, User
+from stream_agents.core.agents.conversation import Conversation, InMemoryConversation
+from stream_agents.core.edge import Call, EdgeTransport, events
+from stream_agents.core.edge.types import Connection, Participant, TrackType, User
 from vision_agents.plugins.tencent.bindings import (
     AUDIO_CODEC_TYPE_PCM,
     AUDIO_OBTAIN_METHOD_CALLBACK,
@@ -45,7 +45,7 @@ from vision_agents.plugins.tencent.tracks import (
 )
 
 if TYPE_CHECKING:
-    from vision_agents.core import Agent
+    from stream_agents.core import Agent
 
 faulthandler.enable()
 load_dotenv()

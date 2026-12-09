@@ -11,10 +11,10 @@ import numpy as np
 import torch
 from PIL import Image
 from transformers import AutoModelForCausalLM
-from vision_agents.core.agents.agent_types import AgentOptions, default_agent_options
-from vision_agents.core.processors.base_processor import VideoProcessorPublisher
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.agents.agent_types import AgentOptions, default_agent_options
+from stream_agents.core.processors.base_processor import VideoProcessorPublisher
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.warmup import Warmable
 from vision_agents.plugins.moondream.detection.moondream_video_track import (
     MoondreamVideoTrack,
 )

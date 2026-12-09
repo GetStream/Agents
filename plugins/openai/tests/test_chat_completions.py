@@ -17,12 +17,12 @@ from openai.types.chat.chat_completion_chunk import (
     Choice,
     ChoiceDelta,
 )
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import SEVERAL_SPEAKERS
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import SEVERAL_SPEAKERS
 from vision_agents.plugins.openai import ChatCompletionsLLM, ChatCompletionsVLM
 
-from vision_agents.testing import answer, collect_simple_response
+from stream_agents.testing import answer, collect_simple_response
 
 ALICE = Participant(original=None, user_id="alice", id="alice-1", name="Alice")
 BOB = Participant(original=None, user_id="bob", id="bob-1", name="Bob")

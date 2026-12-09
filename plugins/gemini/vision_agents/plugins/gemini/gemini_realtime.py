@@ -41,15 +41,15 @@ from google.genai.types import (
     TurnCoverage,
     VoiceConfigDict,
 )
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import realtime
-from vision_agents.core.llm.llm import (
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import realtime
+from stream_agents.core.llm.llm import (
     LLMResponseDelta,
     LLMResponseFinal,
 )
-from vision_agents.core.llm.llm_types import ToolSchema
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_utils import frame_to_png_bytes
+from stream_agents.core.llm.llm_types import ToolSchema
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_utils import frame_to_png_bytes
 
 from .file_search import FileSearchStore
 

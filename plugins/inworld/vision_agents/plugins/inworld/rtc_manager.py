@@ -22,7 +22,7 @@ from aiortc import (
 from getstream.video.rtc.audio_track import AudioStreamTrack
 from getstream.video.rtc.track_util import PcmData
 from openai.types.realtime import RealtimeSessionCreateRequestParam
-from vision_agents.core.utils.audio_forwarder import AudioForwarder
+from stream_agents.core.utils.audio_forwarder import AudioForwarder
 
 logger = logging.getLogger(__name__)
 

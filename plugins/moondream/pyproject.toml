@@ -7,10 +7,10 @@ name = "vision-agents-plugins-moondream"
 dynamic = ["version"]
 description = "Moondream 3 vision processor plugin for Vision Agents"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "numpy>=2.0.0,<3",
     "pillow>=10.4.0,<11",
     "opencv-python>=4.8.0,<5",
@@ -33,7 +33,7 @@ raw-options = { root = "..", search_parent_directories = true, fallback_version 
 packages = ["vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

@@ -2,7 +2,7 @@ import os
 
 import pytest
 from dotenv import load_dotenv
-from vision_agents.core.edge.types import Participant
+from stream_agents.core.edge.types import Participant
 from vision_agents.plugins import openai
 
 load_dotenv()

@@ -4,10 +4,10 @@ import os
 
 import pytest
 from dotenv import load_dotenv
-from vision_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.agents.conversation import InMemoryConversation
 from vision_agents.plugins.sarvam import LLM
 from vision_agents.plugins.sarvam.llm import _ThinkTagFilter
-from vision_agents.testing import collect_simple_response
+from stream_agents.testing import collect_simple_response
 
 load_dotenv()
 

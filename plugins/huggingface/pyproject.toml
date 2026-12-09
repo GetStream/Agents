@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "HuggingFace Inference integration for Vision Agents"
 readme = "README.md"
 keywords = ["huggingface", "LLM", "AI", "voice agents", "agents", "inference"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "huggingface_hub<1.0",
 ]
 
@@ -44,7 +44,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

@@ -4,14 +4,14 @@ from typing import AsyncIterator
 import grpc
 import pytest
 from dotenv import load_dotenv
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import SEVERAL_SPEAKERS
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import SEVERAL_SPEAKERS
 from vision_agents.plugins.xai.llm import XAILLM
 from xai_sdk import AsyncClient
 from xai_sdk.proto import chat_pb2, chat_pb2_grpc
 
-from vision_agents.testing import answer, collect_simple_response
+from stream_agents.testing import answer, collect_simple_response
 
 load_dotenv()
 

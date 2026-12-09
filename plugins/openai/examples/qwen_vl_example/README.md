@@ -20,8 +20,9 @@ uv add "vision-agents[openai]"
 ## Quick Start
 
 ```python
-from vision_agents.core import Agent, User
-from vision_agents.plugins import openai, getstream, deepgram, elevenlabs, vogent
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import openai, deepgram, elevenlabs, vogent
 
 async def create_agent(**kwargs) -> Agent:
     # Initialize the Baseten VLM

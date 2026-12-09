@@ -7,10 +7,10 @@ name = "vision-agents-plugins-roboflow"
 dynamic = ["version"]
 description = "Roboflow object detection plugin for Vision Agents"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "numpy>=2.0.0",
     "rfdetr>=1.4.3",
     "inference-sdk>=0.17.0",
@@ -30,7 +30,7 @@ raw-options = { root = "..", search_parent_directories = true, fallback_version 
 packages = ["vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

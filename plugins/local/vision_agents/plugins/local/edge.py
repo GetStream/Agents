@@ -7,19 +7,19 @@ import aiortc
 import av
 import numpy as np
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.edge_transport import EdgeTransport
-from vision_agents.core.edge.events import AudioReceivedEvent, TrackAddedEvent
-from vision_agents.core.edge.types import Connection, Participant, TrackType, User
-from vision_agents.core.utils.utils import cancel_and_wait
-from vision_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.edge_transport import EdgeTransport
+from stream_agents.core.edge.events import AudioReceivedEvent, TrackAddedEvent
+from stream_agents.core.edge.types import Connection, Participant, TrackType, User
+from stream_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.utils.video_track import QueuedVideoTrack
 
 from .devices import AudioInputDevice, AudioOutputDevice, CameraDevice
 from .display import VideoDisplay
 from .tracks import LocalOutputAudioTrack, LocalVideoTrack
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents.agents import Agent
+    from stream_agents.core.agents.agents import Agent
 
 PLUGIN_NAME = "local"
 LOCAL_VIDEO_TRACK_ID = "local-video-track"

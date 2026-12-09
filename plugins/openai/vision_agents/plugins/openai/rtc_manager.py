@@ -20,9 +20,9 @@ from openai.types.beta.realtime import (
     ConversationItemCreateEvent,
 )
 from openai.types.realtime import RealtimeSessionCreateRequestParam
-from vision_agents.core.utils.audio_forwarder import AudioForwarder
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.utils.audio_forwarder import AudioForwarder
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_track import QueuedVideoTrack
 
 logger = logging.getLogger(__name__)
 

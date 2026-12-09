@@ -11,7 +11,7 @@ keywords = ["aws", "bedrock", "transcribe", "polly", "STT", "TTS", "LLM", "AI", 
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "onnxruntime>=1.16.1,<2",
     "boto3>=1.42.65,<2",
     "aws-sdk-bedrock-runtime>=0.6.0,<1",

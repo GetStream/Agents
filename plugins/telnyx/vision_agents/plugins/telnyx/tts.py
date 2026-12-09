@@ -30,7 +30,7 @@ from urllib.parse import urlencode
 import aiohttp
 import av
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 logger = logging.getLogger(__name__)
 

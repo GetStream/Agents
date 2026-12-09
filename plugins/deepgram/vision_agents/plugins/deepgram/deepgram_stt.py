@@ -10,10 +10,10 @@ from deepgram.listen import ListenV2CloseStream
 from deepgram.listen.v2.socket_client import AsyncV2SocketClient
 from deepgram.listen.v2.types import ListenV2TurnInfo
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core import stt
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import TranscriptResponse
-from vision_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core import stt
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import TranscriptResponse
+from stream_agents.core.utils.utils import cancel_and_wait
 
 logger = logging.getLogger(__name__)
 

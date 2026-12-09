@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "TurboPuffer RAG integration for Vision Agents with hybrid search"
 readme = "README.md"
 keywords = ["turbopuffer", "RAG", "vector-search", "hybrid-search", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "turbopuffer>=1.17.0,<1.22",
     "langchain-google-genai>=4.2.1",
     "langchain-text-splitters>=1.1.1",

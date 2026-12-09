@@ -1,9 +1,10 @@
 import logging
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, AgentLauncher, Runner, User
-from vision_agents.core.utils.examples import get_weather_by_location
-from vision_agents.plugins import anam, deepgram, gemini, getstream
+from stream_agents.core import Agent, AgentLauncher, Runner, User
+from stream_agents.core.utils.examples import get_weather_by_location
+from stream_agents import getstream
+from vision_agents.plugins import anam, deepgram, gemini
 
 logger = logging.getLogger(__name__)
 

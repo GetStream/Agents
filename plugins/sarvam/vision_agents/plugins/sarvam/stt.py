@@ -21,9 +21,9 @@ from urllib.parse import urlencode
 
 import aiohttp
 from getstream.video.rtc.track_util import PcmData
-from vision_agents.core import stt
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import TranscriptResponse
+from stream_agents.core import stt
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import TranscriptResponse
 
 logger = logging.getLogger(__name__)
 

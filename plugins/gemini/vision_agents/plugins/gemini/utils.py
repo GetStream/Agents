@@ -1,6 +1,6 @@
 from typing import Any, Dict, List
 
-from vision_agents.core.llm.llm_types import ToolSchema
+from stream_agents.core.llm.llm_types import ToolSchema
 
 
 _GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset({"$schema"})

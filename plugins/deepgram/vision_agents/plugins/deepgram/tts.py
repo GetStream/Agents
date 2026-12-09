@@ -14,7 +14,7 @@ from deepgram.speak.v2.types import (
     SpeakV2Warning,
 )
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 logger = logging.getLogger(__name__)
 

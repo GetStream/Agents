@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Cartesia STT and TTS integration for Vision Agents"
 readme = "README.md"
 keywords = ["cartesia", "STT", "TTS", "speech-to-text", "text-to-speech", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "cartesia>=3.0.2,<3.1",
     "websockets>=15.0.1,<16",
 ]
@@ -32,7 +32,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

@@ -20,9 +20,10 @@ First run will download the model (~4GB for Qwen2-VL-2B).
 import logging
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, getstream, huggingface
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, huggingface
 
 logger = logging.getLogger(__name__)
 

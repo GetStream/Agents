@@ -15,8 +15,8 @@ from decart.models import RealTimeModels
 from decart.realtime import RealtimeClient, RealtimeConnectOptions
 from decart.realtime.client import SetInput
 from decart.types import ModelState, Prompt
-from vision_agents.core.processors.base_processor import VideoProcessorPublisher
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.processors.base_processor import VideoProcessorPublisher
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 from .decart_video_track import DecartVideoTrack
 

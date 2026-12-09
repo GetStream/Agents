@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "vogent-turn>=0.1.1,<1",
     "faster-whisper>=1.2.1,<2",
     "httpx>=0.28.1,<1",
@@ -35,7 +35,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 vision-agents-plugins-deepgram = { workspace = true }
 
 [dependency-groups]

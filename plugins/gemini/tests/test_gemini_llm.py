@@ -8,15 +8,15 @@ from aiohttp.test_utils import TestServer
 from dotenv import load_dotenv
 from google.genai import Client, types
 from google.genai.client import AsyncClient
-from vision_agents.core.agents.conversation import InMemoryConversation, Message
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import SEVERAL_SPEAKERS
+from stream_agents.core.agents.conversation import InMemoryConversation, Message
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import SEVERAL_SPEAKERS
 from vision_agents.plugins.gemini import tools
 from vision_agents.plugins.gemini.gemini_llm import (
     GeminiLLM,
 )
 from vision_agents.plugins.gemini.utils import convert_tools_to_provider_format
-from vision_agents.testing import answer, collect_simple_response
+from stream_agents.testing import answer, collect_simple_response
 
 load_dotenv()
 

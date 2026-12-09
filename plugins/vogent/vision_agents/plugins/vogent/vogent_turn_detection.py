@@ -8,11 +8,11 @@ from typing import Literal, Optional
 
 from faster_whisper import WhisperModel
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.agents import Conversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.turn_detection import TurnDetector
-from vision_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.agents import Conversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.turn_detection import TurnDetector
+from stream_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
+from stream_agents.core.warmup import Warmable
 from vogent_turn import TurnDetector as VogentDetector
 
 logger = logging.getLogger(__name__)

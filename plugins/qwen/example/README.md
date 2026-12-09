@@ -39,9 +39,10 @@ uv run python qwen_realtime_example.py run
 ```python
 from dotenv import load_dotenv
 
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import getstream, qwen
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import qwen
 
 load_dotenv()
 

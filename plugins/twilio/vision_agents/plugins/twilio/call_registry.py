@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Callable, Coroutine, Optional, TYPE_CHECKING, TypeVar
 
-from vision_agents.core.utils.text import mask_phone_number
+from stream_agents.core.utils.text import mask_phone_number
 
 if TYPE_CHECKING:
     from .media_stream import TwilioMediaStream

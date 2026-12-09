@@ -6,7 +6,7 @@ from cartesia import AsyncCartesia
 from cartesia.types import VoiceSpecifierParam
 from cartesia.types.tts_generate_params import OutputFormatRawOutputFormat
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 logger = logging.getLogger(__name__)
 

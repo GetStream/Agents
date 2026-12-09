@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator, Optional
 
 import aiohttp
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 logger = logging.getLogger(__name__)
 

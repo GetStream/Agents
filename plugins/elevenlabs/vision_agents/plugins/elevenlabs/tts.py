@@ -3,7 +3,7 @@ import os
 from typing import AsyncIterator, Iterator, Optional
 
 from elevenlabs.client import AsyncElevenLabs
-from vision_agents.core import tts
+from stream_agents.core import tts
 from getstream.video.rtc.track_util import PcmData, AudioFormat
 
 logger = logging.getLogger(__name__)

@@ -21,8 +21,9 @@ uv add vision-agents-plugins-decart
 This example shows how to use the `RestylingProcessor` to transform a user's video feed in real-time.
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.plugins import getstream, gemini, decart
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import gemini, decart
 
 processor = decart.RestylingProcessor(
     initial_prompt="Studio Ghibli animation style",

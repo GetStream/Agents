@@ -7,10 +7,10 @@ name = "vision-agents-plugins-xai"
 dynamic = ["version"]
 description = "XAI for stream agents"
 readme = "README.md"
-requires-python = ">=3.10.0"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "xai-sdk>=1.8.0,<2",
     "websockets>=15.0,<16",
     "aiohttp>=3.13.3,<4",
@@ -35,7 +35,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

@@ -1,8 +1,8 @@
 import pytest
 from dotenv import load_dotenv
 
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import Transcript
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import Transcript
 from vision_agents.plugins import fish
 
 load_dotenv()

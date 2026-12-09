@@ -46,7 +46,7 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from turbopuffer import AsyncTurbopuffer, NotFoundError
 
-from vision_agents.core.rag import RAG, Document
+from stream_agents.core.rag import RAG, Document
 
 logger = logging.getLogger(__name__)
 

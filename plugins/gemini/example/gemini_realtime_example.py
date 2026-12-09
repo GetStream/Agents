@@ -18,15 +18,15 @@ import random
 from typing import Any
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import getstream
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
 from vision_agents.plugins.gemini import (
     DEFAULT_MODEL,
     LIVE_EXTENDED_THINKING_MODEL,
     Realtime,
 )
-from vision_agents.plugins.getstream import CallSessionParticipantJoinedEvent
+from stream_agents.getstream import CallSessionParticipantJoinedEvent
 
 logger = logging.getLogger(__name__)
 

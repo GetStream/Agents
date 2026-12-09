@@ -19,9 +19,10 @@ First run will download the RT-DETRv2 model (~300MB).
 import logging
 
 from dotenv import load_dotenv
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import getstream, huggingface, openai
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import huggingface, openai
 
 logger = logging.getLogger(__name__)
 

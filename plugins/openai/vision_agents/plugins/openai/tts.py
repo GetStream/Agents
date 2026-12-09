@@ -3,7 +3,7 @@ from typing import Optional
 
 from openai import AsyncOpenAI
 
-from vision_agents.core.tts.tts import TTS as BaseTTS
+from stream_agents.core.tts.tts import TTS as BaseTTS
 from getstream.video.rtc.track_util import PcmData, AudioFormat
 
 

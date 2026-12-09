@@ -4,7 +4,7 @@ import asyncio
 import threading
 
 import numpy as np
-from vision_agents.core.edge.types import User
+from stream_agents.core.edge.types import User
 from vision_agents.plugins.local.devices import AudioInputDevice, AudioOutputDevice
 from vision_agents.plugins.local.edge import LocalEdge
 

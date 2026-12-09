@@ -10,8 +10,8 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from vision_agents.core.llm.llm import LLM, LLMResponseEvent
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
+from stream_agents.core.llm.llm import LLM, LLMResponseEvent
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
 
 logger = logging.getLogger(__name__)
 

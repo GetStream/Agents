@@ -61,7 +61,7 @@ and requires an API key. The rate limit can be adjusted by contacting the Moondr
 
 ```python
 from vision_agents.plugins import moondream
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 # Create a cloud processor with detection
 processor = moondream.CloudDetectionProcessor(
@@ -92,7 +92,7 @@ best performance. Performance will vary depending on your specific hardware conf
 
 ```python
 from vision_agents.plugins import moondream
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 # Create a local processor (no API key needed)
 processor = moondream.LocalDetectionProcessor(
@@ -132,10 +132,11 @@ video frames and responds to questions asked via STT (Speech-to-Text).
 import asyncio
 import os
 from dotenv import load_dotenv
-from vision_agents.core import User, Agent, Runner
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, getstream, elevenlabs, moondream
-from vision_agents.plugins.getstream import CallSessionParticipantJoinedEvent
+from stream_agents.core import User, Agent, Runner
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs, moondream
+from stream_agents.getstream import CallSessionParticipantJoinedEvent
 
 load_dotenv()
 
@@ -187,7 +188,7 @@ The `LocalVLM` downloads the model from HuggingFace and runs on device. It suppo
 
 ```python
 from vision_agents.plugins import moondream
-from vision_agents.core import Agent
+from stream_agents.core import Agent
 
 # Create a local VLM (no API key needed)
 llm = moondream.LocalVLM(

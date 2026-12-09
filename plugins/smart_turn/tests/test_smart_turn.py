@@ -4,10 +4,10 @@ import numpy as np
 import pytest
 from conftest import skip_if_huggingface_model_unavailable
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core.agents.conversation import InMemoryConversation
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.turn_detection import TurnEnded, TurnStarted
-from vision_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
+from stream_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.turn_detection import TurnEnded, TurnStarted
+from stream_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
 from vision_agents.plugins.smart_turn.smart_turn_detection import (
     DetectorLifecycle,
     SmartTurnDetection,

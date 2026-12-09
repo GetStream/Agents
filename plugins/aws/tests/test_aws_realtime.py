@@ -2,10 +2,10 @@ import asyncio
 
 import pytest
 from dotenv import load_dotenv
-from vision_agents.core.agents.agent_types import AgentOptions
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.instructions import Instructions
-from vision_agents.core.llm.realtime import (
+from stream_agents.core.agents.agent_types import AgentOptions
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.instructions import Instructions
+from stream_agents.core.llm.realtime import (
     RealtimeAgentSpeechEnded,
     RealtimeAgentSpeechStarted,
     RealtimeAudioOutput,

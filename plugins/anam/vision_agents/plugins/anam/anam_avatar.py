@@ -13,15 +13,15 @@ from anam import (
     Session,
 )
 from getstream.video.rtc.track_util import FrameResampler, PcmData
-from vision_agents.core.agents.inference import (
+from stream_agents.core.agents.inference import (
     AudioOutputChunk,
     AudioOutputFlush,
     AudioOutputStream,
 )
-from vision_agents.core.avatars import Avatar
-from vision_agents.core.avatars.av_synchronizer import AVSynchronizer
-from vision_agents.core.utils.utils import cancel_and_wait
-from vision_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core.avatars import Avatar
+from stream_agents.core.avatars.av_synchronizer import AVSynchronizer
+from stream_agents.core.utils.utils import cancel_and_wait
+from stream_agents.core.utils.video_track import QueuedVideoTrack
 
 logger = logging.getLogger(__name__)
 

@@ -30,11 +30,12 @@ from typing import Any, AsyncIterator, Dict, List, Optional
 from dotenv import load_dotenv
 from openai import APIConnectionError, APIStatusError, AsyncOpenAI
 from openai.types.chat.chat_completion_chunk import ChatCompletionChunk
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem
-from vision_agents.plugins import deepgram, getstream, openai
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, openai
 
 logger = logging.getLogger(__name__)
 

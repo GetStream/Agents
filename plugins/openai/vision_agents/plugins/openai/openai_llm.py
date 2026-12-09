@@ -6,9 +6,9 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional
 from openai import APIError, AsyncOpenAI
 from openai.types.responses import Response as OpenAIResponse
 from openai.types.responses import ResponseFunctionToolCall
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem, ToolSchema
 
 from .tool_utils import (
     convert_tools_to_openai_format,
@@ -17,7 +17,7 @@ from .tool_utils import (
 )
 
 if TYPE_CHECKING:
-    from vision_agents.core.agents.conversation import Message
+    from stream_agents.core.agents.conversation import Message
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +246,7 @@ class OpenAILLM(LLM):
         """
         Takes the openAI list of messages and standardizes it so we can store it in chat
         """
-        from vision_agents.core.agents.conversation import Message
+        from stream_agents.core.agents.conversation import Message
 
         # standardize on input
         if isinstance(openai_input, str):

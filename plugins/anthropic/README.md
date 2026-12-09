@@ -25,9 +25,10 @@ This example shows how to use Claude with TTS and STT services for audio communi
 The `anthropic.LLM()` class uses Anthropic's [Messages API](https://docs.anthropic.com/en/api/messages) under the hood.
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, getstream, cartesia, smart_turn, anthropic
+from stream_agents.core import User, Agent
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, cartesia, smart_turn, anthropic
 
 agent = Agent(
     edge=getstream.Edge(),

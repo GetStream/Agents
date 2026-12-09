@@ -10,13 +10,13 @@ import numpy as np
 import onnxruntime as ort
 from getstream.video.rtc.track_util import AudioFormat, PcmData
 from transformers import WhisperFeatureExtractor
-from vision_agents.core.agents import Conversation
-from vision_agents.core.agents.agent_types import AgentOptions, default_agent_options
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.turn_detection import TurnDetector
-from vision_agents.core.utils.utils import ensure_model
-from vision_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
-from vision_agents.core.warmup import Warmable
+from stream_agents.core.agents import Conversation
+from stream_agents.core.agents.agent_types import AgentOptions, default_agent_options
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.turn_detection import TurnDetector
+from stream_agents.core.utils.utils import ensure_model
+from stream_agents.core.vad.silero import SileroVADSession, SileroVADSessionPool
+from stream_agents.core.warmup import Warmable
 
 logger = logging.getLogger(__name__)
 

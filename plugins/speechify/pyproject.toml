@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Speechify TTS integration for Vision Agents"
 readme = "README.md"
 keywords = ["speechify", "TTS", "text-to-speech", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "speechify-api>=3.0.1",
 ]
 
@@ -31,7 +31,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

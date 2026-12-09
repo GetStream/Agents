@@ -12,8 +12,8 @@ from typing import Any, AsyncIterator, Optional
 from aiohttp import ClientResponseError
 from huggingface_hub import AsyncInferenceClient, InferenceTimeoutError
 from huggingface_hub.errors import HfHubHTTPError
-from vision_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.llm.llm_types import NormalizedToolCallItem
+from stream_agents.core.llm.llm import LLM, LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.llm.llm_types import NormalizedToolCallItem
 
 from ._tool_call_loop import convert_tools_to_chat_completions_format
 

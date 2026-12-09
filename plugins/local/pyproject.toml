@@ -8,10 +8,10 @@ dynamic = ["version"]
 description = "Local audio & video integration for Vision Agents"
 readme = "README.md"
 keywords = ["local", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "sounddevice>=0.5.0",
     "aiortc>=1.14.0, <1.15.0",
     "av>=14.2.0, <17",
@@ -33,7 +33,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 [dependency-groups]
 dev = [

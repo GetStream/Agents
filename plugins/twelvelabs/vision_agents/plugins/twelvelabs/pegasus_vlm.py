@@ -17,10 +17,10 @@ from twelvelabs.types.stream_analyze_response import (
     StreamAnalyzeResponse_TextGeneration,
 )
 from twelvelabs.types.video_context import VideoContext_AssetId
-from vision_agents.core import llm
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core import llm
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.video_forwarder import VideoForwarder
 
 logger = logging.getLogger(__name__)
 

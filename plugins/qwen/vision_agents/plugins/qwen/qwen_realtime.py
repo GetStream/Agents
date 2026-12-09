@@ -10,11 +10,11 @@ import aiortc
 import av
 from aiortc import VideoStreamTrack
 from getstream.video.rtc import PcmData
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.llm import Realtime
-from vision_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
-from vision_agents.core.utils.video_forwarder import VideoForwarder
-from vision_agents.core.utils.video_utils import frame_to_jpeg_bytes
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.llm import Realtime
+from stream_agents.core.llm.llm import LLMResponseDelta, LLMResponseFinal
+from stream_agents.core.utils.video_forwarder import VideoForwarder
+from stream_agents.core.utils.video_utils import frame_to_jpeg_bytes
 
 from .client import Qwen3RealtimeClient
 

@@ -13,9 +13,9 @@ import pytest
 import torch
 from av import VideoFrame
 from conftest import skip_blockbuster, skip_if_huggingface_model_unavailable
-from vision_agents.core import Agent
-from vision_agents.core.events import EventManager
-from vision_agents.core.utils.video_track import QueuedVideoTrack
+from stream_agents.core import Agent
+from stream_agents.core.events import EventManager
+from stream_agents.core.utils.video_track import QueuedVideoTrack
 from vision_agents.plugins.huggingface import DetectionCompletedEvent
 from vision_agents.plugins.huggingface.transformers_detection import (
     DetectionResources,

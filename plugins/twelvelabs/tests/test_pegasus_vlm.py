@@ -19,7 +19,7 @@ import av
 import numpy as np
 import pytest
 
-from vision_agents.core.llm.llm import LLMResponseFinal
+from stream_agents.core.llm.llm import LLMResponseFinal
 from vision_agents.plugins.twelvelabs import PegasusVLM
 
 

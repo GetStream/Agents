@@ -14,7 +14,7 @@ import os
 import av
 import numpy as np
 from dotenv import load_dotenv
-from vision_agents.core.agents.conversation import InMemoryConversation
+from stream_agents.core.agents.conversation import InMemoryConversation
 from vision_agents.plugins.gemini import VLM
 
 load_dotenv()

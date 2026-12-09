@@ -10,7 +10,7 @@ from typing import AsyncIterator, Iterator, Literal
 import websockets
 import websockets.exceptions
 from getstream.video.rtc.track_util import AudioFormat, PcmData
-from vision_agents.core import tts
+from stream_agents.core import tts
 
 logger = logging.getLogger(__name__)
 

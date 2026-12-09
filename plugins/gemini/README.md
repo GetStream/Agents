@@ -22,9 +22,10 @@ Below is a minimal example that attaches the Gemini Live output audio track to a
 
 ```python
 from dotenv import load_dotenv
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import gemini, getstream
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import gemini
 
 load_dotenv()
 
@@ -78,8 +79,9 @@ For full runnable examples, see `plugins/gemini/example/gemini_realtime_example.
 Use Gemini's Live transcription model in a standard STT, LLM, and TTS agent:
 
 ```python
-from vision_agents.core import Agent, User
-from vision_agents.plugins import elevenlabs, gemini, getstream
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import elevenlabs, gemini
 
 
 async def create_agent(**kwargs) -> Agent:
@@ -116,9 +118,10 @@ Use Gemini 3 vision models with the Agent API (video frames are forwarded
 automatically when the call has active video).
 
 ```python
-from vision_agents.core import Agent, Runner, User
-from vision_agents.core.agents import AgentLauncher
-from vision_agents.plugins import deepgram, elevenlabs, gemini, getstream
+from stream_agents.core import Agent, Runner, User
+from stream_agents.core.agents import AgentLauncher
+from stream_agents import getstream
+from vision_agents.plugins import deepgram, elevenlabs, gemini
 
 
 async def create_agent(**kwargs) -> Agent:

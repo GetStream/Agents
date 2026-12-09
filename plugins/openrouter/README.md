@@ -21,8 +21,9 @@ uv add vision-agents-plugins-openrouter
 ## Usage
 
 ```python
-from vision_agents.core import User, Agent
-from vision_agents.plugins import openrouter, getstream, elevenlabs, deepgram, smart_turn
+from stream_agents.core import User, Agent
+from stream_agents import getstream
+from vision_agents.plugins import openrouter, elevenlabs, deepgram, smart_turn
 
 agent = Agent(
     edge=getstream.Edge(),

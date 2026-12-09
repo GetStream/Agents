@@ -7,10 +7,10 @@ name = "vision-agents-plugins-twilio"
 dynamic = ["version"]
 description = "Twilio plugin for Vision Agents - Voice call integration with media streaming"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "vision-agents",
+    "stream-agents",
     "twilio>=9.10.3,<10",
     "numpy>=1.24.0", # capped at <2.0 via workspace override in root pyproject.toml
     "fastapi>=0.135.1",
@@ -32,7 +32,7 @@ packages = ["vision_agents"]
 include = ["/vision_agents"]
 
 [tool.uv.sources]
-vision-agents = { workspace = true }
+stream-agents = { workspace = true }
 
 
 [dependency-groups]

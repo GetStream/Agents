@@ -170,8 +170,9 @@ Requires a WebRTC-capable edge transport — pair with `getstream.Edge()` as
 shown below.
 
 ```python
-from vision_agents.core import Agent, User
-from vision_agents.plugins import getstream, inworld, smart_turn
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import inworld, smart_turn
 
 agent = Agent(
     edge=getstream.Edge(),

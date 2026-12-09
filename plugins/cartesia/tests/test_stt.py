@@ -4,9 +4,9 @@ import os
 import pytest
 import vision_agents.plugins.cartesia.stt as cartesia_stt_module
 
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.stt import Transcript
-from vision_agents.core.turn_detection import TurnEnded, TurnStarted
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.stt import Transcript
+from stream_agents.core.turn_detection import TurnEnded, TurnStarted
 from vision_agents.plugins import cartesia
 
 

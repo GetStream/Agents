@@ -7,16 +7,16 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from dotenv import load_dotenv
-from vision_agents.core.agents.conversation import InMemoryConversation, Message
-from vision_agents.core.agents.inference.llm_turn import LLMTurn
-from vision_agents.core.edge.types import Participant
-from vision_agents.core.events import EventManager
-from vision_agents.core.llm import FunctionRegistry
-from vision_agents.core.llm.events import LLMResponseFinalEvent
-from vision_agents.core.llm.llm import SEVERAL_SPEAKERS
+from stream_agents.core.agents.conversation import InMemoryConversation, Message
+from stream_agents.core.agents.inference.llm_turn import LLMTurn
+from stream_agents.core.edge.types import Participant
+from stream_agents.core.events import EventManager
+from stream_agents.core.llm import FunctionRegistry
+from stream_agents.core.llm.events import LLMResponseFinalEvent
+from stream_agents.core.llm.llm import SEVERAL_SPEAKERS
 from vision_agents.plugins.openai.openai_llm import OpenAILLM
 from vision_agents.plugins.openai.tool_utils import convert_tools_to_openai_format
-from vision_agents.testing import collect_simple_response
+from stream_agents.testing import collect_simple_response
 
 load_dotenv()
 

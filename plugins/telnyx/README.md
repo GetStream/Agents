@@ -30,8 +30,9 @@ Run a voice agent end to end on Telnyx. Telnyx STT does not emit VAD signals, so
 pair it with a turn detector such as `smart_turn`.
 
 ```python
-from vision_agents.core import Agent, User
-from vision_agents.plugins import getstream, smart_turn, telnyx
+from stream_agents.core import Agent, User
+from stream_agents import getstream
+from vision_agents.plugins import smart_turn, telnyx
 
 agent = Agent(
     edge=getstream.Edge(),
