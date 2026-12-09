@@ -68,7 +68,18 @@ function members(checker, type, node) {
 
 // A plain object type: its members are listed one per line, sorted, so the order its fields were
 // written in (a spread of shared fields first, say) does not count as a change.
+// Written as an object literal, or named by one of Stream's packages.
+function isOwn(type) {
+  const declaration = type.aliasSymbol?.declarations?.[0];
+  return declaration ? /[\\/]@stream-io[\\/]|[\\/]sdks[\\/]/.test(declaration.getSourceFile().fileName) : true;
+}
+
 function isPlainObjectType(checker, type) {
+  // An intersection of the SDKs' own plain objects, such as one type's fields and a few more, is
+  // their fields. One with a platform's props, such as a view's, stays as it is written.
+  if (type.flags & ts.TypeFlags.Intersection) {
+    return type.types.every((part) => isPlainObjectType(checker, part) && isOwn(part));
+  }
   return (
     !!(type.flags & ts.TypeFlags.Object) &&
     !checker.isArrayType(type) &&
@@ -115,7 +126,7 @@ function describe(checker, exported, node) {
     const body =
       typeKind === "type" ? (plain ? "{…}" : spelled(checker, type, node, ts.TypeFormatFlags.InTypeAlias)) : "";
     lines.push(`${typeKind} ${exported.name}${generic}${body ? ` = ${body}` : ""}`);
-    if (type.flags & ts.TypeFlags.Object && !(symbol.flags & ts.SymbolFlags.Value)) {
+    if ((type.flags & ts.TypeFlags.Object || plain) && !(symbol.flags & ts.SymbolFlags.Value)) {
       lines.push(...members(checker, type, node));
     }
   }
