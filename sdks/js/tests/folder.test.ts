@@ -656,6 +656,14 @@ describe("loadFolder", () => {
     ]) {
       await refused(rows);
     }
+    await assert.rejects(
+      loadFolder(
+        await agentDir({
+          "agent.yaml": ["tools:", "  - name: device", "    tools: [get_location]", '    definitions: "\\d"', ""].join("\n"),
+        }),
+      ),
+      /\/agent\.yaml: definitions: "\\d" has \\d, which YAML does not take/,
+    );
     const escapeText = await message(["      - name: get_location", '        description: "^\\d{5}$"']);
     assert.match(escapeText, /has \\d, which YAML does not take in double quotes: write \\\\d or use single quotes/);
     const codeText = await message(['      - {name: get_location, description: "\\UFFFFFFFF"}']);
