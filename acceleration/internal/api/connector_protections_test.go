@@ -11,6 +11,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // customAtFake stores a custom connector of the test's app made by core.CustomManifest, the
@@ -71,6 +72,33 @@ func (s *AuthorizationsSuite) TestACustomConnectorWithAnIdentityRefusesAReconnec
 	kept := s.get(id)
 	s.Equal(connected.AccountID, kept.AccountID)
 	s.Equal(connected.Revision, kept.Revision, "the credentials were not replaced")
+}
+
+// A provider that sends no id_token cannot prove the account an identity names, so the consent
+// fails and the connection stays pending with no account id.
+func (s *AuthorizationsSuite) TestACustomConnectorWithAnIdentityAtAProviderWithoutAnIDTokenConnectsNothing() {
+	id := s.appConnection(s.customAtFake(func(c *core.CustomConnector) { c.Identity = []string{"sub"} }))
+	s.provider.Use()
+
+	b := s.browser()
+	finished := b.finish(s.consent(b.handOff(s.start(id))))
+
+	s.Equal(s.landing(id, consentFailed), finished.Header.Get("Location"))
+	pending := s.get(id)
+	s.Equal(ConnectionStatus(store.ConnectionPending), pending.Status)
+	s.Empty(pending.AccountID)
+}
+
+// Nor can it prove the email owner_email compares, so the owner's consent stores nothing.
+func (s *AuthorizationsSuite) TestACustomConnectorWithOwnerEmailAtAProviderWithoutAnIDTokenConnectsNothing() {
+	connector := s.customAtFake(func(c *core.CustomConnector) { c.OwnerEmail = true })
+	s.provider.Use()
+	owner := s.data.createUser()
+	id := s.ownersConnection(connector, owner)
+
+	s.Equal(s.landing(id, consentFailed), s.finishAsWithEmail(owner, id, s.provider.Email()))
+
+	s.assertNothingStored(id)
 }
 
 // The control: the same custom connector without an identity has no account to keep, so the
