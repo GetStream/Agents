@@ -129,17 +129,14 @@ class AssistantMessageItem extends StatelessWidget {
         onRate ?? (controller != null ? (r) => unawaited(controller!.rate(message, r)) : null);
 
     // Once the reply has words, its calls that are over go, but a failure stays in its history.
+    final toolCalls = AIToolCallPart.shown(
+      [for (final part in message.parts) ?part.toolCall],
+      saying: message.text,
+      keepingFailures: true,
+    );
     final parts = [
       for (final part in message.parts)
-        if (switch (part.toolCall) {
-          final call? => AIToolCallPart.shown(
-            [call],
-            saying: message.text,
-            keepingFailures: true,
-          ).isNotEmpty,
-          null => true,
-        })
-          part,
+        if (part.toolCall == null || toolCalls.contains(part.toolCall)) part,
     ];
 
     final showActions =
