@@ -371,9 +371,20 @@ public struct Conversation: Sendable, Hashable {
         case .joined:
             // Sent each time voice starts or stops, `on_call` saying which: the one frame that
             // says so of a change made on another device. A router from before it sends none.
+            // A call that ended carries on none of its replies still owed their work, but those
+            // with a call still running or waiting, which settles as usual: on a call every reply
+            // is owed while the agent speaks it, and nothing would carry it on after. Only the
+            // change from on a call to off one ends a call: each text agent's `joined` says off.
             if let onCall = event["on_call"].boolValue {
+                let wasOnCall = isOnCall
                 isOnCall = onCall
                 onCallReports += 1
+                let spoken = onCall || !wasOnCall ? [] : owed.filter { !isCalling($0) }
+                guard !spoken.isEmpty else { return }
+                for turnID in spoken {
+                    close(turnID, at: now)
+                }
+                if state == .responding { state = resting }
             }
 
         case .left:

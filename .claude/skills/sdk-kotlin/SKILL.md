@@ -190,7 +190,9 @@ frames with no network; most new event handling belongs there.
   is never owed. A `responding` for a turn an early delta or tool call already started adds no
   turn but still ends the owed replies; one that came again for a turn already done ends nothing. An `error` in `llm`, or naming no part, ends every open reply and
   leaves somebody talking `Listening`; one in `sts`, `stt`, `tts` or a tool ends nothing.
-  `left` ends the conversation and owes nothing more. A reported `failure` lasts until the person
+  `left` ends the conversation and owes nothing more. A `joined` with `on_call` false ends
+  every owed reply with no call running or waiting: on a call each `responded` is owed while it
+  is spoken, and nothing carries it on once the call ends. A reported `failure` lasts until the person
   asks again or a `responding` begins. An incognito session has no
   channel, so `chat()` throws: `AgentSession.turnMessages` (`TurnMessage.messages`) is the
   conversation in the channel's shape, one reply per question, steps as `type to fields` for

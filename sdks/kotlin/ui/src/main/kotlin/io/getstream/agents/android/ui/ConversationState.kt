@@ -85,9 +85,17 @@ internal class ChatEngine(
     val decideTool: (String, Boolean) -> Unit,
     val connectTool: (String, String) -> Unit,
     val declineToolAuthorization: (String) -> Unit,
+    /** The question whose send failed, which retry() would ask again, or null. */
+    val unsent: () -> PendingAttempt? = { null },
+    /** Whether a page of older messages is on its way. */
+    val isLoadingOlderMessages: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Whether a question was sent and no reply to it has started or failed yet. */
+    val isSending: StateFlow<Boolean> = MutableStateFlow(false),
+    /** Whether the latest stored message carries its reply's tool steps ([carriesToolSteps]). */
+    val latestCarriesToolSteps: StateFlow<Boolean> = MutableStateFlow(false),
 )
 
-private data class PendingAttempt(
+internal data class PendingAttempt(
     val text: String,
     val attachments: List<Uri> = emptyList(),
     val uiAction: Map<String, Any?>? = null,
@@ -128,6 +136,7 @@ internal suspend fun connectChatEngine(
     val baseMessagesFlow = MutableStateFlow<List<AIMessage>>(emptyList())
     val pendingAttemptFlow = MutableStateFlow<PendingAttempt?>(null)
     val hasOlderMessagesFlow = MutableStateFlow(false)
+    val loadingOlderFlow = MutableStateFlow(false)
     val inFlightFlow = MutableStateFlow(false)
     val sendErrorFlow = MutableStateFlow<Throwable?>(null)
     // Kept apart from sendErrorFlow: a page of older messages that failed is no question to ask again.
@@ -136,6 +145,7 @@ internal suspend fun connectChatEngine(
     val suppressedStopFlow = MutableStateFlow(false)
     val stoppedMessageIdFlow = MutableStateFlow<String?>(null)
     val pendingDecisionsFlow = MutableStateFlow<Map<String, ToolDecisionState>>(emptyMap())
+    val latestCarriesToolStepsFlow = MutableStateFlow(false)
 
     var pendingAnchor: String? = null
     var lastAttempt: PendingAttempt? = null
@@ -227,6 +237,15 @@ internal suspend fun connectChatEngine(
             channel.flatMapLatest { it?.endOfOlderMessages?.map { end -> !end } ?: flowOf(false) }
                 .distinctUntilChanged()
                 .collect { hasOlderMessagesFlow.value = it }
+        }
+
+        scope.launch {
+            channel.flatMapLatest { it?.messages ?: flowOf(emptyList()) }
+                .map { list ->
+                    list.lastOrNull { it.deletedAt == null }?.let { carriesToolSteps(it.extraData) } == true
+                }
+                .distinctUntilChanged()
+                .collect { latestCarriesToolStepsFlow.value = it }
         }
 
         scope.launch {
@@ -339,16 +358,7 @@ internal suspend fun connectChatEngine(
         pendingDecisionsFlow,
     ) { base, pending, decisions ->
         val overlaid = if (decisions.isEmpty()) base else overlayToolDecisions(base, decisions)
-        if (pending == null) {
-            overlaid
-        } else {
-            overlaid + AIMessage(
-                id = PENDING_MESSAGE_ID,
-                role = MessageRole.User,
-                text = pending.text,
-                attachments = pending.attachments.map { MessageAttachment.image(it) },
-            )
-        }
+        if (pending == null) overlaid else overlaid + pending.asPendingMessage()
     }.stateIn(scope, SharingStarted.Eagerly, emptyList())
 
     val statusFlow: StateFlow<ThinkingStatus> = combine(
@@ -487,12 +497,17 @@ internal suspend fun connectChatEngine(
     fun doLoadOlderMessages() {
         val cid = channel?.value?.cid ?: return
         if (!hasOlderMessagesFlow.value || loadOlderJob?.isActive == true) return
+        loadingOlderFlow.value = true
         loadOlderJob = scope.launch {
-            val page = ChatClient.instance().loadOlderMessages(cid, CHANNEL_PAGE_SIZE).await()
-            if (page is Result.Failure) {
-                if (!page.isCanceled) pagingErrorFlow.value = AgentsException.ChatFailed(page.value.message)
-            } else {
-                pagingErrorFlow.value = null
+            try {
+                val page = ChatClient.instance().loadOlderMessages(cid, CHANNEL_PAGE_SIZE).await()
+                if (page is Result.Failure) {
+                    if (!page.isCanceled) pagingErrorFlow.value = AgentsException.ChatFailed(page.value.message)
+                } else {
+                    pagingErrorFlow.value = null
+                }
+            } finally {
+                loadingOlderFlow.value = false
             }
         }
     }
@@ -551,6 +566,7 @@ internal suspend fun connectChatEngine(
 
     fun doDeclineToolAuthorization(toolCallId: String) {
         if (pendingDecisionsFlow.value[toolCallId]?.isSending == true) return
+        // Only a call the agent's reply shows waiting for this person to sign in can be declined.
         if (signInPage(baseMessagesFlow.value, toolCallId) == null) {
             pendingDecisionsFlow.update { it + (toolCallId to ToolDecisionState(isSending = false, failed = true)) }
             return
@@ -580,8 +596,20 @@ internal suspend fun connectChatEngine(
         decideTool = ::doDecideTool,
         connectTool = ::doConnectTool,
         declineToolAuthorization = ::doDeclineToolAuthorization,
+        unsent = { lastAttempt?.takeIf { sendErrorFlow.value != null } },
+        isLoadingOlderMessages = loadingOlderFlow.asStateFlow(),
+        isSending = inFlightFlow.asStateFlow(),
+        latestCarriesToolSteps = latestCarriesToolStepsFlow.asStateFlow(),
     )
 }
+
+/** [PendingAttempt] as the person's message, shown while it waits to be sent. */
+internal fun PendingAttempt.asPendingMessage(id: String = PENDING_MESSAGE_ID): AIMessage = AIMessage(
+    id = id,
+    role = MessageRole.User,
+    text = text,
+    attachments = attachments.map { MessageAttachment.image(it) },
+)
 
 /** Creates an offline in-memory [ChatEngine] for `@Preview`, demos, and Compose UI tests. */
 internal fun createPreviewChatEngine(

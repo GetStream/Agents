@@ -18,6 +18,7 @@ import io.getstream.agents.android.core.StreamCredentials
 import io.getstream.result.Result
 import io.getstream.video.android.core.Call
 import io.getstream.video.android.core.CameraDirection
+import io.getstream.video.android.core.DeviceStatus
 import io.getstream.video.android.core.StreamVideo
 import io.getstream.video.android.core.StreamVideoBuilder
 import io.getstream.video.android.core.logging.HttpLoggingLevel
@@ -135,10 +136,23 @@ public class VoiceSession private constructor(
     /** Follows [session] while the call is joined, to hang up when it ends. Set under [lock]. */
     private var following: Job? = null
 
+    /** Follows the joined call's microphone, so [isMuted] says what the call does. Set under [lock]. */
+    private var hearing: Job? = null
+
+    /**
+     * What [setMuted] last asked for, until the call's microphone says so: what it said before is
+     * older, and is not followed. Set under [lock].
+     */
+    private var mutedAsked: Boolean? = null
+
     /** The Stream call this device is on, once it has joined. */
     public val call: StateFlow<Call?> = joined.asStateFlow()
 
-    /** Whether this device's microphone is off. */
+    /**
+     * Whether this device's microphone is off. Once the call is joined it follows the call's own
+     * microphone, whoever turned it on or off: [setMuted], or the call itself, as when muted by
+     * somebody else on it.
+     */
     public val isMuted: StateFlow<Boolean> = muted.asStateFlow()
 
     /** Whether this device's camera is on. */
@@ -257,6 +271,7 @@ public class VoiceSession private constructor(
                 joined.value = call
                 joining = null
                 following = watch.launch { hangUpWhenEnded() }
+                hearing = watch.launch { followMicrophone(call) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -287,8 +302,12 @@ public class VoiceSession private constructor(
         // Under the lock, so a leave on another thread takes the call first or after, never
         // between: a left call is not muted or unmuted.
         synchronized(lock) {
-            (joined.value ?: pending)?.microphone?.setEnabled(!muted)
+            val call = joined.value ?: pending
+            // Only a change, which the microphone has yet to report, is waited for.
+            val changes = call != null && mutedBy(call.microphone.status.value) != muted
+            call?.microphone?.setEnabled(!muted)
             this.muted.value = muted
+            mutedAsked = muted.takeIf { changes }
         }
     }
 
@@ -370,6 +389,20 @@ public class VoiceSession private constructor(
         )
     }
 
+    /** Keeps [isMuted] to what [call]'s microphone does, while [call] is the one joined. */
+    private suspend fun followMicrophone(call: Call) {
+        call.microphone.status.collect { status ->
+            val off = mutedBy(status) ?: return@collect
+            synchronized(lock) {
+                if (joined.value !== call) return@synchronized
+                val asked = mutedAsked
+                if (asked != null && off != asked) return@synchronized
+                mutedAsked = null
+                muted.value = off
+            }
+        }
+    }
+
     private suspend fun leaveCall(held: Holding, because: AgentsException? = null) {
         val call = synchronized(lock) {
             // A leave of its own is not the session ending under the call. Cancelling it from
@@ -377,6 +410,9 @@ public class VoiceSession private constructor(
             // phase below is reached either way.
             following?.cancel()
             following = null
+            // Leaving turns the call's microphone off, which is not a mute.
+            hearing?.cancel()
+            hearing = null
             phase = phase.leave()
             stopLooking()
             cameraOn.value = false
@@ -510,6 +546,16 @@ private object VoicePermissions : StreamPermissionCheck {
     @Deprecated("Use checkAndroidPermissionsGroup instead")
     override fun checkAndroidPermissions(context: Context, call: Call): Boolean =
         checkAndroidPermissionsGroup(context, call).first
+}
+
+/**
+ * Whether a microphone in [status] is muted, or null while it has none selected yet, which says
+ * nothing either way.
+ */
+internal fun mutedBy(status: DeviceStatus): Boolean? = when (status) {
+    DeviceStatus.Enabled -> false
+    DeviceStatus.Disabled -> true
+    DeviceStatus.NotSelected -> null
 }
 
 /**
