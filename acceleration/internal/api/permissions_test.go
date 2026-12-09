@@ -1353,18 +1353,26 @@ func (s *PermissionsSuite) TestAGuestCarryingOnItsSessionOfADeletedConfigIsLetIn
 	s.NotContains(s.heldSession(opened.Id).Tools(), "search")
 }
 
-// Control: nothing was taken out of a backend's own session. When the backend continues it, the router
-// reads no config, so it still works when the config is gone.
+// Control: nothing was taken out of a backend's own session. When the backend continues or forks it,
+// the router reads no config, so it still works when the config is gone and logs nothing.
 func (s *PermissionsSuite) TestABackendCarryingOnItsOwnSessionOfADeletedConfigIsLetIn() {
 	configID := s.schedulingConfig()
 	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &configID})
 	s.endHere(opened.Id)
 	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+configID, nil, nil))
+	s.forgetUnreadConfigLogs()
 
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
 
 	s.Equal(http.StatusOK, status, string(payload))
 	s.Contains(s.heldSession(opened.Id).Tools(), "search")
+	s.Empty(unreadConfigLines(s.logged, opened.Id), "the continue")
+
+	s.endHere(opened.Id)
+	var forked Session
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{}, &forked))
+	s.Contains(s.heldSession(forked.Id).Tools(), "search")
+	s.Empty(unreadConfigLines(s.logged, opened.Id), "the fork")
 }
 
 // Control: a device that continues its own session that ended here still loses the features. When the

@@ -29,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/llmtest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/scheduling"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -5718,4 +5719,27 @@ func (s *ScheduledTasksSuite) TestARunOfAGuestsTaskContinuesItsSessionOfADeleted
 	s.Require().NoError(err)
 	s.False(s.heldSession(opened.Id).Spec().Scheduling.Enabled)
 	s.Empty(unreadConfigLines(s.logged, opened.Id))
+}
+
+// The router logs a session's unreadable config once a minute for each app, not once for all of them:
+// a second app's line is not held back by the first app's.
+func (s *ScheduledTasksSuite) TestAnUnreadConfigIsLoggedOnceAMinuteForEachApp() {
+	s.router.restoreLogs = quota.Throttle{}
+	run := func() string {
+		config := s.agentWithScheduling(nil)
+		opened := s.guestClient.createSession(CreateSessionRequest{ConfigId: &config})
+		task := s.taskInto(s.guestClient, string(auth.KindServer), config, opened.Id)
+		s.endHere(opened.Id)
+		s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config, nil, nil))
+		_, err := s.deliverNow(task, time.Now(), "")
+		s.Require().NoError(err)
+		return opened.Id
+	}
+
+	first := run()
+	s.useApp(s.data.createApp())
+	second := run()
+
+	s.Len(unreadConfigLines(s.logged, first), 1)
+	s.Len(unreadConfigLines(s.logged, second), 1)
 }
