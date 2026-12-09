@@ -271,14 +271,27 @@ func (s *MemoriesSuite) TestAGuestAndAnAnonymousDeviceAreRefusedBothLists() {
 		s.T().Skip("enforce only")
 	}
 	for _, device := range []*testClient{s.guestClient, s.anonymousClient} {
-		opened := device.createSession(textSession(nil))
-		for _, path := range []string{"/v1/agents/users/" + device.userID + "/memories", "/v1/agents/sessions/" + opened.Id + "/memories"} {
-			status, code, message := s.refusedWith(device, http.MethodGet, path, nil)
+		s.refusedBothLists(device)
+	}
+}
 
-			s.Equal(http.StatusForbidden, status, "%s %s", device.kind, path)
-			s.Equal(errcode.PermissionDenied, code, "%s %s", device.kind, path)
-			s.Contains(message, `"session.memory"`, "%s %s", device.kind, path)
-		}
+// A guest the router minted holds a token of kind authenticated, which the handler lets list its own user's memories.
+// Only the row for session.memory refuses it.
+func (s *MemoriesSuite) TestAMintedGuestIsRefusedBothLists() {
+	if !s.enforced() {
+		s.T().Skip("enforce only")
+	}
+	s.refusedBothLists(s.mintedGuest())
+}
+
+func (s *MemoriesSuite) refusedBothLists(device *testClient) {
+	opened := device.createSession(textSession(nil))
+	for _, path := range []string{"/v1/agents/users/" + device.userID + "/memories", "/v1/agents/sessions/" + opened.Id + "/memories"} {
+		status, code, message := s.refusedWith(device, http.MethodGet, path, nil)
+
+		s.Equal(http.StatusForbidden, status, "%s %s", device.userID, path)
+		s.Equal(errcode.PermissionDenied, code, "%s %s", device.userID, path)
+		s.Contains(message, `"session.memory"`, "%s %s", device.userID, path)
 	}
 }
 
