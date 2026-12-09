@@ -233,7 +233,7 @@ func (s *Server) chatWriterKind(ctx context.Context, customerID string, client *
 // read is a guest's, so a person nobody can name never gets more than a guest may use.
 func chatRoleKind(role string) auth.Kind {
 	switch role {
-	case "guest", "":
+	case guestRole, "":
 		return auth.KindGuest
 	case "anonymous":
 		return auth.KindAnonymous
