@@ -367,6 +367,29 @@ func (s *ChildAgentsSuite) TestAStrictAgentWhoseChildWasDeletedStillSaves() {
 	s.Equal(http.StatusOK, status, string(body))
 }
 
+// Catches a deleted child ending the child check: the children after it are still asked about, so
+// a child that moved outside the geography is refused, and the refusal names its place in the list.
+func (s *ChildAgentsSuite) TestAStrictAgentWhoseFirstChildWasDeletedStillHasItsLaterChildrenChecked() {
+	gone := s.textConfig("echo/echo-model")
+	moved := s.textConfig("echo/echo-model")
+	for _, child := range []AgentConfig{gone, moved} {
+		s.change(child.Id, func(config *store.AgentConfig) { config.Region = "eu" })
+	}
+	var parent AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "lead-" + s.utils.uuid(), "mode": "text", "region": "eu", "routing_policy": "eu_only",
+		"agents": []ChildAgent{{Config: gone.Name, Tool: "ask"}, {Config: moved.Name, Tool: "ask_two"}},
+	}, &parent))
+	s.Require().NoError(s.store.AgentConfigs.Delete(context.Background(), s.customerID(), gone.Id))
+	s.change(moved.Id, func(config *store.AgentConfig) { config.Region = "us" })
+
+	status, body := s.serverClient.call(http.MethodPatch, "/v1/agents/configs/"+parent.Id,
+		map[string]any{"instructions": "Be brief."})
+
+	message := s.refusedAt("agents[1].config", writeAnswer{write: "patch", status: status, body: body})
+	s.Contains(message, "set that agent's region to eu")
+}
+
 // Catches a child running outside the geography its parent's policy keeps work in, which a save
 // did not stop: a parent stored before the checks, or a child moved since. The run asks again,
 // as it asks again about the child's mode.
