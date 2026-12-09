@@ -60,8 +60,9 @@ Dashboard: **Library › Connectors › New connector**. API: `POST /v1/agents/c
     Calls stay paused until the `Retry-After` time passes.
   - A protection added in a later revision reaches an existing connection only once the
     connection moves to that revision, at its next consent or credentials write: until then it
-    reads the revision it connected on. `sensitive` is the exception, since its check reads the
-    newest revision.
+    reads the revision it connected on. `sensitive`, `read_only` and `read_only_tools` are the
+    exceptions: the check that a sensitive connector's data cannot be sent out reads them from
+    the newest revision, when a config is saved and when a session opens.
 - Then add a connection to it and bind it to an agent, as for any connector.
 - Delete answers 409 while an agent config binds it. The message names the bindings. Force
   deletes it anyway and leaves those bindings broken.
