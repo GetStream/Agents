@@ -367,6 +367,9 @@ func (s *Sandbox) Run(ctx context.Context, code string, outputs []string) (sandb
 	fetch, cancel := context.WithTimeout(ctx, s.check)
 	defer cancel()
 	result := sandbox.Result{Output: cutText(ran.Result), ExitCode: ran.ExitCode}
+	if reachable, limited := s.reachable(); limited && refusedConnect(ran.Result) {
+		result.Refused = &sandbox.Refusal{Reachable: reachable, Router: s.mount.Proxy != nil}
+	}
 	outputs = distinct(outputs)
 	for i, wanted := range outputs {
 		if i == sandbox.MaxFiles {
@@ -1180,6 +1183,50 @@ func (s *Sandbox) shut(ctx context.Context) error {
 // Grants are the connections code in the sandbox may call with.
 func (s *Sandbox) Grants() []sandbox.Grant {
 	return s.grants
+}
+
+// refusedConnects are what some HTTP clients print when a proxy answers their CONNECT with 403,
+// each checked against a proxy that answers a bare "403 Forbidden" as Daytona's does (probed
+// from a sandbox, 2026-12-08) or against the client's source: Python's http.client (urllib,
+// requests), httpx, curl from 7.82 and before it, and Node's undici. Other clients (wget,
+// aiohttp, Go, plain http:// through the proxy) are not recognised. A 403 from a host the proxy
+// let through reads differently ("HTTP Error 403" in urllib), so it is not taken for one. It is
+// a guess from text the code printed, which the code can also print on its own.
+var refusedConnects = []string{
+	"Tunnel connection failed: 403",
+	"ProxyError: 403",
+	"CONNECT tunnel failed, response 403",
+	"Received HTTP code 403 from proxy after CONNECT",
+	"Proxy response (403) !== 200 when HTTP Tunneling",
+}
+
+// refusedConnect reports whether output shows a client's CONNECT answered 403 by the proxy.
+func refusedConnect(output string) bool {
+	return slices.ContainsFunc(refusedConnects, func(said string) bool { return strings.Contains(output, said) })
+}
+
+// reachable are the hosts the sandbox's proxy lets code reach, and whether a proxy limits
+// them at all: the router's egress proxy takes the allowed domains and the hosts of the
+// grants the broker holds, and without it Daytona's own proxy takes the domain allow list it was
+// given (domains), when there is one.
+func (s *Sandbox) reachable() ([]string, bool) {
+	if s.mount.Proxy == nil {
+		domains := s.domains()
+		return domains, len(domains) > 0
+	}
+	hosts := slices.Clone(s.config.AllowedDomains)
+	for _, grant := range s.grants {
+		// A grant the broker left out has no placeholder, and the proxy refuses its hosts.
+		if _, held := s.mount.Env[grant.Env]; !held {
+			continue
+		}
+		for _, host := range grant.Hosts {
+			if !slices.Contains(hosts, host) {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	return hosts, true
 }
 
 // domains are the config's allowed domains and, unless the config opens the whole network or

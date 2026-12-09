@@ -1,7 +1,6 @@
 {
   "name": "@stream-io/stream-agents-react-native",
   "version": "0.0.0-development",
-  "private": true,
   "description": "Stream Agents for React Native: the views of a conversation with an agent, on the state of @stream-io/stream-agents.",
   "license": "Apache-2.0",
   "repository": {
@@ -52,7 +51,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "jest"
+    "test": "jest",
+    "prepublishOnly": "yarn build"
   },
   "dependencies": {
     "@legendapp/list": "^3.9.2",
@@ -68,6 +68,8 @@
     "@react-native/jest-preset": "0.88.1",
     "@shopify/react-native-skia": "^2.14.0",
     "@stream-io/stream-agents": "workspace:*",
+    "@stream-io/video-client": "^1.68.0",
+    "@stream-io/video-react-native-sdk": "1.48.0",
     "@testing-library/react-native": "13.3.3",
     "@types/jest": "30.0.0",
     "@types/react": "~19.3.0",
@@ -91,7 +93,8 @@
     "@a2ui/web_core": "~0.15.0",
     "@react-native-clipboard/clipboard": "*",
     "@shopify/react-native-skia": ">=2.0.0",
-    "@stream-io/stream-agents": ">=0.8.0 <1.0.0",
+    "@stream-io/stream-agents": "~0.9.0",
+    "@stream-io/video-react-native-sdk": "^1.48.0",
     "expo": ">=53.0.0",
     "expo-clipboard": "*",
     "expo-image-picker": "*",
@@ -115,6 +118,9 @@
       "optional": true
     },
     "@shopify/react-native-skia": {
+      "optional": true
+    },
+    "@stream-io/video-react-native-sdk": {
       "optional": true
     },
     "expo": {

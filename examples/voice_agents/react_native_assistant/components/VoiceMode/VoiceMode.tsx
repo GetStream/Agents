@@ -1,66 +1,116 @@
-import { useState } from 'react';
+// Stream's React Native video SDK, before the call's code: it sets WebRTC up for the call.
+import '@stream-io/video-react-native-sdk';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Svg, { Line } from 'react-native-svg';
 
+import { VoiceState, type VoiceStateValue } from '@stream-io/stream-agents/video';
+import { useAgentTheme } from '@stream-io/stream-agents-react-native';
 import {
-  AgentThemeProvider,
-  useAgentTheme,
-  useDictationAudioLevel,
-} from '@stream-io/stream-agents-react-native';
-import {
-  type VoiceAgentState,
-  VoiceGlow,
-  VoiceWave,
+  VoiceIndicator,
+  type VoiceIndicatorProps,
+  VoiceView,
+  type VoiceViewFactory,
 } from '@stream-io/stream-agents-react-native/voice';
 
-import { useVoiceConversation } from './useVoiceConversation';
+import type { Conversation } from '../../agent/conversation';
+import { useAppContext } from '../../contexts/AppContext';
+import { useLiveUITurn, VoiceLiveUI } from './VoiceLiveUI';
 
-const BACKDROP = '#0b0b10';
-const COLORS = ['#005fff', '#7b5cff', '#00c2ff'];
+/** The colors the glow takes while the person is talking. The agent's are the theme's. */
+const PERSON_COLORS = ['#ff2626'];
 
-const LABELS: Record<VoiceAgentState, string> = {
-  connecting: 'Connecting…',
-  idle: 'Tap the glow to talk',
-  listening: 'Listening',
-  speaking: 'Speaking',
-  thinking: 'Thinking',
-};
+/** Where the call is, for a subscription. */
+const callShown = ({ isActive, isCallJoined, phase }: VoiceStateValue) => ({
+  isActive,
+  isCallJoined,
+  phase,
+});
 
-const VoiceModeOverlay = ({ onClose }: { onClose: () => void }) => {
-  const { top, bottom } = useSafeAreaInsets();
-  const { error, listen, phase, userIsTalking } = useVoiceConversation(true);
-  const micLevel = useDictationAudioLevel();
+/**
+ * Talking to the agent, full screen, over the conversation that was open.
+ *
+ * Voice is started on the conversation's own session, so the agent joins its call with
+ * everything said so far, and what is said on the call is written into the same channel: the
+ * chat shows it once voice mode is closed. The session's socket stays open the whole time and
+ * runs the phone's tools, and a tool that asks first asks here, on a card over the call. Stream's
+ * `VoiceView` shows the conversation's `VoiceState`: the agent, the captions and what failed.
+ */
+const VoiceModeScreen = ({
+  conversation,
+  onClose,
+}: {
+  conversation: Conversation;
+  onClose: () => void;
+}) => {
+  const { bottom, top } = useSafeAreaInsets();
+  const [voice] = useState(() => VoiceState.forSession(conversation.state));
+  const views = useMemo<Partial<VoiceViewFactory>>(
+    () => ({
+      Indicator: (props: VoiceIndicatorProps) => <Stage conversation={conversation} {...props} />,
+      TopBar: () => <BackToChat onPress={onClose} />,
+    }),
+    [conversation, onClose],
+  );
+
+  useEffect(() => {
+    // Over by itself, as when voice stops on another device or the agent leaves the call: back
+    // to the chat. A call that could not be joined stays, saying why.
+    let wasJoined = false;
+    return voice.state.subscribeWithSelector(callShown, ({ isActive, isCallJoined, phase }) => {
+      if (isCallJoined) wasJoined = true;
+      if (wasJoined && !isActive && phase.kind !== 'failed') onClose();
+    });
+  }, [onClose, voice]);
+
+  // Closed any other way, such as by Android's back button: the call is hung up too.
+  useEffect(() => () => voice.hangUp(), [voice]);
 
   return (
-    <AgentThemeProvider style={{ voiceVisualization: { backdropColor: BACKDROP, colors: COLORS } }}>
-      <View style={[styles.overlay, { paddingBottom: bottom + 24, paddingTop: top + 12 }]}>
-        <View style={styles.header}>
-          <Pressable accessibilityLabel='Close voice mode' hitSlop={12} onPress={onClose}>
-            <Text style={styles.close}>✕</Text>
-          </Pressable>
-        </View>
-        <Pressable
-          accessibilityHint='Starts listening'
-          disabled={phase !== 'idle'}
-          onPress={listen}
-          style={styles.glowContainer}
-        >
-          <VoiceGlow state={phase} style={styles.glow} />
-        </Pressable>
-        <Text style={styles.label}>
-          {error ? 'Couldn’t hear you. Tap the glow to try again.' : LABELS[phase]}
-        </Text>
-        <VoiceWave
-          accessibilityLabel='Your voice'
-          audioLevel={micLevel}
-          state={userIsTalking ? 'listening' : 'idle'}
-          style={styles.wave}
-        />
-      </View>
-    </AgentThemeProvider>
+    <View style={[styles.screen, { paddingBottom: bottom, paddingTop: top }]}>
+      <VoiceView
+        autoStart
+        listeningColors={PERSON_COLORS}
+        onHangUp={onClose}
+        viewFactory={views}
+        voice={voice}
+      />
+    </View>
   );
 };
+
+/**
+ * The glow, and under it what the agent shows while it talks: the glow makes room for it, as on
+ * iOS and Android.
+ */
+const Stage = ({ conversation, ...props }: VoiceIndicatorProps & { conversation: Conversation }) => {
+  const live = useLiveUITurn(conversation);
+  return (
+    <View style={styles.stage}>
+      <View style={live ? styles.smallGlow : styles.glow}>
+        <VoiceIndicator {...props} />
+      </View>
+      {live ? <VoiceLiveUI session={live.session} turn={live.turn} /> : null}
+    </View>
+  );
+};
+
+/** The way back to the chat, over the call, which hangs up. */
+const BackToChat = ({ onPress }: { onPress: () => void }) => (
+  <View style={styles.topBar}>
+    <Pressable
+      accessibilityLabel='Back to chat'
+      accessibilityRole='button'
+      hitSlop={12}
+      onPress={onPress}
+      style={({ pressed }) => [styles.close, pressed && styles.pressed]}
+    >
+      <Text style={styles.closeText}>✕</Text>
+    </Pressable>
+  </View>
+);
 
 /**
  * A static waveform icon. The button stays still: a live `VoiceGlow` here would redraw every frame
@@ -90,29 +140,32 @@ const VoiceIcon = ({ color, size }: { color: string; size: number }) => (
 );
 
 /**
- * Opens a full-screen voice conversation with the AI agent: a button after the composer, the size
- * of the attach button before it.
+ * Opens voice mode on the open conversation: a button after the composer, the size of the attach
+ * button before it.
  */
 export const VoiceMode = () => {
+  const { conversation } = useAppContext();
   const [open, setOpen] = useState(false);
   const size = useAgentTheme().composer.inputPillHeight;
+  const close = useCallback(() => setOpen(false), []);
 
   return (
     <>
       <Pressable
         accessibilityLabel='Start voice mode'
         accessibilityRole='button'
+        disabled={!conversation}
         onPress={() => setOpen(true)}
         style={({ pressed }) => [
           styles.button,
           { borderRadius: size / 2, height: size, width: size },
-          pressed && styles.buttonPressed,
+          pressed && styles.pressed,
         ]}
       >
         <VoiceIcon color='#005fff' size={22} />
       </Pressable>
-      <Modal animationType='fade' onRequestClose={() => setOpen(false)} visible={open}>
-        {open ? <VoiceModeOverlay onClose={() => setOpen(false)} /> : null}
+      <Modal animationType='slide' onRequestClose={close} visible={open && !!conversation}>
+        {open && conversation ? <VoiceModeScreen conversation={conversation} onClose={close} /> : null}
       </Modal>
     </>
   );
@@ -127,12 +180,19 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
-  buttonPressed: { opacity: 0.8 },
-  close: { color: '#ffffff', fontSize: 22 },
-  glow: { aspectRatio: 1, width: '100%' },
-  glowContainer: { alignSelf: 'stretch', flex: 1, justifyContent: 'center' },
-  header: { alignItems: 'flex-end', paddingHorizontal: 20 },
-  label: { color: '#c9cbd3', fontSize: 17, marginVertical: 16, textAlign: 'center' },
-  overlay: { backgroundColor: BACKDROP, flex: 1 },
-  wave: { alignSelf: 'stretch', height: 140 },
+  close: {
+    alignItems: 'center',
+    backgroundColor: '#f2f2f2',
+    borderRadius: 22,
+    height: 44,
+    justifyContent: 'center',
+    width: 44,
+  },
+  closeText: { color: '#000000', fontSize: 18, fontWeight: '600' },
+  glow: { alignItems: 'center', alignSelf: 'stretch' },
+  pressed: { opacity: 0.7 },
+  screen: { backgroundColor: '#ffffff', flex: 1 },
+  smallGlow: { alignItems: 'center', width: 220 },
+  stage: { alignItems: 'center', alignSelf: 'stretch', gap: 8 },
+  topBar: { alignItems: 'flex-end', paddingHorizontal: 16, paddingTop: 8 },
 });

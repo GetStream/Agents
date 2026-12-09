@@ -444,9 +444,30 @@ func (s *PolicySuite) TestWithShardsTheReconcileRunsAsTheLoopsStart() {
 	}, 5*time.Second, 20*time.Millisecond, "counted by the reconcile the loops start with, not one reconcileEvery on")
 }
 
+// reconciledEnforcer returns an enforcer whose start-up reconcile has already run, so a row the
+// shard takes after that waits for the next reconcile.
+func (s *PolicySuite) reconciledEnforcer(db, configs *store.Store) *Enforcer {
+	app, org := "app-"+uuid.NewString(), "org-"+uuid.NewString()
+	s.registerApp(db, app, org)
+	marker := store.LimitGrant{OrganizationID: org, Subject: usage.SubjectApp, AppID: app, AmountMicros: 1, Reason: "marker", Actor: "test"}
+	s.Require().NoError(db.LimitGrants.Insert(s.ctx, &marker, store.LimitAudit{CustomerID: app, Source: store.AuditSourceAPI}))
+	row := s.shardRow(1, []int64{marker.ID})
+	row.CustomerID, row.OrganizationID = app, org
+	_, err := db.Requests.InsertMany(s.ctx, []store.Request{row})
+	s.Require().NoError(err)
+
+	enforcer := s.newEnforcer(configs, nil)
+	s.eventually(func() bool {
+		read, err := db.LimitGrants.Get(s.ctx, "", marker.ID)
+		return err == nil && read.UsedMicros == 1
+	}, 5*time.Second, 10*time.Millisecond, "the reconcile the loops start with has read the shard")
+	return enforcer
+}
+
 func (s *PolicySuite) TestWithShardsAGrantHoldStaysUntilItsRowCountsTowardTheGrant() {
 	db, configs := s.sharded()
-	enforcer := s.newEnforcer(configs, nil)
+	// The reconcile the loops start with may run late on a busy machine and count the row below.
+	enforcer := s.reconciledEnforcer(db, configs)
 	audit := store.LimitAudit{CustomerID: s.app, Source: store.AuditSourceAPI}
 	row := s.shardRow
 	_, err := db.Requests.InsertMany(s.ctx, []store.Request{row(1, nil)})

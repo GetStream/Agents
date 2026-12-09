@@ -2,11 +2,13 @@ name: Release JS SDK
 
 # Run by hand. semantic-release reads the `sdk-js` commits since the last `sdk-js-v*` tag,
 # publishes @stream-io/stream-agents to npm and tags the release. See sdks/js/release.config.mjs.
+# The React and React Native views have their own workflows, release-sdk-react.yml and
+# release-sdk-react-native.yml, run the same way.
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: Work out the next version and its notes without publishing anything
+        description: Dry run?
         type: boolean
         default: true
 

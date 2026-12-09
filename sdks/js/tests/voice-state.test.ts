@@ -38,7 +38,7 @@ class Subject<T> {
   }
 }
 
-type Participant = { userId: string; isSpeaking: boolean };
+type Participant = { userId: string; isSpeaking: boolean; audioLevel?: number };
 
 /** A Stream call that records what was done to it. */
 function fakeCall(log: string[]) {
@@ -72,7 +72,7 @@ function fakeCall(log: string[]) {
     state: {
       callingState: "joined",
       remoteParticipants$: new Subject<Participant[]>([]),
-      localParticipant$: new Subject<{ isSpeaking: boolean } | undefined>(undefined),
+      localParticipant$: new Subject<{ isSpeaking: boolean; audioLevel?: number } | undefined>(undefined),
     },
   };
 }
@@ -418,6 +418,20 @@ describe("VoiceState", () => {
     await until(() => value().phase.kind === "speaking", "the agent never showed speaking");
     calls[0]!.state.remoteParticipants$.next([{ userId: "agent_user", isSpeaking: false }]);
     await until(() => value().phase.kind === "ready", "the agent never went back to ready");
+  });
+
+  it("moves with the levels the call reports, without Web Audio to measure the tracks", async () => {
+    const { voice, value, connection } = await opened();
+    await onCall(voice, value, connection);
+
+    calls[0]!.state.remoteParticipants$.next([{ userId: "agent_user", isSpeaking: true, audioLevel: 0.3 }]);
+    await until(() => value().phase.kind === "speaking", "the agent never showed speaking");
+    assert.equal(voice.audioLevel(), 0.3);
+
+    calls[0]!.state.remoteParticipants$.next([{ userId: "agent_user", isSpeaking: false, audioLevel: 0 }]);
+    calls[0]!.state.localParticipant$.next({ isSpeaking: true, audioLevel: 0.6 });
+    await until(() => value().phase.kind === "listening", "the person was never shown talking");
+    assert.equal(voice.audioLevel(), 0.6);
   });
 
   it("hears only the agent as the agent, not somebody else speaking on the call", async () => {
