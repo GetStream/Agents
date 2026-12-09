@@ -173,18 +173,22 @@ func (s *RouterSuite) onShardedNode() *testClient {
 
 // Catches a policy whose work every request would refuse, and no shard would claim, stored.
 func (s *SettingsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedOnAShardedDeployment() {
-	status, body := s.onShardedNode().call(http.MethodPatch, "/v1/settings/app", map[string]any{"routing_policy": "us_only"})
+	for _, refused := range []struct{ policy, place string }{{"canada_only", "Canada"}, {"us_only", "the US"}} {
+		status, body := s.onShardedNode().call(http.MethodPatch, "/v1/settings/app",
+			map[string]any{"routing_policy": refused.policy})
 
-	s.Equal(http.StatusBadRequest, status, string(body))
-	var answered ErrorResponse
-	s.Require().NoError(json.Unmarshal(body, &answered), string(body))
-	s.Equal("validation_failed", answered.Error.Code)
-	s.Contains(answered.Error.Message, "routing_policy us_only keeps work in us, and this deployment has no region there: "+
-		"choose another routing_policy")
-	s.Contains(answered.Error.Message, "(body.routing_policy: us_only)")
-	s.Contains(answered.Error.ExceptionFields, "routing_policy")
-	s.NotContains(string(body), "shard_routing")
-	s.Equal(RoutingPolicy("closest"), s.routingPolicy())
+		s.Equal(http.StatusBadRequest, status, string(body))
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answered), string(body))
+		s.Equal("validation_failed", answered.Error.Code, refused.policy)
+		reason := "routing_policy " + refused.policy + " keeps work in " + refused.place +
+			", and this deployment has no region there: choose another routing_policy"
+		s.Contains(answered.Error.Message, reason, refused.policy)
+		s.Contains(answered.Error.Message, "(body.routing_policy: "+refused.policy+")", refused.policy)
+		s.Equal(map[string]string{"routing_policy": reason}, answered.Error.ExceptionFields, refused.policy)
+		s.NotContains(string(body), "shard_routing")
+		s.Equal(RoutingPolicy("closest"), s.routingPolicy())
+	}
 }
 
 func (s *SettingsSuite) TestAResidencyPolicyOfAGeographyWithAShardIsTakenOnAShardedDeployment() {

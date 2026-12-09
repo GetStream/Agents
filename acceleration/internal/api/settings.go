@@ -174,10 +174,22 @@ func (s *Server) residencyRefusal(policy *RoutingPolicy) (APIError, bool) {
 	if allowed := s.shards.Allowed(shardmap.Policy(*policy)); allowed == nil || len(allowed) > 0 {
 		return APIError{}, true
 	}
-	geography := shardmap.Policy(*policy).Residency()
 	message := fmt.Sprintf("routing_policy %s keeps work in %s, and this deployment has no region there: %s",
-		*policy, geography, chooseAnotherPolicy)
+		*policy, geographyName(shardmap.Policy(*policy).Residency()), chooseAnotherPolicy)
 	return bodyFieldRefusal(routingPolicyField, message, string(*policy)), false
+}
+
+// geographyName is the place a caller reads for a geography key of shardmap.
+func geographyName(geography string) string {
+	switch geography {
+	case shardmap.GeographyUS:
+		return "the US"
+	case shardmap.GeographyEU:
+		return "the EU"
+	case shardmap.GeographyCanada:
+		return "Canada"
+	}
+	return geography
 }
 
 // getAppSettings reports which Stream app the calling app's work goes into, and whether it

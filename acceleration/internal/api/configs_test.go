@@ -3122,23 +3122,26 @@ func (s *ConfigsSuite) TestAPatchSetsAnAgentsRoutingPolicy() {
 func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnEveryWriteOnAShardedDeployment() {
 	created := s.createConfig(map[string]any{"name": "resident-" + s.utils.uuid()})
 	sharded := s.onShardedNode()
-	for _, write := range []struct{ method, path string }{
-		{http.MethodPost, "/v1/agents/configs"},
-		{http.MethodPut, "/v1/agents/configs/" + created.Id},
-		{http.MethodPatch, "/v1/agents/configs/" + created.Id},
-	} {
-		status, body := sharded.call(write.method, write.path,
-			map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": "canada_only"})
+	for _, refused := range []struct{ policy, place string }{{"canada_only", "Canada"}, {"us_only", "the US"}} {
+		for _, write := range []struct{ method, path string }{
+			{http.MethodPost, "/v1/agents/configs"},
+			{http.MethodPut, "/v1/agents/configs/" + created.Id},
+			{http.MethodPatch, "/v1/agents/configs/" + created.Id},
+		} {
+			label := write.method + " " + refused.policy
+			status, body := sharded.call(write.method, write.path,
+				map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": refused.policy})
 
-		message := s.refusedAt("routing_policy", writeAnswer{write: write.method, status: status, body: body})
-		s.Contains(message, "routing_policy canada_only keeps work in ca, and this deployment has no region there: "+
-			"choose another routing_policy", write.method)
-		s.Contains(message, "(body.routing_policy: canada_only)", write.method)
-		s.NotContains(message, "shard_routing", write.method)
-		var answered ErrorResponse
-		s.Require().NoError(json.Unmarshal(body, &answered), write.method)
-		s.Len(answered.Error.ExceptionFields, 1, write.method)
-		s.NotEmpty(answered.Error.ExceptionFields["routing_policy"], write.method)
+			message := s.refusedAt("routing_policy", writeAnswer{write: write.method, status: status, body: body})
+			reason := "routing_policy " + refused.policy + " keeps work in " + refused.place +
+				", and this deployment has no region there: choose another routing_policy"
+			s.Contains(message, reason, label)
+			s.Contains(message, "(body.routing_policy: "+refused.policy+")", label)
+			s.NotContains(message, "shard_routing", label)
+			var answered ErrorResponse
+			s.Require().NoError(json.Unmarshal(body, &answered), label)
+			s.Equal(map[string]string{"routing_policy": reason}, answered.Error.ExceptionFields, label)
+		}
 	}
 	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
