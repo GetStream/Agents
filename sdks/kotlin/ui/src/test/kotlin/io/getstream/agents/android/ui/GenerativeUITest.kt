@@ -56,7 +56,7 @@ class GenerativeUITest {
         try {
             val state = AgentSessionState.create(scope = scope) { agents.agent("orders").chat() }
             withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
-            server.socketReady.await()
+            withTimeout(5_000) { server.socketReady.await() }
 
             state.createResponse("Where is my order?")
             server.awaitResponseRequest()
