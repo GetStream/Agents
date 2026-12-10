@@ -102,10 +102,12 @@ export STREAM_ACCELERATION_CUSTOMER_ID=acme
 
 An app's front end acts for one user with a token your backend mints for them.
 `CreateUserToken` signs it with the app's secret, so it is server side only and needs
-`STREAM_API_SECRET` (a local router reached by customer id has none to sign with):
+the app's key and secret (a local router reached by customer id has none to sign with):
 
 ```go
 import (
+	"log"
+
 	"github.com/GetStream/Agents/sdks/go/client"
 	"github.com/GetStream/Agents/sdks/go/stream"
 )
