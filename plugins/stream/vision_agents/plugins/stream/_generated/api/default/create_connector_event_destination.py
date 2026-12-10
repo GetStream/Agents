@@ -107,27 +107,30 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: ConnectorEventDestinationRequest,
 ) -> Response[ConnectorEventDestinationSecret | ErrorResponse]:
-    """Forward a connector's provider events to a URL
+    """Create an event destination
 
-     Adds a URL the connector's raw provider events are forwarded to, for the deliveries of the app's own
-    provider app, such as its Slack app. A connector takes 3 destinations at most. The response carries
-    the destination's signing secret, once.
+     Creates an event destination: a URL that gets the raw provider events of the connector. The router
+    forwards only the events of a provider app of your app, for example your Slack app. A connector can
+    have 3 event destinations or fewer. The response contains the signing secret of the destination. No
+    other response contains it.
 
-    The id `stream` is the router's own events, which need no provider app: `account.balance_low` once
-    the organization's balance is at or below its warning threshold, and `account.balance_exhausted`
-    once it is at or below nothing, each sent once per crossing to every `stream` destination of every
-    app of the organization, whatever its forward. The balance they go by is what was spent: work under
-    way that has not finished does not count, so it can be above X-Stream-Balance-Micros. Any change to
-    the organization's credit re-arms them, a refund or an adjustment as much as a top-up or a grant.
-    The body is `{type, timestamp, data: {organization_id, app_id, balance_micros, threshold_micros,
-    tier}}`, and webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
+    With the connector ID `stream`, the destination gets the events of the router. These events need no
+    provider app. The router sends `account.balance_low` when the balance of the organization is at or
+    below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower.
+    The router sends each event once for each crossing, to all `stream` destinations of all apps of the
+    organization. The forward value of the destination has no effect on these events. The balance
+    includes only finished work, so it can be higher than X-Stream-Balance-Micros. After a change to the
+    credit of the organization (a top-up, a grant, a refund or an adjustment), the router can send the
+    events again. The body is `{type, timestamp, data: {organization_id, app_id, balance_micros,
+    threshold_micros, tier}}`. The webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
 
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+    A client device cannot call it.
 
     Args:
-        id (str): The connector, such as slack_bot, or stream for the router's own events.
-        body (ConnectorEventDestinationRequest): An event destination to create. An unknown field
-            is refused rather than ignored.
+        id (str): The ID of the connector, for example slack_bot. Use stream to select the events
+            of the router.
+        body (ConnectorEventDestinationRequest): An event destination to create. The router
+            refuses an unknown field.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -155,27 +158,30 @@ def sync(
     client: AuthenticatedClient | Client,
     body: ConnectorEventDestinationRequest,
 ) -> ConnectorEventDestinationSecret | ErrorResponse | None:
-    """Forward a connector's provider events to a URL
+    """Create an event destination
 
-     Adds a URL the connector's raw provider events are forwarded to, for the deliveries of the app's own
-    provider app, such as its Slack app. A connector takes 3 destinations at most. The response carries
-    the destination's signing secret, once.
+     Creates an event destination: a URL that gets the raw provider events of the connector. The router
+    forwards only the events of a provider app of your app, for example your Slack app. A connector can
+    have 3 event destinations or fewer. The response contains the signing secret of the destination. No
+    other response contains it.
 
-    The id `stream` is the router's own events, which need no provider app: `account.balance_low` once
-    the organization's balance is at or below its warning threshold, and `account.balance_exhausted`
-    once it is at or below nothing, each sent once per crossing to every `stream` destination of every
-    app of the organization, whatever its forward. The balance they go by is what was spent: work under
-    way that has not finished does not count, so it can be above X-Stream-Balance-Micros. Any change to
-    the organization's credit re-arms them, a refund or an adjustment as much as a top-up or a grant.
-    The body is `{type, timestamp, data: {organization_id, app_id, balance_micros, threshold_micros,
-    tier}}`, and webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
+    With the connector ID `stream`, the destination gets the events of the router. These events need no
+    provider app. The router sends `account.balance_low` when the balance of the organization is at or
+    below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower.
+    The router sends each event once for each crossing, to all `stream` destinations of all apps of the
+    organization. The forward value of the destination has no effect on these events. The balance
+    includes only finished work, so it can be higher than X-Stream-Balance-Micros. After a change to the
+    credit of the organization (a top-up, a grant, a refund or an adjustment), the router can send the
+    events again. The body is `{type, timestamp, data: {organization_id, app_id, balance_micros,
+    threshold_micros, tier}}`. The webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
 
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+    A client device cannot call it.
 
     Args:
-        id (str): The connector, such as slack_bot, or stream for the router's own events.
-        body (ConnectorEventDestinationRequest): An event destination to create. An unknown field
-            is refused rather than ignored.
+        id (str): The ID of the connector, for example slack_bot. Use stream to select the events
+            of the router.
+        body (ConnectorEventDestinationRequest): An event destination to create. The router
+            refuses an unknown field.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -198,27 +204,30 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: ConnectorEventDestinationRequest,
 ) -> Response[ConnectorEventDestinationSecret | ErrorResponse]:
-    """Forward a connector's provider events to a URL
+    """Create an event destination
 
-     Adds a URL the connector's raw provider events are forwarded to, for the deliveries of the app's own
-    provider app, such as its Slack app. A connector takes 3 destinations at most. The response carries
-    the destination's signing secret, once.
+     Creates an event destination: a URL that gets the raw provider events of the connector. The router
+    forwards only the events of a provider app of your app, for example your Slack app. A connector can
+    have 3 event destinations or fewer. The response contains the signing secret of the destination. No
+    other response contains it.
 
-    The id `stream` is the router's own events, which need no provider app: `account.balance_low` once
-    the organization's balance is at or below its warning threshold, and `account.balance_exhausted`
-    once it is at or below nothing, each sent once per crossing to every `stream` destination of every
-    app of the organization, whatever its forward. The balance they go by is what was spent: work under
-    way that has not finished does not count, so it can be above X-Stream-Balance-Micros. Any change to
-    the organization's credit re-arms them, a refund or an adjustment as much as a top-up or a grant.
-    The body is `{type, timestamp, data: {organization_id, app_id, balance_micros, threshold_micros,
-    tier}}`, and webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
+    With the connector ID `stream`, the destination gets the events of the router. These events need no
+    provider app. The router sends `account.balance_low` when the balance of the organization is at or
+    below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower.
+    The router sends each event once for each crossing, to all `stream` destinations of all apps of the
+    organization. The forward value of the destination has no effect on these events. The balance
+    includes only finished work, so it can be higher than X-Stream-Balance-Micros. After a change to the
+    credit of the organization (a top-up, a grant, a refund or an adjustment), the router can send the
+    events again. The body is `{type, timestamp, data: {organization_id, app_id, balance_micros,
+    threshold_micros, tier}}`. The webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
 
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+    A client device cannot call it.
 
     Args:
-        id (str): The connector, such as slack_bot, or stream for the router's own events.
-        body (ConnectorEventDestinationRequest): An event destination to create. An unknown field
-            is refused rather than ignored.
+        id (str): The ID of the connector, for example slack_bot. Use stream to select the events
+            of the router.
+        body (ConnectorEventDestinationRequest): An event destination to create. The router
+            refuses an unknown field.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -244,27 +253,30 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: ConnectorEventDestinationRequest,
 ) -> ConnectorEventDestinationSecret | ErrorResponse | None:
-    """Forward a connector's provider events to a URL
+    """Create an event destination
 
-     Adds a URL the connector's raw provider events are forwarded to, for the deliveries of the app's own
-    provider app, such as its Slack app. A connector takes 3 destinations at most. The response carries
-    the destination's signing secret, once.
+     Creates an event destination: a URL that gets the raw provider events of the connector. The router
+    forwards only the events of a provider app of your app, for example your Slack app. A connector can
+    have 3 event destinations or fewer. The response contains the signing secret of the destination. No
+    other response contains it.
 
-    The id `stream` is the router's own events, which need no provider app: `account.balance_low` once
-    the organization's balance is at or below its warning threshold, and `account.balance_exhausted`
-    once it is at or below nothing, each sent once per crossing to every `stream` destination of every
-    app of the organization, whatever its forward. The balance they go by is what was spent: work under
-    way that has not finished does not count, so it can be above X-Stream-Balance-Micros. Any change to
-    the organization's credit re-arms them, a refund or an adjustment as much as a top-up or a grant.
-    The body is `{type, timestamp, data: {organization_id, app_id, balance_micros, threshold_micros,
-    tier}}`, and webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
+    With the connector ID `stream`, the destination gets the events of the router. These events need no
+    provider app. The router sends `account.balance_low` when the balance of the organization is at or
+    below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower.
+    The router sends each event once for each crossing, to all `stream` destinations of all apps of the
+    organization. The forward value of the destination has no effect on these events. The balance
+    includes only finished work, so it can be higher than X-Stream-Balance-Micros. After a change to the
+    credit of the organization (a top-up, a grant, a refund or an adjustment), the router can send the
+    events again. The body is `{type, timestamp, data: {organization_id, app_id, balance_micros,
+    threshold_micros, tier}}`. The webhook-id is `balance:<organization>:<kind>:<granted_micros>`.
 
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+    A client device cannot call it.
 
     Args:
-        id (str): The connector, such as slack_bot, or stream for the router's own events.
-        body (ConnectorEventDestinationRequest): An event destination to create. An unknown field
-            is refused rather than ignored.
+        id (str): The ID of the connector, for example slack_bot. Use stream to select the events
+            of the router.
+        body (ConnectorEventDestinationRequest): An event destination to create. The router
+            refuses an unknown field.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

@@ -260,8 +260,9 @@ func (s *LimitsSuite) TestAGrantToAnotherOrganizationsUserIsNotFoundAndNotMade()
 	stranger := s.data.createApp()
 	s.create(map[string]any{"subject": "user", "level": "organization", "interval": "daily", "limit_micros": 1_000_000})
 
-	s.refusedAsNoSuchApp(s.serverClient.call(http.MethodPost, "/v1/spend/limits/grants",
-		map[string]any{"subject": "user", "app_id": stranger.app.ID, "user_id": "u1", "amount_micros": 5, "reason": "x"}))
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/spend/limits/grants",
+		map[string]any{"subject": "user", "app_id": stranger.app.ID, "user_id": "u1", "amount_micros": 5, "reason": "x"})
+	s.refusedAsNoSuchApp(stranger.app.ID, status, payload)
 
 	s.Empty(s.grants(""))
 }

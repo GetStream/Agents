@@ -15,13 +15,13 @@ T = TypeVar("T", bound="PlacedCall")
 class PlacedCall:
     """
     Attributes:
-        status (str): The vendor's own word for where the call is, e.g. "queued".
+        status (str): The status of the call from the vendor, for example "queued".
         vendor_call_id (str):
-        session_id (str | Unset): The session to open, with start_voice, for the call: the answered leg is routed into
-            agent:<session id>, and an agent that is not in it hears nothing when the person picks up. After
-            phone.agent_join_timeout from the answer, the router asks Stream who is in the call. If only the person is
-            there, it ends the call. If Stream does not answer, the call continues. A timeout of 0 turns this check off.
-        vendor (str | Unset): Who is placing the call.
+        session_id (str | Unset): The ID of the session for the call. The router routes the answered call into the
+            Stream call agent:<session_id>. Start the session with this ID and start_voice. If you do not, the person hears
+            nothing. If only the person is in the call a short time after the answer (10 seconds by default), the router
+            ends the call.
+        vendor (str | Unset): The vendor that places the call.
     """
 
     status: str

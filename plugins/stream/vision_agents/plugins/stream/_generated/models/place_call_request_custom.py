@@ -11,11 +11,11 @@ T = TypeVar("T", bound="PlaceCallRequestCustom")
 
 @_attrs_define
 class PlaceCallRequestCustom:
-    """Put on the Stream call, where the agent in it can read it. It is set at Stream rather than at the vendor, so every
-    vendor can carry it. phone_number is the router's own and cannot be set. A call into a session whose call already
-    carries other custom data is refused before it rings, so omit custom or use a new session. A session whose call
-    carries none, as a call an agent made itself, takes this custom. A dial that fails once its custom is on the call
-    leaves it there, and it cannot be taken off: retry into that session with the same custom, or use a new session.
+    """Custom data for the Stream call. The agent in the call can read it. It must not have the key phone_number. If the
+    call of the session already has other custom data, the response is a 400 and the phone does not ring. If the call of
+    the session has no custom data, for example a call that an agent made, the call gets this custom data. If the call
+    fails after the router sets the custom data, the data stays on the Stream call. Then use the same custom data or a
+    new session.
 
     """
 

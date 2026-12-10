@@ -15,21 +15,23 @@ T = TypeVar("T", bound="ConnectorEventDestinationSecret")
 
 @_attrs_define
 class ConnectorEventDestinationSecret:
-    """An event destination and the secret its forwards are signed with, which no other response carries.
+    """An event destination and its signing secret.
 
     Attributes:
-        destination (ConnectorEventDestination): A URL of the app's own that a connector's raw provider events are
-            forwarded to, such as Slack's block_actions or reaction_added. Each forward is a POST of the provider's body as
-            it came, with the provider's own Content-Type, signature and timestamp headers, signed on top in the Standard
-            Webhooks shape (webhook-id, webhook-timestamp, webhook-signature) with the destination's own secret. A 2xx
-            answer is taken; a 5xx, a 429 or no answer is sent again after 5 s, 5 min, 30 min and 2 h; any other answer is
-            not sent again. The provider's signature headers come only while the provider's own check would pass them: for
-            Slack, until X-Slack-Request-Timestamp is 5 minutes old, the age Slack Bolt refuses after. A forward sent later,
-            such as the retries after 5 min, 30 min and 2 h, carries Content-Type alone of them: verify it with webhook-
-            signature. webhook-id is the same for every delivery of one provider event (Slack's event_id, or trigger_id for
-            an interaction), and a digest of the body for one that names no id.
-        secret (str): The Standard Webhooks signing secret, whsec_ and 32 random bytes in base64. Shown this once: keep
-            it, no later response carries it.
+        destination (ConnectorEventDestination): A URL of your app that gets the raw provider events of a connector, for
+            example the Slack events block_actions or reaction_added. The router sends each event as a POST with the body,
+            the Content-Type and the signature and timestamp headers of the provider. The router also signs each event with
+            the secret of the destination, in the Standard Webhooks format (webhook-id, webhook-timestamp, webhook-
+            signature). After a 2xx response, the router does not send the event again. After a 5xx, a 429 or no response,
+            the router sends the event again after 5 s, 5 min, 30 min and 2 h. After other responses, the router does not
+            send the event again. The signature headers of the provider are present only while the check of the provider
+            accepts them: for Slack, until X-Slack-Request-Timestamp is 5 minutes old. A later send, for example a retry
+            after 5 min, has only the Content-Type header of the provider: verify it with webhook-signature. The webhook-id
+            is the same for all sends of one provider event. The router makes it from the event ID of the provider. For
+            Slack, it is event_id, or trigger_id for an interaction. If the event has no ID, the router makes it from the
+            body.
+        secret (str): The Standard Webhooks signing secret: whsec_ and 32 random bytes in base64. Store it: no other
+            response contains it.
     """
 
     destination: ConnectorEventDestination

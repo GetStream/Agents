@@ -601,7 +601,7 @@ func (s *DispatchSuite) TestHostedToolsForAnAgentTheAppDoesNotHaveAreRefused() {
 	refused := s.next(worker)
 	s.Equal("hosting_refused", refused["type"])
 	s.Equal("stream-suport", refused["agent_id"])
-	s.Contains(refused["reason"], "there is no agent called stream-suport")
+	s.Contains(refused["reason"], `the agent config "stream-suport" does not exist`)
 	tools, _ := s.dispatch.HostedTools(s.customerID(), "stream-suport")
 	s.Empty(tools, "a misspelled agent hosts nothing")
 }

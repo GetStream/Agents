@@ -95,14 +95,15 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[ErrorResponse | list[TimelineEntry]]:
-    """The call as it unfolded, said and measured together
+    """Get the timeline of a call
 
-     Each exchange with what was said in it and what it cost the caller in waiting: how long the answer
-    took to start, how much the agent spoke, and whether it was talked over. The timings are kept for an
-    hour; GET /v1/turns/stats keeps their percentiles.
+     Returns each turn of the call with what was said and its latencies: the time to the start of the
+    answer, the speech time of the agent, and whether the caller talked over the answer. The router
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
+    call it.
 
     Args:
-        id (str): The resource, as returned when it was created.
+        id (str): The ID of the call.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -128,14 +129,15 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
 ) -> ErrorResponse | list[TimelineEntry] | None:
-    """The call as it unfolded, said and measured together
+    """Get the timeline of a call
 
-     Each exchange with what was said in it and what it cost the caller in waiting: how long the answer
-    took to start, how much the agent spoke, and whether it was talked over. The timings are kept for an
-    hour; GET /v1/turns/stats keeps their percentiles.
+     Returns each turn of the call with what was said and its latencies: the time to the start of the
+    answer, the speech time of the agent, and whether the caller talked over the answer. The router
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
+    call it.
 
     Args:
-        id (str): The resource, as returned when it was created.
+        id (str): The ID of the call.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -156,14 +158,15 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[ErrorResponse | list[TimelineEntry]]:
-    """The call as it unfolded, said and measured together
+    """Get the timeline of a call
 
-     Each exchange with what was said in it and what it cost the caller in waiting: how long the answer
-    took to start, how much the agent spoke, and whether it was talked over. The timings are kept for an
-    hour; GET /v1/turns/stats keeps their percentiles.
+     Returns each turn of the call with what was said and its latencies: the time to the start of the
+    answer, the speech time of the agent, and whether the caller talked over the answer. The router
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
+    call it.
 
     Args:
-        id (str): The resource, as returned when it was created.
+        id (str): The ID of the call.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -187,14 +190,15 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
 ) -> ErrorResponse | list[TimelineEntry] | None:
-    """The call as it unfolded, said and measured together
+    """Get the timeline of a call
 
-     Each exchange with what was said in it and what it cost the caller in waiting: how long the answer
-    took to start, how much the agent spoke, and whether it was talked over. The timings are kept for an
-    hour; GET /v1/turns/stats keeps their percentiles.
+     Returns each turn of the call with what was said and its latencies: the time to the start of the
+    answer, the speech time of the agent, and whether the caller talked over the answer. The router
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
+    call it.
 
     Args:
-        id (str): The resource, as returned when it was created.
+        id (str): The ID of the call.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

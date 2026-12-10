@@ -64,7 +64,7 @@ func (s *SyncSuite) TestASyncLeavingOutConnectorsWithoutConnectorsIsRefused() {
 			"left_out_connectors": []map[string]any{leftOut("issues", "company")}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "left_out_connectors goes with connectors")
+	s.Contains(failure, "connectors must be set if left_out_connectors is not empty")
 	s.Empty(s.configsNamed("support"))
 }
 

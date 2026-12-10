@@ -16,18 +16,18 @@ T = TypeVar("T", bound="UserPolicyInput")
 
 @_attrs_define
 class UserPolicyInput:
-    """One end user's own policy, which holds a quota only.
+    """An end user's own policy. It has only a quota.
 
     Attributes:
-        quota (Quota | Unset): What one end user may spend in a UTC day. Each number is the first set of the user's own
-            (/v1/policies/users/{user_id}), the app's, the organization's and the router's default. A quota set here counts
-            everything recorded with the user: what their devices ask for and what the app's backend asks for in their name.
-            (An app's quota counted devices only before; the router's default still does.) A quota set here is counted per
-            user only, never by the address a device calls from, which many users can share; the router's default counts a
-            device by its address as well, an IPv6 address by its /64. A turn is counted on the day of the user who sent it.
-            A request over the limit is a 429 rate_limited with Retry-After, whose message names the quota (user <id>, every
-            user of app <id>, every user of organization <id>), and a counted request carries X-Quota-Limit, X-Quota-
-            Remaining and X-Quota-Reset.
+        quota (Quota | Unset): The maximum use of one end user in a UTC day. For each value, the router uses the first
+            level that has a value: the user policy (/v1/policies/users/{user_id}), then the app policy, then the
+            organization policy, then the default of the router. For a quota in a policy, the router counts all use of the
+            user: the requests of their devices and of the app backend for the user. For a quota in a policy, the router
+            counts only by user. For the default of the router, the router counts only the requests of devices. It also
+            counts by the IP address of the device, and an IPv6 address by its /64. In a session that the app backend
+            opened, a turn counts toward the quota of the user who sent it, on the UTC day of the turn. A request above the
+            quota gets a 429 rate_limited with Retry-After. The message contains the quota that applies. A counted request
+            has the headers X-Quota-Limit, X-Quota-Remaining and X-Quota-Reset.
     """
 
     quota: Quota | Unset = UNSET

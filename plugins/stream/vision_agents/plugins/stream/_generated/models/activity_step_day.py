@@ -16,9 +16,9 @@ T = TypeVar("T", bound="ActivityStepDay")
 class ActivityStepDay:
     """
     Attributes:
-        first_answered (datetime.date): The UTC day, YYYY-MM-DD, of the first request answered in the step's area, over
-            every day recorded, not only from since on.
-        step (ActivityStepDayStep): The step, one of furthest_step's but none and steady_use.
+        first_answered (datetime.date): The UTC day of the first answered request in the area of the step, as YYYY-MM-
+            DD. It can be before since.
+        step (ActivityStepDayStep): The step: a value of furthest_step except none and steady_use.
     """
 
     first_answered: datetime.date

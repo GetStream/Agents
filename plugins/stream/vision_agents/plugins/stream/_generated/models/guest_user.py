@@ -21,17 +21,20 @@ class GuestUser:
     """
     Attributes:
         id (str):
-        token (str): A Stream user token for this guest, which is what the chat and video SDKs connect with. It carries
-            role guest, so an app that has turned guests off refuses it.
+        token (str): A Stream user token for the guest, for the chat and video SDKs. The user has the role guest in
+            Stream. If the deployment records guests and the app turns off guests, the router refuses the token.
         custom (GuestUserCustom | Unset):
-        expires_at (datetime.datetime | Unset): When the token stops working. A guest coming back after it asks for
-            another.
+        expires_at (datetime.datetime | Unset): The time when the token expires. After it, a returning guest must get a
+            new token.
         name (str | Unset):
-        refresh_secret (str | Unset): What this guest sends back, with their id, to be given a fresh token once this one
-            has expired. Keep it where the token is kept. It works once: every answer to it carries the next one, so store
-            it each time. It stops working 30 days after it was handed out, and once an already spent one is presented
-            again, which clears the guest's secrets. Absent where the deployment records no guests, and from a refresh made
-            with the guest's own token while they already hold one, which keeps working.
+        refresh_secret (str | Unset): The secret that the guest sends with their ID to get a new token after this token
+            expires. Store it with the token. It works once, and each response to it has the next secret, so store it each
+            time. It expires 30 days after the router gives it. If a used secret comes again within 30 seconds of its use,
+            the router creates a new guest and the secret of the guest stays valid. If a used secret comes again later, the
+            router removes all secrets of the guest. Then only the app backend can give the guest a new secret. It is absent
+            if the deployment does not record guests. It is absent after a refresh with the guest's own token while the
+            guest has a secret: that secret stays valid. It is also absent after a refresh with the guest's own token when
+            the router removed all secrets of the guest.
     """
 
     id: str

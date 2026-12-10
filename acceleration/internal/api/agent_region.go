@@ -139,7 +139,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 		return APIError{}, true, nil
 	}
 	parts := strings.Join(unmet, "; ")
-	return invalidRequest(fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, parts)).
+	return invalidRequest(fmt.Sprintf("this deployment cannot do part of the work of the agent in the region %q: %s", region, parts)).
 		WithExceptionFields(map[string]string{"region": parts}), false, nil
 }
 

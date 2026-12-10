@@ -23,12 +23,12 @@ class AgentResponseItem:
     Attributes:
         at (datetime.datetime):
         kind (AgentResponseItemKind):
-        ordinal (int): The position within the response, assigned by the writer rather than by the database, so items
-            keep the order they happened in.
+        ordinal (int): The position of the item in the response.
         response_id (str):
-        payload (AgentResponseItemPayload | Unset): Whatever the kind carries that text cannot: a tool's arguments, a
-            guardrail's reason, the id that ties a call to its result. A tool item whose output a tool output retention took
-            out has redacted: true, no arguments and no text, and error: redacted in place of an error's wording.
+        payload (AgentResponseItemPayload | Unset): The data of the item that the text field cannot contain, for example
+            the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result. If a tool
+            output retention removed the output of a tool item, the payload has redacted: true and no arguments. The item
+            has no text. If the tool of a redacted item failed, the payload has error: redacted.
         session_id (str | Unset):
         text (str | Unset):
         tool_name (str | Unset):

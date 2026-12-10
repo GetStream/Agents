@@ -11,20 +11,20 @@ use GetStream\VisionAgents\Json;
 final readonly class FloorCheck
 {
     public function __construct(
-        // Whether the router acted on the ruling: with the floor free, the caller's turn ended on this check; while t...
+        // If true, the router acted on the ruling. With the floor free, the turn of the caller ended on this check. W...
         public bool $acted,
-        // When the check was asked.
+        // The time of the check.
         public \DateTimeImmutable $at,
         public FloorCheckKind|string $kind,
-        // The round trip to the chorus-asr server.
+        // The round-trip time to the chorus-asr server.
         public float $latencyMs,
         public FloorRuling $ruling,
-        // The probability of each answer, in the order the model was offered them: respond, wait, clarify and ignore...
+        // The probability of each answer, in the order that the model got them. At a pause, the answers are respond,...
         /** @var list<FloorOption>|null */
         public ?array $options = null,
-        // How far into the caller's pause the check was asked. Absent for a check asked while they talked on over the...
+        // The time from the start of the pause of the caller to the check. It is absent for a check while the caller...
         public ?float $pausedMs = null,
-        // The end-of-turn point or preset the check was read by. Absent over the agent, where there is no bar.
+        // The end-of-turn point or preset of the check. It is absent for a check over the agent.
         public ?string $point = null,
     ) {
     }

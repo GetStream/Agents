@@ -17,13 +17,12 @@ class SpendBucket:
     """
     Attributes:
         bucket (datetime.datetime):
-        cost_micros_total (int): Millionths of a dollar, priced from the configured rates.
+        cost_micros_total (int): The cost, in millionths of a US dollar.
         request_count (int):
-        value (str): The modality or label value this row is for. "other" with other true is everything outside the
-            biggest few, and the empty string is spend carrying no such label at all, so a customer that labels only part of
-            its traffic can see which part. Example: support.
-        other (bool | Unset): True on the row that is everything outside the biggest few, summed. Its value is "other",
-            which a label can also have: a label of that value is a row of its own, without other.
+        value (str): The value of the group_by grouping for the row, for example a modality or a label value. The empty
+            string is the spend with no value for the grouping. Example: support.
+        other (bool | Unset): If true, the row is the sum of all values that do not have their own series. Its value is
+            "other". A label value "other" that has its own series has other not set.
     """
 
     bucket: datetime.datetime

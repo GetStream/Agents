@@ -216,7 +216,7 @@ func (s *SlackChannelSuite) TestNoRequestReadsAThreadChannelsMessages() {
 	s.Equal(http.StatusForbidden, s.readConversation(s.client, channel, "/messages").status)
 	read := s.readConversation(s.serverClient, channel, "/messages")
 	s.Equal(http.StatusBadRequest, read.status)
-	s.Equal("invalid conversation channel", read.error.Message)
+	s.Equal("the conversation channel is not valid", read.error.Message)
 }
 
 // TestReadingACommandInAThreadChannelIsAnsweredAsForAnUnknownChannel.
@@ -266,9 +266,9 @@ func (s *SlackChannelSuite) TestABackendDoesNotForkAThreadChannelsRunningSession
 		ForkSessionRequest{Messages: pointerTo(false)})
 
 	s.Equal(http.StatusBadRequest, carried)
-	s.Equal("a thread channel's conversation is not forked", carriedFailure)
+	s.Equal("the conversation of a thread channel cannot be forked", carriedFailure)
 	s.Equal(http.StatusBadRequest, fresh)
-	s.Equal("a thread channel's conversation is not forked", freshFailure)
+	s.Equal("the conversation of a thread channel cannot be forked", freshFailure)
 }
 
 // TestABackendDoesNotForkAThreadChannelsSessionThatEnded: from its stored row either. The
@@ -281,7 +281,7 @@ func (s *SlackChannelSuite) TestABackendDoesNotForkAThreadChannelsSessionThatEnd
 		ForkSessionRequest{Messages: pointerTo(false)})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("a thread channel's conversation is not forked", failure)
+	s.Equal("the conversation of a thread channel cannot be forked", failure)
 }
 
 // TestABackendDoesNotReopenAThreadChannelsSessionThatEnded: a chat that ended is carried on
@@ -295,7 +295,7 @@ func (s *SlackChannelSuite) TestABackendDoesNotReopenAThreadChannelsSessionThatE
 		CreateResponseRequest{Text: "and the deploy?"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("invalid conversation channel", failure)
+	s.Equal("the conversation channel is not valid", failure)
 }
 
 // TestASessionIsNotNamedAfterAThreadChannel: a session's channel is named after it, so an id a

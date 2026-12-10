@@ -105,25 +105,17 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: CreateResponseRequest,
 ) -> Response[AgentResponse | ErrorResponse]:
-    """Ask the agent something and get a handle on the answer
+    """Create a response
 
-     The same thing respond does, with an id back. That is the whole difference and the reason this
-    exists: respond returns nothing, so a caller that wants to follow one particular turn has to watch
-    the socket and guess which events belong to it. With an id it can ask for that turn's items instead.
-    It returns as soon as the turn has started, not when it has finished. A model takes seconds and a
-    request that waited them out would time out on anything long enough to be worth asking.
-    A voice note in audio is transcribed before the turn starts, and what was said is the question,
-    after any text. A voice note that cannot be heard is refused and no turn starts.
-    With replaces, in a conversation kept in Stream Chat, it regenerates or edits an earlier response
-    instead of asking something new. No text answers the replaced response's question again, beside its
-    reply; text asks it in place of that question. Chat hides the conversation from there on, which is
-    kept as a branch (listResponseSiblings, getResponseBranch, activateResponse), and the answer says
-    where the channel was rewound to (rewound_to), so the acting device prunes its view at once. A
-    request_id is required, and images, audio, videos and ui_action cannot go with replaces. A
-    conversation has at most 100 edit and regenerate points; past them it is a 409 branch_limit_reached.
+     Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
+    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
+    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
+    then hides the later messages, and the router stores them as a branch. If the conversation has the
+    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
-        id (str): The session, as returned when it was created.
+        id (str): The ID of the session.
         body (CreateResponseRequest):
 
     Raises:
@@ -152,25 +144,17 @@ def sync(
     client: AuthenticatedClient | Client,
     body: CreateResponseRequest,
 ) -> AgentResponse | ErrorResponse | None:
-    """Ask the agent something and get a handle on the answer
+    """Create a response
 
-     The same thing respond does, with an id back. That is the whole difference and the reason this
-    exists: respond returns nothing, so a caller that wants to follow one particular turn has to watch
-    the socket and guess which events belong to it. With an id it can ask for that turn's items instead.
-    It returns as soon as the turn has started, not when it has finished. A model takes seconds and a
-    request that waited them out would time out on anything long enough to be worth asking.
-    A voice note in audio is transcribed before the turn starts, and what was said is the question,
-    after any text. A voice note that cannot be heard is refused and no turn starts.
-    With replaces, in a conversation kept in Stream Chat, it regenerates or edits an earlier response
-    instead of asking something new. No text answers the replaced response's question again, beside its
-    reply; text asks it in place of that question. Chat hides the conversation from there on, which is
-    kept as a branch (listResponseSiblings, getResponseBranch, activateResponse), and the answer says
-    where the channel was rewound to (rewound_to), so the acting device prunes its view at once. A
-    request_id is required, and images, audio, videos and ui_action cannot go with replaces. A
-    conversation has at most 100 edit and regenerate points; past them it is a 409 branch_limit_reached.
+     Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
+    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
+    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
+    then hides the later messages, and the router stores them as a branch. If the conversation has the
+    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
-        id (str): The session, as returned when it was created.
+        id (str): The ID of the session.
         body (CreateResponseRequest):
 
     Raises:
@@ -194,25 +178,17 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: CreateResponseRequest,
 ) -> Response[AgentResponse | ErrorResponse]:
-    """Ask the agent something and get a handle on the answer
+    """Create a response
 
-     The same thing respond does, with an id back. That is the whole difference and the reason this
-    exists: respond returns nothing, so a caller that wants to follow one particular turn has to watch
-    the socket and guess which events belong to it. With an id it can ask for that turn's items instead.
-    It returns as soon as the turn has started, not when it has finished. A model takes seconds and a
-    request that waited them out would time out on anything long enough to be worth asking.
-    A voice note in audio is transcribed before the turn starts, and what was said is the question,
-    after any text. A voice note that cannot be heard is refused and no turn starts.
-    With replaces, in a conversation kept in Stream Chat, it regenerates or edits an earlier response
-    instead of asking something new. No text answers the replaced response's question again, beside its
-    reply; text asks it in place of that question. Chat hides the conversation from there on, which is
-    kept as a branch (listResponseSiblings, getResponseBranch, activateResponse), and the answer says
-    where the channel was rewound to (rewound_to), so the acting device prunes its view at once. A
-    request_id is required, and images, audio, videos and ui_action cannot go with replaces. A
-    conversation has at most 100 edit and regenerate points; past them it is a 409 branch_limit_reached.
+     Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
+    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
+    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
+    then hides the later messages, and the router stores them as a branch. If the conversation has the
+    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
-        id (str): The session, as returned when it was created.
+        id (str): The ID of the session.
         body (CreateResponseRequest):
 
     Raises:
@@ -239,25 +215,17 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: CreateResponseRequest,
 ) -> AgentResponse | ErrorResponse | None:
-    """Ask the agent something and get a handle on the answer
+    """Create a response
 
-     The same thing respond does, with an id back. That is the whole difference and the reason this
-    exists: respond returns nothing, so a caller that wants to follow one particular turn has to watch
-    the socket and guess which events belong to it. With an id it can ask for that turn's items instead.
-    It returns as soon as the turn has started, not when it has finished. A model takes seconds and a
-    request that waited them out would time out on anything long enough to be worth asking.
-    A voice note in audio is transcribed before the turn starts, and what was said is the question,
-    after any text. A voice note that cannot be heard is refused and no turn starts.
-    With replaces, in a conversation kept in Stream Chat, it regenerates or edits an earlier response
-    instead of asking something new. No text answers the replaced response's question again, beside its
-    reply; text asks it in place of that question. Chat hides the conversation from there on, which is
-    kept as a branch (listResponseSiblings, getResponseBranch, activateResponse), and the answer says
-    where the channel was rewound to (rewound_to), so the acting device prunes its view at once. A
-    request_id is required, and images, audio, videos and ui_action cannot go with replaces. A
-    conversation has at most 100 edit and regenerate points; past them it is a 409 branch_limit_reached.
+     Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
+    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
+    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
+    then hides the later messages, and the router stores them as a branch. If the conversation has the
+    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
-        id (str): The session, as returned when it was created.
+        id (str): The ID of the session.
         body (CreateResponseRequest):
 
     Raises:

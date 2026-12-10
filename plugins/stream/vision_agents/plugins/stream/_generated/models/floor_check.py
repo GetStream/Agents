@@ -22,23 +22,23 @@ T = TypeVar("T", bound="FloorCheck")
 class FloorCheck:
     """
     Attributes:
-        acted (bool): Whether the router acted on the ruling: with the floor free, the caller's turn ended on this
-            check; while the agent talked, its stop or shorten was handed to the agent, which may still talk on over its own
-            echo or a murmur, or the turn ended on it. False for a ruling to go on, and for one the router let go of, as for
-            words since replaced.
-        at (datetime.datetime): When the check was asked.
-        kind (FloorCheckKind): What a chorus-asr floor-control check asked: pause, with the floor free, whether the
-            caller has finished; over_agent, while the agent was talking, whether the caller stops or shortens it, at a
-            pause or while they talked on.
-        latency_ms (float): The round trip to the chorus-asr server.
+        acted (bool): If true, the router acted on the ruling. With the floor free, the turn of the caller ended on this
+            check. While the agent talked, the router sent the stop or shorten to the agent, or the turn ended on it. The
+            agent can continue to talk over its own echo or a quiet sound. It is false for a ruling to continue, and for a
+            ruling that the router dropped, for example about words that changed.
+        at (datetime.datetime): The time of the check.
+        kind (FloorCheckKind): The decision that a chorus-asr floor-control check must make. With pause, the floor is
+            free, and the check finds whether the caller finished. With over_agent, the agent talks, and the check finds
+            whether the caller makes the agent stop or shorten its reply, at a pause or while the caller talks.
+        latency_ms (float): The round-trip time to the chorus-asr server.
         ruling (FloorRuling):
-        options (list[FloorOption] | Unset): The probability of each answer, in the order the model was offered them:
-            respond, wait, clarify and ignore at a pause; stop, shorten, continue and ignore over the agent; then cannot and
-            each of the agent's tools, those of at least 0.01. Absent from a server that does not report them.
-        paused_ms (float | Unset): How far into the caller's pause the check was asked. Absent for a check asked while
-            they talked on over the agent.
-        point (str | Unset): The end-of-turn point or preset the check was read by. Absent over the agent, where there
-            is no bar.
+        options (list[FloorOption] | Unset): The probability of each answer, in the order that the model got them. At a
+            pause, the answers are respond, wait, clarify and ignore. Over the agent, they are stop, shorten, continue and
+            ignore. Then come cannot and the tools of the agent. The list has only the answers with a probability of 0.01 or
+            higher. It is absent if the server does not send the probabilities.
+        paused_ms (float | Unset): The time from the start of the pause of the caller to the check. It is absent for a
+            check while the caller talked over the agent.
+        point (str | Unset): The end-of-turn point or preset of the check. It is absent for a check over the agent.
     """
 
     acted: bool

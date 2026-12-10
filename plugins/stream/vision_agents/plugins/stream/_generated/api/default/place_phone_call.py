@@ -100,13 +100,15 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: PlaceCallRequest,
 ) -> Response[ErrorResponse | PlacedCall]:
-    """Place an outbound call and bridge it into a Stream call
+    """Place a phone call
 
-     Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out. A number that the router does not call, for example
-    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
-    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
-    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
+     Places an outbound call from one of your phone numbers. The vendor calls the person and connects the
+    answered call to the Stream call of the session. If the router refuses to call the number, the
+    response is a 403 with the code call_refused. An example is the number of a person who opted out. If
+    a sandboxed app used all its call minutes for the day, the response is a 403 with the code
+    sandbox_minutes_reached. If the vendor did not confirm the call, the response is a 503 with the code
+    call_not_confirmed. The call can still ring. Do not place it again at once. A client device cannot
+    call it.
 
     Args:
         body (PlaceCallRequest):
@@ -135,13 +137,15 @@ def sync(
     client: AuthenticatedClient | Client,
     body: PlaceCallRequest,
 ) -> ErrorResponse | PlacedCall | None:
-    """Place an outbound call and bridge it into a Stream call
+    """Place a phone call
 
-     Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out. A number that the router does not call, for example
-    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
-    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
-    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
+     Places an outbound call from one of your phone numbers. The vendor calls the person and connects the
+    answered call to the Stream call of the session. If the router refuses to call the number, the
+    response is a 403 with the code call_refused. An example is the number of a person who opted out. If
+    a sandboxed app used all its call minutes for the day, the response is a 403 with the code
+    sandbox_minutes_reached. If the vendor did not confirm the call, the response is a 503 with the code
+    call_not_confirmed. The call can still ring. Do not place it again at once. A client device cannot
+    call it.
 
     Args:
         body (PlaceCallRequest):
@@ -165,13 +169,15 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: PlaceCallRequest,
 ) -> Response[ErrorResponse | PlacedCall]:
-    """Place an outbound call and bridge it into a Stream call
+    """Place a phone call
 
-     Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out. A number that the router does not call, for example
-    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
-    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
-    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
+     Places an outbound call from one of your phone numbers. The vendor calls the person and connects the
+    answered call to the Stream call of the session. If the router refuses to call the number, the
+    response is a 403 with the code call_refused. An example is the number of a person who opted out. If
+    a sandboxed app used all its call minutes for the day, the response is a 403 with the code
+    sandbox_minutes_reached. If the vendor did not confirm the call, the response is a 503 with the code
+    call_not_confirmed. The call can still ring. Do not place it again at once. A client device cannot
+    call it.
 
     Args:
         body (PlaceCallRequest):
@@ -198,13 +204,15 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: PlaceCallRequest,
 ) -> ErrorResponse | PlacedCall | None:
-    """Place an outbound call and bridge it into a Stream call
+    """Place a phone call
 
-     Stream's SIP is inbound only, so the vendor originates the call and connects it to a trunk the agent
-    is already on, rather than Stream dialling out. A number that the router does not call, for example
-    the number of a person who opted out, is a 403 `call_refused`. A call from a sandboxed app that used
-    all its call minutes for the day is a 403 `sandbox_minutes_reached`. A call that the vendor did not
-    confirm is a 503 `call_not_confirmed`. The call can still ring. Do not place it again at once.
+     Places an outbound call from one of your phone numbers. The vendor calls the person and connects the
+    answered call to the Stream call of the session. If the router refuses to call the number, the
+    response is a 403 with the code call_refused. An example is the number of a person who opted out. If
+    a sandboxed app used all its call minutes for the day, the response is a 403 with the code
+    sandbox_minutes_reached. If the vendor did not confirm the call, the response is a 503 with the code
+    call_not_confirmed. The call can still ring. Do not place it again at once. A client device cannot
+    call it.
 
     Args:
         body (PlaceCallRequest):

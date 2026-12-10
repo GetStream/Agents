@@ -11,9 +11,9 @@ use GetStream\VisionAgents\Json;
 final readonly class ActivityStepDay
 {
     public function __construct(
-        // The UTC day, YYYY-MM-DD, of the first request answered in the step's area, over every day recorded, not onl...
+        // The UTC day of the first answered request in the area of the step, as YYYY-MM-DD. It can be before since.
         public string $firstAnswered,
-        // The step, one of furthest_step's but none and steady_use.
+        // The step: a value of furthest_step except none and steady_use.
         public string $step,
     ) {
     }

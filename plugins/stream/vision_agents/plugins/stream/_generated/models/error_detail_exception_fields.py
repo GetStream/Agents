@@ -11,11 +11,10 @@ T = TypeVar("T", bound="ErrorDetailExceptionFields")
 
 @_attrs_define
 class ErrorDetailExceptionFields:
-    """The fields of the request that the failure is about. It is present with any code when the failure is about one or
-    more fields. Each key is the path of a field in the JSON of the request. The path is the names of the field and of
-    the objects that contain it, joined with dots. An array index is a name in the path (skills.0.name). The path of a
-    query parameter starts with query. (query.limit). Each value is a text to show at that field. Most values are a
-    sentence for a person.
+    """The fields of the request that caused the failure. It can be present with any code. Each key is the path of a field
+    in the JSON of the request. The path is the names of the field and of the objects that contain it, joined with dots.
+    An array index is a part of the path, for example skills.0.name. The path of a query parameter starts with "query.",
+    for example query.limit. Each value is a text to show at that field. Most values are a sentence for a person.
 
     """
 

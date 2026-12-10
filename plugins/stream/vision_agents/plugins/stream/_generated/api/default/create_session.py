@@ -100,14 +100,11 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: CreateSessionRequest,
 ) -> Response[ErrorResponse | Session]:
-    """Join a call as a voice agent
+    """Create a session
 
-     The whole conversation runs here: the agent joins the call, transcribes what it hears, answers it
-    and speaks back, all through the routers. The caller keeps the session id and watches the
-    conversation over the events socket.
-    It returns once the agent is in the call, so a session that comes back is one that is already
-    listening. Tools declared here are the caller's own: the model asks for them over the events socket
-    and waits for the caller to answer.
+     Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
+    the call. The router sends each call of a tool that you declare in the request to the events socket.
+    The caller answers each call. A client device can call it.
 
     Args:
         body (CreateSessionRequest):
@@ -136,14 +133,11 @@ def sync(
     client: AuthenticatedClient | Client,
     body: CreateSessionRequest,
 ) -> ErrorResponse | Session | None:
-    """Join a call as a voice agent
+    """Create a session
 
-     The whole conversation runs here: the agent joins the call, transcribes what it hears, answers it
-    and speaks back, all through the routers. The caller keeps the session id and watches the
-    conversation over the events socket.
-    It returns once the agent is in the call, so a session that comes back is one that is already
-    listening. Tools declared here are the caller's own: the model asks for them over the events socket
-    and waits for the caller to answer.
+     Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
+    the call. The router sends each call of a tool that you declare in the request to the events socket.
+    The caller answers each call. A client device can call it.
 
     Args:
         body (CreateSessionRequest):
@@ -167,14 +161,11 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: CreateSessionRequest,
 ) -> Response[ErrorResponse | Session]:
-    """Join a call as a voice agent
+    """Create a session
 
-     The whole conversation runs here: the agent joins the call, transcribes what it hears, answers it
-    and speaks back, all through the routers. The caller keeps the session id and watches the
-    conversation over the events socket.
-    It returns once the agent is in the call, so a session that comes back is one that is already
-    listening. Tools declared here are the caller's own: the model asks for them over the events socket
-    and waits for the caller to answer.
+     Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
+    the call. The router sends each call of a tool that you declare in the request to the events socket.
+    The caller answers each call. A client device can call it.
 
     Args:
         body (CreateSessionRequest):
@@ -201,14 +192,11 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: CreateSessionRequest,
 ) -> ErrorResponse | Session | None:
-    """Join a call as a voice agent
+    """Create a session
 
-     The whole conversation runs here: the agent joins the call, transcribes what it hears, answers it
-    and speaks back, all through the routers. The caller keeps the session id and watches the
-    conversation over the events socket.
-    It returns once the agent is in the call, so a session that comes back is one that is already
-    listening. Tools declared here are the caller's own: the model asks for them over the events socket
-    and waits for the caller to answer.
+     Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
+    the call. The router sends each call of a tool that you declare in the request to the events socket.
+    The caller answers each call. A client device can call it.
 
     Args:
         body (CreateSessionRequest):

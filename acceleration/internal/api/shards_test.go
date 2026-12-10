@@ -250,7 +250,7 @@ func (s *CrossShardSessionSuite) TestASessionLivingInAShardNoNodeAnswersIsUnavai
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal(codeShardUnavailable, answered.Error.Code)
-	s.Equal("the region this session lives in could not be reached", answered.Error.Message)
+	s.Equal("the region of the session is not available now", answered.Error.Message)
 }
 
 // Defect: the logs of a session stored in another shard are read here, from rows this shard does
@@ -642,7 +642,7 @@ func (s *ShardRowsSuite) TestARegionNoShardIsNamedIsRefused() {
 		status, message := s.serverClient.failure(http.MethodGet, path, nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Equal(errUnknownRegion.Message, message, path)
+		s.Equal(`the region "nowhere" does not exist in this deployment`, message, path)
 	}
 }
 
@@ -751,7 +751,7 @@ func (s *CallShardSuite) TestACallAnotherShardAnsweredIsItsCustomersHereToo() {
 
 	status, payload := callInto(theirs)
 	s.Equal(http.StatusConflict, status, payload)
-	s.Contains(payload, "session_id is taken")
+	s.Contains(payload, "the session_id is already in use")
 	s.Equal(http.StatusConflict, s.serverClient.do(http.MethodPost, "/v1/agents/sessions", textSession(&theirs), nil))
 	status, payload = callInto(mine)
 	s.Equal(http.StatusServiceUnavailable, status, payload)

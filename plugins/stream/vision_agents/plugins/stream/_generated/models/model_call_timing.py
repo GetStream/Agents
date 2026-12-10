@@ -20,24 +20,24 @@ class ModelCallTiming:
         provider (str):
         started_at (datetime.datetime):
         success (bool):
-        duration_ms (float | Unset): Request to completed response or failed create.
-        error_code (str | Unset): Why the request did not run to its end, absent when success is true. cancelled is a
-            request its caller closed first: a superseded flow decision, a barge-in or the losing attempt of a hedged
-            request. It is no provider failure, and its tokens are still billed. A hedged request's first attempt that had
-            said nothing when the other answered is timeout instead. key_refused is the vendor refusing the key the app
-            keeps for it (BYOK), and the router's own instance of the model was asked next. refused is a response the prompt
-            injection screen refused: the provider answered as asked, so it is no failure of the provider's either. Any
-            other code, timeout included, is a failure and counts against the provider's health, unless it was on the app's
-            own key.
-        error_message (str | Unset): What the failure said, absent when success is true: for a provider that answered
-            with an error, the start of its body. Bearer tokens, API keys, authorization headers and URL credentials in it
-            are redacted, and a long one is cut short. Absent for a failure that said nothing, and for a request recorded
-            before the router kept it.
+        duration_ms (float | Unset): The time from the request to the complete response or to the failure.
+        error_code (str | Unset): The reason that the request did not complete. It is absent if success is true. With
+            cancelled, the router stopped the request before its end, for example for a superseded flow decision, a barge-in
+            or the slower attempt of a hedged request. A cancelled request is not a failure of the provider, and its tokens
+            are billed. With timeout, the request did not complete in its time limit. For example, the first attempt of a
+            hedged request sent no output before the other attempt answered. With key_refused, the vendor refused the key of
+            the app (BYOK), and the router then used its own instance of the model. With refused, the prompt injection
+            screen refused the response. It is not a failure of the provider. All other codes, timeout included, are
+            failures and count against the health of the provider, unless the request used the key of the app.
+        error_message (str | Unset): The text of the failure. It is absent if success is true. For a provider that
+            answered with an error, it is the start of the response body. The router removes bearer tokens, API keys,
+            authorization headers and URL credentials, and cuts a long text. It is absent for a failure with no text and for
+            old requests.
         input_tokens (int | Unset):
-        operation_id (str | Unset): Response ID for this operation; retries can share an ID.
+        operation_id (str | Unset): The response ID of the operation. Retries can have the same ID.
         output_tokens (int | Unset):
-        purpose (str | Unset): reply, flow or subagent.
-        ttft_ms (float | Unset): Request to first token.
+        purpose (str | Unset): The purpose of the request, for example "reply", "flow" or "subagent".
+        ttft_ms (float | Unset): The time from the request to the first token.
     """
 
     model: str

@@ -95,13 +95,12 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: SpeechRequest,
 ) -> Response[ErrorResponse | Speech]:
-    """Speak a whole text into one audio file, off the live path
+    """Synthesize a text into an audio file
 
-     The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same reason
-    transcription is - an audiobook is not a conversation, and nothing is waiting to hear the first
-    chunk. With inline true it is answered at once instead: the 202 body carries the audio and nothing
-    is stored, the cheap way to check that synthesis works on an app (at most 16000 characters, no
-    callback, 90 seconds; see SpeechRequest.inline). Speech.voice says which voice spoke it.
+     Creates a job that converts a whole text into one audio file. The response has the ID of the job.
+    Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
+    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
+    result has the voice that the router used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
@@ -130,13 +129,12 @@ def sync(
     client: AuthenticatedClient | Client,
     body: SpeechRequest,
 ) -> ErrorResponse | Speech | None:
-    """Speak a whole text into one audio file, off the live path
+    """Synthesize a text into an audio file
 
-     The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same reason
-    transcription is - an audiobook is not a conversation, and nothing is waiting to hear the first
-    chunk. With inline true it is answered at once instead: the 202 body carries the audio and nothing
-    is stored, the cheap way to check that synthesis works on an app (at most 16000 characters, no
-    callback, 90 seconds; see SpeechRequest.inline). Speech.voice says which voice spoke it.
+     Creates a job that converts a whole text into one audio file. The response has the ID of the job.
+    Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
+    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
+    result has the voice that the router used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
@@ -160,13 +158,12 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: SpeechRequest,
 ) -> Response[ErrorResponse | Speech]:
-    """Speak a whole text into one audio file, off the live path
+    """Synthesize a text into an audio file
 
-     The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same reason
-    transcription is - an audiobook is not a conversation, and nothing is waiting to hear the first
-    chunk. With inline true it is answered at once instead: the 202 body carries the audio and nothing
-    is stored, the cheap way to check that synthesis works on an app (at most 16000 characters, no
-    callback, 90 seconds; see SpeechRequest.inline). Speech.voice says which voice spoke it.
+     Creates a job that converts a whole text into one audio file. The response has the ID of the job.
+    Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
+    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
+    result has the voice that the router used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
@@ -193,13 +190,12 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: SpeechRequest,
 ) -> ErrorResponse | Speech | None:
-    """Speak a whole text into one audio file, off the live path
+    """Synthesize a text into an audio file
 
-     The non-realtime half of text-to-speech: a chapter in, a file out. A job for the same reason
-    transcription is - an audiobook is not a conversation, and nothing is waiting to hear the first
-    chunk. With inline true it is answered at once instead: the 202 body carries the audio and nothing
-    is stored, the cheap way to check that synthesis works on an app (at most 16000 characters, no
-    callback, 90 seconds; see SpeechRequest.inline). Speech.voice says which voice spoke it.
+     Creates a job that converts a whole text into one audio file. The response has the ID of the job.
+    Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
+    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
+    result has the voice that the router used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
