@@ -171,15 +171,21 @@ func (s *MirrorSuite) TestAMissingFieldIsWrittenAtZero() {
 }
 
 func (s *MirrorSuite) TestOldWindowFieldsAreDropped() {
-	day := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	// The days end today: the key expires Retention after its newest window ends, so days
+	// further back would have Redis drop the whole key before it is read.
+	day := time.Now().UTC().AddDate(0, 0, -2)
 	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day, 1), s.window(usage.Monthly, day.AddDate(0, -2, 0), 7)})
 	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day.AddDate(0, 0, 1), 2)})
 	s.mirror.Write(s.ctx, []ledger.UsageWindow{s.window(usage.Daily, day.AddDate(0, 0, 2), 3)})
 
+	field := func(interval usage.Interval, at time.Time) string {
+		start, _ := usage.Window(interval, at)
+		return usage.Field(interval, start)
+	}
 	s.Equal(map[string]string{
-		"daily:20261021":   "2",
-		"daily:20261022":   "3",
-		"monthly:20260801": "7",
+		field(usage.Daily, day.AddDate(0, 0, 1)):    "2",
+		field(usage.Daily, day.AddDate(0, 0, 2)):    "3",
+		field(usage.Monthly, day.AddDate(0, -2, 0)): "7",
 	}, s.fields(usage.SubjectRef{OrganizationID: s.organization, Subject: usage.SubjectOrganization}),
 		"the day before yesterday is gone, yesterday and other intervals stay")
 }
