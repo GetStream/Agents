@@ -11,6 +11,7 @@ import 'assistant_message_item.dart';
 import 'message_list.dart';
 import 'session_error_state.dart';
 import 'ai_markdown_body.dart';
+import 'ai_markdown_image_loading.dart';
 import 'agent_session_builder.dart';
 import 'suggestions_view.dart';
 import 'ai_theme.dart';
@@ -56,6 +57,7 @@ class AgentSessionView extends StatelessWidget {
     this.fenceBuilder,
     this.mathBuilder,
     this.codeHighlighter,
+    this.imageLoading = AIMarkdownImageLoading.never,
     this.useDollarDelimitersForMath = false,
     this.userMessageBuilder,
     this.assistantMessageBuilder,
@@ -147,6 +149,10 @@ class AgentSessionView extends StatelessWidget {
   /// Optional syntax highlighter forwarded to [MessageList].
   final CodeHighlighter? codeHighlighter;
 
+  /// Which images in replies load, forwarded to [MessageList]. Defaults to
+  /// [AIMarkdownImageLoading.never].
+  final AIMarkdownImageLoading imageLoading;
+
   /// Whether `$…$` and `$$…$$` are recognized as math delimiters.
   final bool useDollarDelimitersForMath;
 
@@ -229,6 +235,7 @@ class AgentSessionView extends StatelessWidget {
             fenceBuilder: fenceBuilder,
             mathBuilder: mathBuilder,
             codeHighlighter: codeHighlighter,
+            imageLoading: imageLoading,
             useDollarDelimitersForMath: useDollarDelimitersForMath,
             userMessageBuilder: userMessageBuilder,
             assistantMessageBuilder: assistantMessageBuilder,

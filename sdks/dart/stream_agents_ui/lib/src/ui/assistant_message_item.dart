@@ -7,6 +7,7 @@ import 'package:stream_agents_ui/src/state/state.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'ai_markdown_body.dart';
+import 'ai_markdown_image_loading.dart';
 import 'ai_message_parts_view.dart';
 import 'ai_reply_actions_view.dart';
 import 'sources_row.dart';
@@ -39,6 +40,7 @@ class AssistantMessageItem extends StatelessWidget {
     this.mathBuilder,
     this.fenceBuilder,
     this.codeHighlighter,
+    this.imageLoading = AIMarkdownImageLoading.never,
     this.useDollarDelimitersForMath = false,
     this.showToolCalls,
     this.showReplyActions = true,
@@ -68,6 +70,10 @@ class AssistantMessageItem extends StatelessWidget {
 
   /// Optional syntax highlighter forwarded to [StreamingMessageView].
   final CodeHighlighter? codeHighlighter;
+
+  /// Which images in the reply load, forwarded to [StreamingMessageView]. Defaults to
+  /// [AIMarkdownImageLoading.never].
+  final AIMarkdownImageLoading imageLoading;
 
   /// Whether `$…$` and `$$…$$` are recognized as LaTeX math delimiters.
   final bool useDollarDelimitersForMath;
@@ -194,6 +200,7 @@ class AssistantMessageItem extends StatelessWidget {
             fenceBuilder: fenceBuilder,
             useDollarDelimitersForMath: useDollarDelimitersForMath,
             codeHighlighter: codeHighlighter,
+            imageLoading: imageLoading,
           ),
         if (message.attachments.isNotEmpty)
           MessageAttachmentsView(

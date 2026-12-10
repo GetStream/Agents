@@ -10,6 +10,7 @@ import 'package:stream_agents_ui/src/state/state.dart';
 
 import 'assistant_message_item.dart';
 import 'ai_markdown_body.dart';
+import 'ai_markdown_image_loading.dart';
 import 'ai_theme.dart';
 import 'tool_calls_panel.dart';
 import 'ai_typing_indicator_view.dart';
@@ -33,6 +34,7 @@ class MessageList extends StatefulWidget {
     this.fenceBuilder,
     this.mathBuilder,
     this.codeHighlighter,
+    this.imageLoading = AIMarkdownImageLoading.never,
     this.useDollarDelimitersForMath = false,
     this.userMessageBuilder,
     this.assistantMessageBuilder,
@@ -64,6 +66,10 @@ class MessageList extends StatefulWidget {
 
   /// Optional syntax highlighter forwarded to `CodeBlockView`.
   final CodeHighlighter? codeHighlighter;
+
+  /// Which images in replies load, forwarded to `AIMarkdownBody`. Defaults to
+  /// [AIMarkdownImageLoading.never].
+  final AIMarkdownImageLoading imageLoading;
 
   /// Whether `$…$` and `$$…$$` are recognized as math delimiters.
   final bool useDollarDelimitersForMath;
@@ -182,6 +188,7 @@ class _MessageListState extends State<MessageList> {
       oldWidget.fenceBuilder != widget.fenceBuilder ||
       oldWidget.mathBuilder != widget.mathBuilder ||
       oldWidget.codeHighlighter != widget.codeHighlighter ||
+      oldWidget.imageLoading != widget.imageLoading ||
       oldWidget.useDollarDelimitersForMath != widget.useDollarDelimitersForMath ||
       oldWidget.userMessageBuilder != widget.userMessageBuilder ||
       oldWidget.assistantMessageBuilder != widget.assistantMessageBuilder ||
@@ -347,6 +354,7 @@ class _MessageListState extends State<MessageList> {
       mathBuilder: widget.mathBuilder,
       fenceBuilder: widget.fenceBuilder,
       codeHighlighter: widget.codeHighlighter,
+      imageLoading: widget.imageLoading,
       useDollarDelimitersForMath: widget.useDollarDelimitersForMath,
       showToolCalls: widget.showToolCalls,
       showReplyActions: widget.showReplyActions,

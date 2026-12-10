@@ -7,6 +7,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart' show MarkdownStyleSheet;
 
 import 'ai_markdown_body.dart';
+import 'ai_markdown_image_loading.dart';
 import 'code_block_view.dart';
 
 bool get _isDesktopDeviceOrWeb =>
@@ -158,6 +159,7 @@ class StreamingMessageView extends StatefulWidget {
     this.fenceBuilder,
     this.useDollarDelimitersForMath = false,
     this.codeHighlighter,
+    this.imageLoading = AIMarkdownImageLoading.never,
   });
 
   /// Full text received so far.
@@ -177,6 +179,9 @@ class StreamingMessageView extends StatefulWidget {
 
   /// Optional syntax highlighter forwarded to `CodeBlockView`.
   final CodeHighlighter? codeHighlighter;
+
+  /// Which images in the reply load. Defaults to [AIMarkdownImageLoading.never].
+  final AIMarkdownImageLoading imageLoading;
 
   /// Per-character reveal cadence while streaming. Defaults to 5ms.
   final Duration typingSpeed;
@@ -337,6 +342,7 @@ class _StreamingMessageViewState extends State<StreamingMessageView> {
       fenceBuilder: widget.fenceBuilder,
       useDollarDelimitersForMath: widget.useDollarDelimitersForMath,
       codeHighlighter: widget.codeHighlighter,
+      imageLoading: widget.imageLoading,
     );
   }
 }

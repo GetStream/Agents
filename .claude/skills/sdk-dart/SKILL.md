@@ -367,6 +367,13 @@ session's Stream Chat channel (or incognito turns) via internal `AIChannelSync`,
   `interrupted` for it with no `synthesis_id` before any `speaking` is taken back out.
 - `AgentSessionView` / `MessageList` lay the channel out in turns, `MessageComposer` asks and stops,
   and `VoiceView` / `VoiceGlow` / `VoiceWave` show the agent on a call.
+- A reply's Markdown loads no image unless `imageLoading` (`AIMarkdownImageLoading`: `never` by
+  default, `hosts`, `custom`; HTTPS only) allows it, as Swift's `aiMarkdownImageLoading` does. An
+  inline syntax ahead of Markdown's own turns any other image into a link to its address, or plain
+  text when that is not `http(s)`, so `flutter_markdown_plus`'s image builder, which also reads
+  files, assets and `data:` URIs, only ever sees an allowed one. It is a parameter forwarded down
+  `AgentSessionView` → `MessageList` → `AssistantMessageItem` → `StreamingMessageView` →
+  `AIMarkdownBody`, like `fenceBuilder`.
 
 ## rtc
 
