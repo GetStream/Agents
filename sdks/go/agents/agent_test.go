@@ -2168,8 +2168,38 @@ func TestSyncSendsConnectionUserAsTheBindingNoConnectionSends(t *testing.T) {
 	if strings.Contains(saidLog, "no connection set") {
 		t.Errorf("warned of connection: user: %q", saidLog)
 	}
-	if !strings.Contains(unsetLog, `level=WARN msg="agent.yaml connector has no connection set, so each user signs in with their own account (a user connection): add connection: user to say so, or name an app connection" agent=concierge connector=github`) {
+	if !strings.Contains(unsetLog, `level=WARN msg="agent.yaml connector has no connection set, so each user signs in with their own account (a user connection): add connection: user to say so, or name an app connection (a channel connector such as WhatsApp needs an app connection)" agent=concierge connector=github`) {
 		t.Errorf("no warning for the entry with no connection in %q", unsetLog)
+	}
+}
+
+// Only user, as written, is a user connection: User and users stay app connection labels.
+func TestSyncResolvesALabelThatIsNotExactlyUser(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: github\n    connection: User\n  - name: issues\n    connector: linear\n    connection: users\n")
+	router := newBackend(t)
+	router.answerConnections(func(r *http.Request) acceleration.ConnectionPage {
+		if r.URL.Query().Get("connector_id") == "linear" {
+			return connectionPage("", listedConnection("conn-2", "users"))
+		}
+		return connectionPage("", listedConnection("conn-1", "User"))
+	})
+
+	if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent := router.syncs[0].Connectors
+	if sent == nil || len(*sent) != 2 {
+		t.Fatalf("connectors went as %+v", sent)
+	}
+	for i, want := range []string{"conn-1", "conn-2"} {
+		got := (*sent)[i]
+		if got.Connection.Type != acceleration.AgentConnectorSelectionTypeFixed || got.Connection.ConnectionId == nil || *got.Connection.ConnectionId != want {
+			t.Errorf("%s went as %+v, want fixed to %s", got.Name, got.Connection, want)
+		}
 	}
 }
 

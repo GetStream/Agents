@@ -1071,7 +1071,8 @@ class TestSyncAgent:
         assert (
             "agent support: connector github has no connection set, so each user signs "
             "in with their own account (a user connection): add connection: user to say "
-            "so, or name an app connection" in logs[1]
+            "so, or name an app connection (a channel connector such as WhatsApp needs "
+            "an app connection)" in logs[1]
         )
 
     async def test_a_connector_named_by_its_id_is_a_session_binding_offering_every_tool(

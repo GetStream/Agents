@@ -152,7 +152,8 @@ async def sync_agent(
             logger.warning(
                 "agent %s: connector %s has no connection set, so each user signs in "
                 "with their own account (a user connection): add connection: user to "
-                "say so, or name an app connection",
+                "say so, or name an app connection (a channel connector such as "
+                "WhatsApp needs an app connection)",
                 folder.name,
                 entry.name,
             )
