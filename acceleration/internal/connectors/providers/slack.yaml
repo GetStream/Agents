@@ -54,8 +54,8 @@ schemes: [oauth2_code]
 client:
   # Slack MCP needs a registered app with a fixed app id ([mcp]). That is Stream's app
   # (operator), or a customer's own app put with PUT /v1/agents/connectors/slack/oauth-client
-  # (customer): [mcp] says «Only Marketplace apps and internal apps can use the Slack MCP
-  # server», and a customer's app installed in its own workspace is an internal app.
+  # (customer). [mcp] says «Only Marketplace apps and internal apps can use the Slack MCP
+  # server», so a customer's own app must be one of the two.
   registration: [operator, customer]
   # [proto]:13. [user] prefers HTTP Basic (client_secret_basic); the post form is what the
   # prototype ran live.
