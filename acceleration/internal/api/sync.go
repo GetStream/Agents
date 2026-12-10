@@ -36,6 +36,7 @@ type SyncAgentRequest struct {
 	Simulations       *[]SimulationDeclaration   `json:"simulations,omitempty" doc:"The simulations the directory's simulations/*.yaml declare. Sent, they are the whole of the agent's simulations: each is found by name, and one no longer declared is deleted. Left out, the stored ones are left alone."`
 	Role              *AgentRole                 `json:"role,omitempty"`
 	Mode              *AgentMode                 `json:"mode,omitempty"`
+	RoutingPolicy     *RoutingPolicy             `json:"routing_policy,omitempty" doc:"agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync that changes the agent is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, when it keeps work in a geography this deployment has no region in, or when the agent's region is outside that geography: eu_only needs region eu. A repeat sync with nothing to write is answered unchanged first. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy."`
 	Region            *string                    `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"agent.yaml's region: where the agent's work is done, us or eu for now. Every model its sessions run is served there and nowhere else, its knowledge base is kept there, and its sandbox is made there. A sync is refused (400), before anything is written, when a model the agent names has no instance there, naming each and the region, when its knowledge base is already kept in another region, since a knowledge base is never moved, or when it names a sandbox and none runs there. Left out, a new agent is in us and a stored one keeps its region."`
 	Stt               *string                    `json:"stt,omitempty"`
 	Tts               *string                    `json:"tts,omitempty"`
@@ -54,7 +55,7 @@ type SyncAgentRequest struct {
 	Channels          *AgentChannels             `json:"channels,omitempty" doc:"Lines this agent answers on besides Stream Chat, each a number the app connected."`
 	ChatChannels      *[]AgentChatChannel        `json:"chat_channels,omitempty" maxItems:"16" doc:"agent.yaml's chat_channels: the Stream Chat channel types of the app's own Stream app this agent answers in besides agent channels, as AgentConfigRequest's chat_channels names them, with the same rules. Sent, they replace the stored list whole, an empty list removing it. Left out, the stored list stays."`
 	Connectors        *[]AgentConnectorBinding   `json:"connectors,omitempty" maxItems:"64" doc:"The connectors agent.yaml binds. Sent, they are the whole of the agent's bindings and replace the ones stored, an empty list removing them all. Left out, the stored ones are left alone."`
-	LeftOutConnectors *[]LeftOutConnector        `json:"left_out_connectors,omitempty" maxItems:"64" doc:"The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors."`
+	LeftOutConnectors *[]LeftOutConnector        `json:"left_out_connectors,omitempty" maxItems:"64" doc:"The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors."`
 	Keyterms          *[]string                  `json:"keyterms,omitempty"`
 	Sandbox           *Sandbox                   `json:"sandbox,omitempty"`
 	Harness           *Harness                   `json:"harness,omitempty"`
@@ -87,15 +88,59 @@ func (*SyncAgentRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 // (custom_ and 57 more, internal/api/connectors.go) and 120 the longest connection label
 // (ConnectionRequest). A built-in connector id is shorter than a custom one.
 type LeftOutConnector struct {
-	Name        string `json:"name" minLength:"1" maxLength:"63" doc:"The alias agent.yaml gave the connector."`
-	ConnectorId string `json:"connector_id" minLength:"1" maxLength:"64" doc:"The connector agent.yaml named, or the alias when it named none."`
-	Connection  string `json:"connection" minLength:"1" maxLength:"120" doc:"The connection id or label agent.yaml named, which no connection of the app has."`
+	Name        string         `json:"name" minLength:"1" maxLength:"63" doc:"The alias agent.yaml gave the connector."`
+	ConnectorId string         `json:"connector_id" minLength:"1" maxLength:"64" doc:"The connector agent.yaml named, or the alias when it named none."`
+	Connection  string         `json:"connection,omitempty" minLength:"1" maxLength:"120" doc:"The connection id or label agent.yaml named, which no connection of the app has. Absent only with reason connector_not_found, for a binding that names no connection, such as one each user connects."`
+	Reason      *LeftOutReason `json:"reason,omitempty" doc:"Why the client left the connector out, as it sent it. Absent when it sent none."`
 }
 
 func (*LeftOutConnector) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Description = "A connector agent.yaml names that a sync left out, because the app " +
-		"has no connection by the id or label it names."
+		"has no connector by the id it names (connector_not_found) or no connection by the id " +
+		"or label it names (connection_not_found)."
 	return schema
+}
+
+// LeftOutReason is why a client left a connector out of a sync.
+type LeftOutReason string
+
+// The reasons a LeftOutConnector may give.
+const (
+	LeftOutConnectorNotFound  LeftOutReason = "connector_not_found"
+	LeftOutConnectionNotFound LeftOutReason = "connection_not_found"
+)
+
+func (LeftOutReason) Schema(registry huma.Registry) *huma.Schema {
+	return namedEnum(registry, "LeftOutReason",
+		"connector_not_found: the app has no connector by the id agent.yaml names, such as one that "+
+			"was deleted. connection_not_found: the connector exists, and the app has no connection "+
+			"of it by the id or label agent.yaml names.",
+		string(LeftOutConnectorNotFound), string(LeftOutConnectionNotFound))
+}
+
+// leftOutConnectorsComplaint refuses a left-out connector without a connection unless it says
+// the connector itself is missing: a client before reasons always sent one, and only a binding
+// of a connector the app does not have may name none.
+func leftOutConnectorsComplaint(sent *[]LeftOutConnector) (string, bool) {
+	if sent == nil {
+		return "", true
+	}
+	for i, connector := range *sent {
+		if connector.Connection == "" && (connector.Reason == nil || *connector.Reason != LeftOutConnectorNotFound) {
+			return fmt.Sprintf("left_out_connectors[%d].connection is required unless reason is %s", i, LeftOutConnectorNotFound), false
+		}
+	}
+	return "", true
+}
+
+// knownLeftOutReason is reason when it is one the API names, for a stored value a later router
+// may have written; false otherwise, and the reason is then not served.
+func knownLeftOutReason(reason string) (LeftOutReason, bool) {
+	switch known := LeftOutReason(reason); known {
+	case LeftOutConnectorNotFound, LeftOutConnectionNotFound:
+		return known, true
+	}
+	return "", false
 }
 
 // toStoreLeftOutConnectors turns the left-out connectors a sync sent into what a config stores.
@@ -105,9 +150,11 @@ func toStoreLeftOutConnectors(sent *[]LeftOutConnector) []store.LeftOutConnector
 	}
 	stored := make([]store.LeftOutConnector, 0, len(*sent))
 	for _, connector := range *sent {
-		stored = append(stored, store.LeftOutConnector{
-			Name: connector.Name, ConnectorID: connector.ConnectorId, Connection: connector.Connection,
-		})
+		left := store.LeftOutConnector{Name: connector.Name, ConnectorID: connector.ConnectorId, Connection: connector.Connection}
+		if connector.Reason != nil {
+			left.Reason = string(*connector.Reason)
+		}
+		stored = append(stored, left)
 	}
 	return stored
 }
@@ -318,10 +365,14 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if err != nil && !errors.Is(err, store.ErrNoAgentConfig) {
 		return nil, err
 	}
-	// A router older than ui_instructions kept a sync's hash and dropped them, so the same sync
-	// sent again with UI the config lacks is written rather than found unchanged.
+	// A router older than ui_instructions or routing_policy kept a sync's hash and dropped them, so
+	// the same sync sent again with a UI or a policy the config lacks is written rather than found
+	// unchanged.
 	missingUI := value(body.UiInstructions) != "" && existing.UIInstructions == ""
-	if found && existing.SyncHash == hash && !missingUI {
+	policyDiffers := body.RoutingPolicy != nil && string(*body.RoutingPolicy) != existing.RoutingPolicy
+	// The same holds for the definitions of a tool group.
+	missingDefinitions := missesDefinitions(body.Tools, existing.ToolGroups)
+	if found && existing.SyncHash == hash && !missingUI && !policyDiffers && !missingDefinitions {
 		drifted, err := s.driftedSinceSync(ctx, customerID, existing.ID, body)
 		if err != nil {
 			return nil, err
@@ -354,6 +405,9 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
+	}
+	if refusal, ok := s.residencyRefusal(body.RoutingPolicy); !ok {
+		return nil, refusal
 	}
 	config := existing
 	var stored *savedSandbox
@@ -454,6 +508,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	regional.KnowledgeNamespace = ""
 	if knows || keepsUploads {
 		regional.KnowledgeNamespace = name
+	}
+	if failure, refused, err := s.routingPolicyRefusal(ctx, config); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
 	}
 	if refusal, ok, err := s.regionComplaint(ctx, regional, prior); err != nil {
 		return nil, err
@@ -701,6 +760,26 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}}, nil
 }
 
+// missesDefinitions reports whether a group sent with definitions is stored without any.
+func missesDefinitions(sent *[]ToolGroup, stored []store.ToolGroup) bool {
+	for _, group := range value(sent) {
+		if len(value(group.Definitions)) == 0 {
+			continue
+		}
+		for _, kept := range stored {
+			if kept.Name == group.Name && len(kept.Definitions) == 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Validate refuses a tool definition that its group cannot hold.
+func (r *SyncAgentRequest) Validate(context.Context) error {
+	return toolDefinitionErrors(r.Tools).Err()
+}
+
 // syncComplaint reports what is wrong with the settings a directory declared, if
 // anything. It is the same reading configComplaint does, since a directory decides the
 // same things a config written by hand does.
@@ -736,6 +815,9 @@ func syncComplaint(ctx context.Context, body SyncAgentRequest) (string, bool) {
 	}
 	if body.LeftOutConnectors != nil && len(*body.LeftOutConnectors) > 0 && body.Connectors == nil {
 		return "left_out_connectors goes with connectors: send connectors too, an empty list if none is bound", false
+	}
+	if complaint, ok := leftOutConnectorsComplaint(body.LeftOutConnectors); !ok {
+		return complaint, false
 	}
 	if complaint, ok := connectorBindingsComplaint(body.Connectors); !ok {
 		return complaint, false
@@ -843,6 +925,9 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 	}
 	if body.Region != nil {
 		config.Region = *body.Region
+	}
+	if body.RoutingPolicy != nil {
+		config.RoutingPolicy = string(*body.RoutingPolicy)
 	}
 	if body.Stt != nil {
 		config.Models.STT = *body.Stt

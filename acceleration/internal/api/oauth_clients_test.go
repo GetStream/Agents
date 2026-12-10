@@ -6,21 +6,24 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // OAuthClientsSuite is an app's own OAuth client for a connector: put, replaced, removed, and
-// found by the lookup oauth2_code is started with. The built-ins are seeded, so github
-// (client.registration [operator, customer]) takes an app's own client and slack ([operator])
-// does not. Each test has an app of its own.
+// found by the lookup oauth2_code is started with. The built-ins are seeded, and each test has
+// an app of its own.
 type OAuthClientsSuite struct {
 	RouterSuite
 
@@ -37,7 +40,7 @@ func (s *OAuthClientsSuite) SetupSuite() {
 	s.logged = &lockedLog{}
 	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 func (s *OAuthClientsSuite) SetupTest() {
@@ -219,7 +222,7 @@ func (s *OAuthClientsSuite) TestASigningSecretForAConnectorThatReadsNoAppsEvents
 	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("github"), sent)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("github does not verify its events with the app's own secret (channel.verifier.secret provider_app), so nothing would read signing_secret: leave it out", failure)
+	s.Equal("github reads no events from the app's own provider app, so nothing would read signing_secret: leave it out", failure)
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
@@ -293,12 +296,14 @@ func (s *OAuthClientsSuite) TestAProviderAppOutsideUnreservedCharactersIsRefused
 	s.Equal(http.StatusBadRequest, status)
 }
 
-func (s *OAuthClientsSuite) TestAConnectorTakingOnlyTheOperatorsClientRefusesTheAppsOwn() {
-	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("slack"), confidentialClient("secret"))
+// linear's client.registration is [dcr], so it takes no app's own client. github's is
+// [operator, customer], which the other tests put a client for.
+func (s *OAuthClientsSuite) TestAConnectorThatDoesNotListCustomerRefusesTheAppsOwnClient() {
+	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("linear"), confidentialClient("secret"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("slack does not take an app's own OAuth client: its client.registration is [operator], which does not list customer", failure)
-	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "slack")
+	s.Equal("linear does not take an app's own OAuth client: its client.registration is [dcr], which does not list customer", failure)
+	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "linear")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
@@ -359,24 +364,24 @@ func (s *OAuthClientsSuite) TestAnUnknownConnectorIsNotFound() {
 		confidentialClient("secret"), nil))
 }
 
-// nessy is internal (nessy.yaml): an app Stream marks internal saves the client its staff
-// registered at Nessy, and any other app is told there is no such connector.
-func (s *OAuthClientsSuite) TestAnAppMarkedInternalSavesItsNessyClient() {
+// An app Stream marks internal saves the client its staff registered for the internal
+// connector, and any other app is told there is no such connector.
+func (s *OAuthClientsSuite) TestAnAppMarkedInternalSavesTheInternalConnectorsClient() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 
 	var created ConnectorOAuthClient
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("nessy"),
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(internaltest.ID),
 		confidentialClient("secret-"+s.utils.uuid()), &created))
 	s.Equal(ConnectorClientRegistrationMethod(core.ClientCustomer), created.Registration)
 	s.Equal("the-apps-client", created.ClientID)
 }
 
-func (s *OAuthClientsSuite) TestAnAppNotMarkedInternalCannotSaveANessyClient() {
+func (s *OAuthClientsSuite) TestAnAppNotMarkedInternalCannotSaveTheInternalConnectorsClient() {
 	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
 		s.useApp(s.data.createAppAdmitting(settings))
-		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPut, oauthClientPath("nessy"),
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPut, oauthClientPath(internaltest.ID),
 			confidentialClient("secret-"+s.utils.uuid()), nil))
-		_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "nessy")
+		_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), internaltest.ID)
 		s.ErrorIs(err, store.ErrNoConnectorOAuthClient, "nothing stored")
 	}
 }
@@ -702,6 +707,54 @@ func (s *OAuthClientsSuite) TestAClientSecretSealedUnderAnOlderKeyIsSealedAgainO
 	found, _, err = lookup(s.onlyTheNewKey())
 	s.Require().NoError(err, "the old key can go")
 	s.Equal("the-routers-secret", found.Secret)
+}
+
+// A slack connection made on revision 7 keeps refreshing with Stream's client after its app
+// puts its own Slack app, since the refresh uses the client that issued the grant.
+func (s *OAuthClientsSuite) TestASlackConnectionFromRevisionSevenRefreshesWithStreamsClientAfterTheAppPutsItsOwn() {
+	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	environment := map[string]string{"SLACK_MCP_CLIENT_ID": srv.ClientID, "SLACK_MCP_CLIENT_SECRET": srv.ClientSecret}
+	scheme, err := oauth2code.New(oauth2code.Config{HTTP: srv.Client(), PublicEndpoint: loopbackOrPublic,
+		Clients: ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })})
+	s.Require().NoError(err)
+	seven, ref := s.slackRevisionSevenAt(srv), s.ref()
+	out, err := scheme.Begin(context.Background(), core.BeginInput{Ref: ref, Manifest: seven, RedirectURI: fakeprovider.RedirectURI})
+	s.Require().NoError(err)
+	callback, err := srv.Consent(out.AuthorizeURL)
+	s.Require().NoError(err)
+	stored, _, err := scheme.Complete(context.Background(), core.CompleteInput{Ref: ref, Manifest: seven, State: out.State, Query: callback.Query()})
+	s.Require().NoError(err)
+	s.put("slack", confidentialClient("the-apps-secret"))
+
+	_, renewed, err := scheme.Retrieve(context.Background(), stored, seven, core.RetrieveOptions{ValidUntil: time.Now().Add(24 * time.Hour)})
+
+	s.Require().NoError(err)
+	s.Equal(1, srv.Refreshes())
+	s.NotEmpty(renewed.Payload, "a refresh stores the rotated token")
+}
+
+// slackRevisionSevenAt is the built-in slack at revision 7, which listed only Stream's client,
+// resolved as a connection pinned to it reads it, with every endpoint at srv.
+func (s *OAuthClientsSuite) slackRevisionSevenAt(srv *fakeprovider.Server) core.ResolvedManifest {
+	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+	file := string(raw)
+	for from, to := range map[string]string{"\nrevision: 8\n": "\nrevision: 7\n", "registration: [operator, customer]\n": "registration: [operator]\n"} {
+		s.Require().Equal(1, strings.Count(file, from), from)
+		file = strings.Replace(file, from, to, 1)
+	}
+	manifest, err := core.ParseManifest([]byte(file))
+	s.Require().NoError(err)
+	seven, err := store.ConnectorDefinition{CustomerID: store.BuiltinCustomer, ID: "slack", Revision: 7, Name: manifest.Name,
+		Manifest: manifest}.Resolve(oauth2code.Name, nil, nil)
+	s.Require().NoError(err)
+	s.Require().True(seven.Builtin)
+	for role, path := range map[string]string{"authorize": fakeprovider.PathAuthorize, "token": fakeprovider.PathToken,
+		"revoke": fakeprovider.PathRevoke, "mcp": fakeprovider.PathMCP, "resource": fakeprovider.PathMCP} {
+		s.Require().Contains(seven.Endpoints, role)
+		seven.Endpoints[role] = srv.URL + path
+	}
+	return seven
 }
 
 // rotatedKeyring is the suite's key as version 1 and a new current version 2, as a deployment

@@ -1007,7 +1007,7 @@ namespace GetStream.VisionAgents.Models
         public string? Role { get; set; } = default!;
 
         /// <summary>
-        /// Which regions the agent's work may be placed in, over the app's own routing_policy. Absent when the agent follows the app's.
+        /// The regions the agent's work may be placed in. A strict policy of the app wins over it. Absent when the agent follows the app's.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;
@@ -1226,7 +1226,7 @@ namespace GetStream.VisionAgents.Models
         public string? Role { get; set; } = default!;
 
         /// <summary>
-        /// Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's.
+        /// The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;
@@ -1457,7 +1457,7 @@ namespace GetStream.VisionAgents.Models
         public string? Role { get; set; } = default!;
 
         /// <summary>
-        /// Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy.
+        /// The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;
@@ -2224,7 +2224,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Which regions the app's work may be placed in, unless its agent config sets its own routing_policy. closest when the app never set one.
+        /// Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. closest when the app never set one.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string RoutingPolicy { get; set; } = default!;
@@ -5375,6 +5375,12 @@ namespace GetStream.VisionAgents.Models
     public partial class Connector
     {
 
+        /// <summary>
+        /// The bindings of the app's agent configs that name this connector, by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config binds it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("bound_by")]
+        public System.Collections.Generic.List<ConnectorBindingUse>? BoundBy { get; set; } = default!;
+
         [System.Text.Json.Serialization.JsonPropertyName("category")]
         public string? Category { get; set; } = default!;
 
@@ -5430,7 +5436,7 @@ namespace GetStream.VisionAgents.Models
         public bool? OwnerEmail { get; set; } = default!;
 
         /// <summary>
-        /// The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
+        /// The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("provider_app")]
         public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
@@ -5784,6 +5790,42 @@ namespace GetStream.VisionAgents.Models
     }
 
     /// <summary>
+    /// A binding of an agent config that names a connector.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ConnectorBindingUse
+    {
+
+        /// <summary>
+        /// The agent config's id.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("config_id")]
+        public string ConfigId { get; set; } = default!;
+
+        /// <summary>
+        /// The agent config's name.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("config_name")]
+        public string ConfigName { get; set; } = default!;
+
+        /// <summary>
+        /// The alias the config binds the connector under.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string Name { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
     /// How the OAuth client a connection uses is registered, and how the client authenticates at the token endpoint.
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
@@ -6063,7 +6105,7 @@ namespace GetStream.VisionAgents.Models
         public string? ProviderAppId { get; set; } = default!;
 
         /// <summary>
-        /// The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
+        /// The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id. Only a connector that receives events from the app's own provider app takes it, such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("signing_secret")]
         public string? SigningSecret { get; set; } = default!;
@@ -8265,7 +8307,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
+        /// What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), wrong_region (a 403: the app keeps its requests in one geography, and this request reached Stream through a region outside it. Send the request again to the URL in the Stream-Region-URL header), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("code")]
         public string Code { get; set; } = default!;
@@ -9582,17 +9624,17 @@ namespace GetStream.VisionAgents.Models
     }
 
     /// <summary>
-    /// A connector agent.yaml names that a sync left out, because the app has no connection by the id or label it names.
+    /// A connector agent.yaml names that a sync left out, because the app has no connector by the id it names (connector_not_found) or no connection by the id or label it names (connection_not_found).
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class LeftOutConnector
     {
 
         /// <summary>
-        /// The connection id or label agent.yaml named, which no connection of the app has.
+        /// The connection id or label agent.yaml named, which no connection of the app has. Absent only with reason connector_not_found, for a binding that names no connection, such as one each user connects.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("connection")]
-        public string Connection { get; set; } = default!;
+        public string? Connection { get; set; } = default!;
 
         /// <summary>
         /// The connector agent.yaml named, or the alias when it named none.
@@ -9605,6 +9647,12 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;
+
+        /// <summary>
+        /// Why the client left the connector out, as it sent it. Absent when it sent none.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("reason")]
+        public string? Reason { get; set; } = default!;
 
         private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
 
@@ -16755,7 +16803,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<KnowledgeUrlDeclaration>? KnowledgeUrls { get; set; } = default!;
 
         /// <summary>
-        /// The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
+        /// The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("left_out_connectors")]
         public System.Collections.Generic.List<LeftOutConnector>? LeftOutConnectors { get; set; } = default!;
@@ -16813,6 +16861,12 @@ namespace GetStream.VisionAgents.Models
 
         [System.Text.Json.Serialization.JsonPropertyName("role")]
         public string? Role { get; set; } = default!;
+
+        /// <summary>
+        /// agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync that changes the agent is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, when it keeps work in a geography this deployment has no region in, or when the agent's region is outside that geography: eu_only needs region eu. A repeat sync with nothing to write is answered unchanged first. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
+        public string? RoutingPolicy { get; set; } = default!;
 
         [System.Text.Json.Serialization.JsonPropertyName("sandbox")]
         public string? Sandbox { get; set; } = default!;
@@ -17507,11 +17561,65 @@ namespace GetStream.VisionAgents.Models
     }
 
     /// <summary>
+    /// The description, arguments and approval of one function in a tool group.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ToolDefinition
+    {
+
+        /// <summary>
+        /// The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("approval")]
+        public SessionToolApproval? Approval { get; set; } = default!;
+
+        /// <summary>
+        /// A text that says what the function does.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("description")]
+        public string Description { get; set; } = default!;
+
+        /// <summary>
+        /// A short title for a call of the function, such as "Checking your location". If you do not send it, the function has no title.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("display_title")]
+        public string? DisplayTitle { get; set; } = default!;
+
+        /// <summary>
+        /// The name of the function, as the group's tools names it.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("name")]
+        public string Name { get; set; } = default!;
+
+        /// <summary>
+        /// A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("parameters")]
+        public System.Collections.Generic.Dictionary<string, object>? Parameters { get; set; } = default!;
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
     /// A named set of functions an SDK provides that the agent may offer, how they are loaded and how long what they were given and gave back is kept. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it.
     /// </summary>
     [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
     public partial class ToolGroup
     {
+
+        /// <summary>
+        /// The definitions of the functions in tools, at most one for each name. If you do not send it, the group has no definitions.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("definitions")]
+        public System.Collections.Generic.List<ToolDefinition>? Definitions { get; set; } = default!;
 
         [System.Text.Json.Serialization.JsonPropertyName("loading")]
         public string? Loading { get; set; } = default!;
@@ -18314,7 +18422,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// Which regions the app's work may be placed in, unless its agent config sets its own. Empty is closest.
+        /// Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. Empty is closest.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("routing_policy")]
         public string? RoutingPolicy { get; set; } = default!;

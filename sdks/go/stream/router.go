@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 // poll is how often a recording job is asked whether it is done. Transcription runs faster
@@ -717,12 +717,7 @@ func (r Router) open(ctx context.Context, modality string, options Frame) (*Sock
 	if err != nil {
 		return nil, err
 	}
-	socket := NewSocket(
-		backend.SocketURL("/v1/"+modality+"/stream"),
-		credentials,
-		backend.HTTPClient,
-		r.logger(),
-	)
+	socket := backend.socket("/v1/"+modality+"/stream", credentials, r.logger())
 	if err := socket.Open(ctx); err != nil {
 		return nil, err
 	}

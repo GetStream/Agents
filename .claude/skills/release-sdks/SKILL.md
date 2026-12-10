@@ -22,7 +22,7 @@ own workflow, so one can also be released alone, between releases of the repo.
 | React | `@stream-io/stream-agents-react` | npm | `release-sdk-react.yml` | its own, from `sdk-react` commits | `sdk-react-v*` |
 | React Native | `@stream-io/stream-agents-react-native` | npm | `release-sdk-react-native.yml` | its own, from `sdk-react-native` commits | `sdk-react-native-v*` |
 | Dart | `stream_agents_core`, `stream_agents_ui`, `stream_agents_a2ui`, `stream_agents_openui`, `stream_agents_voice` | pub.dev | `release-sdk-dart.yml` | the one in `pubspec.yaml` | `sdk-dart-v*` |
-| Go | `github.com/GetStream/Vision-Agents/sdks/go` | the Go proxy | `release-sdk-go.yml` (verifies) | nothing: tagged by hand | `sdks/go/v*` |
+| Go | `github.com/GetStream/agents-go` | the Go proxy, through `GetStream/agents-go` split repository | `release-sdk-go.yml` + `sync-sdk-go.yml` | nothing: tagged by hand | `sdks/go/v*` |
 
 ## What publishing a GitHub release starts
 
@@ -55,7 +55,10 @@ What the version does not move:
   never releases them: a change that should ship in the views without touching them gets a commit
   with their scope. Their `@stream-io/stream-agents` peer range is one core minor (`~0.9.0`),
   because a breaking core change moves only the minor: move it in a `sdk-react` or
-  `sdk-react-native` commit when the views take a new core minor.
+  `sdk-react-native` commit when the views take a new core minor. Most of what the views show is
+  the core's `./react`, so a change that moves view logic into the core, or that the views start
+  reading from it, also raises the views' peer to the core patch that has it (`~0.9.4`), in the
+  same pull request.
 - **Dart** releases the version committed in the `pubspec.yaml` of `stream_agents_core`,
   `stream_agents_ui`, `stream_agents_a2ui`, `stream_agents_openui` and `stream_agents_voice` (all
   under `sdks/dart`), which must all be the same, if it has no `sdk-dart-v*` tag yet. To have a

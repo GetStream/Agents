@@ -51,8 +51,8 @@ type Manifest struct {
 	// Sensitive is a connector whose tools read private data. An agent config that binds one
 	// binds no tool that sends data out with no person's approval (sensitive.ConfigComplaint in
 	// internal/connectors/sensitive), since a model that reads untrusted text could be steered into
-	// sending out what it read («Nessy as a connector» on AI-1538, change 13). Left out of the
-	// JSON when false, so the JSON of every manifest stored before it stays as it was.
+	// sending out what it read (AI-1545). Left out of the JSON when false, so the JSON of every
+	// manifest stored before it stays as it was.
 	Sensitive bool `yaml:"sensitive,omitempty" json:"sensitive,omitempty"`
 	// Setup is what a person does at the provider before the first consent, as the removed plugin
 	// catalog's setup_url and setup_steps said it, so a
@@ -139,10 +139,20 @@ type Manifest struct {
 //   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
 //     internal/channelbridge).
 //
+// A client.registration in other that only adds methods to m's reads the same too, since the
+// client a connection's grant came from is still one other takes. One that drops or replaces
+// a method does not.
+//
 // Any other field counts, the name among them, since a consent shows the pinned name
 // (ConnectorConsents, internal/api/authorizations.go).
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
-	return reflect.DeepEqual(m.connectionReads(), other.connectionReads())
+	pinned, later := m.connectionReads(), other.connectionReads()
+	if !slices.ContainsFunc(pinned.Client.Registration, func(method ClientRegistrationMethod) bool {
+		return !slices.Contains(later.Client.Registration, method)
+	}) {
+		later.Client.Registration = pinned.Client.Registration
+	}
+	return reflect.DeepEqual(pinned, later)
 }
 
 // connectionReads is m without the fields ReadsAsConnection leaves out.

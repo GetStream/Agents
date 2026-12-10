@@ -161,6 +161,18 @@ type ToolGroup struct {
 	Tools []string `json:"tools"`
 	// OutputRetention is ConnectorBinding.OutputRetention for the group's functions.
 	OutputRetention options.Retention `json:"output_retention,omitempty"`
+	// Definitions describe some of the functions in Tools, one each.
+	Definitions []ToolGroupDefinition `json:"definitions,omitempty"`
+}
+
+// ToolGroupDefinition holds the description, arguments and title of one function of a tool
+// group, plus the approval a person gives before a call runs.
+type ToolGroupDefinition struct {
+	Name         string              `json:"name"`
+	Description  string              `json:"description"`
+	Parameters   *map[string]any     `json:"parameters,omitempty"`
+	DisplayTitle string              `json:"display_title,omitempty"`
+	Approval     *CallerToolApproval `json:"approval,omitempty"`
 }
 
 // RequiresApproval reports whether the binding's require_approval names tool, by its name at
@@ -212,8 +224,11 @@ type LeftOutConnector struct {
 	// Name is the alias agent.yaml gave it.
 	Name        string `json:"name"`
 	ConnectorID string `json:"connector_id"`
-	// Connection is the id or label agent.yaml named, which no app connection has.
+	// Connection is the id or label agent.yaml named, which no app connection has; empty for a
+	// connector the app does not have whose binding names none.
 	Connection string `json:"connection"`
+	// Reason is why the client left it out, as it sent it; empty when it sent none.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ConnectionBinding selects the connection a binding's tools are called through: "fixed",

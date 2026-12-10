@@ -17,7 +17,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -45,7 +45,7 @@ func (s *ConnectorsSuite) SetupSuite() {
 		none.Name:                   none.New(),
 	}, ToolSources: map[string]core.ToolSource{httpsource.Kind: httpsource.New()}}
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 // SetupTest gives every test an app of its own, so a list holds the built-ins and only what
@@ -63,7 +63,7 @@ func (s *ConnectorsSuite) TestABuiltInShowsItsSchemesInputsScopesAndClientRegist
 	s.Equal([]string{"oauth2_code"}, slack.Schemes)
 	s.Empty(slack.Inputs, "Slack is connected with nothing but a consent")
 	s.Contains(slack.Scopes, "chat:write")
-	s.Equal([]ConnectorClientRegistrationMethod{"operator"}, slack.Client.Registration)
+	s.Equal([]ConnectorClientRegistrationMethod{"operator", "customer"}, slack.Client.Registration)
 	s.Equal(ConnectorClientAuthMethod("client_secret_post"), slack.Client.AuthMethod)
 }
 
@@ -144,7 +144,7 @@ func (s *ConnectorsSuite) TestAMovedPluginShowsItsSetupSteps() {
 	s.Equal("https://console.cloud.google.com/auth/clients", calendar.Setup.URL)
 	s.Len(calendar.Setup.Steps, 5)
 	s.Equal("Enable the API", calendar.Setup.Steps[0].Title)
-	s.Equal([]ConnectorClientRegistrationMethod{"operator", "customer"}, calendar.Client.Registration)
+	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, calendar.Client.Registration)
 	s.Nil(calcom.Setup)
 }
 
@@ -229,36 +229,59 @@ func (s *ConnectorsSuite) TestTheEventsURLPrefixIsROUTER_PUBLIC_URLsProviderAppR
 	}
 }
 
-// nessy is internal (nessy.yaml): an app Stream marks internal lists and reads it with the
-// client and setup its staff need.
-func (s *ConnectorsSuite) TestAnAppMarkedInternalListsAndReadsNessy() {
+// An app Stream marks internal lists and reads the internal connector with the client and
+// setup its staff need.
+func (s *ConnectorsSuite) TestAnAppMarkedInternalListsAndReadsTheInternalConnector() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 
-	s.Contains(connectorIDs(s.list("").Items), "nessy")
-	nessy := s.get("nessy")
-	s.Equal([]string{"oauth2_code"}, nessy.Schemes)
-	s.Equal([]string{"mcp", "openid"}, nessy.Scopes)
-	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, nessy.Client.Registration)
-	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), nessy.Client.AuthMethod)
-	s.Require().NotNil(nessy.Setup)
-	s.Equal("https://nessy.getstream.io/admin", nessy.Setup.URL)
-	s.Len(nessy.Setup.Steps, 6)
+	s.Contains(connectorIDs(s.list("").Items), internaltest.ID)
+	internal := s.get(internaltest.ID)
+	s.Equal([]string{"oauth2_code"}, internal.Schemes)
+	s.Equal([]string{"mcp", "openid"}, internal.Scopes)
+	s.Equal([]ConnectorClientRegistrationMethod{"customer"}, internal.Client.Registration)
+	s.Equal(ConnectorClientAuthMethod("client_secret_basic"), internal.Client.AuthMethod)
+	s.Require().NotNil(internal.Setup)
+	s.Equal("https://internal.example.com/admin", internal.Setup.URL)
+	s.Len(internal.Setup.Steps, 2)
 }
 
 // An app not marked internal, whether its settings say nothing or say false, lists every
-// built-in an internal app does but nessy, and reading nessy is a 404.
-func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsNessy() {
+// built-in an internal app does but the internal connector, and reading that one is a 404.
+func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsTheInternalConnector() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 	everything := connectorIDs(s.list("").Items)
-	s.Require().Contains(everything, "nessy")
-	public := slices.DeleteFunc(slices.Clone(everything), func(id string) bool { return id == "nessy" })
+	s.Require().Contains(everything, internaltest.ID)
+	public := slices.DeleteFunc(slices.Clone(everything), func(id string) bool { return id == internaltest.ID })
 	s.seedBuiltIn()
 
 	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
 		s.useApp(s.data.createAppAdmitting(settings))
 		s.Equal(public, s.knownTo(everything, s.list("").Items))
-		status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/nessy", nil)
+		status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/"+internaltest.ID, nil)
 		s.Equal(http.StatusNotFound, status)
+	}
+}
+
+// unknownInternalID is an id no connector has. The answer for it is compared with the answer for
+// the internal connector's id.
+const unknownInternalID = "internal_nothing_here"
+
+// An app not marked internal is told there is no such connector when it connects the internal
+// one, as for an id nobody has, and nothing is stored.
+func (s *ConnectorsSuite) TestAnAppNotMarkedInternalCannotConnectTheInternalConnector() {
+	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
+		s.useApp(s.data.createAppAdmitting(settings))
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(internaltest.ID))
+		unknownStatus, unknown := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(unknownInternalID))
+
+		s.Equal(http.StatusBadRequest, status)
+		s.Equal(unknownStatus, status)
+		s.Contains(failure, "no such connector")
+		s.Equal(strings.ReplaceAll(unknown, unknownInternalID, internaltest.ID), failure, "the answer for an unknown id")
+		var stored ConnectionPage
+		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?limit=200", nil, &stored))
+		s.Empty(stored.Items)
 	}
 }
 
@@ -433,21 +456,23 @@ func (s *ConnectorsSuite) TestAnEndpointOnAPrivateNetworkIsRefused() {
 	}
 }
 
+// TestAnEndpointThatDoesNotResolveIsRefusedLikeAPrivateOne: the answers differ only in the host,
+// which the caller sent.
 func (s *ConnectorsSuite) TestAnEndpointThatDoesNotResolveIsRefusedLikeAPrivateOne() {
-	answers := map[string]string{}
-	for _, endpoint := range []string{
-		"https://router-probe.invalid/mcp", // .invalid never resolves, RFC 6761 section 6.4
-		"https://10.0.0.7/mcp",             // private-use, RFC 1918
+	answers := map[string]bool{}
+	for endpoint, host := range map[string]string{
+		"https://router-probe.invalid/mcp": "router-probe.invalid", // .invalid never resolves, RFC 6761 section 6.4
+		"https://10.0.0.7/mcp":             "10.0.0.7",             // private-use, RFC 1918
+		"https://localhost/mcp":            "localhost",            // a name that resolves to loopback
 	} {
 		sent := s.customConnector(s.customID())
 		sent["endpoint"] = endpoint
 
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
 		s.Equal(http.StatusBadRequest, status, endpoint)
-		answers[endpoint] = failure
+		answers[strings.Replace(failure, `"`+host+`"`, `"<host>"`, 1)] = true
 	}
-	s.Equal(answers["https://10.0.0.7/mcp"], answers["https://router-probe.invalid/mcp"],
-		"a caller cannot tell which names the router's resolver knows")
+	s.Len(answers, 1, "a caller cannot tell which names the router's resolver knows: %v", answers)
 }
 
 func (s *ConnectorsSuite) TestAnEndpointThatIsNotPlainHTTPSIsRefused() {
@@ -1057,6 +1082,62 @@ func (s *ConnectorsSuite) TestAForcedDeleteDeletesTheConnectionsAndLeavesTheBind
 	s.Equal(id, value(read.Connectors)[0].ConnectorId)
 }
 
+// TestAGetNamesTheConfigsThatBindTheConnector: a forced delete leaves the bindings in place, so a
+// get names them first, for a client to say what the delete leaves bound. The list does not.
+func (s *ConnectorsSuite) TestAGetNamesTheConfigsThatBindTheConnector() {
+	id := s.create(s.customConnector(s.customID())).ID
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+
+	read := s.get(id)
+
+	s.Equal([]ConnectorBindingUse{{ConfigId: config.Id, ConfigName: config.Name, Name: "crm"}}, value(read.BoundBy))
+	listed := s.list(id)
+	s.Require().Len(listed.Items, 1)
+	s.Nil(listed.Items[0].BoundBy)
+}
+
+// TestAGetNamesNoConfigOfAnotherApp: a built-in is the same connector in every app, and another
+// app's config that binds it is not this app's to see.
+func (s *ConnectorsSuite) TestAGetNamesNoConfigOfAnotherApp() {
+	stranger := s.data.backendOfAnotherApp()
+	s.Require().Equal(http.StatusCreated, stranger.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{sessionSlack("inbox")}}, nil))
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/slack", nil)
+
+	s.Require().Equal(http.StatusOK, status, string(body))
+	var shown map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(body, &shown))
+	s.NotContains(shown, "bound_by")
+	var theirs Connector
+	s.Require().Equal(http.StatusOK, stranger.do(http.MethodGet, "/v1/agents/connectors/slack", nil, &theirs))
+	s.Require().NotNil(theirs.BoundBy, "the control: the other app sees its own binding")
+	s.Len(*theirs.BoundBy, 1)
+}
+
+// TestAGetOfAConnectorNoConfigBindsHasNoBoundBy: the key is left out, and an unbound connector
+// is shown as before.
+func (s *ConnectorsSuite) TestAGetOfAConnectorNoConfigBindsHasNoBoundBy() {
+	id := s.create(s.customConnector(s.customID())).ID
+	binding := sessionSlack("crm")
+	binding["connector_id"] = id
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "support-" + s.suffix(), "connectors": []map[string]any{binding}}, &config))
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/configs/"+config.Id, nil, nil))
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
+
+	s.Require().Equal(http.StatusOK, status)
+	var shown map[string]json.RawMessage
+	s.Require().NoError(json.Unmarshal(body, &shown))
+	s.NotContains(shown, "bound_by")
+}
+
 // TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAsUnknown: the create read the connector
 // before the delete committed and stores the connection after, so the store finds it gone.
 func (s *ConnectorsSuite) TestAConnectionToAConnectorDeletedMeanwhileIsRefusedAsUnknown() {
@@ -1163,7 +1244,7 @@ func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 		"sources": []any{map[string]any{"kind": "mcp"}}, "tool_sources": []any{map[string]any{"kind": "mcp"}}}, shown)
 
 	for endpoint, message := range map[string]string{
-		"https://10.0.0.7/mcp":    "endpoint must be a public https URL without userinfo, query or fragment",
+		"https://10.0.0.7/mcp":    `the host "10.0.0.7" of endpoint does not resolve to a public address: check the host name`,
 		"https://8.8.8.8/mcp?x=1": "endpoint must be a public https URL without userinfo, query or fragment",
 		"http://8.8.8.8/mcp":      `manifest "%s": endpoints.mcp: "http://8.8.8.8/mcp" does not start with https:// or a placeholder`,
 	} {
@@ -1259,17 +1340,54 @@ func (s *ConnectorsSuite) TestAReadOnlyToolThatWritesIsRefusedNamingIt() {
 	}
 }
 
-// TestAnHTTPConnectorWhoseAPIIsNotPublicHTTPSIsRefused is AC-7 of AI-3669 through the API,
-// with AI-3674 S1.5's addresses and a few more: each is a 400 with one fixed message, so a
+// TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefusedNamingTheHost is AC-7 of AI-3669 through
+// the API, with AI-3674 S1.5's addresses: each is a 400 that names the host and nothing more, so a
 // caller cannot tell a name that does not resolve from a private one, and nothing is stored.
+func (s *ConnectorsSuite) TestAnHTTPConnectorWhoseAPIHasNoPublicAddressIsRefusedNamingTheHost() {
+	for base, host := range map[string]string{
+		"https://127.0.0.1":            "127.0.0.1",            // loopback
+		"https://10.0.0.1":             "10.0.0.1",             // private-use, RFC 1918
+		"https://169.254.169.254":      "169.254.169.254",      // link-local, where cloud metadata servers answer
+		"https://[::1]":                "::1",                  // IPv6 loopback
+		"https://localhost":            "localhost",            // a name that resolves to loopback
+		"https://router-probe.invalid": "router-probe.invalid", // .invalid never resolves, RFC 6761 section 6.4
+	} {
+		id := s.customID()
+		sent := s.httpConnector(id)
+		sent["http"].(map[string]any)["base_url"] = base
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, base)
+		s.Equal(`the host "`+host+`" of base_url does not resolve to a public address: check the host name`, failure, base)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, nil), base)
+	}
+}
+
+// TestAnMCPConnectorWhoseHostHasNoPublicAddressIsRefusedNamingTheHost: a name that does not
+// resolve and one that resolves to loopback get the same answer but for the host, which the
+// caller sent, so a caller cannot probe the names the router's resolver knows.
+func (s *ConnectorsSuite) TestAnMCPConnectorWhoseHostHasNoPublicAddressIsRefusedNamingTheHost() {
+	for endpoint, host := range map[string]string{
+		"https://nonexistent-zz9-bramble-qx.invalid/mcp": "nonexistent-zz9-bramble-qx.invalid",
+		"https://localhost/mcp":                          "localhost",
+	} {
+		sent := s.customConnector(s.customID())
+		sent["endpoint"] = endpoint
+
+		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", sent)
+
+		s.Equal(http.StatusBadRequest, status, endpoint)
+		s.Equal(`the host "`+host+`" of endpoint does not resolve to a public address: check the host name`, failure, endpoint)
+		s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+sent["id"].(string), nil, nil), endpoint)
+	}
+}
+
+// TestAnHTTPConnectorWhoseAPIIsNotPublicHTTPSIsRefused: a base URL whose shape is refused gets
+// one fixed message, whatever rule refused it, and nothing is stored.
 func (s *ConnectorsSuite) TestAnHTTPConnectorWhoseAPIIsNotPublicHTTPSIsRefused() {
 	for _, base := range []string{
-		"https://127.0.0.1",             // loopback
-		"https://10.0.0.1",              // private-use, RFC 1918
-		"https://169.254.169.254",       // link-local, where cloud metadata servers answer
 		"http://api.open-meteo.com",     // not https
-		"https://[::1]",                 // IPv6 loopback
-		"https://router-probe.invalid",  // .invalid never resolves, RFC 6761 section 6.4
 		"https://8.8.8.8/v1?key=secret", // a query
 		"https://user:secret@8.8.8.8",   // userinfo
 		"https://8.8.8.8/v1#top",        // a fragment
@@ -1299,7 +1417,7 @@ func (s *ConnectorsSuite) TestANewRevisionOfAnHTTPConnectorIsCheckedAgain() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connectors", private)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("base_url must be a public https URL without userinfo, query or fragment", failure)
+	s.Equal(`the host "169.254.169.254" of base_url does not resolve to a public address: check the host name`, failure)
 	stored, err := s.store.ConnectorDefinitions.Latest(context.Background(), s.customerID(), id)
 	s.Require().NoError(err)
 	s.Equal(1, stored.Revision)

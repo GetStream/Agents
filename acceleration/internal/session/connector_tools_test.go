@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -115,6 +116,7 @@ func (s *AttachConnectorsSuite) TestAnAnonymousCallerOrAGuestChoosesNoConnection
 	for _, kind := range []auth.Kind{auth.KindAnonymous, auth.KindGuest} {
 		spec := s.spec(config, "alice", map[string]string{"crm": alice})
 		spec.CallerKind = kind
+		spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
 		_, _, _, err := s.attach(spec)
 
@@ -132,6 +134,7 @@ func (s *AttachConnectorsSuite) TestTheAppsBackendActingForAliceMayChooseHerConn
 	config := s.config(required(s.chosen("crm", "whoami")))
 	spec := s.spec(config, "alice", map[string]string{"crm": alice})
 	spec.CallerKind = auth.KindServer
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
 	_, tools, _, err := s.attach(spec)
 
@@ -351,6 +354,47 @@ func (s *AttachConnectorsSuite) TestAToolWhoseSchemaChangedIsNotOffered() {
 	}
 }
 
+// TestACallOfAToolWhoseSchemaChangedIsReportedAsRefused: the router answers the call itself and
+// sends nothing. The agent's line must log it as refused, not as a call that worked. The model
+// reads what it read before.
+func (s *AttachConnectorsSuite) TestACallOfAToolWhoseSchemaChangedIsReportedAsRefused() {
+	app := s.connection("", "primary")
+	stale := s.fixed("crm", app, "secret", "whoami")
+	stale.Tools[1].SchemaDigest = staleDigest
+	d, _, _, err := s.attach(s.spec(s.config(stale), "", nil))
+	s.Require().NoError(err)
+
+	said, report, err := s.reported(d, "crm__whoami", "{}")
+
+	s.Require().NoError(err)
+	s.JSONEq(configWhoami, said)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report)
+}
+
+// TestARefusedCallOfASecondBindingNamesItsOwnConnector: with two bindings, a call the router
+// refuses on the second one is reported with the second one's connector, not the first's.
+func (s *AttachConnectorsSuite) TestARefusedCallOfASecondBindingNamesItsOwnConnector() {
+	first := s.fixed("crm", s.connection("", "primary"), "secret")
+	s.connectorID = "custom_tickets"
+	manifest, err := core.ParseManifest([]byte(s.crmManifest(s.connectorID, 1)))
+	s.Require().NoError(err)
+	definition, err := s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+	s.Require().NoError(err)
+	s.revision = definition.Revision
+	stale := s.fixed("tickets", s.connection("", "secondary"), "secret", "whoami")
+	stale.Tools[1].SchemaDigest = staleDigest
+	d, _, _, err := s.attach(s.spec(s.config(first, stale), "", nil))
+	s.Require().NoError(err)
+
+	_, report, err := s.reported(d, "tickets__whoami", "{}")
+
+	s.Require().NoError(err)
+	s.Equal("custom_tickets", report.Connector)
+	s.Equal(store.InvocationDenied, report.ErrorCode)
+	s.Contains(report.Error, "tickets's whoami", "the reason names the second binding's tool")
+	s.True(report.Refused)
+}
+
 // TestABindingWhoseEveryToolChangedOpensOnlyWhenOptional: with no tool left to offer a required
 // binding fails with tool_unavailable, as on base; an optional one opens empty and says so.
 func (s *AttachConnectorsSuite) TestABindingWhoseEveryToolChangedOpensOnlyWhenOptional() {
@@ -478,6 +522,7 @@ func (s *AttachConnectorsSuite) TestNoCallerIsNotAVerifiedCaller() {
 	alice := s.connection("alice", "primary")
 	spec := s.spec(s.config(required(s.chosen("crm", "whoami"))), "", map[string]string{"crm": alice})
 	spec.Caller, spec.CallerKind = routing.Caller{}, auth.KindServer
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 
 	_, _, _, err := s.attach(spec)
 
