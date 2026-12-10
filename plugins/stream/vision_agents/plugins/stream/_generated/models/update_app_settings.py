@@ -16,9 +16,9 @@ T = TypeVar("T", bound="UpdateAppSettings")
 class UpdateAppSettings:
     """
     Attributes:
-        routing_policy (RoutingPolicy | Unset): closest and us_east run work in the region the request reached, while
-            us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503
-            shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+        routing_policy (RoutingPolicy | Unset): Where work runs: closest and us_east use the region the request reached,
+            while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it.
+            Empty means the app's policy on an agent config, and closest on the app.
     """
 
     routing_policy: RoutingPolicy | Unset = UNSET

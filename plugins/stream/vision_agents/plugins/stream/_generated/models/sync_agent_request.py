@@ -173,9 +173,9 @@ class SyncAgentRequest:
                 uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the
                 knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files
                 under the same source. Left out, the uploaded files of the knowledge base are left alone.
-            routing_policy (RoutingPolicy | Unset): closest and us_east run work in the region the request reached, while
-                us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503
-                shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+            routing_policy (RoutingPolicy | Unset): Where work runs: closest and us_east use the region the request reached,
+                while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it.
+                Empty means the app's policy on an agent config, and closest on the app.
     """
 
     hash_: str
