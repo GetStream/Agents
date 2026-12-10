@@ -210,6 +210,9 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if message, ok := teamTagComplaint(config.Tags, nil); !ok {
 		return nil, invalidRequest(message)
 	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
+		return nil, failure
+	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -409,6 +412,9 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	}
 	if message, ok := teamTagComplaint(config.Tags, existing.Tags); !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
 	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
@@ -2388,6 +2394,50 @@ func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
 		}
 	}
 	return errs
+}
+
+// approvalTitleRefusal refuses a function definition whose approval has a blank title. A
+// function whose definition already had a blank title in prior is let through, so a config
+// stored before the check can still be changed in other ways: a session asks with the
+// function's name instead (harness.Tool.ApprovalTitle).
+func approvalTitleRefusal(groups, prior []store.ToolGroup) (APIError, bool) {
+	held := map[string]bool{}
+	for _, group := range prior {
+		for _, definition := range group.Definitions {
+			held[definition.Name] = held[definition.Name] || blankApprovalTitle(definition)
+		}
+	}
+	for i, group := range groups {
+		for j, definition := range group.Definitions {
+			if blankApprovalTitle(definition) && !held[definition.Name] {
+				return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+					Message: fmt.Sprintf("tools[%d].definitions[%d].approval.title must not be blank", i, j)}.
+					WithExceptionFields(map[string]string{
+						fmt.Sprintf("tools.%d.definitions.%d.approval.title", i, j): "must not be blank",
+					}), true
+			}
+		}
+	}
+	return APIError{}, false
+}
+
+// approvalTitleWarnings name each function definition whose approval has a blank title, for a
+// sync to say about one that approvalTitleRefusal let through.
+func approvalTitleWarnings(groups []store.ToolGroup) []string {
+	var warnings []string
+	for i, group := range groups {
+		for j, definition := range group.Definitions {
+			if blankApprovalTitle(definition) {
+				warnings = append(warnings, fmt.Sprintf("tools[%d].definitions[%d].approval.title is blank, so the approval "+
+					"asks with the name of the function %q: set a title", i, j, quote.Value(definition.Name)))
+			}
+		}
+	}
+	return warnings
+}
+
+func blankApprovalTitle(definition store.ToolGroupDefinition) bool {
+	return definition.Approval != nil && strings.TrimSpace(definition.Approval.Title) == ""
 }
 
 func parametersErrors(at string, parameters map[string]any) field.Errors {
