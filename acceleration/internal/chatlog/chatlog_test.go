@@ -511,6 +511,21 @@ func (s *ChatLogSuite) TestALineHeardAgainGrownIsWrittenOverRatherThanStoredTwic
 	s.Equal(false, stored[0].Custom[generatingField])
 }
 
+func (s *ChatLogSuite) TestWhatAParticipantIsSayingIsShownUnderBothNames() {
+	chat := s.useChat()
+	writer := newWriter(s.T().Context(), s.log)
+	alice := User{ID: "alice"}
+	writer.handle(message{author: alice, text: "where is", kind: hearing, source: SourceSpeech})
+	writer.show()
+	writer.handle(message{author: alice, text: "where is my order", kind: hearing, source: SourceSpeech})
+	writer.show()
+
+	shown := s.updates(chat, true)
+
+	s.Require().Len(shown, 1, "the second revision reaches watchers without a write")
+	s.sourcedAs(SourceSpeech, shown[0])
+}
+
 func (s *ChatLogSuite) TestTwoLinesUnderOneUserAreKeptApart() {
 	// The same person on two devices is two participants with one user id: each line is
 	// its own message, and settling one leaves the other being said.

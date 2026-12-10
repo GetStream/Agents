@@ -166,6 +166,15 @@ func (s *SourceSuite) TestACopyOfAMessageStoredBeforeTheMarkHadItsOwnNameIsSentA
 	s.sourcedAs("agent", resent.Custom)
 }
 
+func (s *SourceSuite) TestACopyOfASpokenLineStoredBeforeTheMarkHadItsOwnNameKeepsItsValue() {
+	held := store.AgentBranchMessage{OriginalMessageID: "line-1", AuthorID: "alice",
+		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{LegacySourceField: SourceSpeech}}}
+
+	resent := resentMessage(held, map[string]string{"line-1": "copy-1"})
+
+	s.sourcedAs(SourceSpeech, resent.Custom)
+}
+
 func (s *SourceSuite) TestACopyOfAPersonsMessageGetsNoMark() {
 	held := store.AgentBranchMessage{OriginalMessageID: "question-1", AuthorID: "alice",
 		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{}}}
