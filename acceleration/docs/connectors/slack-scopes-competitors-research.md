@@ -1,6 +1,6 @@
 # Slack scopes: how Retell, Vercel Connect and ElevenLabs ask for them
 
-Checked on 2026-12-09. Our code is cited at `cfb800084`.
+Checked on 2026-12-09. Our code is cited at `cfb800084`, except [C1], which is cited at `4b419b4e2` (`slack.yaml` revision 8).
 
 ## Answer first
 
@@ -228,11 +228,11 @@ Slack
 | [S5] | https://docs.slack.dev/app-management/distribution/ ("When is a reinstall required?") | "existing tokens retain the removed scope until the token is revoked" |
 | [S6] | https://docs.slack.dev/reference/methods/oauth.v2.user.access/ | "None of the scopes requested in the identity assertion are configured on the app." |
 
-Code (this repo at `cfb800084`, paths under `acceleration/`)
+Code (this repo at `cfb800084`, except [C1] at `4b419b4e2`; paths under `acceleration/`)
 
 | ID | Where | What it shows |
 | --- | --- | --- |
-| [C1] | `internal/connectors/providers/slack.yaml:38`, `:55`, `:64-93` | `registration: [operator]`; 29 user scopes in `scopes.list`; `authorize: https://slack.com/oauth/v2_user/authorize` |
+| [C1] | `internal/connectors/providers/slack.yaml:39`, `:59`, `:68-97` | `authorize: https://slack.com/oauth/v2_user/authorize`; `registration: [operator, customer]`; 29 user scopes in `scopes.list` |
 | [C2] | `internal/connectors/schemes/oauth2code/scheme.go:295-297` | `query.Set("scope", strings.Join(scopes, separator(m)))` over the whole `m.Scopes.List` |
 | [C3] | `internal/connectors/providers/github.yaml:110` | `registration: [operator, customer]` |
 | [C4] | `internal/connectors/providers/slack_bot.yaml:31`, `:43`, `:49`, `:60` | `api_base`, `registration: [operator, customer, managed]`, `list: [chat:write, channels:history, im:history]`; no `tool_sources` block |
