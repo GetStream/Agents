@@ -75,10 +75,12 @@ export {
 } from "./reasoning/StreamingReasoningView.js";
 
 export {
-  AIChart,
   AIMarkdown,
   type AIMarkdownCodeBlockProps,
   type AIMarkdownCodeBlocks,
+  type AIMarkdownCodeHighlighter,
+  AIMarkdownCodeProvider,
+  type AIMarkdownCodeProviderProps,
   AIMarkdownImageUrlProvider,
   type AIMarkdownImageUrlProviderProps,
   type AIMarkdownProps,

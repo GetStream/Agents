@@ -21,6 +21,14 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./charts": {
+      "types": "./dist/charts.d.ts",
+      "default": "./dist/charts.js"
+    },
+    "./code": {
+      "types": "./dist/code.d.ts",
+      "default": "./dist/code.js"
+    },
     "./voice": {
       "types": "./dist/voice.d.ts",
       "default": "./dist/voice.js"
@@ -50,10 +58,7 @@
     "prepublishOnly": "yarn build"
   },
   "dependencies": {
-    "chart.js": "^4.5.1",
-    "react-markdown": "^10.1.0",
-    "react-syntax-highlighter": "^16.1.0",
-    "remark-gfm": "^4.0.1"
+    "marked": "^18.4.0"
   },
   "devDependencies": {
     "@a2ui/react": "0.15.0",
@@ -64,12 +69,12 @@
     "@stream-io/video-client": "^1.68.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "chart.js": "^4.5.1",
     "happy-dom": "^21.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "stream-chat": "^10.5.0",
+    "react-syntax-highlighter": "^16.1.0",
     "typescript": "^5.9.3",
-    "use-sync-external-store": "^1.7.0",
     "vite": "^8.4.1",
     "vitest": "5.1.0",
     "zod": "^4.2.0",
@@ -82,10 +87,10 @@
     "@openuidev/react-ui": "~0.18.1",
     "@stream-io/stream-agents": "~0.9.0",
     "@stream-io/video-client": "^1.0.0",
+    "chart.js": "^4.5.1",
     "react": ">=18",
     "react-dom": ">=18",
-    "stream-chat": "^9.0.0 || ^10.0.2",
-    "use-sync-external-store": "^1.5.0",
+    "react-syntax-highlighter": "^16.1.0",
     "zod": "^4.2.0"
   },
   "peerDependenciesMeta": {
@@ -102,6 +107,12 @@
       "optional": true
     },
     "@stream-io/video-client": {
+      "optional": true
+    },
+    "chart.js": {
+      "optional": true
+    },
+    "react-syntax-highlighter": {
       "optional": true
     },
     "zod": {

@@ -4946,14 +4946,11 @@ __metadata:
     "@types/react-dom": "npm:^19.3.0"
     chart.js: "npm:^4.5.1"
     happy-dom: "npm:^21.0.4"
+    marked: "npm:^18.4.0"
     react: "npm:^19.3.1"
     react-dom: "npm:^19.3.1"
-    react-markdown: "npm:^10.1.0"
     react-syntax-highlighter: "npm:^16.1.0"
-    remark-gfm: "npm:^4.0.1"
-    stream-chat: "npm:^10.5.0"
     typescript: "npm:^5.9.3"
-    use-sync-external-store: "npm:^1.7.0"
     vite: "npm:^8.4.1"
     vitest: "npm:5.1.0"
     zod: "npm:^4.2.0"
@@ -4965,10 +4962,10 @@ __metadata:
     "@openuidev/react-ui": ~0.18.1
     "@stream-io/stream-agents": ~0.9.0
     "@stream-io/video-client": ^1.0.0
+    chart.js: ^4.5.1
     react: ">=18"
     react-dom: ">=18"
-    stream-chat: ^9.0.0 || ^10.0.2
-    use-sync-external-store: ^1.5.0
+    react-syntax-highlighter: ^16.1.0
     zod: ^4.2.0
   peerDependenciesMeta:
     "@a2ui/react":
@@ -4980,6 +4977,10 @@ __metadata:
     "@openuidev/react-ui":
       optional: true
     "@stream-io/video-client":
+      optional: true
+    chart.js:
+      optional: true
+    react-syntax-highlighter:
       optional: true
     zod:
       optional: true
@@ -5015,23 +5016,16 @@ __metadata:
     react-dom: "npm:^19.3.1"
     stream-chat: "npm:^10.5.0"
     typescript: "npm:^5.9.3"
-    use-sync-external-store: "npm:^1.7.0"
     vite: "npm:^8.4.1"
     ws: "npm:^8.23.1"
     zod: "npm:^4.6.7"
   peerDependencies:
     "@stream-io/video-client": ^1.0.0
     react: ">=18"
-    stream-chat: ^9.0.0 || ^10.0.2
-    use-sync-external-store: ^1.5.0
   peerDependenciesMeta:
     "@stream-io/video-client":
       optional: true
     react:
-      optional: true
-    stream-chat:
-      optional: true
-    use-sync-external-store:
       optional: true
   languageName: unknown
   linkType: soft
@@ -11520,6 +11514,15 @@ __metadata:
   bin:
     marked: bin/marked.js
   checksum: 10c0/e09da211544b787ecfb25fed07af206060bf7cd6d9de6cb123f15c496a57f83b7aabea93340aaa94dae9c94e097ae129377cad6310abc16009590972e85f4212
+  languageName: node
+  linkType: hard
+
+"marked@npm:^18.4.0":
+  version: 18.4.0
+  resolution: "marked@npm:18.4.0"
+  bin:
+    marked: bin/marked.js
+  checksum: 10c0/8f2218293b1fe260f1d0252e758353ffd4a06ce744d795ad26e461ecc8e86355b7311ae42e6241a2e8d629fefd61abef45f2d6bec6b55197469bc9b5a516f439
   languageName: node
   linkType: hard
 
