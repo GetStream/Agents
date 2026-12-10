@@ -8,6 +8,7 @@ import {
 } from "@stream-io/stream-agents/react";
 
 import { useAIIcons } from "../icons";
+import { deviceLocale } from "../internal/locale";
 import { Shimmer } from "../internal/Shimmer";
 import { primitives } from "../internal/tokens";
 import { useAgentStrings } from "../strings";
@@ -61,7 +62,7 @@ export const AIToolCallView = ({ part }: AIToolCallViewProps) => {
       </View>
       {elapsedMs !== undefined ? (
         <Text style={[styles.duration, { color: colors.grey }, messageParts?.toolCall?.duration]}>
-          {formatCallDuration(elapsedMs / 1000)}
+          {formatCallDuration(elapsedMs / 1000, deviceLocale())}
         </Text>
       ) : null}
     </View>
