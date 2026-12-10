@@ -52,8 +52,7 @@ curl -X PUT "$ROUTER/v1/agents/connectors/google_calendar/oauth-client" \
   -d '{"client_id": "...", "client_secret": "..."}'
 ```
 
-The secret is sealed and never returned. A connector whose registration does not list the
-app, such as the ones that register the router by themselves, refuses this.
+The secret is sealed and never returned. A connector that does not list `customer` in its `client.registration`, such as `linear`, refuses this.
 
 The operator's client is `<ENV>_MCP_CLIENT_ID` and `<ENV>_MCP_CLIENT_SECRET` on the
 router, where `<ENV>` is the connector's client env:
