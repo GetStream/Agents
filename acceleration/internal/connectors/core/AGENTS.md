@@ -110,7 +110,7 @@ Fixtures: `testdata/manifests/slack_bot.yaml`, `linq.yaml`, `telegram.yaml`, `wh
 | Term | What it is | In code | Reader |
 | --- | --- | --- | --- |
 | verified event | Everything one verified request says | `VerifiedEvent` | the events endpoint |
-| signal | What happened to the grants of an account: revoked, uninstalled, rotated | `VerifiedEvent.Signals`, `Signal` | `Resolver.Revoke`, for each connection of the account |
+| signal | What happened to the grants of an account: revoked, uninstalled, rotated | `VerifiedEvent.Signals`, `Signal` | `Resolver.Revoke`, for each connection of the account that the route's Slack app issued |
 | inbound message | One message a person sent on an external thread | `VerifiedEvent.Messages`, `InboundMessage` | the channel bridge |
 | provider unit | The customer's own unit at the provider that received a message: a workspace, a team, a bot, a business phone number | `InboundMessage.ProviderUnitID` | the bridge maps it to a connection |
 | thread key | The id of one external thread within one provider unit, built by the verifier, never parsed | `InboundMessage.ThreadKey` | the bridge maps it to a thread channel |
