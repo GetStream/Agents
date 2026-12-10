@@ -182,6 +182,9 @@ func rtfHeadingStyles(data []byte) (map[int]int, error) {
 				style, name = 0, strings.Builder{}
 			}
 		case t.close:
+			if depth == 0 {
+				return fail(Corrupt, RTF, errors.New("a group is closed that was never opened"))
+			}
 			if sheet > 0 && depth == sheet+1 && style >= 0 {
 				label := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(name.String()), ";")))
 				if level, ok := strings.CutPrefix(label, "heading "); ok {

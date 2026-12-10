@@ -626,6 +626,11 @@ func (s *ExtractSuite) TestAnRTFDocumentNestedTooDeepIsRefused() {
 	bomb := append([]byte(`{\rtf1`), bytes.Repeat([]byte{'{'}, 1<<20)...)
 	_, err = s.extractor.Extract(context.Background(), "bomb.rtf", bomb)
 	s.requireReason(err, TooLarge)
+
+	// Unmatched closing braces fail fast as Corrupt instead of letting depth go negative.
+	unmatched := []byte(`{\rtf1}` + strings.Repeat("}", 300) + strings.Repeat("{", 500) + "hello")
+	_, err = s.extractor.Extract(context.Background(), "unmatched.rtf", unmatched)
+	s.requireReason(err, Corrupt)
 }
 
 // wordStream is the WordDocument and table streams of a .doc holding text as one-byte
