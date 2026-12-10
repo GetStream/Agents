@@ -433,6 +433,28 @@ describe("AgentSessionState", () => {
     );
   });
 
+  it("keeps a question the agent could not answer unanswered when its reply closes with nothing in it", async () => {
+    const { streamChat, conversation, connection, value } = await opened();
+
+    conversation.createResponse("Plan it");
+    await until(() => asked().length === 1, "the question was never asked");
+    const first = asked()[0]!;
+    arrive(streamChat, question(String(first["request_id"]), 10, "Plan it"));
+    await until(() => value().messages.some((message) => message.id === first["request_id"]), "the question never showed");
+    connection.send({ type: "error", error: "upstream failed", code: "provider_error", context: "llm" });
+    await until(() => value().status.kind === "error", "the failure never showed");
+    arrive(streamChat, reply("r1", 11, "", [], { generating: true }));
+    await until(() => value().messages.some((message) => message.id === "r1"), "the reply never started");
+    update(streamChat, reply("r1", 11, ""));
+    await until(() => !value().messages.some((message) => message.id === "r1"), "the empty reply stayed");
+
+    const status = value().status;
+    assert.deepEqual(status.kind === "error" && [status.message, status.canRetry], [COULD_NOT_ANSWER, true]);
+    conversation.retry();
+    await until(() => asked().length === 2, "the question was never asked again");
+    assert.equal(asked()[1]?.["text"], "Plan it");
+  });
+
   it("shows a question as unanswered when the agent does not start its reply in time", async () => {
     const { conversation, value } = await opened([], { replyTimeoutMs: 50 });
 
