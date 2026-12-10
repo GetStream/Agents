@@ -411,6 +411,12 @@ func forwardedHeader(from http.Header) http.Header {
 			header.Del(name)
 		}
 	}
+	for name := range header {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-stream-") || strings.HasPrefix(lower, "stream-") {
+			header.Del(name)
+		}
+	}
 	return header
 }
 
