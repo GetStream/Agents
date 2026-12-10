@@ -211,11 +211,17 @@ func (s *LLMRouterSuite) TestLLMModeratorPrefersLunaThenGemmaThenSol() {
 	candidates, err := router.Resolve(s.ctx, "llm-moderator", nil)
 	s.Require().NoError(err)
 
-	names := make([]string, 0, len(candidates))
+	var usNames, euNames []string
 	for _, candidate := range candidates {
-		names = append(names, candidate.Config.Name())
+		switch candidate.Config.Region {
+		case pricing.RegionUS:
+			usNames = append(usNames, candidate.Config.Name())
+		case pricing.RegionEU:
+			euNames = append(euNames, candidate.Config.Name())
+		}
 	}
-	s.Equal([]string{"openai/gpt-5.6-luna", "gemma/gemma-4-26B-A4B-it", "openai/gpt-6.2-sol"}, names)
+	s.Equal([]string{"openai/gpt-5.6-luna", "gemma/gemma-4-26B-A4B-it", "openai/gpt-6.2-sol"}, usNames)
+	s.Equal([]string{"openai/gpt-5.6-luna", "openai/gpt-6.2-sol"}, euNames)
 }
 
 func (s *LLMRouterSuite) TestAnUnknownTargetIsRejected() {
@@ -473,7 +479,7 @@ func (s *LLMRouterSuite) TestStartFailsOverToTheNextCandidate() {
 		provider := newStubLLM()
 		provider.capabilities.InputModalities = []string{llm.ModalityImage}
 		return Started[llm.LLM](provider, nil)
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	router, err := New(Options{Config: config[routing.LLM], Registry: registry})
 	s.Require().NoError(err)
@@ -501,7 +507,7 @@ func (s *LLMRouterSuite) TestTheBuiltInOpusEntrySeesWhatItDeclares() {
 	registry := NewRegistry()
 	registry.Register(anthropic.ProviderName, func(spec routing.Spec) (Provider, error) {
 		return Started(anthropic.New(anthropic.Options{APIKey: "test", BaseURL: server.URL, Model: spec.Model}))
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	router, err := New(Options{Config: config[routing.LLM], Registry: registry})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -537,7 +543,7 @@ func (s *LLMRouterSuite) TestClaudesCacheIsCountedAndPricedLikeAnyOtherCache() {
 	registry := NewRegistry()
 	registry.Register(anthropic.ProviderName, func(spec routing.Spec) (Provider, error) {
 		return Started(anthropic.New(anthropic.Options{APIKey: "test", BaseURL: server.URL, Model: spec.Model}))
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	router, err := New(Options{Config: config[routing.LLM], Registry: registry})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)

@@ -323,6 +323,12 @@ class _VoiceScreenState extends State<VoiceScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
+                // The tools Juno calls for its answer on the call, until it starts to talk.
+                if (snapshot.toolCalls.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: VoiceToolCalls(toolCalls: snapshot.toolCalls),
+                  ),
                 if (snapshot.pendingApproval != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),

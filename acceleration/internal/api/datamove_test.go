@@ -27,7 +27,6 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv"
 )
@@ -57,7 +56,7 @@ func (s *DataMoveSuite) SetupSuite() {
 	s.logs = s.logged
 	s.RouterSuite.SetupSuite()
 	// The built-in connectors an imported agent config binds (datamove_sensitive_test.go).
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 func (s *DataMoveSuite) SetupTest() {
@@ -258,7 +257,7 @@ func (s *DataMoveSuite) TestAnImportedHTTPConnectorIsCheckedAsTheAPIChecksIt() {
 	taking := s.serverClient.do(http.MethodPost, "/v1/data/import?full=true", ndjson([]dataLine{line(taken, "https://8.8.8.8")}), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "base_url must be a public https URL without userinfo, query or fragment")
+	s.Contains(failure, `the host "10.0.0.1" of base_url does not resolve to a public address: check the host name`)
 	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+refused, nil, nil))
 	s.Equal(http.StatusOK, taking)
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+taken, nil, nil))

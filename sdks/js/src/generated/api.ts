@@ -903,7 +903,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Start a consent
-         * @description Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
+         * @description Starts the provider's consent for a connection: a consent for a pending one, a reconnect for one connected before. Open launch_url in a popup from a page of return_url's origin, or of the dashboard's when there is no return_url, and post it handoff_token when it says it is ready; the browser then goes to the provider and comes back to the router, which stores the grant and sends the browser to return_url, or else to the dashboard, with connection_id and status (connected, denied, failed or account_mismatch) added to its query. A native app whose return_url is its own scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps the old grant. A connector that checks its owner's email ends a user-owned connection's first consent as account_mismatch, storing nothing, unless the provider account's email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the connection reads that revision once the consent connects it. Who may start it is who may read the connection. Needs ROUTER_PUBLIC_URL, where the provider sends the browser back to.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -1137,7 +1137,9 @@ export type paths = {
         readonly put?: never;
         /**
          * Add a custom connector
-         * @description Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision, which connections pick up when they reconnect; sending the same definition again changes nothing. A built-in cannot be changed this way.
+         * @description Stores a custom MCP server, or an HTTP API and its tools, as one of the app's connectors. Sending an id the app already has stores its next revision; sending the same definition again changes nothing. New sessions read sensitive, read_only and read_only_tools from the new revision at once, and so does the catalog for category and description. A connection reads the other fields when it reconnects. A built-in cannot be changed this way.
+         *
+         *     An MCP endpoint that is new, on a first revision or a changed one, is tried first: the router opens an MCP session with it, with no credential. A server that does not answer as an MCP server is refused with a 400 and nothing is stored; one that answers 401 or 403 is taken. A server that does not answer in time, refuses or closes the connection, or answers 429, 500, 502, 503 or 504 is refused with a 503 unavailable, and the same request can pass later.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -1166,7 +1168,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Delete a custom connector
-         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place. The same id may be created again, from revision 1.
+         * @description Deletes one of the app's own connectors, every revision of it, with the app's OAuth client for it. A built-in cannot be deleted and is not found. A connector a live connection was made from, or an agent config binds, is refused with a 409 naming them, unless force is set: then its connections are deleted as a forced connection delete deletes one, credentials dropped at once, and the bindings are left in place: a get of the connector names them in bound_by. With revoke_on_delete, a forced delete first revokes each connection's grant at the provider. Every forced delete first reads which grants to revoke. If that read fails, it changes nothing and answers 500, even when no revision sets revoke_on_delete. If it cannot read every grant in time, it changes nothing and answers 503: try again. A connection whose tokens cannot be read blocks it with a 500: delete that connection first, then the connector. That delete revokes nothing, so the provider keeps the grant. If an agent config binds the connection, delete it with force=true. The same id may be created again, from revision 1.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -1274,7 +1276,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Remove the app's own OAuth client for a connector
-         * @description Drops the client and its secret. Connections consented with it stop refreshing and need a reconnect with another client. Where the connector's manifest says revoke_on_delete (Nessy), the provider is first asked to revoke the grant of each, and a refusal is logged; the connections stay.
+         * @description Drops the client and its secret. Connections consented with it stop refreshing and need a reconnect with another client. Where the connector's manifest says revoke_on_delete, the provider is first asked to revoke the grant of each, and a refusal is logged; the connections stay.
          *
          *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
          */
@@ -1323,7 +1325,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Receive a connector's provider event
-         * @description Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves every connection of that account to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
+         * @description Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator's app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
          */
         readonly post: operations["receiveConnectorEvent"];
         readonly delete?: never;
@@ -2875,7 +2877,7 @@ export type paths = {
         readonly post?: never;
         /**
          * Delete every connection of one user
-         * @description For offboarding and erasure requests: deletes every connection the user owns, live or deleted before, for good, with its credentials, its pending consents and its tool call log, so the user's id and their provider accounts' ids are gone. The next session for the user attaches none of them. Where the connector's manifest says revoke_on_delete (Nessy), the provider is asked to revoke each grant once the connections are gone, and a refusal is logged; for every other connector it is not asked. The audit keeps one grant_revoked row for each connection that still held a grant, naming neither the user nor the account, and the audit rows of those connections lose their request, session and attempt ids. A user with no connections is not an error.
+         * @description For offboarding and erasure requests: deletes every connection the user owns, live or deleted before, for good, with its credentials, its pending consents and its tool call log, so the user's id and their provider accounts' ids are gone. The next session for the user attaches none of them. Where the connector's manifest says revoke_on_delete, the provider is asked to revoke each grant once the connections are gone, and a refusal is logged; for every other connector it is not asked. The audit keeps one grant_revoked row for each connection that still held a grant, naming neither the user nor the account, and the audit rows of those connections lose their request, session and attempt ids. A user with no connections is not an error.
          *
          *     It deletes connections, not sessions: the tool calls and audit rows of the app's own connections keep the ids of the user's sessions that caused them. Delete those sessions too, and each id names a session that no longer exists.
          *
@@ -5041,7 +5043,7 @@ export type components = {
             /** @description Absent when calls are reviewed by Stream's default guide. */
             readonly review?: components["schemas"]["AgentReview"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description Which regions the agent's work may be placed in, over the app's own routing_policy. Absent when the agent follows the app's. */
+            /** @description The regions the agent's work may be placed in. A strict policy of the app wins over it. Absent when the agent follows the app's. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -5129,7 +5131,7 @@ export type components = {
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             readonly review?: components["schemas"]["AgentReview"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. */
+            /** @description The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -5226,7 +5228,7 @@ export type components = {
             /** @description How a finished call under this agent is reviewed. Left out on an update, the stored instructions stay. */
             readonly review?: components["schemas"]["AgentReview"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description Which regions the agent's work may be placed in, over the app's own routing_policy. Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy. */
+            /** @description The regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one: a save that tries is refused (400). Empty follows the app's. Left out, a new agent follows the app's and an update keeps the stored policy. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
@@ -5518,7 +5520,7 @@ export type components = {
         };
         /** @description What the router does for the calling app. It never carries a secret. */
         readonly AppSettings: {
-            /** @description Which regions the app's work may be placed in, unless its agent config sets its own routing_policy. closest when the app never set one. */
+            /** @description Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. closest when the app never set one. */
             readonly routing_policy: components["schemas"]["RoutingPolicy"];
             readonly stream: components["schemas"]["StreamSettings"];
         };
@@ -6663,6 +6665,8 @@ export type components = {
         readonly ConnectionValidationStatus: "connected" | "pending" | "needs_reauthorization" | "needs_scopes" | "needs_reapproval" | "failed";
         /** @description A connector: an account elsewhere an agent may reach, built in or the app's own. Only what a caller chooses between is shown. Endpoints, how an account is recognised, refresh and rate limits stay with the router. */
         readonly Connector: {
+            /** @description The bindings of the app's agent configs that name this connector, by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config binds it. */
+            readonly bound_by?: readonly components["schemas"]["ConnectorBindingUse"][];
             readonly category?: string;
             /** @description The connector is an inbound channel: its manifest reads messages a provider delivers to the router, which agents answer. A block that reads only signals, such as Slack with a user token, is not one. A dashboard warns on it before a delete that would end those replies. */
             readonly channel: boolean;
@@ -6677,11 +6681,17 @@ export type components = {
             readonly description?: string;
             /** @description Unique among the built-ins and the app's own. A custom definition's starts with custom_, and a built-in's never does. */
             readonly id: string;
+            /** @description The claims of the id_token that make the account id, in order. Shown only on a custom connector. */
+            readonly identity?: readonly string[];
             /** @description What a connection is created with, such as a region or a shop. */
             readonly inputs: readonly components["schemas"]["ConnectorInput"][] | null;
             readonly name: string;
-            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
+            /** @description If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector. */
+            readonly owner_email?: boolean;
+            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
+            /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector. */
+            readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
             /**
              * Format: uri
              * @description The redirect URI an OAuth client registered for this connector has to list: where every consent of this deployment sends the browser back to, ROUTER_PUBLIC_URL followed by /v1/agents/connectors/oauth/callback. Only on a connector that connects with oauth2_code, and absent when ROUTER_PUBLIC_URL is not set, since no consent can start then.
@@ -6689,15 +6699,24 @@ export type components = {
             readonly redirect_uri?: string;
             /**
              * Format: int64
+             * @description How long a refresh token lives, in seconds. Shown only on a custom connector.
+             */
+            readonly refresh_ttl_seconds?: number;
+            /**
+             * Format: int64
              * @description The manifest's revision. A connection is created from the newest one and keeps reading it until it is reconnected.
              */
             readonly revision: number;
+            /** @description If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector. */
+            readonly revoke_on_delete?: boolean;
             /** @description How code in an agent's sandbox calls the provider's API with a connection's credential without holding it. Absent when the connector offers no such access. */
             readonly sandbox?: components["schemas"]["ConnectorSandbox"];
             /** @description How a connection may authenticate, such as oauth2_code. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for. */
             readonly scopes: readonly string[] | null;
+            /** @description If true, the connector's tools read private data. Shown only on a custom connector. */
+            readonly sensitive?: boolean;
             /** @description What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing. */
             readonly setup?: components["schemas"]["ConnectorSetup"];
             /**
@@ -6803,6 +6822,15 @@ export type components = {
             readonly on_interrupt?: components["schemas"]["ConnectorOnInterrupt"];
             /** @description What the agent says while one of the binding's tools runs, such as "Let me pull up your calendar.", in place of the phrase it picks itself when the model reached for the tool without a word. A voice session with a separate voice says it; every session reports it on tool_started. */
             readonly pre_speech?: string;
+        };
+        /** @description A binding of an agent config that names a connector. */
+        readonly ConnectorBindingUse: {
+            /** @description The agent config's id. */
+            readonly config_id: string;
+            /** @description The agent config's name. */
+            readonly config_name: string;
+            /** @description The alias the config binds the connector under. */
+            readonly name: string;
         };
         /** @description How the OAuth client a connection uses is registered, and how the client authenticates at the token endpoint. */
         readonly ConnectorClient: {
@@ -6915,7 +6943,7 @@ export type components = {
             readonly client_secret?: string;
             /** @description The provider's id for the app the client belongs to, such as a Slack app id (A012ABCD0A0). The app's events then reach POST /v1/connectors/events/{id}/{provider_app_id}. An app serves one customer: another customer's record naming it is a 409. */
             readonly provider_app_id?: string;
-            /** @description The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret. */
+            /** @description The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id. Only a connector that receives events from the app's own provider app takes it, such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret. */
             readonly signing_secret?: string;
         };
         /**
@@ -6970,6 +6998,11 @@ export type components = {
             /** @description The app's name in the customer's workspace. */
             readonly name: string;
         };
+        /**
+         * @description Which connections pause together after the provider answers 429. app is every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429.
+         * @enum {string}
+         */
+        readonly ConnectorRateLimitScope: "app" | "tenant" | "user";
         /** @description How code in an agent's sandbox reaches the provider's API with a connection's credential. */
         readonly ConnectorSandbox: {
             /** @description The env var code in the sandbox reads, such as GITHUB_TOKEN. Its value is a placeholder: the sandbox's egress puts the connection's credential in its place, only in a request header and only to one of hosts. */
@@ -6992,9 +7025,13 @@ export type components = {
             readonly description: string;
             readonly title: string;
         };
-        /** @description One way a connector's tools are reached. Only its kind is shown. */
+        /** @description One way a connector's tools are reached: its kind, and on a custom connector which tools only read. Never a URL, a path or a credential. */
         readonly ConnectorSource: {
             readonly kind: components["schemas"]["ConnectorSourceKind"];
+            /** @description If true, the router treats every tool the source lists, now and later, as one that only reads. Shown only on a custom connector. */
+            readonly read_only?: boolean;
+            /** @description The tools of the source that only read, by name. Shown only on a custom connector. */
+            readonly read_only_tools?: readonly string[];
         };
         /**
          * @description mcp is an MCP server that lists the tools, http an HTTP API whose tools the manifest lists.
@@ -7390,11 +7427,30 @@ export type components = {
             readonly http?: components["schemas"]["CustomHTTPAPI"];
             /** @description Starts with custom_, which no built-in does, so a custom definition never stands in for one. Creating an id that exists stores the next revision, unless the newest already says the same. */
             readonly id: string;
+            /** @description The claims of the id_token that make the account id, in order, such as sub. A reconnect that signs in to another account is refused. Needs oauth2_code in schemes and openid in scopes. */
+            readonly identity?: readonly string[] | null;
             readonly name: string;
+            /** @description If true, a user's first consent must sign in with the email your backend gave for that user. Any other account is refused and nothing is stored. The check trusts the provider to verify emails: an id_token without email_verified is accepted. Needs oauth2_code in schemes and openid in scopes. */
+            readonly owner_email?: boolean;
+            /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Calls stay paused until the Retry-After time passes. If you do not send it, a 429 pauses no call. */
+            readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
+            /** @description If true, every tool of the MCP server only reads. Set it for a sensitive connector whose tools never write, so an agent config can grant them. The router trusts every tool the server lists, now and later, so set it only for a server you control. Only with endpoint. If you do not send it, the connector's tools may write. */
+            readonly read_only?: boolean;
+            /** @description The tools of the MCP server that only read, by name, for a server that also has tools that write. Only with endpoint, and not with read_only. */
+            readonly read_only_tools?: readonly string[] | null;
+            /**
+             * Format: int64
+             * @description How long a refresh token lives, in seconds, counted from each time the provider issues one. Needs oauth2_code in schemes. If you do not send it, a connection does not know when its refresh token expires.
+             */
+            readonly refresh_ttl_seconds?: number;
+            /** @description If true, deleting a connection, its user, the app's OAuth client or the connector revokes the grant at the provider's revocation_endpoint (RFC 8414). Needs oauth2_code in schemes. */
+            readonly revoke_on_delete?: boolean;
             /** @description How a connection may authenticate. Each must be a scheme this deployment has, except oauth2_client_credentials, which a custom connector cannot use: it needs a token endpoint a custom connector cannot set. */
             readonly schemes: readonly string[] | null;
             /** @description The scopes a consent asks for, each an RFC 6749 scope token. */
             readonly scopes?: readonly string[] | null;
+            /** @description If true, the connector's tools read private data. An agent config that binds it cannot also grant a tool that may send data out, unless a person approves each call of that tool. A config saved before you turn it on is kept, but opens no session while it breaks this rule. If you do not send it, the connector is not sensitive. */
+            readonly sensitive?: boolean;
             /** @description The fingerprint of the file this definition was synced from, which the connector then carries. Absent for a write that is no sync: the connector then carries none. Sending a definition the newest revision already says with another hash stores no new revision and records the hash on that one. */
             readonly sync_hash?: string;
         };
@@ -7739,7 +7795,7 @@ export type components = {
             readonly uses?: components["schemas"]["ConnectorUses"];
         };
         readonly ErrorDetail: {
-            /** @description What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know. */
+            /** @description What went wrong, for a program to branch on. Each type has a code with the same name: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the code of its type when no other code is more specific. A 404 always has the code not_found. It is the code of each resource that does not exist, a session included. The other codes are validation_failed, missing_customer, missing_organization, server_side_only, permission_denied (a 403: the caller's token does not give the permission that the operation or a feature of the session needs. The message names each missing permission), not_configured (a 400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (a 409: another agent config, router config or voice already has the name. For a skill, another skill of the same agent config has it. Use a different name), import_running (a 409: an import of the app already runs on this router. The router runs one import at a time. The same import can succeed after the first one ends), channel_connection_taken (a 409: another live agent config binds the channel connection as fixed. One agent answers the messages of a channel connection. The message names that config), call_unanswered (a 409: nobody answered the call for a phone session. The message shows how the call ended: busy, no_answer, failed or canceled. The router refuses to open the session. If the status came while the agent joined the call, the router ends the session immediately. The router keeps the session as ended), call_not_confirmed (a 503: the phone vendor did not confirm a call or a transfer. The call can still ring. Do not place it again at once), call_refused (a 403: the router refused a call or a transfer to the number. Examples are a person who opted out, a number that is not a sandbox recipient and a premium-rate number. The message gives the reason. A retry with the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes for the day, so the router refused a call or a transfer. The minutes are available again the next day), no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the config names. The message names the function), insufficient_credits (a 402: the credit of the organization is spent. The router refuses work that costs money until the organization adds credit. The router still serves a model that costs nothing), system_limit_reached (a 402: the organization reached its spend hard limit for the day or the month. The credit does not change this. The message gives the interval, the amount and the time of the reset), spend_limit_reached (a 402: one of the spend limits of the organization is spent. The limit can be on the organization, an app, a key, a usage category or a team. The message gives the limit and the time of its reset. Until then, the router refuses a retry), user_limit_reached (a 429: a spend limit on the end user of the request is spent. This stops only that user. Retry-After contains the number of seconds until the window of the limit ends), spend_check_unavailable (a 503: for a short time, the router could not share the spend of the organization with the other routers. Until it can, the router refuses work that costs money. The router still serves a model that costs nothing. Retry-After contains the number of seconds to wait), budget_moved (a 400: a policy sent a budget. Spend limits replaced budgets), limit_above_parent (a 400: a spend limit is above a limit of its parent in the same interval. The message names the limit of the parent), limit_exists (a 409: the subject already has a limit at that level and interval. The message gives the ID of that limit), no_limit (a 409: the subject has no spend limit to reset or to grant past. Make a limit first), use_team (a 400: the request sent a category that starts with team:. Use the team field for a team), invalid_expiry (a 400: the expires_at of a grant is not in the future, or it is more than 366 days away), too_many_grants (a 409: the organization has 20 live grants, which is the maximum), tier_limit_reached (a 400: the tier limits of the organization refuse the work. context.limit contains the name of the limit. For a call or a transfer, the limit can be a country that the tier does not reach. It can also be the minutes of the day, the recipients of the day or the calls at the same time. For an agent config, the limit can be a sandbox that is larger or more open than the sandbox limits of the organization. The message names the tier and the limit), account_suspended (a 403: the organization is suspended. The router refuses each request until Stream restores the organization. This includes a request for a model that costs nothing. The message says: contact support), concurrency_limited (a 429: the app has the maximum number of runs in progress. Retry-After contains the number of seconds to wait), model_failed (a 503: the model failed or gave no answer), prompt_injection (a 400: the prompt injection screen refused the input of a run or a tool result that it read. A retry with the same input does not fix this), prompt_injection_unchecked (a 503: the policy fails closed on the prompt injection screen. The screen could not check the input of a run or a tool result in time. The router held the response. The same request can succeed later), image_unavailable (a 400: the router could not get an image that a run received, or the image is not a JPEG, PNG, WebP or GIF. A retry with the same image does not fix this), invalid_image (a 400: the bytes of an image are not a JPEG, PNG, WebP or GIF. This applies also when the declared media type says that they are. Send the image in one of those formats), document_too_large (a 413: a file sent with a response has too many pages or too much text. This applies to the file alone, or together with the files that the conversation has. The message gives the limit), document_unreadable (a 400: the router could not read a file sent with a response. Examples are a file with a password, a damaged file and a file with no text. A retry with the same file does not fix this), invalid_usage_categories (a 400: the usage categories of the request are not valid. The request names them in the usage_categories and team claims of the token. This error occurs when there are more than 10 categories. It also occurs when a category is not 1 to 64 characters of A-Z, a-z, 0-9, _ . : -. It also occurs when more than one category names a team, or when the team has more than 59 characters), memory_unavailable (a 503: the memory store could not delete the data that the request named. The router deleted nothing, and the same request can succeed later), provider_takes_no_key (a 400: the request puts a key for a provider that never works on a customer's own key here. The message names the providers that take a key), campaign_locked (a 409: the state of the campaign does not allow the change. Examples are a change to the sequence of a launched campaign, and a resume of a running campaign), campaign_not_ready (a 400: a launch found that the campaign does not have what it needs to call people. The message shows what is missing), consent_required (a 400: a launch did not say that the people of the campaign agreed to get calls), branch_limit_reached (a 409: the conversation has the maximum number of edit and regenerate points that Stream Chat keeps, 100. The router refuses a regenerate or an edit. Continue the conversation in a new chat. Questions and reads continue to work), branch_too_long (a 409: the branch that an activation would bring back has more than 100 messages to send again. Continue the conversation in a new chat), branch_unavailable (a 410: an operation, such as a memory truncate, deleted the copies of a hidden branch. You cannot read the branch or bring it back), wrong_region (a 403: the app keeps its requests in one geography, and this request reached Stream through a region outside it. Send the request again to the URL in the Stream-Region-URL header), and switch_unfinished (a 409: a regenerate, an edit or an activation of the session failed after Stream Chat possibly rewound. The router cannot complete the switch because Stream Chat does not answer. Until it completes, the router refuses the questions, regenerates, edits and activations of the session. Try again: each of them first tries to complete the switch. The refusals stop when Stream Chat answers). A scheduled task also has invalid_schedule (the router cannot read the schedule: at and in both or neither, a date, time or duration that does not parse, or until without repeat), schedule_in_past, schedule_too_far (a one-shot, or an in, more than one year ahead), invalid_timezone, timezone_unknown (the request gave no zone, and the user and the config have no zone), invalid_repeat, interval_too_short (a run moved to less than 15 minutes from now, and earlier than the run that it replaces), too_many_tasks (a 409: the user has the maximum number of active tasks) and task_changed (a 409: the task changed between the read and the save of the request. Another edit, a pause or a delivery changed it. The router saved nothing. Read the task again and retry). The router can add more codes. A client must expect a code that it does not know. */
             readonly code: string;
             /** @description What the code of the failure adds to it. It is present only with the codes that add something. Each field of it names the code that sends it. */
             readonly context?: components["schemas"]["ErrorContext"];
@@ -8315,15 +8371,22 @@ export type components = {
              */
             readonly start_at?: string;
         };
-        /** @description A connector agent.yaml names that a sync left out, because the app has no connection by the id or label it names. */
+        /** @description A connector agent.yaml names that a sync left out, because the app has no connector by the id it names (connector_not_found) or no connection by the id or label it names (connection_not_found). */
         readonly LeftOutConnector: {
-            /** @description The connection id or label agent.yaml named, which no connection of the app has. */
-            readonly connection: string;
+            /** @description The connection id or label agent.yaml named, which no connection of the app has. Absent only with reason connector_not_found, for a binding that names no connection, such as one each user connects. */
+            readonly connection?: string;
             /** @description The connector agent.yaml named, or the alias when it named none. */
             readonly connector_id: string;
             /** @description The alias agent.yaml gave the connector. */
             readonly name: string;
+            /** @description Why the client left the connector out, as it sent it. Absent when it sent none. */
+            readonly reason?: components["schemas"]["LeftOutReason"];
         };
+        /**
+         * @description connector_not_found: the app has no connector by the id agent.yaml names, such as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the id or label agent.yaml names.
+         * @enum {string}
+         */
+        readonly LeftOutReason: "connector_not_found" | "connection_not_found";
         /** @description One voice a provider offers. Everything past the name is what that vendor chose to say about it, in its own words, so a field being absent means the vendor did not label it rather than that the voice lacks it. */
         readonly LibraryVoice: {
             readonly accent?: string;
@@ -9897,7 +9960,7 @@ export type components = {
             readonly tts?: components["schemas"]["TtsOptions"];
         };
         /**
-         * @description Which regions work may be placed in. closest is the region nearest the person: where a request landed, the called number's country, or the region that last served the user. us_east is the region holding the configs, for everything. us_only, eu_only and canada_only place the work (sessions, calls, runs, reminders, dials and dispatch workers) in that geography, and fail it (503 shard_unavailable) rather than place it anywhere else when none of its regions is up. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+         * @description Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
          * @enum {string}
          */
         readonly RoutingPolicy: "" | "closest" | "us_east" | "us_only" | "eu_only" | "canada_only";
@@ -11115,7 +11178,7 @@ export type components = {
             readonly knowledge_files?: readonly components["schemas"]["KnowledgeFileDigest"][];
             /** @description The pages the directory's knowledge/urls.yaml declares, the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed, including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one lookup covers both. */
             readonly knowledge_urls?: readonly components["schemas"]["KnowledgeUrlDeclaration"][];
-            /** @description The connectors agent.yaml names that the client left out of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors. */
+            /** @description The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors. */
             readonly left_out_connectors?: readonly components["schemas"]["LeftOutConnector"][];
             readonly llm?: string;
             /**
@@ -11150,6 +11213,8 @@ export type components = {
             /** @description How a conversation is handed back to the model when a session carries it on. A setting left out keeps what is stored. */
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             readonly role?: components["schemas"]["AgentRole"];
+            /** @description agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync that changes the agent is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, when it keeps work in a geography this deployment has no region in, or when the agent's region is outside that geography: eu_only needs region eu. A repeat sync with nothing to write is answered unchanged first. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy. */
+            readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
             /** @description Whether the agent may schedule tasks for its users, and the defaults those tasks take. A setting left out keeps what is stored. */
@@ -11472,8 +11537,25 @@ export type components = {
          * @enum {string}
          */
         readonly ToolCallStatus: "in_progress" | "waiting" | "success" | "failed" | "cancelled";
+        /** @description The description, arguments and approval of one function in a tool group. */
+        readonly ToolDefinition: {
+            /** @description The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question. */
+            readonly approval?: components["schemas"]["SessionToolApproval"];
+            /** @description A text that says what the function does. */
+            readonly description: string;
+            /** @description A short title for a call of the function, such as "Checking your location". If you do not send it, the function has no title. */
+            readonly display_title?: string;
+            /** @description The name of the function, as the group's tools names it. */
+            readonly name: string;
+            /** @description A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments. */
+            readonly parameters?: {
+                readonly [key: string]: unknown;
+            };
+        };
         /** @description A named set of functions an SDK provides that the agent may offer, how they are loaded and how long what they were given and gave back is kept. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it. */
         readonly ToolGroup: {
+            /** @description The definitions of the functions in tools, at most one for each name. If you do not send it, the group has no definitions. */
+            readonly definitions?: readonly components["schemas"]["ToolDefinition"][];
             readonly loading?: components["schemas"]["ToolLoading"];
             /** @description What the group is called, unique within the config. */
             readonly name: string;
@@ -11827,7 +11909,7 @@ export type components = {
             readonly withdrawn?: boolean;
         };
         readonly UpdateAppSettings: {
-            /** @description Which regions the app's work may be placed in, unless its agent config sets its own. Empty is closest. */
+            /** @description Which regions the app's work may be placed in. An agent config's own routing_policy wins over closest and us_east, but never over us_only, eu_only or canada_only. Empty is closest. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
         };
         readonly UpdateScheduledTaskRequest: {

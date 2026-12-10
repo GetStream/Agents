@@ -27,8 +27,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/agents"
+	"github.com/GetStream/agents-go/tools"
 )
 
 func main() {

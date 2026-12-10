@@ -117,6 +117,7 @@ final class VoiceController extends ChangeNotifier {
     AgentsException? failure,
     Turn? liveUITurn,
     ToolApprovalRequest? pendingApproval,
+    List<AIToolCallPart> toolCalls = const [],
     AIToolApprovalState approvalState = const AIToolApprovalIdle(),
   }) : _agents = null,
        _agent = null,
@@ -139,6 +140,7 @@ final class VoiceController extends ChangeNotifier {
     _cameraFacing.value = cameraFacing;
     _failure.value = failure;
     _liveUITurn.value = liveUITurn;
+    _toolCalls.value = List<AIToolCallPart>.unmodifiable(toolCalls);
     _pendingApproval.value = pendingApproval;
     _approvalState.value = approvalState;
   }
@@ -161,6 +163,7 @@ final class VoiceController extends ChangeNotifier {
   final _call = ValueNotifier<video.Call?>(null);
   final _localParticipant = ValueNotifier<video.CallParticipantState?>(null);
   final _liveUITurn = ValueNotifier<Turn?>(null);
+  final _toolCalls = ValueNotifier<List<AIToolCallPart>>(const []);
   final _pendingApproval = ValueNotifier<ToolApprovalRequest?>(null);
   final _approvalState = ValueNotifier<AIToolApprovalState>(const AIToolApprovalIdle());
 
@@ -172,6 +175,7 @@ final class VoiceController extends ChangeNotifier {
   VoiceSession? _voice;
   AgentSession? _session;
   Set<String> _turnsBeforeVoice = const {};
+  final _toolCallStarts = <String, DateTime>{};
   bool? _pendingMuted;
 
   AgentsException? _startFailure;
@@ -218,6 +222,11 @@ final class VoiceController extends ChangeNotifier {
 
   /// Latest agent turn with generated UI that arrived after voice mode started, or null.
   ValueListenable<Turn?> get liveUITurn => _liveUITurn;
+
+  /// The tool calls of the agent's answer on the call, as the chat shows them
+  /// ([AIToolCallPart.latestAnswer]): all of them until the agent starts to talk, then only those
+  /// still running, and none once the answer is done. Turns from before the call are left out.
+  ValueListenable<List<AIToolCallPart>> get toolCalls => _toolCalls;
 
   /// First tool approval request currently waiting for the user on this voice session, or null.
   ValueListenable<ToolApprovalRequest?> get pendingApproval => _pendingApproval;
@@ -270,9 +279,11 @@ final class VoiceController extends ChangeNotifier {
     _startFailure = null;
     _voiceFailure = null;
     _agentError = null;
+    _toolCallStarts.clear();
     _batchUpdate(() {
       var changed = false;
       if (_set(_isStarting, true)) changed = true;
+      if (_toolCalls.value.isNotEmpty && _set(_toolCalls, const <AIToolCallPart>[])) changed = true;
       if (_set(_presence, _connectingPresence)) changed = true;
       if (_set(_failure, null)) changed = true;
       return changed;
@@ -294,6 +305,8 @@ final class VoiceController extends ChangeNotifier {
         voice.dispose();
         voice = null;
       }
+      // A session kept from a join that failed: what was said before this try is not the call's.
+      if (voice != null) _turnsBeforeVoice = {for (final turn in voice.session.turns) turn.id};
 
       if (voice == null) {
         final creating = _createVoiceSession(generation);
@@ -362,7 +375,7 @@ final class VoiceController extends ChangeNotifier {
         return null;
       }
       _session = voice.session;
-      _turnsBeforeVoice = const {};
+      _turnsBeforeVoice = {for (final turn in voice.session.turns) turn.id};
       return voice;
     }
 
@@ -431,7 +444,9 @@ final class VoiceController extends ChangeNotifier {
     _startFailure = null;
     _voiceFailure = null;
     _agentError = null;
+    _toolCallStarts.clear();
     _resetState();
+    _batchUpdate(() => _toolCalls.value.isNotEmpty && _set(_toolCalls, const <AIToolCallPart>[]));
 
     return _scheduleStop(
       endSession: endSession,
@@ -748,7 +763,17 @@ final class VoiceController extends ChangeNotifier {
         break;
       }
     }
-    _batchUpdate(() => _set(_liveUITurn, latest));
+    final calls = AIToolCallPart.latestAnswer(
+      conversation,
+      excluding: _turnsBeforeVoice,
+      startedAt: _toolCallStarts,
+    );
+    _batchUpdate(() {
+      var changed = false;
+      if (_set(_liveUITurn, latest)) changed = true;
+      if (!listEquals(_toolCalls.value, calls) && _set(_toolCalls, calls)) changed = true;
+      return changed;
+    });
   }
 
   void _onSessionEvent(AgentEvent event) {
@@ -864,6 +889,7 @@ final class VoiceController extends ChangeNotifier {
     _call.dispose();
     _localParticipant.dispose();
     _liveUITurn.dispose();
+    _toolCalls.dispose();
     _pendingApproval.dispose();
     _approvalState.dispose();
 

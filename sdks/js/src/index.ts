@@ -199,7 +199,12 @@ export type {
   ToolCall,
 } from "./state-types.js";
 
-export { CameraFrames, type CameraFrame } from "./frames.js";
+export {
+  CameraFrames,
+  type CameraFrame,
+  type CameraTrackSampler,
+  registerCameraTrackSampler,
+} from "./frames.js";
 
 export type { ChatClient, StreamClients, VideoClient } from "./stream.js";
 

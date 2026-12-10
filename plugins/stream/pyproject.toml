@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "Stream acceleration backend integration for Vision Agents"
 readme = "README.md"
 keywords = ["stream", "acceleration", "routing", "LLM", "STT", "TTS", "AI", "voice agents", "agents"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
     "vision-agents",

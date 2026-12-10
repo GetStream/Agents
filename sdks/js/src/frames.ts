@@ -26,11 +26,14 @@ export class CameraFrames {
   /** JPEG quality a frame is encoded at. */
   static readonly quality = 0.7;
 
-  private kept: CameraFrame[] = [];
+  private kept: Kept[] = [];
   private counter = 0;
 
-  /** Keeps one frame, a base64 JPEG, taken at `capturedAt` (Unix milliseconds). */
-  record(jpeg: string, capturedAt: number = Date.now()): void {
+  /**
+   * Keeps one frame taken at `capturedAt` (Unix milliseconds): a base64 JPEG, or what loads one
+   * when the agent asks for the frame.
+   */
+  record(jpeg: string | (() => Promise<string>), capturedAt: number = Date.now()): void {
     this.counter += 1;
     this.kept.push({ id: this.counter, capturedAt, jpeg });
     if (this.kept.length > CameraFrames.keep) {
@@ -46,9 +49,40 @@ export class CameraFrames {
   /**
    * The newest `limit` frames taken at or before `at` (Unix milliseconds), oldest first, as the
    * router's own workers pick them: never a newer frame in place of one the question was asked
-   * about. Throws `NoFrames` when the camera has shown nothing recent enough.
+   * about. Throws `NoFrames` when the camera has shown nothing recent enough. Only for frames
+   * recorded as JPEGs: `read` loads the others.
    */
   select(at: number, limit: number): CameraFrame[] {
+    return this.choose(at, limit).map(({ id, capturedAt, jpeg }) => {
+      if (typeof jpeg !== "string") {
+        throw new Error("this frame was recorded with a loader: read it with read()");
+      }
+      return { id, capturedAt, jpeg };
+    });
+  }
+
+  /**
+   * The frames `select` picks, with the JPEG of each loaded. A frame that fails to load is left
+   * out, and `NoFrames` is thrown when none is left.
+   */
+  async read(at: number, limit: number): Promise<CameraFrame[]> {
+    const loaded = await Promise.all(
+      this.choose(at, limit).map(async ({ id, capturedAt, jpeg }) => {
+        try {
+          return { id, capturedAt, jpeg: typeof jpeg === "string" ? jpeg : await jpeg() };
+        } catch {
+          return undefined;
+        }
+      }),
+    );
+    const frames = loaded.filter((frame): frame is CameraFrame => frame !== undefined);
+    if (frames.length === 0) {
+      throw new NoFrames();
+    }
+    return frames;
+  }
+
+  private choose(at: number, limit: number): Kept[] {
     const before = this.kept.filter((frame) => frame.capturedAt <= at + CameraFrames.skew);
     const newest = before.at(-1);
     if (!newest || at - newest.capturedAt > CameraFrames.freshFor) {
@@ -57,6 +91,40 @@ export class CameraFrames {
     const count = Math.max(1, Math.min(Number.isFinite(limit) ? Math.floor(limit) : 1, CameraFrames.keep));
     return before.slice(-count);
   }
+}
+
+/** A frame as kept: its JPEG, or what loads it. */
+interface Kept {
+  readonly id: number;
+  readonly capturedAt: number;
+  readonly jpeg: string | (() => Promise<string>);
+}
+
+/**
+ * Samples one camera track where there is no DOM to draw it with, calling `keep` with each frame
+ * kept: when it was taken, in Unix milliseconds, and what loads it as a base64 JPEG, called only
+ * when the agent asks for that frame. Returns what stops it.
+ * `@stream-io/stream-agents-react-native` registers one that reads the track natively.
+ */
+export type CameraTrackSampler = (
+  track: { readonly id: string },
+  keep: (capturedAt: number, jpeg: () => Promise<string>) => void,
+) => () => void;
+
+let trackSampler: CameraTrackSampler | undefined;
+
+/**
+ * Sets how a `VoiceSession` samples its camera where there is no DOM, or clears it with
+ * `undefined`. For the React Native package, which registers its own when it loads: an app never
+ * calls it.
+ */
+export function registerCameraTrackSampler(sampler: CameraTrackSampler | undefined): void {
+  trackSampler = sampler;
+}
+
+/** The sampler `registerCameraTrackSampler` set, if any. */
+export function cameraTrackSampler(): CameraTrackSampler | undefined {
+  return trackSampler;
 }
 
 /** One frame the camera showed. */

@@ -117,7 +117,7 @@ func (s *TTSRouterSuite) newStubbedRouterResolving(built *[]routing.Spec, resolv
 		registry.Register(provider.Provider, func(spec routing.Spec) (tts.TTS, error) {
 			*built = append(*built, spec)
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry, Voices: resolver})
@@ -145,7 +145,7 @@ func (s *TTSRouterSuite) newRouterOverRealElevenLabs(built *[]string) *Router {
 				}
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry})
@@ -171,7 +171,7 @@ func (s *TTSRouterSuite) newRouterOverRealCartesia() *Router {
 				}
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry, Voices: voices.NewResolver(nil, nil)})
@@ -1058,7 +1058,7 @@ func (s *TTSRouterSuite) newStubbedRouterWithDownVendor(built *[]routing.Spec, d
 				return nil, errors.New(down + " is down")
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry})

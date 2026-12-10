@@ -260,7 +260,7 @@ and the answer arrives when it comes back.
 `agent.chat(agent_id)` answers in a conversation that already exists rather than in one of
 the agent's own, which is how a message written to a channel is answered where it was asked.
 
-See [the docs agent](../../examples/text_agents/docs_agent) for the whole thing, including
+See [the docs agent](../../examples/old/12_docs_agent_example) for the whole thing, including
 reading this repo's markdown into a knowledge base.
 
 A config can also be named rather than looked up by id, which is what an agent usually

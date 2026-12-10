@@ -5,6 +5,7 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -244,20 +245,23 @@ class AgentSessionStateTest {
         val agents = StreamAgents(url = server.url, customerId = "acme")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val attempts = AtomicInteger(0)
+        val reachable = AtomicBoolean(false)
         try {
             val state = AgentSessionState.create(scope = scope) {
-                if (attempts.incrementAndGet() <= 2) throw IllegalStateException("router unreachable")
+                attempts.incrementAndGet()
+                if (!reachable.get()) throw IllegalStateException("router unreachable")
                 agents.agent("orders").chat()
             }
             withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed } }
 
             state.createResponse("Track order 1042")
             state.createResponse("And order 1043?")
-            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed && attempts.get() == 2 } }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Failed && attempts.get() >= 2 } }
             val shown = state.messages.value.takeLast(2)
             assertEquals(listOf("Track order 1042", "And order 1043?"), shown.map { it.text })
             assertEquals(2, shown.map { it.id }.distinct().size)
 
+            reachable.set(true)
             state.retry()
             val first = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
             assertEquals(JsonPrimitive("Track order 1042"), first["text"])

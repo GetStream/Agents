@@ -270,11 +270,11 @@ func median(costs []int64, days int) int64 {
 
 // AnomalyMessage is the anomaly as it is posted, in Slack's mrkdwn, tagged with its environment
 // as Message is.
-func AnomalyMessage(environment string, links Links, anomaly store.CostAnomaly) string {
+func AnomalyMessage(environment string, links Links, anomaly store.CostAnomaly, org store.Organization) string {
 	var b strings.Builder
 	b.WriteString(EnvironmentTag(environment))
-	fmt.Fprintf(&b, ":chart_with_upwards_trend: Organization `%s` spent %s on %s (UTC), %.1fx its median day of the %d before (%s).",
-		anomaly.OrganizationID, dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
+	fmt.Fprintf(&b, ":chart_with_upwards_trend: Organization %s spent %s on %s (UTC), %.1fx its median day of the %d before (%s).",
+		named(anomaly.OrganizationID, org.Name), dollars(anomaly.SpentMicros), anomaly.Day.UTC().Format(time.DateOnly),
 		float64(anomaly.SpentMicros)/float64(anomaly.BaselineMicros), anomalyDays, dollars(anomaly.BaselineMicros))
 	if staff := link(links.Staff, store.LimitNotice{OrganizationID: anomaly.OrganizationID}); staff != "" {
 		b.WriteString("\n<" + staff + "|Staff page>")

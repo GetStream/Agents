@@ -107,7 +107,8 @@ func noticeSenderOptions(settings config.Config, db *store.Store, logger *slog.L
 		return limitnotice.SenderOptions{}, false
 	}
 	return limitnotice.SenderOptions{
-		Store: db.Notices, Poster: limitnotice.NewSlack(token, channel), Environment: sandboxEnvironment(),
+		Store: db.Notices, Organizations: db.Organizations, Apps: db.Apps,
+		Poster: limitnotice.NewSlack(token, channel), Environment: sandboxEnvironment(),
 		Links:  limitnotice.Links{App: settings.Limits.AppURL, Staff: settings.Limits.StaffURL},
 		Logger: logger,
 	}, true

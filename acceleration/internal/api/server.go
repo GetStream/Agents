@@ -240,6 +240,10 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
+	// CallbackURL is the public address of this region's routers only, which telephony vendors call
+	// back on, with no trailing slash. Empty means PublicURL, and then no request is refused with
+	// wrong_region.
+	CallbackURL string
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string
@@ -386,6 +390,9 @@ type Server struct {
 	library            *voices.Catalogue
 	dispatch           *dispatch.Pool
 	secrets            *auth.Sealer
+	// callbackURL is options.CallbackURL, empty when this region has no URL of its own.
+	// refusedAtForeignEdge sends a caller here too.
+	callbackURL string
 	// dataKeys seals new provider keys, custom model keys and channel line credentials under the
 	// app's data key when its sealing is on. It is options.ConnectorDataKeys, and nil when no KMS key wraps data keys.
 	dataKeys         *appkeys.Keys
@@ -406,6 +413,7 @@ type Server struct {
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	forcedDeleteWait time.Duration
 	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
 	// Field so a test need not wait out the real interval.
@@ -426,9 +434,17 @@ type Server struct {
 	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
+	// shardLogs throttles the lines that work meant for another shard logs, done here or refused,
+	// to once a minute per shard and work, and the line of a policy that could not be read to once a
+	// minute per app. Placement by a number's country or a user's last shard names another shard for
+	// every such call or message, and no router reaches its nodes.
+	shardLogs quota.Throttle
 	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
 	// give back what a device's check took out, to once a minute per app.
 	restoreLogs quota.Throttle
+	// chatWriterLogs throttles the two warnings that chatWriterKind logs when it cannot read a writer's kind,
+	// to once a minute per app and read. Every message of a channel asks again while the store or Chat is down.
+	chatWriterLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
@@ -658,6 +674,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		privateModels:      options.PrivateModelEndpoints,
 		corsOrigins:        options.CORSOrigins,
 		publicURL:          options.PublicURL,
+		callbackURL:        options.CallbackURL,
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
@@ -668,6 +685,7 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		forcedDeleteWait:   forcedDeleteWait,
 		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
 		exports:            make(chan struct{}, maxExports),
@@ -1471,6 +1489,10 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = context.WithValue(ctx, ownerContextKey{}, owner{
+				organization: store.Organization{ID: principal.OrganizationID, Name: principal.OrganizationName},
+				app:          store.App{ID: principal.AppID, OrganizationID: principal.OrganizationID, Name: principal.AppName},
+			})
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
@@ -1668,7 +1690,7 @@ const corsMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
 // corsExposedHeaders are the response headers a page's script may read.
 const corsExposedHeaders = "Server-Timing, " + RequestIDHeader + ", " + quotaLimitHeader + ", " +
-	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader
+	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader + ", " + regionURLHeader
 
 // withCORS lets a browser at the API from the origins originAllowed accepts.
 //
@@ -1703,6 +1725,22 @@ func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFr
 
 // OrganizationFrom returns the organization the request's customer belongs to.
 func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
+
+// ownerContextKey holds the organization and the app a request was made for.
+type ownerContextKey struct{}
+
+// owner is the organization and the app a request was made for.
+type owner struct {
+	organization store.Organization
+	app          store.App
+}
+
+// ownerFrom returns the organization and the app the request was made for. Their names are
+// empty outside proxy mode or when the proxy named none.
+func ownerFrom(ctx context.Context) owner {
+	held, _ := ctx.Value(ownerContextKey{}).(owner)
+	return held
+}
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.
