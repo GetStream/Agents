@@ -73,6 +73,13 @@ func (s *ClientOfSuite) TestTheAccessLineOfAnUnproxiedRequestNamesTheConnection(
 	s.Equal("198.51.100.4", fieldOf(s.server().accessFields(request, &loggedResponse{}, ""), "client_ip"))
 }
 
+func (s *ClientOfSuite) TestTheAccessLineLeavesOutAnAddressTheRouterCannotRead() {
+	request := httptest.NewRequest("GET", "/v1/agents/configs", nil)
+	request.RemoteAddr = ""
+
+	s.Nil(fieldOf(s.server().accessFields(request, &loggedResponse{}, ""), "client_ip"))
+}
+
 // fieldOf is the value of name among the key-value pairs of a log line, or nil.
 func fieldOf(fields []any, name string) any {
 	for i := 0; i+1 < len(fields); i += 2 {
