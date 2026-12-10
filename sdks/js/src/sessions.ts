@@ -459,17 +459,20 @@ function memoryFor(
 /**
  * The zone this device is in, or the empty string when there is none to trust.
  *
- * Only a page has one: there the code runs on the person's own device, so the zone the browser
- * reports is theirs. Anywhere else it is the zone of whatever machine the code runs on, often
- * a server's UTC, and sending it for a verified user would store it as theirs.
+ * Only a browser page (`document`) or React Native (`navigator.product === "ReactNative"`) has
+ * one: there the code runs on the person's own device, so the zone it reports is theirs.
+ * Anywhere else it is the zone of whatever machine the code runs on, often a server's UTC, and
+ * sending it for a verified user would store it as theirs.
  *
- * What the browser reports is sent only when it reads as a zone name, `UTC` or one with a
+ * What the runtime reports is sent only when it reads as a zone name, `UTC` or one with a
  * slash in it, and never `Etc/Unknown`, which is what ICU says when it could not tell. A
  * zone the router does not know fails the session, and a default the app never chose must
  * not be what fails it.
  */
 function deviceTimezone(): string {
-  if ((globalThis as { document?: unknown }).document === undefined) {
+  const globals = globalThis as { document?: unknown; navigator?: { product?: unknown } };
+  const isDevice = globals.document !== undefined || globals.navigator?.product === "ReactNative";
+  if (!isDevice) {
     return "";
   }
   let zone: unknown;

@@ -161,6 +161,9 @@ public indirect enum SessionFilter: Sendable, Hashable, Encodable {
     /// `Agent.sessions` the agent is already named, and naming another at the top of the
     /// filter is overridden.
     case agent(String)
+    /// Full-text search over the title, description, project and agent name:
+    /// `{"text": {"$q": query}}`. Must be at the top level of the filter, not inside `.and`/`.or`.
+    case text(String)
     /// Every one of these holds: `{"$and": [...]}`.
     case and([SessionFilter])
     /// At least one of these holds: `{"$or": [...]}`.
@@ -182,6 +185,9 @@ public indirect enum SessionFilter: Sendable, Hashable, Encodable {
             try match.encode(ids, forKey: "$in")
         case .agent(let name):
             try container.encode(name, forKey: "agent")
+        case .text(let query):
+            var match = container.nestedContainer(keyedBy: WireKey.self, forKey: "text")
+            try match.encode(query, forKey: "$q")
         case .and(let filters):
             try container.encode(filters, forKey: "$and")
         case .or(let filters):
@@ -193,8 +199,7 @@ public indirect enum SessionFilter: Sendable, Hashable, Encodable {
 /// One step of the order a query lists conversations in.
 ///
 /// Leaving the sort out is `[.lastMessageAt()]`. `[.pinned]` or `[.pinned, .lastMessageAt()]`
-/// lists the pinned ones first. A device cannot sort by review score, and there is no sort by
-/// relevance: the router sorts a text search, `Sessions.search`, by relevance and nothing else.
+/// lists the pinned ones first. `[.relevance]` orders a `.text` search by best match first.
 public struct SessionSort: Sendable, Hashable, Encodable {
     let field: String
     let direction: Int
@@ -207,6 +212,9 @@ public struct SessionSort: Sendable, Hashable, Encodable {
 
     /// The pinned conversations first. It comes first in a sort, and `lastMessageAt` may follow.
     public static let pinned = SessionSort(field: "pinned", direction: -1)
+
+    /// Best text match first. Only valid alongside a `SessionFilter.text` filter.
+    public static let relevance = SessionSort(field: "relevance", direction: -1)
 }
 
 /// The body of `POST /v1/agents/sessions/query`.
@@ -228,7 +236,7 @@ struct SessionQueryBody: Encodable, Sendable {
         var container = encoder.container(keyedBy: WireKey.self)
         if filter != nil || agent != nil || text != nil {
             var top = container.nestedContainer(keyedBy: WireKey.self, forKey: "filter")
-            if let filter, !(agent != nil && filter.isAgent) {
+            if let filter, !(agent != nil && filter.isAgent), !(text != nil && filter.isText) {
                 try filter.encode(into: &top)
             }
             try top.encodeIfPresent(agent, forKey: "agent")
@@ -246,6 +254,11 @@ struct SessionQueryBody: Encodable, Sendable {
 extension SessionFilter {
     fileprivate var isAgent: Bool {
         if case .agent = self { return true }
+        return false
+    }
+
+    fileprivate var isText: Bool {
+        if case .text = self { return true }
         return false
     }
 }
@@ -272,6 +285,10 @@ public struct Response: Sendable, Hashable, Identifiable {
     public let error: String
     public let createdAt: Date
     public let finishedAt: Date?
+    /// Where a regenerate or an edit stands among its alternatives.
+    public let branch: Branch?
+    /// Where a regenerate or an edit rewound the conversation's channel to.
+    public let rewoundTo: RewoundTo?
 
     /// How answering a response went. A status the router added after this SDK shipped is kept
     /// as it came.
@@ -289,6 +306,54 @@ public struct Response: Sendable, Hashable, Identifiable {
         public static let refused = Status(rawValue: "refused")
     }
 
+    /// Where a regenerate or an edit stands among its alternatives (`‹ index/count ›`).
+    public struct Branch: Sendable, Hashable {
+        /// Which axis of alternatives a branch counts.
+        public struct Of: RawRepresentable, Sendable, Hashable {
+            public let rawValue: String
+            public init(rawValue: String) { self.rawValue = rawValue }
+
+            /// Answers to the same question (regenerations).
+            public static let reply = Of(rawValue: "reply")
+            /// Questions asked at the same point (edits).
+            public static let question = Of(rawValue: "question")
+        }
+
+        public let of: Of
+        public let index: Int
+        public let count: Int
+
+        public init(of: Of, index: Int, count: Int) {
+            self.of = of
+            self.index = index
+            self.count = count
+        }
+
+        init(_ schema: ResponseBranch) {
+            of = Of(rawValue: schema.of.rawValue)
+            index = schema.index
+            count = schema.count
+        }
+    }
+
+    /// Where a regenerate, edit, or branch activation rewound the conversation's channel to.
+    public struct RewoundTo: Sendable, Hashable {
+        /// The message the channel was rewound to. Every message after it is hidden.
+        public let messageID: String
+        /// Whether the message itself is hidden too.
+        public let inclusive: Bool
+
+        public init(messageID: String, inclusive: Bool) {
+            self.messageID = messageID
+            self.inclusive = inclusive
+        }
+
+        init(_ schema: StreamAgentsCore.RewoundTo) {
+            messageID = schema.messageId
+            inclusive = schema.inclusive
+        }
+    }
+
     init(_ schema: AgentResponse) {
         id = schema.id
         sessionID = schema.sessionId
@@ -297,6 +362,101 @@ public struct Response: Sendable, Hashable, Identifiable {
         error = schema.error ?? ""
         createdAt = schema.createdAt
         finishedAt = schema.finishedAt
+        branch = schema.branch.map(Branch.init)
+        rewoundTo = schema.rewoundTo.map(RewoundTo.init)
+    }
+}
+
+/// One alternative to a response, as returned by `Responses.siblings`.
+public struct ResponseSibling: Sendable, Hashable, Identifiable {
+    /// The response id, which `Responses.branch` reads and `Responses.activate` brings back.
+    public let id: String
+    /// Its place among the siblings, from 1, oldest first.
+    public let index: Int
+    /// Whether the conversation goes through this sibling now.
+    public let active: Bool
+    /// The question the response answers.
+    public let said: String
+    public let createdAt: Date
+
+    public init(id: String, index: Int, active: Bool, said: String = "", createdAt: Date) {
+        self.id = id
+        self.index = index
+        self.active = active
+        self.said = said
+        self.createdAt = createdAt
+    }
+}
+
+/// One message of a hidden branch, shaped like a Stream Chat message for rendering.
+public struct BranchMessage: Sendable, Hashable, Identifiable {
+    /// The id the message had in Stream Chat.
+    public let id: String
+    /// Who wrote it: the person, or the agent's Stream user.
+    public let userID: String
+    /// `"user"` or `"assistant"` for messages written by the router, or `nil` otherwise.
+    public let role: String?
+    public let text: String
+    public let attachments: [[String: RawJSON]]
+    public let custom: [String: RawJSON]
+    public let createdAt: Date
+
+    public init(
+        id: String,
+        userID: String,
+        role: String? = nil,
+        text: String,
+        attachments: [[String: RawJSON]] = [],
+        custom: [String: RawJSON] = [:],
+        createdAt: Date
+    ) {
+        self.id = id
+        self.userID = userID
+        self.role = role
+        self.text = text
+        self.attachments = attachments
+        self.custom = custom
+        self.createdAt = createdAt
+    }
+}
+
+/// One page of messages from a hidden branch, as returned by `Responses.branch`.
+public struct BranchMessagePage: Sendable, Hashable {
+    public let items: [BranchMessage]
+    /// Whether the response is already on the active conversation (so `items` is empty).
+    public let active: Bool
+    public let hasMore: Bool
+    public let nextCursor: String?
+
+    public init(items: [BranchMessage], active: Bool, hasMore: Bool, nextCursor: String? = nil) {
+        self.items = items
+        self.active = active
+        self.hasMore = hasMore
+        self.nextCursor = nextCursor
+    }
+}
+
+/// Result of bringing a hidden branch back onto the active conversation via `Responses.activate`.
+public struct ActivatedBranch: Sendable, Hashable {
+    /// The newest response of the branch, which the next question is answered after.
+    public let leafResponseID: String
+    /// How many messages were sent again.
+    public let resent: Int
+    /// Whether the branch was already active and nothing changed.
+    public let alreadyActive: Bool
+    /// Where the channel was rewound to before resending the branch, when applicable.
+    public let rewoundTo: Response.RewoundTo?
+
+    public init(
+        leafResponseID: String,
+        resent: Int,
+        alreadyActive: Bool,
+        rewoundTo: Response.RewoundTo? = nil
+    ) {
+        self.leafResponseID = leafResponseID
+        self.resent = resent
+        self.alreadyActive = alreadyActive
+        self.rewoundTo = rewoundTo
     }
 }
 

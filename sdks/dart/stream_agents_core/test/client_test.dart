@@ -1362,6 +1362,159 @@ void main() {
         );
       },
     );
+
+    test('encodes SessionFilter.text and SessionSort.relevance', () async {
+      router.answer(
+        'POST /v1/agents/sessions/query',
+        const Answer(200, {'items': <Object>[], 'has_more': false}),
+      );
+
+      await agents.sessions.query(
+        filter: const SessionFilter.text('refund'),
+        sort: const [SessionSort.relevance],
+      );
+
+      expect(router.last('POST /v1/agents/sessions/query').json, {
+        'filter': {
+          'text': {r'$q': 'refund'},
+        },
+        'sort': [
+          {'field': 'relevance', 'direction': -1},
+        ],
+      });
+    });
+
+    test('supports regenerate, edit, siblings, branch, and activate', () async {
+      router
+        ..answer(
+          'POST /v1/agents/sessions/s1/responses',
+          const Answer(201, {
+            'id': 'r2',
+            'session_id': 's1',
+            'status': 'running',
+            'created_at': '2026-04-01T12:00:00Z',
+            'branch': {'of': 'reply', 'index': 2, 'count': 2},
+            'rewound_to': {'message_id': 'm-q1', 'inclusive': false},
+          }),
+        )
+        ..answer(
+          'GET /v1/agents/sessions/s1/responses/r2/siblings',
+          const Answer(200, {
+            'items': [
+              {
+                'id': 'r1',
+                'index': 1,
+                'active': false,
+                'said': 'Hi',
+                'created_at': '2026-04-01T11:59:00Z',
+              },
+              {
+                'id': 'r2',
+                'index': 2,
+                'active': true,
+                'said': 'Hi',
+                'created_at': '2026-04-01T12:00:00Z',
+              },
+            ],
+            'has_more': true,
+            'next_cursor': 'c2',
+          }),
+        )
+        ..answer(
+          'GET /v1/agents/sessions/s1/responses/r1/branch',
+          const Answer(200, {
+            'active': false,
+            'has_more': false,
+            'items': [
+              {
+                'id': 'm1',
+                'user_id': 'agent-1',
+                'role': 'assistant',
+                'text': 'First answer',
+                'attachments': <Object>[],
+                'custom': {
+                  'support_branch': {'index': 1, 'count': 2},
+                },
+                'created_at': '2026-04-01T11:59:05Z',
+              },
+            ],
+          }),
+        )
+        ..answer(
+          'POST /v1/agents/sessions/s1/responses/r1/activate',
+          const Answer(200, {
+            'leaf_response_id': 'r1',
+            'resent': 2,
+            'already_active': false,
+            'rewound_to': {'message_id': 'm-q1', 'inclusive': true},
+          }),
+        );
+
+      final responses = agents.sessions.responses('s1');
+      final regenerated = await responses.regenerate(
+        'r1',
+        maxOutputTokens: 256,
+        reasoningEffort: 'high',
+      );
+      expect(regenerated.id, 'r2');
+      expect(
+        regenerated.branch,
+        const ResponseBranch(of: ResponseBranchOf.reply, index: 2, count: 2),
+      );
+      expect(regenerated.rewoundTo, const RewoundTo(messageId: 'm-q1', inclusive: false));
+
+      final regenBody =
+          router.last('POST /v1/agents/sessions/s1/responses').json! as Map<String, Object?>;
+      expect(regenBody['text'], '');
+      expect(regenBody['replaces'], 'r1');
+      expect(regenBody['reasoning_effort'], 'high');
+      expect(regenBody['request_id'], isNotEmpty);
+
+      final edited = await responses.edit('r1', 'Better question', reasoningEffort: 'medium');
+      expect(edited.id, 'r2');
+      final editBody =
+          router.last('POST /v1/agents/sessions/s1/responses').json! as Map<String, Object?>;
+      expect(editBody['text'], 'Better question');
+      expect(editBody['replaces'], 'r1');
+      expect(editBody['reasoning_effort'], 'medium');
+
+      final siblings = await responses.siblings(
+        'r2',
+        of: ResponseBranchOf.question,
+        limit: 10,
+        cursor: 'c1',
+      );
+      expect(siblings.items.length, 2);
+      expect(siblings.items.first.id, 'r1');
+      expect(siblings.items.last.active, isTrue);
+      expect(siblings.nextCursor, 'c2');
+      expect(router.last('GET /v1/agents/sessions/s1/responses/r2/siblings').uri.queryParameters, {
+        'of': 'question',
+        'limit': '10',
+        'cursor': 'c1',
+      });
+
+      final branch = await responses.branch('r1', limit: 20);
+      expect(branch.active, isFalse);
+      expect(branch.items.single.text, 'First answer');
+      expect(branch.items.single.role, 'assistant');
+      expect(router.last('GET /v1/agents/sessions/s1/responses/r1/branch').uri.queryParameters, {
+        'limit': '20',
+      });
+
+      final activated = await responses.activate('r1');
+      expect(activated.leafResponseId, 'r1');
+      expect(activated.resent, 2);
+      expect(activated.alreadyActive, isFalse);
+      expect(activated.rewoundTo, const RewoundTo(messageId: 'm-q1', inclusive: true));
+
+      await expectLater(() => responses.regenerate(''), throwsA(isA<ConfigurationException>()));
+      await expectLater(() => responses.edit('', 'hi'), throwsA(isA<ConfigurationException>()));
+      await expectLater(() => responses.edit('r1', ''), throwsA(isA<ConfigurationException>()));
+      await expectLater(() => responses.siblings(''), throwsA(isA<ConfigurationException>()));
+      await expectLater(() => responses.branch(''), throwsA(isA<ConfigurationException>()));
+      await expectLater(() => responses.activate(''), throwsA(isA<ConfigurationException>()));
+    });
   });
 
   group('StreamAgents.guestUser', () {

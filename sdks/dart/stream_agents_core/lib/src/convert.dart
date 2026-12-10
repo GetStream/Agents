@@ -52,6 +52,57 @@ AgentResponse responseOf(api.AgentResponse wire) => AgentResponse(
   errorCode: wire.errorCode ?? '',
   createdAt: wire.createdAt,
   finishedAt: wire.finishedAt,
+  branch: switch (wire.branch) {
+    null => null,
+    final branch => ResponseBranch(
+      of: ResponseBranchOf(branch.of),
+      index: branch.index,
+      count: branch.count,
+    ),
+  },
+  rewoundTo: switch (wire.rewoundTo) {
+    null => null,
+    final rewound => RewoundTo(messageId: rewound.messageId, inclusive: rewound.inclusive),
+  },
+);
+
+/// Converts a wire [api.ResponseSibling] to the public [ResponseSibling] model.
+ResponseSibling siblingOf(api.ResponseSibling wire) => ResponseSibling(
+  id: wire.id,
+  index: wire.index,
+  active: wire.active,
+  said: wire.said ?? '',
+  createdAt: wire.createdAt,
+);
+
+/// Converts a wire [api.BranchMessage] to the public [BranchMessage] model.
+BranchMessage branchMessageOf(api.BranchMessage wire) => BranchMessage(
+  id: wire.id,
+  userId: wire.userId,
+  role: wire.role,
+  text: wire.text,
+  attachments: [for (final item in wire.attachments) Map.unmodifiable(item)],
+  custom: Map.unmodifiable(wire.custom),
+  createdAt: wire.createdAt,
+);
+
+/// Converts a wire [api.BranchMessagePage] to the public [BranchMessagePage] model.
+BranchMessagePage branchMessagePageOf(api.BranchMessagePage wire) => BranchMessagePage(
+  items: [for (final item in wire.items) branchMessageOf(item)],
+  active: wire.active,
+  hasMore: wire.hasMore,
+  nextCursor: wire.nextCursor == null || wire.nextCursor!.isEmpty ? null : wire.nextCursor,
+);
+
+/// Converts a wire [api.ActivatedBranch] to the public [ActivatedBranch] model.
+ActivatedBranch activatedBranchOf(api.ActivatedBranch wire) => ActivatedBranch(
+  leafResponseId: wire.leafResponseId,
+  resent: wire.resent,
+  alreadyActive: wire.alreadyActive,
+  rewoundTo: switch (wire.rewoundTo) {
+    null => null,
+    final rewound => RewoundTo(messageId: rewound.messageId, inclusive: rewound.inclusive),
+  },
 );
 
 /// Converts a wire [api.AgentResponseItem] to the public [ResponseItem] model.

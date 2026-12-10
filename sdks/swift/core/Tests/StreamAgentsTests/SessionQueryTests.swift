@@ -310,6 +310,108 @@ import Testing
         #expect(try await server.request().body == ["pinned": .bool(false)])
     }
 
+    @Test func aTextFilterAndRelevanceSortEncodeAsTheRouterExpects() async throws {
+        let request = try await sent {
+            _ = try await $0.sessions.query(filter: .text("refund"), sort: [.relevance])
+        }
+
+        #expect(
+            request.body == [
+                "filter": .dictionary(["text": .dictionary(["$q": .string("refund")])]),
+                "sort": .array([.dictionary(["field": .string("relevance"), "direction": .number(-1)])]),
+            ])
+    }
+
+    @Test func branchingOperationsMatchTheRouterWireContract() async throws {
+        let createdBody =
+            #"{"id":"r2","session_id":"s1","status":"running","created_at":"2026-04-01T12:00:00Z","branch":{"of":"reply","index":2,"count":2},"rewound_to":{"message_id":"m-q1","inclusive":false}}"#
+        let regenServer = try SessionServer(
+            answer: .init(status: 201, headers: ["Content-Type": "application/json"], body: createdBody))
+        defer { regenServer.listener.cancel() }
+        let regenAgents = StreamAgents(url: try await regenServer.url(), customerID: "acme")
+
+        let regenerated = try await regenAgents.sessions.responses("s1")
+            .regenerate("r1", maxOutputTokens: 256, reasoningEffort: "high")
+        #expect(regenerated.id == "r2")
+        #expect(regenerated.branch == Response.Branch(of: .reply, index: 2, count: 2))
+        #expect(regenerated.rewoundTo == Response.RewoundTo(messageID: "m-q1", inclusive: false))
+        let regenReq = try await regenServer.request()
+        #expect(regenReq.method == "POST")
+        #expect(regenReq.path == "/v1/agents/sessions/s1/responses")
+        #expect(regenReq.body["text"] == .string(""))
+        #expect(regenReq.body["replaces"] == .string("r1"))
+        #expect(regenReq.body["reasoning_effort"] == .string("high"))
+        #expect(regenReq.body["request_id"] != nil)
+
+        let editServer = try SessionServer(
+            answer: .init(status: 201, headers: ["Content-Type": "application/json"], body: createdBody))
+        defer { editServer.listener.cancel() }
+        let editAgents = StreamAgents(url: try await editServer.url(), customerID: "acme")
+        _ = try await editAgents.sessions.responses("s1")
+            .edit("r1", text: "Better question", reasoningEffort: "medium")
+        let editReq = try await editServer.request()
+        #expect(editReq.body["text"] == .string("Better question"))
+        #expect(editReq.body["replaces"] == .string("r1"))
+        #expect(editReq.body["reasoning_effort"] == .string("medium"))
+
+        let siblingsBody =
+            #"{"items":[{"id":"r1","index":1,"active":false,"said":"Hi","created_at":"2026-04-01T11:59:00Z"},{"id":"r2","index":2,"active":true,"said":"Hi","created_at":"2026-04-01T12:00:00Z"}],"has_more":true,"next_cursor":"c2"}"#
+        let siblingsServer = try SessionServer(
+            answer: .init(status: 200, headers: ["Content-Type": "application/json"], body: siblingsBody))
+        defer { siblingsServer.listener.cancel() }
+        let siblingsAgents = StreamAgents(url: try await siblingsServer.url(), customerID: "acme")
+        let siblings = try await siblingsAgents.sessions.responses("s1")
+            .siblings(of: "r2", kind: .question, limit: 10, cursor: "c1")
+        #expect(siblings.items.count == 2)
+        #expect(siblings.items[0].id == "r1")
+        #expect(siblings.items[1].active)
+        #expect(siblings.nextCursor == "c2")
+        let siblingsReq = try await siblingsServer.request()
+        #expect(siblingsReq.method == "GET")
+        #expect(siblingsReq.path == "/v1/agents/sessions/s1/responses/r2/siblings")
+        #expect(siblingsReq.query == "of=question&limit=10&cursor=c1")
+
+        let branchBody =
+            #"{"active":false,"has_more":false,"items":[{"id":"m1","user_id":"agent-1","role":"assistant","text":"First answer","attachments":[],"custom":{"support_branch":{"index":1,"count":2}},"created_at":"2026-04-01T11:59:05Z"}]}"#
+        let branchServer = try SessionServer(
+            answer: .init(status: 200, headers: ["Content-Type": "application/json"], body: branchBody))
+        defer { branchServer.listener.cancel() }
+        let branchAgents = StreamAgents(url: try await branchServer.url(), customerID: "acme")
+        let branch = try await branchAgents.sessions.responses("s1")
+            .branch(of: "r1", limit: 20)
+        #expect(!branch.active)
+        #expect(branch.items.count == 1)
+        #expect(branch.items[0].text == "First answer")
+        #expect(branch.items[0].role == "assistant")
+        let branchReq = try await branchServer.request()
+        #expect(branchReq.method == "GET")
+        #expect(branchReq.path == "/v1/agents/sessions/s1/responses/r1/branch")
+        #expect(branchReq.query == "limit=20")
+
+        let activateBody =
+            #"{"leaf_response_id":"r1","resent":2,"already_active":false,"rewound_to":{"message_id":"m-q1","inclusive":true}}"#
+        let activateServer = try SessionServer(
+            answer: .init(status: 200, headers: ["Content-Type": "application/json"], body: activateBody))
+        defer { activateServer.listener.cancel() }
+        let activateAgents = StreamAgents(url: try await activateServer.url(), customerID: "acme")
+        let activated = try await activateAgents.sessions.responses("s1").activate("r1")
+        #expect(activated.leafResponseID == "r1")
+        #expect(activated.resent == 2)
+        #expect(!activated.alreadyActive)
+        #expect(activated.rewoundTo == Response.RewoundTo(messageID: "m-q1", inclusive: true))
+        let activateReq = try await activateServer.request()
+        #expect(activateReq.method == "POST")
+        #expect(activateReq.path == "/v1/agents/sessions/s1/responses/r1/activate")
+
+        let responses = activateAgents.sessions.responses("s1")
+        await #expect(throws: AgentsError.self) { _ = try await responses.regenerate("") }
+        await #expect(throws: AgentsError.self) { _ = try await responses.edit("", text: "hi") }
+        await #expect(throws: AgentsError.self) { _ = try await responses.edit("r1", text: "") }
+        await #expect(throws: AgentsError.self) { _ = try await responses.siblings(of: "") }
+        await #expect(throws: AgentsError.self) { _ = try await responses.branch(of: "") }
+        await #expect(throws: AgentsError.self) { _ = try await responses.activate("") }
+    }
+
     @MainActor private func held(at url: URL) throws -> AgentSession {
         let payload = try JSONDecoder.default.decode(
             SessionPayload.self,

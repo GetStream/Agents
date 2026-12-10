@@ -6,6 +6,7 @@ import io.getstream.agents.android.core.generated.SessionFilter as FilterSchema
 import io.getstream.agents.android.core.generated.SessionMemory
 import io.getstream.agents.android.core.generated.SessionSort as SortSchema
 import io.getstream.agents.android.core.generated.SessionSortField as SortFieldSchema
+import io.getstream.agents.android.core.generated.TextMatch
 import java.util.TimeZone
 import kotlin.time.Duration
 import kotlinx.serialization.json.JsonObject
@@ -193,6 +194,14 @@ public sealed class SessionFilter {
         override fun schema(): FilterSchema = FilterSchema(agent = Equals(eq))
     }
 
+    /**
+     * Full-text search over the title, description, project and agent name:
+     * `{"text": {"$q": query}}`. Must be at the top level of the filter, not inside [And] or [Or].
+     */
+    public data class Text(val query: String) : SessionFilter() {
+        override fun schema(): FilterSchema = FilterSchema(text = TextMatch(query))
+    }
+
     /** Every one of these holds: `{"$and": [...]}`. */
     public data class And(val filters: List<SessionFilter>) : SessionFilter() {
         public constructor(vararg filters: SessionFilter) : this(filters.toList())
@@ -215,6 +224,9 @@ public enum class SessionSortField {
 
     /** Pinned conversations first. Only descending, alone or followed by [LastMessageAt]. */
     Pinned,
+
+    /** Best text match first. Only valid alongside a [SessionFilter.Text] filter. */
+    Relevance,
 }
 
 /** One key to order by: [direction] is -1 for descending, the default, or 1 for ascending. */
@@ -223,6 +235,7 @@ public data class SessionSort(val field: SessionSortField, val direction: Int = 
         field = when (field) {
             SessionSortField.LastMessageAt -> SortFieldSchema.last_message_at
             SessionSortField.Pinned -> SortFieldSchema.pinned
+            SessionSortField.Relevance -> SortFieldSchema.relevance
         },
         direction = when (direction) {
             -1 -> SortSchema.Direction.Minus1

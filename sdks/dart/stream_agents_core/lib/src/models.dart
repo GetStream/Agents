@@ -238,6 +238,228 @@ extension type const AgentResponseStatus(String _) implements String {
   static const refused = AgentResponseStatus('refused');
 }
 
+/// Which axis of alternatives a branch counts.
+extension type const ResponseBranchOf(String _) implements String {
+  /// Answers to the same question (regenerations).
+  static const reply = ResponseBranchOf('reply');
+
+  /// Questions asked at the same point (edits).
+  static const question = ResponseBranchOf('question');
+}
+
+/// Where a regenerate or an edit stands among its alternatives (`‹ index/count ›`).
+@immutable
+final class ResponseBranch {
+  /// Creates a branch position record.
+  const ResponseBranch({required this.of, required this.index, required this.count});
+
+  /// Whether this counts replies to one question or edits of a question.
+  final ResponseBranchOf of;
+
+  /// Its place, from 1, oldest first.
+  final int index;
+
+  /// How many alternatives there are.
+  final int count;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ResponseBranch && other.of == of && other.index == index && other.count == count);
+
+  @override
+  int get hashCode => Object.hash(of, index, count);
+
+  @override
+  String toString() => 'ResponseBranch($of, $index/$count)';
+}
+
+/// Where a regenerate, edit, or branch activation rewound the conversation's channel to.
+@immutable
+final class RewoundTo {
+  /// Creates a channel rewind anchor.
+  const RewoundTo({required this.messageId, required this.inclusive});
+
+  /// The message the channel was rewound to. Every message after it is hidden.
+  final String messageId;
+
+  /// Whether the message itself is hidden too.
+  final bool inclusive;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is RewoundTo && other.messageId == messageId && other.inclusive == inclusive);
+
+  @override
+  int get hashCode => Object.hash(messageId, inclusive);
+
+  @override
+  String toString() => 'RewoundTo($messageId, inclusive: $inclusive)';
+}
+
+/// One alternative to a response, as returned by `Responses.siblings`.
+@immutable
+final class ResponseSibling {
+  /// Creates a sibling response summary.
+  const ResponseSibling({
+    required this.id,
+    required this.index,
+    required this.active,
+    required this.createdAt,
+    this.said = '',
+  });
+
+  /// The response id, which `Responses.branch` reads and `Responses.activate` brings back.
+  final String id;
+
+  /// Its place among the siblings, from 1, oldest first.
+  final int index;
+
+  /// Whether the conversation goes through this sibling now.
+  final bool active;
+
+  /// The question the response answers.
+  final String said;
+
+  /// When this sibling response started.
+  final DateTime createdAt;
+
+  List<Object?> get _props => [id, index, active, said, createdAt];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is ResponseSibling && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
+
+  @override
+  String toString() => 'ResponseSibling($id, index: $index, active: $active)';
+}
+
+/// One message of a hidden branch, shaped like a Stream Chat message for rendering.
+@immutable
+final class BranchMessage {
+  /// Creates a message belonging to a hidden branch.
+  const BranchMessage({
+    required this.id,
+    required this.userId,
+    required this.text,
+    required this.createdAt,
+    this.role,
+    this.attachments = const [],
+    this.custom = const {},
+  });
+
+  /// The id the message had in Stream Chat.
+  final String id;
+
+  /// Who wrote it: the person, or the agent's Stream user.
+  final String userId;
+
+  /// `user` or `assistant` for messages written by the router, or null otherwise.
+  final String? role;
+
+  /// Message text content.
+  final String text;
+
+  /// Message attachments as Stream Chat objects.
+  final List<Map<String, Object?>> attachments;
+
+  /// Message custom data as held in Stream Chat.
+  final Map<String, Object?> custom;
+
+  /// When the message was created.
+  final DateTime createdAt;
+
+  List<Object?> get _props => [id, userId, role, text, attachments, custom, createdAt];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is BranchMessage && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
+
+  @override
+  String toString() => 'BranchMessage($id, role: $role)';
+}
+
+/// One page of messages from a hidden branch, as returned by `Responses.branch`.
+@immutable
+final class BranchMessagePage {
+  /// Creates a page of hidden branch messages.
+  const BranchMessagePage({
+    required this.items,
+    required this.active,
+    required this.hasMore,
+    this.nextCursor,
+  });
+
+  /// The messages on this page, oldest first.
+  final List<BranchMessage> items;
+
+  /// Whether the response is already on the active conversation (so [items] is empty).
+  final bool active;
+
+  /// Whether another page follows this one.
+  final bool hasMore;
+
+  /// Cursor to pass for the next page, or null on the last page.
+  final String? nextCursor;
+
+  List<Object?> get _props => [items, active, hasMore, nextCursor];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is BranchMessagePage && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
+
+  @override
+  String toString() =>
+      'BranchMessagePage(${items.length} items, active: $active, hasMore: $hasMore)';
+}
+
+/// Result of bringing a hidden branch back onto the active conversation via `Responses.activate`.
+@immutable
+final class ActivatedBranch {
+  /// Creates an activation result.
+  const ActivatedBranch({
+    required this.leafResponseId,
+    required this.resent,
+    required this.alreadyActive,
+    this.rewoundTo,
+  });
+
+  /// The newest response of the branch, which the next question is answered after.
+  final String leafResponseId;
+
+  /// How many messages were sent again.
+  final int resent;
+
+  /// Whether the branch was already active and nothing changed.
+  final bool alreadyActive;
+
+  /// Where the channel was rewound to before resending the branch, when applicable.
+  final RewoundTo? rewoundTo;
+
+  List<Object?> get _props => [leafResponseId, resent, alreadyActive, rewoundTo];
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is ActivatedBranch && deepEquals(_props, other._props));
+
+  @override
+  int get hashCode => deepHash(_props);
+
+  @override
+  String toString() =>
+      'ActivatedBranch($leafResponseId, resent: $resent, alreadyActive: $alreadyActive)';
+}
+
 /// One turn of a session as the router wrote it down: what was asked, and how answering it
 /// ended. This is what a rewind or a fork names.
 ///
@@ -254,6 +476,8 @@ final class AgentResponse {
     this.error = '',
     this.errorCode = '',
     this.finishedAt,
+    this.branch,
+    this.rewoundTo,
   });
 
   /// The unique response identifier used for rewinding or forking.
@@ -281,6 +505,12 @@ final class AgentResponse {
   /// When this response finished, or null while still running.
   final DateTime? finishedAt;
 
+  /// Where a regenerate or an edit stands among its alternatives.
+  final ResponseBranch? branch;
+
+  /// Where a regenerate or an edit rewound the conversation's channel to.
+  final RewoundTo? rewoundTo;
+
   List<Object?> get _props => [
     id,
     sessionId,
@@ -290,6 +520,8 @@ final class AgentResponse {
     errorCode,
     createdAt,
     finishedAt,
+    branch,
+    rewoundTo,
   ];
 
   @override
@@ -766,6 +998,10 @@ sealed class SessionFilter {
   /// filter is replaced by it.
   const factory SessionFilter.agent(String name) = _Agent;
 
+  /// Full-text search over the title, description, project and agent name:
+  /// `{"text": {"$q": query}}`. Must be at the top level of the filter, not inside [and] or [or].
+  const factory SessionFilter.text(String query) = _Text;
+
   /// Every one of these holds: `{"$and": [...]}`.
   const factory SessionFilter.and(List<SessionFilter> filters) = _And;
 
@@ -834,6 +1070,26 @@ final class _Agent extends SessionFilter {
   String toString() => 'SessionFilter.agent($name)';
 }
 
+final class _Text extends SessionFilter {
+  const _Text(this.query) : super._();
+
+  final String query;
+
+  @override
+  Map<String, Object?> toJson() => {
+    'text': {r'$q': query},
+  };
+
+  @override
+  bool operator ==(Object other) => other is _Text && other.query == query;
+
+  @override
+  int get hashCode => query.hashCode;
+
+  @override
+  String toString() => 'SessionFilter.text($query)';
+}
+
 final class _And extends SessionFilter {
   const _And(this.filters) : super._();
 
@@ -893,7 +1149,10 @@ final class SessionSort {
   /// The pinned conversations first. It comes first in a sort, and [lastMessageAt] may follow.
   static const pinned = SessionSort._('pinned', -1);
 
-  /// The router's name for the field: `last_message_at` or `pinned`.
+  /// Best text match first. Only valid alongside a [SessionFilter.text] filter.
+  static const relevance = SessionSort._('relevance', -1);
+
+  /// The router's name for the field: `last_message_at`, `pinned`, or `relevance`.
   @internal
   final String field;
 

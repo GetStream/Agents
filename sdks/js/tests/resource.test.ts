@@ -19,7 +19,7 @@ import {
   UnnamedTurnError,
 } from "../src/index.js";
 import { GUEST_STORAGE_KEY, browserStore, guestStorageKey } from "../src/guests.js";
-import { inPage, offPage } from "./device.js";
+import { inPage, inReactNative, offPage } from "./device.js";
 import { TestRouter, type Connection } from "./router.js";
 
 /** A session as the router describes one, with only the fields a test cares about set. */
@@ -461,6 +461,21 @@ describe("sessions", () => {
     for (const [index, body] of bodies.entries()) {
       assert.equal("timezone" in body, false, `${String(reported[index])} was sent`);
     }
+  });
+
+  it("opens a session from React Native in the device's own zone", async () => {
+    await inReactNative("Europe/Amsterdam", async () => {
+      const { session: held } = await open();
+      await held.close();
+    });
+    await inReactNative("Europe/Amsterdam", async () => {
+      const { session: held } = await open({ timezone: "" });
+      await held.close();
+    });
+
+    const bodies = created();
+    assert.equal(bodies[0]?.["timezone"], "Europe/Amsterdam");
+    assert.equal("timezone" in (bodies[1] ?? {}), false);
   });
 
   it("reads no zone off a machine that is not a page, whatever it holds", async () => {

@@ -14,6 +14,16 @@ final class Operations {
 
   final Wire _wire;
 
+  /// Make a hidden branch the conversation again.
+  Future<ActivatedBranch> activateResponse({required String id, required String responseId}) async {
+    final json = await _wire.send(
+      'POST',
+      '/v1/agents/sessions/${Uri.encodeComponent(id)}/responses/${Uri.encodeComponent(responseId)}/activate',
+      operation: 'activateResponse',
+    );
+    return ActivatedBranch.fromJson(json);
+  }
+
   /// Give a running session more of the caller's tools.
   Future<void> addSessionTools({required String id, required AddSessionToolsRequest body}) async {
     await _wire.send(
@@ -89,6 +99,22 @@ final class Operations {
     return Session.fromJson(json);
   }
 
+  /// The messages of a hidden branch, to show in place of the conversation's.
+  Future<BranchMessagePage> getResponseBranch({
+    required String id,
+    required String responseId,
+    int? limit,
+    String? cursor,
+  }) async {
+    final json = await _wire.send(
+      'GET',
+      '/v1/agents/sessions/${Uri.encodeComponent(id)}/responses/${Uri.encodeComponent(responseId)}/branch',
+      operation: 'getResponseBranch',
+      query: {'limit': limit?.toString(), 'cursor': cursor},
+    );
+    return BranchMessagePage.fromJson(json);
+  }
+
   /// One scheduled task.
   Future<ScheduledTask> getScheduledTask({required String id}) async {
     final json = await _wire.send(
@@ -123,6 +149,23 @@ final class Operations {
       query: {'response_id': responseId, 'limit': limit?.toString(), 'cursor': cursor},
     );
     return AgentResponseItemPage.fromJson(json);
+  }
+
+  /// The alternatives to one response: its regenerations, or the edits of its question.
+  Future<ResponseSiblingPage> listResponseSiblings({
+    required String id,
+    required String responseId,
+    String? of,
+    int? limit,
+    String? cursor,
+  }) async {
+    final json = await _wire.send(
+      'GET',
+      '/v1/agents/sessions/${Uri.encodeComponent(id)}/responses/${Uri.encodeComponent(responseId)}/siblings',
+      operation: 'listResponseSiblings',
+      query: {'of': of, 'limit': limit?.toString(), 'cursor': cursor},
+    );
+    return ResponseSiblingPage.fromJson(json);
   }
 
   /// The turns the agent took in a session.
@@ -284,6 +327,40 @@ final class Operations {
     );
     return Session.fromJson(json);
   }
+}
+
+final class ActivatedBranch {
+  const ActivatedBranch({
+    required this.alreadyActive,
+    required this.leafResponseId,
+    required this.resent,
+    this.rewoundTo,
+  });
+
+  factory ActivatedBranch.fromJson(Object? value) {
+    final json = _object(value, 'ActivatedBranch');
+    return ActivatedBranch(
+      alreadyActive: _bool(json['already_active'], 'ActivatedBranch.already_active'),
+      leafResponseId: _string(json['leaf_response_id'], 'ActivatedBranch.leaf_response_id'),
+      resent: _int(json['resent'], 'ActivatedBranch.resent'),
+      rewoundTo: switch (json['rewound_to']) {
+        null => null,
+        final Object value => RewoundTo.fromJson(value),
+      },
+    );
+  }
+
+  final bool alreadyActive;
+  final String leafResponseId;
+  final int resent;
+  final RewoundTo? rewoundTo;
+
+  Map<String, Object?> toJson() => {
+    'already_active': alreadyActive,
+    'leaf_response_id': leafResponseId,
+    'resent': resent,
+    if (rewoundTo case final value?) 'rewound_to': value.toJson(),
+  };
 }
 
 /// Tools to give a running session's caller.
@@ -521,6 +598,92 @@ final class AudioSource {
   final String url;
 
   Map<String, Object?> toJson() => {'url': url};
+}
+
+final class BranchMessage {
+  const BranchMessage({
+    required this.attachments,
+    required this.createdAt,
+    required this.custom,
+    required this.id,
+    this.role,
+    required this.text,
+    required this.userId,
+  });
+
+  factory BranchMessage.fromJson(Object? value) {
+    final json = _object(value, 'BranchMessage');
+    return BranchMessage(
+      attachments: [
+        for (final item in _list(json['attachments'], 'BranchMessage.attachments'))
+          _object(item, 'BranchMessage.attachments[]'),
+      ],
+      createdAt: _date(json['created_at'], 'BranchMessage.created_at'),
+      custom: _object(json['custom'], 'BranchMessage.custom'),
+      id: _string(json['id'], 'BranchMessage.id'),
+      role: switch (json['role']) {
+        null => null,
+        final Object value => _string(value, 'BranchMessage.role'),
+      },
+      text: _string(json['text'], 'BranchMessage.text'),
+      userId: _string(json['user_id'], 'BranchMessage.user_id'),
+    );
+  }
+
+  final List<Map<String, Object?>> attachments;
+  final DateTime createdAt;
+  final Map<String, Object?> custom;
+  final String id;
+  final String? role;
+  final String text;
+  final String userId;
+
+  Map<String, Object?> toJson() => {
+    'attachments': attachments,
+    'created_at': createdAt.toUtc().toIso8601String(),
+    'custom': custom,
+    'id': id,
+    'role': ?role,
+    'text': text,
+    'user_id': userId,
+  };
+}
+
+final class BranchMessagePage {
+  const BranchMessagePage({
+    required this.active,
+    required this.hasMore,
+    required this.items,
+    this.nextCursor,
+  });
+
+  factory BranchMessagePage.fromJson(Object? value) {
+    final json = _object(value, 'BranchMessagePage');
+    return BranchMessagePage(
+      active: _bool(json['active'], 'BranchMessagePage.active'),
+      hasMore: _bool(json['has_more'], 'BranchMessagePage.has_more'),
+      items: [
+        for (final item in _list(json['items'], 'BranchMessagePage.items'))
+          BranchMessage.fromJson(item),
+      ],
+      nextCursor: switch (json['next_cursor']) {
+        null => null,
+        final Object value => _string(value, 'BranchMessagePage.next_cursor'),
+      },
+    );
+  }
+
+  final bool active;
+  final bool hasMore;
+  final List<BranchMessage> items;
+  final String? nextCursor;
+
+  Map<String, Object?> toJson() => {
+    'active': active,
+    'has_more': hasMore,
+    'items': [for (final item in items) item.toJson()],
+    'next_cursor': ?nextCursor,
+  };
 }
 
 /// What the call spent, summed over every request it made.
@@ -1383,6 +1546,73 @@ final class ResponseBranch {
   final String of;
 
   Map<String, Object?> toJson() => {'count': count, 'index': index, 'of': of};
+}
+
+final class ResponseSibling {
+  const ResponseSibling({
+    required this.active,
+    required this.createdAt,
+    required this.id,
+    required this.index,
+    this.said,
+  });
+
+  factory ResponseSibling.fromJson(Object? value) {
+    final json = _object(value, 'ResponseSibling');
+    return ResponseSibling(
+      active: _bool(json['active'], 'ResponseSibling.active'),
+      createdAt: _date(json['created_at'], 'ResponseSibling.created_at'),
+      id: _string(json['id'], 'ResponseSibling.id'),
+      index: _int(json['index'], 'ResponseSibling.index'),
+      said: switch (json['said']) {
+        null => null,
+        final Object value => _string(value, 'ResponseSibling.said'),
+      },
+    );
+  }
+
+  final bool active;
+  final DateTime createdAt;
+  final String id;
+  final int index;
+  final String? said;
+
+  Map<String, Object?> toJson() => {
+    'active': active,
+    'created_at': createdAt.toUtc().toIso8601String(),
+    'id': id,
+    'index': index,
+    'said': ?said,
+  };
+}
+
+final class ResponseSiblingPage {
+  const ResponseSiblingPage({required this.hasMore, required this.items, this.nextCursor});
+
+  factory ResponseSiblingPage.fromJson(Object? value) {
+    final json = _object(value, 'ResponseSiblingPage');
+    return ResponseSiblingPage(
+      hasMore: _bool(json['has_more'], 'ResponseSiblingPage.has_more'),
+      items: [
+        for (final item in _list(json['items'], 'ResponseSiblingPage.items'))
+          ResponseSibling.fromJson(item),
+      ],
+      nextCursor: switch (json['next_cursor']) {
+        null => null,
+        final Object value => _string(value, 'ResponseSiblingPage.next_cursor'),
+      },
+    );
+  }
+
+  final bool hasMore;
+  final List<ResponseSibling> items;
+  final String? nextCursor;
+
+  Map<String, Object?> toJson() => {
+    'has_more': hasMore,
+    'items': [for (final item in items) item.toJson()],
+    'next_cursor': ?nextCursor,
+  };
 }
 
 /// How a conversation is handed back to the model when a session carries it on.

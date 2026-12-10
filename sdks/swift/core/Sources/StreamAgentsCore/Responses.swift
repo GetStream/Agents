@@ -158,6 +158,276 @@ public struct Responses: Sendable {
             try await $0.rewindSession(id: sessionID, rewindSessionRequest: .init(responseId: responseID))
         }
     }
+
+    /// Answers the question of `responseID` again as a new response beside it, in a conversation
+    /// kept in Stream Chat. The previous reply and everything after it are hidden and kept as a
+    /// branch that `siblings`, `branch`, and `activate` read and bring back.
+    @discardableResult
+    public func regenerate(
+        _ responseID: String,
+        maxOutputTokens: Int? = nil,
+        reasoningEffort: String? = nil
+    ) async throws -> Response {
+        try await replace(
+            responseID,
+            text: "",
+            maxOutputTokens: maxOutputTokens,
+            reasoningEffort: reasoningEffort,
+            action: "regenerated"
+        )
+    }
+
+    /// Asks `text` in place of the question of `responseID` as a new branch beside it. The
+    /// original question, its reply, and everything after them are hidden and kept as a branch.
+    @discardableResult
+    public func edit(
+        _ responseID: String,
+        text: String,
+        maxOutputTokens: Int? = nil,
+        reasoningEffort: String? = nil
+    ) async throws -> Response {
+        guard !text.isEmpty else {
+            throw AgentsError.configuration(
+                "an edit asks text in place of the question: regenerate answers it again as it was")
+        }
+        return try await replace(
+            responseID,
+            text: text,
+            maxOutputTokens: maxOutputTokens,
+            reasoningEffort: reasoningEffort,
+            action: "edited"
+        )
+    }
+
+    /// A page of the alternatives to `responseID`, oldest first, itself among them.
+    ///
+    /// With `of` set to `.reply` (the router default), lists regenerations of the reply; with
+    /// `.question`, lists edits of the question.
+    public func siblings(
+        of responseID: String,
+        kind: Response.Branch.Of? = nil,
+        limit: Int? = nil,
+        cursor: String? = nil
+    ) async throws -> Page<ResponseSibling> {
+        try Self.requireRecorded(responseID, action: "listed the siblings of")
+        let page = try await backend.call {
+            try await $0.listResponseSiblings(
+                id: sessionID,
+                responseID: responseID,
+                of: kind?.rawValue,
+                limit: limit,
+                cursor: cursor
+            )
+        }
+        return Page(
+            items: page.items.map {
+                ResponseSibling(
+                    id: $0.id,
+                    index: $0.index,
+                    active: $0.active,
+                    said: $0.said ?? "",
+                    createdAt: $0.createdAt
+                )
+            },
+            hasMore: page.hasMore,
+            nextCursor: page.nextCursor?.isEmpty == true ? nil : page.nextCursor
+        )
+    }
+
+    /// A page of the messages a hidden branch shows, oldest first, from where it leaves the
+    /// conversation down to the newest response under `responseID`.
+    public func branch(
+        of responseID: String,
+        limit: Int? = nil,
+        cursor: String? = nil
+    ) async throws -> BranchMessagePage {
+        try Self.requireRecorded(responseID, action: "read the branch of")
+        let page = try await backend.call {
+            try await $0.getResponseBranch(
+                id: sessionID,
+                responseID: responseID,
+                limit: limit,
+                cursor: cursor
+            )
+        }
+        return BranchMessagePage(
+            items: page.items.map {
+                BranchMessage(
+                    id: $0.id,
+                    userID: $0.userId,
+                    role: $0.role,
+                    text: $0.text,
+                    attachments: $0.attachments,
+                    custom: $0.custom,
+                    createdAt: $0.createdAt
+                )
+            },
+            active: page.active,
+            hasMore: page.hasMore,
+            nextCursor: page.nextCursor?.isEmpty == true ? nil : page.nextCursor
+        )
+    }
+
+    /// Makes the hidden branch of `responseID` the active conversation again. Call before asking
+    /// anything while viewing a hidden branch.
+    @discardableResult
+    public func activate(_ responseID: String) async throws -> ActivatedBranch {
+        try Self.requireRecorded(responseID, action: "activated")
+        let activated = try await backend.call {
+            try await $0.activateResponse(id: sessionID, responseID: responseID)
+        }
+        return ActivatedBranch(
+            leafResponseID: activated.leafResponseId,
+            resent: activated.resent,
+            alreadyActive: activated.alreadyActive,
+            rewoundTo: activated.rewoundTo.map(Response.RewoundTo.init)
+        )
+    }
+
+    private func replace(
+        _ responseID: String,
+        text: String,
+        maxOutputTokens: Int?,
+        reasoningEffort: String?,
+        action: String
+    ) async throws -> Response {
+        try Self.requireRecorded(responseID, action: action)
+        let body = CreateResponseRequest(
+            maxOutputTokens: maxOutputTokens,
+            reasoningEffort: reasoningEffort,
+            replaces: responseID,
+            requestId: UUID().uuidString,
+            text: text
+        )
+        return Response(
+            try await backend.call { try await $0.createResponse(id: sessionID, createResponseRequest: body) })
+    }
+
+    private static func requireRecorded(_ responseID: String, action: String) throws {
+        guard !responseID.isEmpty else {
+            throw AgentsError.configuration(
+                "a response that was never recorded cannot be \(action): a session that records nothing hands back no id")
+        }
+    }
+}
+
+private struct ResponseSiblingPayload: Codable {
+    let id: String
+    let index: Int
+    let active: Bool
+    let said: String?
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id, index, active, said
+        case createdAt = "created_at"
+    }
+}
+
+private struct ResponseSiblingPagePayload: Codable {
+    let items: [ResponseSiblingPayload]
+    let hasMore: Bool
+    let nextCursor: String?
+
+    enum CodingKeys: String, CodingKey {
+        case items
+        case hasMore = "has_more"
+        case nextCursor = "next_cursor"
+    }
+}
+
+private struct BranchMessagePayload: Codable {
+    let id: String
+    let userId: String
+    let role: String?
+    let text: String
+    let attachments: [[String: RawJSON]]
+    let custom: [String: RawJSON]
+    let createdAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case id, role, text, attachments, custom
+        case userId = "user_id"
+        case createdAt = "created_at"
+    }
+}
+
+private struct BranchMessagePagePayload: Codable {
+    let items: [BranchMessagePayload]
+    let active: Bool
+    let hasMore: Bool
+    let nextCursor: String?
+
+    enum CodingKeys: String, CodingKey {
+        case items, active
+        case hasMore = "has_more"
+        case nextCursor = "next_cursor"
+    }
+}
+
+private struct ActivatedBranchPayload: Codable {
+    let leafResponseId: String
+    let resent: Int
+    let alreadyActive: Bool
+    let rewoundTo: RewoundTo?
+
+    enum CodingKeys: String, CodingKey {
+        case resent
+        case leafResponseId = "leaf_response_id"
+        case alreadyActive = "already_active"
+        case rewoundTo = "rewound_to"
+    }
+}
+
+extension DefaultAPI {
+    private static func escapeSegment(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? value
+    }
+
+    fileprivate func listResponseSiblings(
+        id: String,
+        responseID: String,
+        of: String?,
+        limit: Int?,
+        cursor: String?
+    ) async throws -> ResponseSiblingPagePayload {
+        let path = "/v1/agents/sessions/\(Self.escapeSegment(id))/responses/\(Self.escapeSegment(responseID))/siblings"
+        var query: [URLQueryItem] = []
+        if let of { query.append(URLQueryItem(name: "of", value: of)) }
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        let request = try makeRequest(uriPath: path, queryParams: query, httpMethod: "GET")
+        return try await send(request: request) {
+            try self.jsonDecoder.decode(ResponseSiblingPagePayload.self, from: $0)
+        }
+    }
+
+    fileprivate func getResponseBranch(
+        id: String,
+        responseID: String,
+        limit: Int?,
+        cursor: String?
+    ) async throws -> BranchMessagePagePayload {
+        let path = "/v1/agents/sessions/\(Self.escapeSegment(id))/responses/\(Self.escapeSegment(responseID))/branch"
+        var query: [URLQueryItem] = []
+        if let limit { query.append(URLQueryItem(name: "limit", value: String(limit))) }
+        if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
+        let request = try makeRequest(uriPath: path, queryParams: query, httpMethod: "GET")
+        return try await send(request: request) {
+            try self.jsonDecoder.decode(BranchMessagePagePayload.self, from: $0)
+        }
+    }
+
+    fileprivate func activateResponse(
+        id: String,
+        responseID: String
+    ) async throws -> ActivatedBranchPayload {
+        let path = "/v1/agents/sessions/\(Self.escapeSegment(id))/responses/\(Self.escapeSegment(responseID))/activate"
+        let request = try makeRequest(uriPath: path, httpMethod: "POST")
+        return try await send(request: request) {
+            try self.jsonDecoder.decode(ActivatedBranchPayload.self, from: $0)
+        }
+    }
 }
 
 /// Why a turn with no id has no items to read, in the words every SDK uses.
