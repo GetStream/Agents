@@ -405,7 +405,7 @@ func (s *RecordingsSuite) TestAudioAnsweredInlineHasToBeInTheRequest() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "must not have source.url")
+	s.Contains(failure, "remove source.url and callback")
 }
 
 func (s *RecordingsSuite) TestAnotherAppsRecordingIsNotFound() {
