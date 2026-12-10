@@ -2856,6 +2856,36 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a drop the reader was handling when the session is detached leaves no failure and keeps the state`() = runBlocking {
+        val chat = call()
+        val before = chat.conversation.value.state
+        val handling = CountDownLatch(1)
+        val detached = CountDownLatch(1)
+        // The reader logs the drop before it stops the session, so holding it there holds it with the error in hand.
+        Log.beforeLogged = { entry ->
+            if (entry.message.orEmpty().startsWith("session ${chat.session.id}: socket dropped")) {
+                handling.countDown()
+                detached.await()
+            }
+        }
+        try {
+            router.script.send(Script.Close(1012, "the router is restarting"))
+            withContext(Dispatchers.IO) { assertTrue(handling.await(5, TimeUnit.SECONDS)) }
+
+            chat.detach()
+            detached.countDown()
+
+            val ended = withTimeoutOrNull(1_000) { chat.conversation.first { it.state == Conversation.State.Ended } }
+            assertNull(ended, "the reader holding a drop ended a detached conversation")
+            assertEquals(before, chat.conversation.value.state)
+            assertNull(chat.failure.value)
+        } finally {
+            Log.beforeLogged = null
+            detached.countDown()
+        }
+    }
+
+    @Test
     fun `closing a detached session stops it over HTTP`() = runBlocking {
         val chat = agents.chat()
         chat.detach()

@@ -20,7 +20,11 @@ object Log {
     /** Every call so far, oldest first. */
     val logged: MutableList<Entry> = CopyOnWriteArrayList()
 
+    /** Run on the calling thread before each call is kept, so a test can hold the thread that logs. */
+    @Volatile var beforeLogged: ((Entry) -> Unit)? = null
+
     private fun log(priority: Int, tag: String?, message: String?, throwable: Throwable? = null): Int {
+        beforeLogged?.invoke(Entry(priority, tag, message, throwable))
         logged += Entry(priority, tag, message, throwable)
         return 0
     }
