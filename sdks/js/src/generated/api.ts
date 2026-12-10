@@ -1314,6 +1314,34 @@ export type paths = {
         readonly patch?: never;
         readonly trace?: never;
     };
+    readonly "/v1/agents/connectors/{id}/scopes": {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path?: never;
+            readonly cookie?: never;
+        };
+        readonly get?: never;
+        /**
+         * Ask a connector's users for fewer scopes
+         * @description Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+         *
+         *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+         */
+        readonly put: operations["setConnectorScopeSubset"];
+        readonly post?: never;
+        /**
+         * Ask a connector's users for all its scopes again
+         * @description Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
+         *
+         *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+         */
+        readonly delete: operations["deleteConnectorScopeSubset"];
+        readonly options?: never;
+        readonly head?: never;
+        readonly patch?: never;
+        readonly trace?: never;
+    };
     readonly "/v1/agents/connectors/events/{connector_id}": {
         readonly parameters: {
             readonly query?: never;
@@ -6713,8 +6741,12 @@ export type components = {
             readonly sandbox?: components["schemas"]["ConnectorSandbox"];
             /** @description How a connection may authenticate, such as oauth2_code. */
             readonly schemes: readonly string[] | null;
+            /** @description The scopes the app asks its users for, set with PUT /v1/agents/connectors/{id}/scopes. Only on a get of one connector. Absent when the app asks for all of scopes. */
+            readonly scope_subset?: readonly string[];
             /** @description The scopes a consent asks for. */
             readonly scopes: readonly string[] | null;
+            /** @description If true, the app may ask its users for only some of scopes, with PUT /v1/agents/connectors/{id}/scopes. */
+            readonly scopes_narrowable?: boolean;
             /** @description If true, the connector's tools read private data. Shown only on a custom connector. */
             readonly sensitive?: boolean;
             /** @description What a person does at the provider before the first consent, such as registering an OAuth client. Absent when the manifest says nothing. */
@@ -7009,6 +7041,16 @@ export type components = {
             readonly env: string;
             /** @description The hosts a request may carry the credential to: an exact host, or *. and a domain for the domain and every name under it. */
             readonly hosts: readonly string[];
+        };
+        /** @description The scopes an app asks its users for at a connector. */
+        readonly ConnectorScopeSubset: {
+            /** @description The scopes a consent asks for, in the order the connector lists them. */
+            readonly scopes: readonly string[];
+        };
+        /** @description The scopes an app asks its users for at a connector, fewer than the connector lists. */
+        readonly ConnectorScopeSubsetRequest: {
+            /** @description The scopes a consent asks for. Each one must be in the scopes of the connector, for example chat:write for slack. */
+            readonly scopes: readonly string[];
         };
         /** @description What a person does at the provider before the first consent. */
         readonly ConnectorSetup: {
@@ -15783,6 +15825,76 @@ export interface operations {
                     readonly "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
+            readonly 500: components["responses"]["InternalError"];
+            readonly 503: components["responses"]["Unavailable"];
+        };
+    };
+    readonly setConnectorScopeSubset: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                /** @description The connector, such as slack. */
+                readonly id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody: {
+            readonly content: {
+                readonly "application/json": components["schemas"]["ConnectorScopeSubsetRequest"];
+            };
+        };
+        readonly responses: {
+            /** @description The scopes the app asks for */
+            readonly 200: {
+                headers: {
+                    readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
+                    readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
+                    readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
+                    readonly "X-Stream-Cost-Micros": components["headers"]["X-Stream-Cost-Micros"];
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["ConnectorScopeSubset"];
+                };
+            };
+            readonly 400: components["responses"]["BadRequest"];
+            readonly 401: components["responses"]["Unauthorized"];
+            readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
+            readonly 404: components["responses"]["NotFound"];
+            readonly 500: components["responses"]["InternalError"];
+            readonly 503: components["responses"]["Unavailable"];
+        };
+    };
+    readonly deleteConnectorScopeSubset: {
+        readonly parameters: {
+            readonly query?: never;
+            readonly header?: never;
+            readonly path: {
+                /** @description The connector, such as slack. */
+                readonly id: string;
+            };
+            readonly cookie?: never;
+        };
+        readonly requestBody?: never;
+        readonly responses: {
+            /** @description Consents ask for all the connector's scopes */
+            readonly 204: {
+                headers: {
+                    readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
+                    readonly "X-Stream-Balance-Warning": components["headers"]["X-Stream-Balance-Warning"];
+                    readonly "X-Stream-Cost-Estimated": components["headers"]["X-Stream-Cost-Estimated"];
+                    readonly "X-Stream-Cost-Micros": components["headers"]["X-Stream-Cost-Micros"];
+                    readonly [name: string]: unknown;
+                };
+                content?: never;
+            };
+            readonly 400: components["responses"]["BadRequest"];
+            readonly 401: components["responses"]["Unauthorized"];
+            readonly 402: components["responses"]["PaymentRequired"];
+            readonly 403: components["responses"]["Forbidden"];
+            readonly 404: components["responses"]["NotFound"];
             readonly 500: components["responses"]["InternalError"];
             readonly 503: components["responses"]["Unavailable"];
         };

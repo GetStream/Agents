@@ -5484,10 +5484,22 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<string>? Schemes { get; set; } = default!;
 
         /// <summary>
+        /// The scopes the app asks its users for, set with PUT /v1/agents/connectors/{id}/scopes. Only on a get of one connector. Absent when the app asks for all of scopes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("scope_subset")]
+        public System.Collections.Generic.List<string>? ScopeSubset { get; set; } = default!;
+
+        /// <summary>
         /// The scopes a consent asks for.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("scopes")]
         public System.Collections.Generic.List<string>? Scopes { get; set; } = default!;
+
+        /// <summary>
+        /// If true, the app may ask its users for only some of scopes, with PUT /v1/agents/connectors/{id}/scopes.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("scopes_narrowable")]
+        public bool? ScopesNarrowable { get; set; } = default!;
 
         /// <summary>
         /// If true, the connector's tools read private data. Shown only on a custom connector.
@@ -6274,6 +6286,54 @@ namespace GetStream.VisionAgents.Models
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("hosts")]
         public System.Collections.Generic.List<string> Hosts { get; set; } = new System.Collections.Generic.List<string>();
+
+    }
+
+    /// <summary>
+    /// The scopes an app asks its users for at a connector.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ConnectorScopeSubset
+    {
+
+        /// <summary>
+        /// The scopes a consent asks for, in the order the connector lists them.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("scopes")]
+        public System.Collections.Generic.List<string> Scopes { get; set; } = new System.Collections.Generic.List<string>();
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
+
+    }
+
+    /// <summary>
+    /// The scopes an app asks its users for at a connector, fewer than the connector lists.
+    /// </summary>
+    [System.CodeDom.Compiler.GeneratedCode("NJsonSchema", "14.7.1.0 (NJsonSchema v11.6.1.0 (Newtonsoft.Json v13.0.0.0))")]
+    public partial class ConnectorScopeSubsetRequest
+    {
+
+        /// <summary>
+        /// The scopes a consent asks for. Each one must be in the scopes of the connector, for example chat:write for slack.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("scopes")]
+        public System.Collections.Generic.List<string> Scopes { get; set; } = new System.Collections.Generic.List<string>();
+
+        private System.Collections.Generic.IDictionary<string, object>? _additionalProperties;
+
+        [System.Text.Json.Serialization.JsonExtensionData]
+        public System.Collections.Generic.IDictionary<string, object> AdditionalProperties
+        {
+            get { return _additionalProperties ?? (_additionalProperties = new System.Collections.Generic.Dictionary<string, object>()); }
+            set { _additionalProperties = value; }
+        }
 
     }
 

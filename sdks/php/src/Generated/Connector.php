@@ -71,6 +71,11 @@ final readonly class Connector
         // The bindings of the app's agent configs that name this connector, by config name and then alias, at most 10...
         /** @var list<ConnectorBindingUse>|null */
         public ?array $boundBy = null,
+        // The scopes the app asks its users for, set with PUT /v1/agents/connectors/{id}/scopes. Only on a get of one...
+        /** @var list<string>|null */
+        public ?array $scopeSubset = null,
+        // If true, the app may ask its users for only some of scopes, with PUT /v1/agents/connectors/{id}/scopes.
+        public ?bool $scopesNarrowable = null,
     ) {
     }
 
@@ -106,6 +111,8 @@ final readonly class Connector
             revokeOnDelete: array_key_exists('revoke_on_delete', $data) && $data['revoke_on_delete'] !== null ? Json::bool($data, 'revoke_on_delete') : null,
             sensitive: array_key_exists('sensitive', $data) && $data['sensitive'] !== null ? Json::bool($data, 'sensitive') : null,
             boundBy: array_key_exists('bound_by', $data) && $data['bound_by'] !== null ? array_map(ConnectorBindingUse::fromArray(...), Json::objects($data, 'bound_by')) : null,
+            scopeSubset: array_key_exists('scope_subset', $data) && $data['scope_subset'] !== null ? Json::strings($data, 'scope_subset') : null,
+            scopesNarrowable: array_key_exists('scopes_narrowable', $data) && $data['scopes_narrowable'] !== null ? Json::bool($data, 'scopes_narrowable') : null,
         );
     }
 
@@ -172,6 +179,12 @@ final readonly class Connector
         }
         if ($this->boundBy !== null) {
             $out['bound_by'] = array_map(static fn (ConnectorBindingUse $each): array => $each->toArray(), $this->boundBy);
+        }
+        if ($this->scopeSubset !== null) {
+            $out['scope_subset'] = $this->scopeSubset;
+        }
+        if ($this->scopesNarrowable !== null) {
+            $out['scopes_narrowable'] = $this->scopesNarrowable;
         }
         return $out;
     }
