@@ -207,7 +207,9 @@ const EntryView = ({ entry, offers, showToolCalls, thinkingSince, ui }: EntryVie
   );
 };
 
-const reportRowError = (error: unknown) => console.error("A message failed to show, so it is left out", error);
+const reportRowError = (error: unknown) => {
+  if (__DEV__) console.error("A message failed to show, so it is left out", error);
+};
 
 const Row = memo(({ row }: { row: MessageListRow }) => {
   const context = useContext(ListContext);
