@@ -545,10 +545,11 @@ _MAX_PARAMETER_LEVELS = 32
 _MAX_PARAMETER_VALUES = 65536
 _PAST_LEVELS = "levels"
 _PAST_VALUES = "values"
+_DEFINITIONS = "definitions"
 
 
-class _RepeatedKey(ValueError):
-    """A key given twice in a mapping that Go refuses it in."""
+class _YamlRefusal(ValueError):
+    """A shape of `agent.yaml` that Go refuses, so Python refuses it with its line."""
 
 
 def _load_agent_yaml(path: Path, text: str) -> object:
@@ -567,13 +568,14 @@ def _load_agent_yaml(path: Path, text: str) -> object:
             for group in tools.value:
                 if not isinstance(group, yaml.MappingNode):
                     continue
-                _refuse_repeats(group, only="definitions")
+                _refuse_merge(group)
+                _refuse_repeats(group, only=_DEFINITIONS)
                 for index, (key, value) in enumerate(group.value):
-                    if _is_key(key, "definitions"):
+                    if _is_key(key, _DEFINITIONS):
                         group.value[index] = (key, _definitions_node(value))
         return loader.construct_document(root)
-    except _RepeatedKey as repeat:
-        raise ValueError(f"{path}: {repeat}") from None
+    except _YamlRefusal as refusal:
+        raise ValueError(f"{path}: {refusal}") from None
     finally:
         loader.dispose()
 
@@ -588,10 +590,24 @@ def _refuse_repeats(node: yaml.MappingNode, only: str | None = None) -> None:
             continue
         identity = (key.tag, key.value)
         if identity in seen:
-            raise _RepeatedKey(
+            raise _YamlRefusal(
                 f"line {key.start_mark.line + 1}: {key.value} is given twice. Keep one."
             )
         seen.add(identity)
+
+
+def _refuse_merge(node: yaml.MappingNode) -> None:
+    """Refuse `<<` where Go does, so merged keys cannot skip the checks on written ones."""
+    for key, _ in node.value:
+        if _is_merge(key):
+            raise _YamlRefusal(
+                f"line {key.start_mark.line + 1}: << is not read in a tool group, a tool"
+                " definition or an approval. Write the keys out."
+            )
+
+
+def _is_merge(key: yaml.Node) -> bool:
+    return isinstance(key, yaml.ScalarNode) and key.tag == _YAML_MERGE
 
 
 def _is_key(key: yaml.Node, name: str) -> bool:
@@ -601,7 +617,15 @@ def _is_key(key: yaml.Node, name: str) -> bool:
 def _values(node: yaml.Node, name: str) -> list[yaml.Node]:
     if not isinstance(node, yaml.MappingNode):
         return []
-    return [value for key, value in node.value if _is_key(key, name)]
+    found = [value for key, value in node.value if _is_key(key, name)]
+    if found:
+        return found
+    for key, value in node.value:
+        if _is_merge(key):
+            sources = value.value if isinstance(value, yaml.SequenceNode) else [value]
+            for source in sources:
+                found.extend(_values(source, name))
+    return found
 
 
 def _definitions_node(node: yaml.Node) -> yaml.Node:
@@ -626,6 +650,7 @@ def _mapping_node(
 ) -> yaml.MappingNode:
     """A copy of a mapping whose `text` keys keep what was written, and whose `nested` keys
     hold a mapping with text keys of their own."""
+    _refuse_merge(node)
     _refuse_repeats(node)
     copy = yaml.MappingNode(
         node.tag, [], node.start_mark, node.end_mark, node.flow_style
@@ -1008,9 +1033,9 @@ def _tool_definitions(
     path: Path, group: str, tools: list[str], item: dict[str, object]
 ) -> list[ToolDefinitionSettings]:
     """A group's definitions, each checked the way the Go reader and the router check it."""
-    if "definitions" not in item:
+    if _DEFINITIONS not in item:
         return []
-    declared = item["definitions"]
+    declared = item[_DEFINITIONS]
     owner = f'tool group "{group}"'
     if not isinstance(declared, list):
         raise ValueError(

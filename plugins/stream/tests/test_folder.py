@@ -1510,6 +1510,141 @@ class TestFolder:
 
         assert (settings.llm, settings.tools[0].loading) == ("b", "summary")
 
+    @pytest.mark.parametrize(
+        ("yaml_text", "says"),
+        [
+            (
+                "name: triage\nshared: &s\n  definitions:\n    - {name: get_location}\n"
+                "tools:\n  - name: device\n    tools: [get_location]\n    <<: *s\n",
+                "agent.yaml: line 8: << is not read in a tool group, a tool definition"
+                " or an approval. Write the keys out.",
+            ),
+            (
+                "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+                "    <<: {definitions: [{name: get_location}]}\n",
+                "agent.yaml: line 5: << is not read in a tool group",
+            ),
+            (
+                "name: triage\nshared: &s {loading: full}\ntools:\n"
+                "  - {name: device, tools: [get_location], <<: [*s]}\n",
+                "agent.yaml: line 4: << is not read in a tool group",
+            ),
+            (
+                "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+                "    definitions:\n      - name: get_location\n        <<: {description: Where.}\n",
+                "agent.yaml: line 7: << is not read in a tool group, a tool definition",
+            ),
+            (
+                "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+                "    definitions:\n      - name: get_location\n        approval:\n"
+                "          <<: {title: Sure}\n",
+                "agent.yaml: line 8: << is not read in a tool group, a tool definition",
+            ),
+        ],
+    )
+    def test_a_merge_key_in_a_group_a_definition_or_an_approval_is_refused(
+        self, tmp_path: Path, yaml_text: str, says: str
+    ):
+        root = tmp_path / "triage"
+        write(root, "agent.yaml", yaml_text)
+
+        with pytest.raises(ValueError, match=re.escape(str(root / says))):
+            load(root)
+
+    def test_a_quoted_merge_key_in_a_group_is_an_unknown_setting(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            'name: triage\ntools:\n  - name: device\n    tools: [get_location]\n    "<<": {}\n',
+        )
+
+        with pytest.raises(ValueError, match="unknown tool group setting: <<"):
+            load(root)
+
+    def test_an_alias_in_a_definition_is_read_by_the_same_rules(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location, get_weather]\n"
+            "    definitions:\n      - name: get_location\n        parameters: &p {enum: [yes, no]}\n"
+            "      - {name: get_weather, parameters: *p}\n",
+        )
+
+        reached = load(root).settings.tools[0].definitions[1].parameters
+
+        assert json.dumps(reached) == json.dumps({"enum": ["yes", "no"]})
+
+    def test_a_merge_key_in_parameters_is_read_as_before(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n      - name: get_location\n"
+            "        parameters: {<<: {enum: [yes, no]}, type: object}\n",
+        )
+
+        parameters = load(root).settings.tools[0].definitions[0].parameters
+
+        assert parameters == {"enum": ["yes", "no"], "type": "object"}
+
+    @pytest.mark.parametrize(
+        "root_merge",
+        [
+            "<<: &s\n  tools: &t\n    - name: device\n      tools: [get_location]\n"
+            "      definitions:\n        - {name: get_location, parameters: {enum: [yes, no]}}\n",
+            "<<: [{llm: m}, {tools: [{name: device, tools: [get_location], definitions:"
+            " [{name: get_location, parameters: {enum: [yes, no]}}]}]}]\n",
+            "<<: {<<: {tools: [{name: device, tools: [get_location], definitions:"
+            " [{name: get_location, parameters: {enum: [yes, no]}}]}]}}\n",
+        ],
+    )
+    def test_definitions_that_reach_the_root_through_a_merge_key_are_read_as_written(
+        self, tmp_path: Path, root_merge: str
+    ):
+        root = tmp_path / "triage"
+        write(root, "agent.yaml", "name: triage\n" + root_merge)
+
+        parameters = load(root).settings.tools[0].definitions[0].parameters
+
+        assert json.dumps(parameters) == json.dumps({"enum": ["yes", "no"]})
+
+    def test_a_key_given_twice_in_definitions_from_a_root_merge_is_refused(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\n<<: &s\n  tools:\n    - name: device\n"
+            "      tools: [get_location]\n      definitions:\n"
+            "        - name: get_location\n          name: get_location\n",
+        )
+
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                str(root / "agent.yaml: line 8: name is given twice. Keep one.")
+            ),
+        ):
+            load(root)
+
+    def test_tools_written_at_the_root_win_over_tools_from_a_merge_key(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\n<<:\n  tools:\n    - name: other\n      tools: [a]\n"
+            "      definitions:\n        - {name: a, name: a}\n"
+            "tools:\n  - name: device\n    tools: [get_location]\n",
+        )
+
+        assert [group.name for group in load(root).settings.tools] == ["device"]
+
     def test_a_definition_of_another_groups_function_is_refused(self, tmp_path: Path):
         root = tmp_path / "triage"
         write(
