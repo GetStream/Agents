@@ -113,6 +113,7 @@ func (s *SlackChannelSuite) TestASessionBindingOfTheBotIsNotRefusedAsTakingTheCo
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(userChannelRefusal("slack", "slack_bot"), failure.Message)
 }
 
 // TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMessages: slack's channel block reads

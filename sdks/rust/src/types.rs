@@ -14288,7 +14288,7 @@ pub struct SyncAgentResult {
     pub knowledge_files_to_upload: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///If true, the sync wrote nothing.
     pub unchanged: bool,
-    ///Problems with the stored settings, for example a channel line that the app did not connect, or a session connector binding that no user can sign in to.
+    ///Problems with the stored settings. Each sync lists each session connector binding that no user can use and each declared knowledge file that the router could not read. A sync that writes also lists other problems, for example a channel line that the app did not connect.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub warnings: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
 }

@@ -210,7 +210,7 @@ func (*SimulationDeclaration) TransformSchema(_ huma.Registry, schema *huma.Sche
 type SyncAgentResult struct {
 	Unchanged bool         `json:"unchanged" doc:"If true, the sync wrote nothing."`
 	Config    AgentConfig  `json:"config"`
-	Warnings  []string     `json:"warnings,omitempty" doc:"Problems with the stored settings, for example a channel line that the app did not connect, or a session connector binding that no user can sign in to."`
+	Warnings  []string     `json:"warnings,omitempty" doc:"Problems with the stored settings. Each sync lists each session connector binding that no user can use and each declared knowledge file that the router could not read. A sync that writes also lists other problems, for example a channel line that the app did not connect."`
 	Changes   []SyncChange `json:"changes" required:"false" nullable:"false" doc:"The parts of the agent that the sync added, changed or removed, sorted by kind and then by name. The first sync adds each part of the directory. It is empty if unchanged is true."`
 	// A pointer, so a sync that declared files is answered with an empty list when the
 	// knowledge base holds them all, and a client can tell that from a router that does not

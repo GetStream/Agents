@@ -159,7 +159,11 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if refusal, ok := s.residencyRefusal(request.Body.RoutingPolicy); !ok {
 		return nil, refusal
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools, nil); err != nil {
+	copied, err := s.copiedBindings(ctx, customerID, request.Body.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools, copied); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -1098,6 +1102,24 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 	return "", true, nil
 }
 
+// copiedBindings are the bindings of the config that a test copy names in its draft_of tag, so
+// that the copy of an agent stored before unboundConnectors refused a user connection to a
+// channel can still be made and tested. They are none when the tag names no config of the app.
+func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *map[string]string) ([]store.ConnectorBinding, error) {
+	source := value(tags)[store.DraftOfTag]
+	if source == "" {
+		return nil, nil
+	}
+	config, err := s.store.AgentConfigs.Get(ctx, customerID, source)
+	if errors.Is(err, store.ErrNoAgentConfig) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return config.Connectors, nil
+}
+
 // userChannel refuses a user connection to a channel. A channel answers messages on one
 // account of the app, so no message reaches a binding that waits for each user's own.
 func userChannel(index int, binding, connector string) APIError {
@@ -1150,7 +1172,7 @@ func (s *Server) bindingWarnings(ctx context.Context, customerID string, binding
 		}
 		warnings = append(warnings, fmt.Sprintf("the connector binding %q is a user connection to %q, whose users "+
 			"sign in with the app's own OAuth client, and the app has none: set it with PUT /v1/agents/connectors/%s/oauth-client",
-			quote.Value(binding.Name), definition.Name, definition.ID))
+			quote.Value(binding.Name), quote.Value(definition.Name), definition.ID))
 	}
 	return warnings, nil
 }

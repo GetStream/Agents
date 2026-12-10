@@ -11194,7 +11194,7 @@ type SyncAgentResult struct {
 	// Unchanged If true, the sync wrote nothing.
 	Unchanged bool `json:"unchanged"`
 
-	// Warnings Problems with the stored settings, for example a channel line that the app did not connect, or a session connector binding that no user can sign in to.
+	// Warnings Problems with the stored settings. Each sync lists each session connector binding that no user can use and each declared knowledge file that the router could not read. A sync that writes also lists other problems, for example a channel line that the app did not connect.
 	Warnings *[]string `json:"warnings,omitempty"`
 }
 

@@ -11094,7 +11094,7 @@ export type components = {
             readonly knowledge_files_to_upload?: readonly string[];
             /** @description If true, the sync wrote nothing. */
             readonly unchanged: boolean;
-            /** @description Problems with the stored settings, for example a channel line that the app did not connect, or a session connector binding that no user can sign in to. */
+            /** @description Problems with the stored settings. Each sync lists each session connector binding that no user can use and each declared knowledge file that the router could not read. A sync that writes also lists other problems, for example a channel line that the app did not connect. */
             readonly warnings?: readonly string[] | null;
         };
         /** @description A part of an agent that a sync added, changed or removed. */

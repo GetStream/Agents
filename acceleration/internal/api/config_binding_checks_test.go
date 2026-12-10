@@ -171,6 +171,61 @@ func (s *ConfigsSuite) TestAnAppConnectionToAChannelTurnedIntoAUserConnectionIsR
 	s.Equal(AgentConnectorSelectionTypeFixed, value(s.read(created.Id).Connectors)[0].Connection.Type)
 }
 
+// TestATestCopyKeepsTheUserConnectionToAChannelItsAgentStores catches a stored agent that can no
+// longer be tested: the dashboard makes a test copy by creating a config tagged draft_of with the
+// agent's bindings unchanged. A config that names no source, as a duplicate does, gets the binding
+// refused as new, and a copy cannot add one its source does not store.
+func (s *ConfigsSuite) TestATestCopyKeepsTheUserConnectionToAChannelItsAgentStores() {
+	agent := s.createConfig(map[string]any{"name": "support"})
+	s.storeBindings(agent.Id, storedSessionBinding("line", "whatsapp"))
+	stored := []map[string]any{sessionBinding("line", "whatsapp")}
+
+	copied := s.createConfig(map[string]any{"name": "support-test", "connectors": stored,
+		"tags": map[string]string{store.DraftOfTag: agent.Id}})
+	s.Equal([]string{"whatsapp"}, boundConnectors(s.read(copied.Id)))
+
+	for name, body := range map[string]map[string]any{
+		"a duplicate naming no source": {"name": "support-copy", "connectors": stored},
+		"a copy adding another channel": {"name": "support-test-2", "tags": map[string]string{store.DraftOfTag: agent.Id},
+			"connectors": append(stored, sessionBinding("sms", "telnyx"))},
+		"a copy naming no config of the app": {"name": "support-test-3", "connectors": stored,
+			"tags": map[string]string{store.DraftOfTag: s.utils.uuid()}},
+	} {
+		status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", body)
+		s.Equal(http.StatusBadRequest, status, name)
+		s.Equal("validation_failed", answered.Code, name)
+	}
+}
+
+// TestASyncRefusesAUserConnectionToAChannelAddedBesideAStoredOne catches the stored binding
+// letting another one through a sync.
+func (s *SyncSuite) TestASyncRefusesAUserConnectionToAChannelAddedBesideAStoredOne() {
+	first := s.sync(map[string]any{"name": "support", "hash": "v0"})
+	s.storeBindings(first.Config.Id, storedSessionBinding("whatsapp", "whatsapp"))
+
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "support", "hash": "v1",
+		"connectors": []map[string]any{sessionBinding("whatsapp", "whatsapp"), sessionBinding("sms", "telnyx")}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", answered.Code)
+	s.Equal(userChannelRefusal("sms", "telnyx"), answered.Message)
+	s.Len(value(s.configsNamed("support")[0].Connectors), 1, "the refused sync left the stored bindings alone")
+}
+
+// TestASyncWithoutConnectorsKeepsAStoredUserConnectionToAChannelAndWarns catches a sync of a
+// directory that declares no connectors failing on, or forgetting, a binding stored before the
+// rule.
+func (s *SyncSuite) TestASyncWithoutConnectorsKeepsAStoredUserConnectionToAChannelAndWarns() {
+	first := s.sync(map[string]any{"name": "support", "hash": "v0"})
+	s.storeBindings(first.Config.Id, storedSessionBinding("whatsapp", "whatsapp"))
+
+	synced := s.sync(map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief."})
+
+	s.False(synced.Unchanged)
+	s.Equal([]string{userChannelRefusal("whatsapp", "whatsapp")}, synced.Warnings)
+	s.Equal([]string{"whatsapp"}, boundConnectors(s.configsNamed("support")[0]))
+}
+
 // TestASyncRefusesAUserConnectionToAChannel catches agent.yaml binding a channel without a
 // connection, which the sync stored as each user's own.
 func (s *SyncSuite) TestASyncRefusesAUserConnectionToAChannel() {
