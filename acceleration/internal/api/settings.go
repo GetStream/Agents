@@ -31,15 +31,10 @@ type UpdateAppSettings struct {
 type RoutingPolicy string
 
 func (RoutingPolicy) Schema(registry huma.Registry) *huma.Schema {
-	ref := namedEnum(registry, "RoutingPolicy", "Which regions work may be placed in. With closest or us_east, "+
-		"the work is done in the region your request reached. With us_only, eu_only and canada_only the "+
-		"work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a "+
-		"request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a "+
-		"region of that geography. "+
-		"Some data is still stored in the region holding the configs whatever the policy: "+
-		"configs, the global index of sessions, inbound message bodies, task instructions, knowledge and "+
-		"contacts. Empty is the app's own on an agent "+
-		"config, and closest on the app.", "", string(shardmap.PolicyClosest), string(shardmap.PolicyUSEast),
+	ref := namedEnum(registry, "RoutingPolicy", "With closest or us_east, work runs in the region the request "+
+		"reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another "+
+		"region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest "+
+		"on the app.", "", string(shardmap.PolicyClosest), string(shardmap.PolicyUSEast),
 		string(shardmap.PolicyUSOnly), string(shardmap.PolicyEUOnly), string(shardmap.PolicyCanadaOnly))
 	// Named, so the Go SDK's constants are not a bare Empty and Closest.
 	registry.Map()["RoutingPolicy"].Extensions = map[string]any{"x-enum-varnames": []string{"RoutingPolicyUnset",

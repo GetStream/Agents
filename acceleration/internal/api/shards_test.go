@@ -77,11 +77,14 @@ func (s *CrossShardSessionSuite) TestAnApprovalInAConversationRunningInAnotherSh
 	cid := "messaging:" + s.utils.uuid()
 	s.nodeDirectory(owner, "there", slog.New(slog.DiscardHandler)).Hold(s.T().Context(), s.customerID(), 0, s.utils.uuid(), "", cid)
 
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/conversations/"+cid+"/tool_approvals",
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/conversations/"+cid+"/tool_approvals",
 		map[string]any{"tool_call_id": "call-1", "request_id": "request-1", "allowed": true})
 
 	s.Equal(http.StatusServiceUnavailable, status)
-	s.Equal(errHomeShardDown.Message, message)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered))
+	s.Equal(codeShardUnavailable, answered.Error.Code)
+	s.Equal("the region this conversation lives in could not be reached", answered.Error.Message)
 	s.Empty(carried)
 }
 
