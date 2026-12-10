@@ -484,13 +484,19 @@ func (r *CallLegs) EndCall(ctx context.Context, scope AppScope, callType, callID
 }
 
 // endLegs ends the open legs where narrows to at at, or when each began if that is later, for
-// reason, or as unanswered when the leg's phone never joined.
+// reason, or as unanswered when the leg's phone never joined. If a connected leg receives an
+// end timestamp strictly earlier than started_at (e.g. a backdated hook created_at), it falls
+// back to the current clock time rather than clamping the billable duration to zero.
 func (r *CallLegs) endLegs(ctx context.Context, where func(*bun.UpdateQuery) *bun.UpdateQuery, reason string,
 	at time.Time) ([]CallLeg, error) {
 	at = at.UTC().Truncate(time.Microsecond)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if now.Before(at) {
+		now = at
+	}
 	var ended []CallLeg
 	err := where(r.store.shard.NewUpdate().Model((*CallLeg)(nil)).
-		Set("ended_at = GREATEST(?, COALESCE(started_at, dialed_at))", at).
+		Set("ended_at = CASE WHEN started_at IS NOT NULL AND ? < started_at THEN GREATEST(?, started_at) ELSE GREATEST(?, COALESCE(started_at, dialed_at)) END", at, now, at).
 		Set("end_reason = CASE WHEN started_at IS NULL THEN ? ELSE ? END", LegUnanswered, reason).
 		Where("ended_at IS NULL").Where("dialed_at IS NOT NULL")).
 		Returning("*").

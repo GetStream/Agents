@@ -717,9 +717,9 @@ func legOwner(leg store.CallLeg) routing.Owner {
 }
 
 // eventLateness is the most an event's own time is trusted to be before it was delivered:
-// Stream redelivers within minutes, and a time further back is a misread or a bogus one, which
-// would start a leg hours early and have the sweep bill it for four.
-const eventLateness = time.Hour
+// Stream redelivers within minutes, and a time further back is a misread or a forged one,
+// which would backdate a leg's start or end by up to the full window.
+const eventLateness = 15 * time.Minute
 
 // eventAt is when a call event says it happened, which its legs are timed by, since Stream may
 // deliver one late or before one made earlier. An event that says nothing, names a time still to
