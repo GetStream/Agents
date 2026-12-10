@@ -139,8 +139,8 @@ const (
 )
 
 // A number whose connection has the lowest int32 as its lock key is connected like any other. The
-// lock statement used to write that key as -2147483648::integer. Postgres refuses that as out of
-// range, so the credentials PUT answered 500 for that connection every time.
+// lock statement puts the key in parentheses. Without them, Postgres reads -2147483648::integer as
+// -(2147483648::integer), which is out of range.
 func (s *TelnyxChannelSuite) TestANumberWhoseLockKeyIsTheLowestInt32IsConnected() {
 	ctx := context.Background()
 	organization := store.Organization{Name: "organization-" + s.utils.uuid()}

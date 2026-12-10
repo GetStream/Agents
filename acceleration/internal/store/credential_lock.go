@@ -222,8 +222,9 @@ func ended(ctx context.Context) error {
 	return nil
 }
 
-// lockKeys are the two keys of an advisory lock in a statement. Each key is in parentheses, since
-// Postgres reads -2147483648::integer as -(2147483648::integer), and 2147483648 is not an integer.
+// lockKeys are the two keys of an advisory lock in a statement. Each key is in parentheses,
+// since Postgres reads -2147483648::integer as -(2147483648::integer). The number 2147483648
+// is not an integer.
 const lockKeys = "(?)::integer, (?)::integer"
 
 // tryAdvisoryLock runs pg_try_advisory_lock on conn. A statement that fails or panics may have

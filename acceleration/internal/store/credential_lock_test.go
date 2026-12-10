@@ -357,8 +357,8 @@ func (s *StoreSuite) TestAWriteThatSkippedTheLockCannotBeOverwrittenByTheLockedC
 const lowestKeyConnection = "0000000000000000000000008b4bfaf1"
 
 // A connection whose lock key is the lowest int32 is locked and unlocked like any other. The lock
-// statements used to write that key as -2147483648::integer. Postgres refuses that as out of range,
-// so every credentials write to such a connection failed.
+// statements put that key in parentheses. Without them, Postgres reads -2147483648::integer as
+// -(2147483648::integer), which is out of range.
 func (s *StoreSuite) TestAConnectionWhoseLockKeyIsTheLowestInt32IsLockedAndUnlocked() {
 	s.Require().Equal(int32(math.MinInt32), credentialLockKey("acme-app", lowestKeyConnection))
 	connection := s.connection("acme-app", nil)
