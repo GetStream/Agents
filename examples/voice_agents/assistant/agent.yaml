@@ -1,5 +1,5 @@
-name: swift_assistant
-description: Juno, the personal assistant the iOS assistant app talks to.
+name: assistant
+description: Juno, the personal assistant the assistant apps talk to.
 llm: gemini/gemini-3.8-flash
 stt: deepgram/flux-general-en
 tts: inworld/inworld-tts-2-flash
@@ -9,7 +9,7 @@ search: search-fast
 greeting:
   text: Hey, it's Juno. What's on your mind?
   mode: exact
-# The apps' own tools: the iOS, Android, Flutter, React and React Native assistants declare them
+# The apps' own tools: the Android, Flutter, React and React Native assistants declare them
 # on their sessions, and the trip card adds reserve_table while a table is free. The router
 # offers a session only the tools a group here names, and refuses one that declares any other.
 # Each definition holds the tool's description, its arguments, and the question the person

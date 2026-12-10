@@ -1,6 +1,6 @@
 // Command configure stores the agent this directory describes on the router.
 //
-// This is the server-side half of the Swift demo, and it is deliberately a separate program.
+// This is the server-side half of the demo sample, and it is deliberately a separate program.
 // Writing an agent config, defining its skills and filling its knowledge base are none of
 // them marked x-client-accessible in the OpenAPI spec, so the router refuses all three from a
 // phone. The app only ever names the agent this leaves behind.
@@ -38,7 +38,7 @@ import (
 	"github.com/GetStream/agents-go/stream"
 )
 
-const agentName = "swift_demo"
+const agentName = "demo"
 
 func main() {
 	dir := flag.String("dir", ".", "the agent directory to read")
@@ -132,7 +132,7 @@ func run(ctx context.Context, dir string) error {
 		fmt.Println("\nthe directory has not changed since the last sync")
 	}
 	fmt.Printf("\nnext       go run ./backend\n")
-	fmt.Printf("           open examples/voice_agents/swift_demo/app/SwiftDemo.xcodeproj and run it\n")
+	fmt.Printf("           run an app: android_demo or flutter_demo\n")
 	return nil
 }
 

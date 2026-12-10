@@ -1,4 +1,4 @@
-// Command backend is the part of the Swift demo that holds the credential.
+// Command backend is the part of the demo sample that holds the credential.
 //
 // The phone is one Stream user for everything it does: the router, and the agent's call it
 // joins over Stream Video. Proving that is a Stream user token, signed with the app's secret,

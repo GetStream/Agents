@@ -214,7 +214,7 @@ func (s *FolderUISuite) TestTheSharedA2UIFixtureCompilesToItsInstructions() {
 }
 
 func (s *FolderUISuite) TestTheA2UICatalogIsTheOneTheSwiftRendererWritesForTheSameComponents() {
-	// swift_assistant's a2ui/instructions.md is written by stream-chat-swift's A2UI renderer
+	// assistant's a2ui/instructions.md is written by the Swift SDK's A2UI renderer
 	// from its UIComponents.json and keep list, so this holds the catalog an agent is told
 	// about to the one the apps draw, and fails when a2ui/basic_catalog.json is older than the
 	// renderer that wrote it (regenerate both).

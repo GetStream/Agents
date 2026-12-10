@@ -1,6 +1,6 @@
-name: swift_demo
-description: The support agent the iOS demo app talks to.
-# The tools the iOS, Android and Flutter demos declare on their sessions. The router offers a
+name: demo
+description: The support agent the demo apps talk to.
+# The tools the Android and Flutter demos declare on their sessions. The router offers a
 # session only the tools a group here names, and refuses one that declares any other. Each
 # definition holds the tool's description, its arguments, and the question the person answers
 # before a call runs. Keep them the same as the apps' own.

@@ -1,7 +1,7 @@
-// Command backend is the half of the Swift assistant that stays up on a server.
+// Command backend is the half of the assistant sample that stays up on a server.
 //
 // It holds what a phone may not. The Stream secret signs the token the phone is its user
-// with, as in the Swift demo. And only a server-side caller may reach a person's connections
+// with, as in the demo sample. And only a server-side caller may reach a person's connections
 // on the router, so the phone asks this to send a mail they approved. The send goes through
 // the router's connection proxy: Gmail's MCP server writes drafts but cannot send, and the
 // router adds the person's Google credential, which neither this nor the phone sees. The
@@ -307,8 +307,9 @@ func setReplyFormat(agent *agents.Agent, dir string) http.HandlerFunc {
 }
 
 // uiInstructionsFor teach the agent to answer in format: for a UI format what teaches the model
-// to write it, generated from the app's components by the format's prompt writer (a2ui-prompt
-// or openui-prompt), and nothing for Markdown, which an empty string stores.
+// to write it, generated from UIComponents.json by the format's prompt writer (a2ui-prompt or
+// openui-prompt, in GetStream/stream-agents-swift's DemoApp/prompts), and nothing for Markdown,
+// which an empty string stores.
 func uiInstructionsFor(dir, format string) (string, error) {
 	if format == markdown {
 		return "", nil
