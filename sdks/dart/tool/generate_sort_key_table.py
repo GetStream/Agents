@@ -53,7 +53,9 @@ _RANGES = [
 # and the like stay as they are.
 _DECOMPOSITION_TAGS = {None, "<circle>", "<wide>", "<compat>"}
 
-_NAME = re.compile(r"LATIN (?:SMALL|CAPITAL) (?:LETTER|LIGATURE) ([A-Z]{1,2})(?: WITH .*)?")
+_NAME = re.compile(
+    r"LATIN (?:SMALL|CAPITAL) (?:LETTER|LIGATURE) ([A-Z]{1,2})(?: WITH .*)?"
+)
 
 # Letters with no decomposition and no base letter in their name, by what they fold to.
 _BY_HAND = {
@@ -107,7 +109,9 @@ def _table() -> dict[int, str]:
     for folded, chars in _BY_HAND.items():
         for char in chars:
             if char in table:
-                raise SystemExit(f"U+{ord(char):04X} is in _BY_HAND but the rules fold it")
+                raise SystemExit(
+                    f"U+{ord(char):04X} is in _BY_HAND but the rules fold it"
+                )
             table[ord(char)] = folded
     return dict(sorted(table.items()))
 
@@ -130,7 +134,9 @@ def _render(table: dict[int, str]) -> str:
         "/// The ASCII letters each code point folds to; a code point not here stays as it is.",
         "const Map<int, String> sortKeyFolds = {",
     ]
-    lines += [f"  0x{code_point:04X}: '{folded}'," for code_point, folded in table.items()]
+    lines += [
+        f"  0x{code_point:04X}: '{folded}'," for code_point, folded in table.items()
+    ]
     lines += ["};", ""]
     return "\n".join(lines)
 
@@ -138,13 +144,17 @@ def _render(table: dict[int, str]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "--check", action="store_true", help="fail if the committed table is out of date"
+        "--check",
+        action="store_true",
+        help="fail if the committed table is out of date",
     )
     args = parser.parse_args()
     rendered = _render(_table())
     if args.check:
         if _OUTPUT.read_text() != rendered:
-            sys.exit(f"{_OUTPUT} is out of date: run `uv run tool/generate_sort_key_table.py`")
+            sys.exit(
+                f"{_OUTPUT} is out of date: run `uv run tool/generate_sort_key_table.py`"
+            )
         return
     _OUTPUT.write_text(rendered)
 
