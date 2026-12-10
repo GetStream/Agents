@@ -17,6 +17,9 @@ import (
 // ErrNoConnectorScopeSubset says the customer asks for every scope the connector lists.
 var ErrNoConnectorScopeSubset = errors.New("store: no scope subset for this connector")
 
+// errNoScopeSubsetKey is a call that names no customer or no connector.
+var errNoScopeSubsetKey = errors.New("store: a customer and a connector id are required")
+
 // ConnectorScopeSubset is the scopes one customer asks its users for at one connector, when it
 // asks for fewer than the connector's manifest lists. A consent asks for these instead of the
 // full list.
@@ -30,16 +33,17 @@ type ConnectorScopeSubset struct {
 	UpdatedAt   time.Time `bun:"updated_at,notnull"`
 }
 
-// Validate refuses a subset the table refuses (connector_scope_subsets_scopes_check), and a
-// blank or repeated scope, which no consent could ask for.
+// Validate refuses the empty list the table refuses (connector_scope_subsets_scopes_check). It
+// also refuses a blank or repeated scope, since a consent cannot ask for one.
 func (s *ConnectorScopeSubset) Validate() error {
+	const field = "scopes"
 	v := validate("connector scope subset").
 		required("customer_id", s.CustomerID).
 		required("connector_id", s.ConnectorID).
-		check(len(s.Scopes) > 0, "scopes", "is empty")
+		check(len(s.Scopes) > 0, field, "is empty")
 	for i, scope := range s.Scopes {
-		v.check(strings.TrimSpace(scope) != "", "scopes", "has a blank scope").
-			check(slices.Index(s.Scopes, scope) == i, "scopes", fmt.Sprintf("lists %q twice", scope))
+		v.check(strings.TrimSpace(scope) != "", field, "has a blank scope").
+			check(slices.Index(s.Scopes, scope) == i, field, fmt.Sprintf("lists %q twice", scope))
 	}
 	return v.done()
 }
@@ -73,7 +77,7 @@ func (r *ConnectorScopeSubsets) Upsert(ctx context.Context, subset *ConnectorSco
 // Get returns the customer's subset for the connector.
 func (r *ConnectorScopeSubsets) Get(ctx context.Context, customerID, connectorID string) (ConnectorScopeSubset, error) {
 	if customerID == "" || connectorID == "" {
-		return ConnectorScopeSubset{}, stack.Wrap(errors.New("store: a customer and a connector id are required"))
+		return ConnectorScopeSubset{}, stack.Wrap(errNoScopeSubsetKey)
 	}
 	var subset ConnectorScopeSubset
 	err := r.store.global.NewSelect().Model(&subset).
@@ -92,7 +96,7 @@ func (r *ConnectorScopeSubsets) Get(ctx context.Context, customerID, connectorID
 // list again. A subset already gone is not an error.
 func (r *ConnectorScopeSubsets) Delete(ctx context.Context, customerID, connectorID string) error {
 	if customerID == "" || connectorID == "" {
-		return stack.Wrap(errors.New("store: a customer and a connector id are required"))
+		return stack.Wrap(errNoScopeSubsetKey)
 	}
 	_, err := r.store.global.NewDelete().Model((*ConnectorScopeSubset)(nil)).
 		Where("customer_id = ? AND connector_id = ?", customerID, connectorID).

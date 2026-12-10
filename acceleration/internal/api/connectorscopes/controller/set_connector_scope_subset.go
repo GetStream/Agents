@@ -14,6 +14,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
+// scopesField is the body's field of scopes, as the caller sent it.
+const scopesField = "scopes"
+
 // SetConnectorScopeSubset stores the scopes an app asks its users for at a connector.
 type SetConnectorScopeSubset struct {
 	Deps Deps
@@ -51,8 +54,8 @@ func (c SetConnectorScopeSubset) Handle(ctx context.Context, in *payload.SetConn
 	}
 	scopes := definition.Manifest.Scopes
 	if !scopes.Narrowable {
-		return nil, refusal(field.Invalid("scopes", fmt.Sprintf("the connector %q asks for all of its scopes and takes no subset",
-			quote.Value(in.ID)), nil), "scopes")
+		return nil, refusal(field.Invalid(scopesField, fmt.Sprintf("the connector %q asks for all of its scopes and takes no subset",
+			quote.Value(in.ID)), nil), scopesField)
 	}
 	for i, scope := range in.Body.Scopes {
 		if !slices.Contains(scopes.List, scope) {
