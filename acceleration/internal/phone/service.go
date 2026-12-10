@@ -1631,7 +1631,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		// away mid-dial after being sent to the vendor may still ring: keep the call resource,
 		// trunk, and placed leg (opened for billing with the request owner) so a call that
 		// answers is still metered and cleaned up rather than running unbilled.
-		if ctx.Err() != nil {
+		if *sent && ctx.Err() != nil {
 			committed = true
 			s.logger.Warn("dial interrupted after request was sent; keeping placed leg and resources",
 				"call", callID, "vendor", held.Vendor, "error", store.SafeLogText(err.Error()))
