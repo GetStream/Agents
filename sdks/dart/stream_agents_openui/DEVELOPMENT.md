@@ -8,8 +8,7 @@ This package is a copy of `stream_chat_flutter_ai_openui` from
 `stream_chat_flutter_ai`'s `lib/src/chart` and `lib/src/theme/components/chart_theme.dart`, with
 their tests, at the same commit.
 
-The copy was made by `sdks/dart/tool/copy_genui_sources.sh`, which copies the files with `cp -R`
-and renames only package names and import paths; nothing was copied by hand. Every later change
+The copy was made with `cp -R`, renaming only package names and import paths. Every later change
 is a commit of its own. The conformance suites are a package of their own,
 `stream_agents_openui_conformance`.
 

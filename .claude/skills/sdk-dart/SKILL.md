@@ -419,8 +419,8 @@ player by leaving the tree. `lib/internal.dart` shares `AINetworkImage` and `isO
 the renderers, as Kotlin's `ui.internal` does; nothing else of `src/` is theirs to reach.
 
 **The renderers** are file-for-file copies of Stream Chat's `stream_chat_flutter_ai_a2ui` and
-`stream_chat_flutter_ai_openui` 0.3.0 (`GetStream/stream-chat-flutter-ai` at `01fa8b1f`), made by
-`tool/copy_genui_sources.sh`, with their public names unchanged. Each package's `DEVELOPMENT.md`
+`stream_chat_flutter_ai_openui` 0.3.0 (`GetStream/stream-chat-flutter-ai` at `01fa8b1f`), copied with
+`cp -R`, with their public names unchanged. Each package's `DEVELOPMENT.md`
 names the source commit and lists every file that differs from it and why (host rewiring, the
 control kit, the theme); a change to a copied file adds it there. The Stream design system is gone:
 each renderer has a private Material 3 control kit (described in its `DEVELOPMENT.md`), and the two

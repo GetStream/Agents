@@ -6,7 +6,7 @@ fixtures are the upstream [a2ui-project/a2ui](https://github.com/a2ui-project/a2
 the published package. It isn't published.
 
 The harness was copied from Stream Chat's Flutter A2UI conformance package (`stream-chat-flutter-ai` at
-`01fa8b1f0ad96bc10153a563fc20bdde27df7119`) by `sdks/dart/tool/copy_genui_sources.sh`, with only the package renamed.
+`01fa8b1f0ad96bc10153a563fc20bdde27df7119`) with `cp -R`, with only the package renamed.
 Every case the suites hold either runs or is skipped with its reason in `test/a2ui_conformance_skips.dart`.
 
 ```bash

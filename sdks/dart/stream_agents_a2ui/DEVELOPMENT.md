@@ -7,14 +7,7 @@ The package is a copy of Stream Chat's `stream_chat_flutter_ai_a2ui` 0.3.0, from
 `01fa8b1f0ad96bc10153a563fc20bdde27df7119` (`packages/stream_chat_flutter_ai_a2ui`). Its conformance suites are in
 `../stream_agents_a2ui_conformance`, copied from `stream_chat_flutter_ai_a2ui_conformance` at the same commit.
 
-The copy was made by a script, not by hand, and committed on its own:
-
-```bash
-cd sdks/dart
-tool/copy_genui_sources.sh /path/to/stream-chat-flutter-ai
-```
-
-It copies `lib`, `test`, `doc`, `dart_test.yaml` and `README.md`, renames the barrel to `stream_agents_a2ui.dart`, and
+The copy was made with `cp -R`, not by hand. It copies `lib`, `test`, `doc`, `dart_test.yaml` and `README.md`, renames the barrel to `stream_agents_a2ui.dart`, and
 replaces the package names (`stream_chat_flutter_ai_a2ui` → `stream_agents_a2ui`, the Chat AI barrel →
 `package:stream_agents_ui/stream_agents_ui.dart`). Every later change is a commit of its own, and every file it
 touches is listed below, so the diff against the source reads as this list.

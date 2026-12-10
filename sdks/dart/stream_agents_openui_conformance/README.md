@@ -9,7 +9,7 @@ flutter test --tags conformance   # the same, as the suites are tagged
 ```
 
 The suites and fixtures are copied from Stream Chat AI's `stream_chat_flutter_ai_openui_conformance` at
-`01fa8b1f0ad96bc10153a563fc20bdde27df7119` by `sdks/dart/tool/copy_genui_sources.sh`; the fixtures are unchanged.
+`01fa8b1f0ad96bc10153a563fc20bdde27df7119` with `cp -R`; the fixtures are unchanged.
 
 ## What they check
 
