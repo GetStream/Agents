@@ -350,9 +350,10 @@ const (
 	SecretProviderApp SecretSource = "provider_app"
 )
 
-// ReadsProviderAppEvents is whether the channel reads the events of a customer's own provider
-// app, verified with that app's signing secret. A channel on the operator's secret does too when
-// a customer may register its own client, since that client's app sends its events to its own URL.
+// ReadsProviderAppEvents is true when the channel reads events from a customer's own provider
+// app. That holds for a channel on the provider app's secret, and for a channel on the
+// operator's secret when a customer may register its own client, since that client's app sends
+// events to its own URL.
 func (m Manifest) ReadsProviderAppEvents() bool {
 	return readsProviderAppEvents(m.Channel, m.Client)
 }

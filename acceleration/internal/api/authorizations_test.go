@@ -1308,8 +1308,8 @@ func (s *AuthorizationsSuite) TestDeletingABuiltInsConnectionRevokesWithTheOpera
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
 
-// AI-4959: an app that put its own Slack app for slack signs its users in through it, so Slack
-// shows that app on the consent screen.
+// An app that put its own Slack app for slack signs its users in through it, so Slack shows
+// that app on the consent screen.
 func (s *AuthorizationsSuite) TestASlackConsentGoesThroughTheAppsOwnSlackApp() {
 	connector := s.slackBuiltInAtFake()
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath(connector), ConnectorOAuthClientRequest{
@@ -2237,9 +2237,8 @@ func (s *AuthorizationsSuite) slackAtFake() string {
 	return s.withFakeClient(id)
 }
 
-// slackBuiltInAtFake seeds the built-in Slack manifest (providers/slack.yaml) as a built-in of
-// another id, with its endpoints at the fake and Stream's client read under FAKE, which is the
-// fake's own client. Its client.registration and channel are the file's.
+// slackBuiltInAtFake seeds the built-in slack manifest as a built-in of another id, with its
+// endpoints at the fake. Stream's client is the fake's own, read from the FAKE variables.
 func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 	id := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
@@ -2247,8 +2246,8 @@ func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 	return id
 }
 
-// slackFileAtFake is providers/slack.yaml with the id id, its endpoints at the fake and
-// client.env FAKE.
+// slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake
+// and client.env set to FAKE.
 func (s *AuthorizationsSuite) slackFileAtFake(id string) string {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)

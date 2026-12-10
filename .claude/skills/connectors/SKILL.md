@@ -25,7 +25,7 @@ One word, one meaning. The full table is in `acceleration/internal/connectors/co
 | binding | What one agent config may use from one connector: which connection and which tools | `connectors[]` on the agent config |
 | `fixed` | The binding always uses one app connection | the support bot reads one GitHub org |
 | `session` | The binding uses the connection of the session's verified end user | each user files Linear issues as themselves |
-| provider app | The app the customer has at the provider, for a connector that receives messages | a Slack app with its signing secret |
+| provider app | The app the customer has at the provider, which signs the events it sends to the router | a Slack app with its signing secret |
 
 ```
 connector (linear)

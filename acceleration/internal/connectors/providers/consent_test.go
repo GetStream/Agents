@@ -173,9 +173,8 @@ func (s *ConsentSuite) TestGitHubTakesACustomersClientBeforeTheOperators() {
 	s.Require().NoError(err)
 }
 
-// A customer's own Slack app signs its users in, before Stream's app: Slack lets an internal
-// app use the MCP server (https://docs.slack.dev/ai/slack-mcp-server/). The fake knows only the
-// customer's client, so the code exchange shows which client the consent used.
+// A customer's own Slack app signs its users in before Stream's app does. The fake knows only
+// the customer's client, so the code exchange shows which client the consent used.
 func (s *ConsentSuite) TestSlackTakesACustomersOwnAppBeforeStreams() {
 	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	resolved := s.atFake(srv, s.resolve("slack", nil))

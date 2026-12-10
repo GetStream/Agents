@@ -271,9 +271,9 @@ func (s *ConnectorEventsSuite) TestAnUnsignedURLVerificationIsNotAnswered() {
 	s.NotContains(answer, "synthetic-challenge-value")
 }
 
-// A revocation signed with the app's own signing secret moves the connections of the users it
-// names whose grant that Slack app issued. Another app's connection of the same user stays,
-// even with a client of the same id, since its event is not that app's.
+// A revocation signed with the app's own signing secret moves the connection of the user it
+// names. Another app's connection of the same user stays, since this Slack app did not issue
+// that grant.
 func (s *ConnectorEventsSuite) TestARevocationFromTheAppsOwnSlackAppMovesOnlyThatAppsConnection() {
 	team := s.team()
 	app, secret := s.ownSlackApp()

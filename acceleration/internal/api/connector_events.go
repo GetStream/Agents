@@ -212,7 +212,7 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 	}
 	manifest := definition.Manifest
 	if !manifest.ReadsProviderAppEvents() {
-		s.logger.Info("dropped a provider app's event: the connector has no channel verified with the app's own secret",
+		s.logger.Info("dropped a provider app's event: the connector reads no provider app's events",
 			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
 		countEvent(manifest.ID, eventRefused)
 		writeError(w, errNoConnectorEvents)

@@ -457,9 +457,10 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	if sent.ProviderAppID == "" {
 		return stack.Wrap(errors.New("signing_secret needs provider_app_id: an app's events are found, and verified, by the app their URL names"))
 	}
-	// Only a channel that reads a provider app's events reads it (receiveProviderAppEvent).
+	// Only a channel that reads a provider app's events takes a signing secret (see
+	// receiveProviderAppEvent).
 	if !manifest.ReadsProviderAppEvents() {
-		return stack.Wrap(fmt.Errorf("%s does not verify its events with the app's own secret (channel.verifier.secret provider_app), so nothing would read signing_secret: leave it out",
+		return stack.Wrap(fmt.Errorf("%s reads no events from the app's own provider app, so nothing would read signing_secret: leave it out",
 			manifest.ID))
 	}
 	return nil

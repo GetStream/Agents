@@ -21,9 +21,8 @@ import (
 )
 
 // OAuthClientsSuite is an app's own OAuth client for a connector: put, replaced, removed, and
-// found by the lookup oauth2_code is started with. The built-ins are seeded, so github
-// (client.registration [operator, customer]) takes an app's own client and linear ([dcr])
-// does not. Each test has an app of its own.
+// found by the lookup oauth2_code is started with. The built-ins are seeded, and each test has
+// an app of its own.
 type OAuthClientsSuite struct {
 	RouterSuite
 
@@ -222,7 +221,7 @@ func (s *OAuthClientsSuite) TestASigningSecretForAConnectorThatReadsNoAppsEvents
 	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("github"), sent)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal("github does not verify its events with the app's own secret (channel.verifier.secret provider_app), so nothing would read signing_secret: leave it out", failure)
+	s.Equal("github reads no events from the app's own provider app, so nothing would read signing_secret: leave it out", failure)
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
@@ -296,6 +295,8 @@ func (s *OAuthClientsSuite) TestAProviderAppOutsideUnreservedCharactersIsRefused
 	s.Equal(http.StatusBadRequest, status)
 }
 
+// linear's client.registration is [dcr], so it takes no app's own client. github's is
+// [operator, customer], which the other tests put a client for.
 func (s *OAuthClientsSuite) TestAConnectorThatDoesNotListCustomerRefusesTheAppsOwnClient() {
 	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath("linear"), confidentialClient("secret"))
 
@@ -707,9 +708,8 @@ func (s *OAuthClientsSuite) TestAClientSecretSealedUnderAnOlderKeyIsSealedAgainO
 	s.Equal("the-routers-secret", found.Secret)
 }
 
-// AI-4959: a slack connection consented on revision 7, through Stream's app, keeps refreshing
-// with Stream's client after its app puts a Slack app of its own. The refresh looks up the client
-// the grant was issued to, and the fake knows only Stream's.
+// A slack connection made on revision 7 keeps refreshing with Stream's client after its app
+// puts its own Slack app, since the refresh uses the client that issued the grant.
 func (s *OAuthClientsSuite) TestASlackConnectionFromRevisionSevenRefreshesWithStreamsClientAfterTheAppPutsItsOwn() {
 	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	environment := map[string]string{"SLACK_MCP_CLIENT_ID": srv.ClientID, "SLACK_MCP_CLIENT_SECRET": srv.ClientSecret}
