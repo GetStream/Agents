@@ -1061,6 +1061,68 @@ func (s *ManifestSuite) TestUnaskedScopesAreTheOnesScopesListLeavesOut() {
 	s.Empty(rule.UnaskedScopes(m.Scopes, "post_message"), "the manifest does not name it")
 }
 
+// A subset asks for the listed scopes it names, in the list's order, and drops a scope the
+// list does not hold.
+func (s *ManifestSuite) TestANarrowedPolicyAsksForTheSubsetInTheListsOrder() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Separator: ","}
+
+	narrowed := policy.Narrowed([]string{"files:read", "admin", "search:read"})
+
+	s.Equal(ScopePolicy{List: []string{"search:read", "files:read"}, Separator: ","}, narrowed)
+	s.Equal([]string{"search:read", "chat:write", "files:read"}, policy.List, "the policy it was made from is unchanged")
+}
+
+func (s *ManifestSuite) TestASubsetThatNamesNoListedScopeLeavesTheListAsItIs() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}}
+
+	s.Equal(policy, policy.Narrowed([]string{"admin"}))
+	s.Equal(policy, policy.Narrowed(nil))
+}
+
+// On a narrowable manifest a tool needing a scope the grant lacks is unasked, and one whose
+// scopes the grant holds is not.
+func (s *ManifestSuite) TestANarrowablePolicyReadsTheGrantAsItsList() {
+	m, err := ParseManifest(toolSource("      - name: list_channels\n        needs_scopes: [channels:read]\n" +
+		"      - name: post_message\n        needs_scopes: [chat:write]\n"))
+	s.Require().NoError(err)
+	m.Scopes.Narrowable = true
+	rule := m.ToolSources[0]
+
+	granted := m.Scopes.ForGrant([]string{"chat:write"})
+
+	s.Equal([]string{"channels:read"}, rule.UnaskedScopes(granted, "list_channels"))
+	s.Empty(rule.UnaskedScopes(granted, "post_message"))
+}
+
+func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableKeepsItsListWhateverTheGrant() {
+	policy := ScopePolicy{List: []string{"chat:write", "channels:read"}}
+
+	s.Equal(policy, policy.ForGrant([]string{"chat:write"}))
+}
+
+// A connection with no stored grant is unknown, not one granted nothing, so it keeps every tool.
+func (s *ManifestSuite) TestAnEmptyGrantKeepsTheList() {
+	policy := ScopePolicy{List: []string{"chat:write", "channels:read"}, Narrowable: true}
+
+	s.Equal(policy, policy.ForGrant(nil))
+}
+
+func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {
+	m, err := ParseManifest(minimal("scopes:\n  list: [chat:write]\n  narrowable: true\n"))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", nil, nil)
+
+	s.Require().NoError(err)
+	s.True(resolved.Scopes.Narrowable)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyWithoutAListIsRejected() {
+	_, err := ParseManifest(minimal("scopes:\n  narrowable: true\n"))
+
+	s.ErrorContains(err, "scopes.narrowable: needs scopes.list to choose from")
+}
+
 // coveredSource is a manifest asking for files.readonly and files.all, whose create_file needs
 // files.own, which files.all covers; more YAML under scopes.covered_by in extra.
 func coveredSource(extra string) []byte {

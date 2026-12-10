@@ -1,9 +1,11 @@
 package providers_test
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -37,8 +39,67 @@ func (s *SlackSuite) TestARevision7ConnectionReadsAsRevision8() {
 	seven, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
 	s.Require().Equal(7, seven.Revision)
-	s.Require().Equal(8, s.manifest.Revision)
+	eight := s.revision8()
 
-	s.True(seven.ReadsAsConnection(s.manifest))
-	s.Equal([]core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}, s.manifest.Client.Registration)
+	s.True(seven.ReadsAsConnection(eight))
+	s.Equal([]core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}, eight.Client.Registration)
+}
+
+// Revision 9 adds only scopes.narrowable and the tools' needs_scopes to revision 8 as main
+// stored it (internal/store/testdata/slack-revision-8.json).
+func (s *SlackSuite) TestRevision9OnlyAddsTheSubsetAndTheToolsNeeds() {
+	s.Require().Equal(9, s.manifest.Revision)
+	s.True(s.manifest.Scopes.Narrowable)
+	s.NotEmpty(s.manifest.ToolSources[0].Tools)
+
+	without := s.manifest
+	without.Revision, without.Scopes.Narrowable = 8, false
+	without.ToolSources = slices.Clone(without.ToolSources)
+	without.ToolSources[0].Tools = nil
+
+	s.Equal(s.revision8(), without)
+}
+
+// A connection pinned to revision 8 reads its tools without needs_scopes, so it keeps every
+// tool whatever it was granted. It shows as outdated beside revision 9, whose tools differ.
+func (s *SlackSuite) TestARevision8ConnectionIsOutdatedOnRevision9() {
+	eight := s.revision8()
+
+	s.False(eight.ReadsAsConnection(s.manifest))
+	s.False(eight.Scopes.Narrowable)
+	s.Empty(eight.ToolSources[0].Tools)
+}
+
+// An app that sets no subset asks for scopes.list, which meets every scope a tool needs, so
+// no tool is left out, as on revision 8. reactions:read and todos:* are not in the list, so no
+// tool may need them.
+func (s *SlackSuite) TestEveryScopeAToolNeedsIsOneTheFullListAsksFor() {
+	source := s.manifest.ToolSources[0]
+	for _, tool := range source.Tools {
+		s.Empty(source.UnaskedScopes(s.manifest.Scopes, tool.Name), tool.Name)
+	}
+}
+
+// A grant of chat:write alone keeps the send tool and drops every tool that reads.
+func (s *SlackSuite) TestAGrantOfChatWriteKeepsOnlyTheSendTool() {
+	source := s.manifest.ToolSources[0]
+	granted := s.manifest.Scopes.ForGrant([]string{"chat:write"})
+	var kept []string
+	for _, tool := range source.Tools {
+		if len(source.UnaskedScopes(granted, tool.Name)) == 0 {
+			kept = append(kept, tool.Name)
+		}
+	}
+
+	s.Equal([]string{"slack_send_message"}, kept)
+}
+
+// revision8 is slack.yaml at revision 8, as main stored it.
+func (s *SlackSuite) revision8() core.Manifest {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "slack-revision-8.json"))
+	s.Require().NoError(err)
+	var eight core.Manifest
+	s.Require().NoError(json.Unmarshal(raw, &eight))
+	s.Require().Equal(8, eight.Revision)
+	return eight
 }

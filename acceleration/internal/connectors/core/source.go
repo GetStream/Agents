@@ -217,4 +217,6 @@ type Connection struct {
 	Inputs    map[string]string
 	Metadata  map[string]string
 	Status    string
+	// GrantedScopes are the scopes the provider granted at the last consent, empty when unknown.
+	GrantedScopes []string
 }

@@ -91,7 +91,8 @@ const (
 	// unavailableTool: the provider no longer offers a granted tool with the schema it was
 	// granted against, or for a grant by name or a pattern match, pinned at for the connection
 	// (pinGrants, patternGrants). The tools it still offers are kept. A tool the connector's
-	// manifest leaves out for a scope it never asks for (AI-1394) is not offered either.
+	// manifest leaves out for a scope it never asks for (AI-1394), or that the connection was
+	// not granted on a narrowable manifest, is not offered either.
 	unavailableTool = "tool_unavailable"
 	// unavailableDropped: a fork's or a reopened chat's selection for an alias its config no
 	// longer declares as a session binding.
@@ -142,7 +143,8 @@ var unavailableWhy = map[string]string{
 	unavailableNotConnected: "the connection is not connected",
 	unavailableOpenFailed:   "its tools could not be listed",
 	unavailableTool: "the provider no longer offers a granted tool with the schema it was granted against, " +
-		"or the connector leaves a granted tool out because it needs a scope the connector never asks for",
+		"or the connector leaves a granted tool out because it needs a scope the connector never asks for " +
+		"or the connection was not granted",
 	unavailableSandbox: "its connection was saved on a connector revision that gives a sandbox no access; reconnect it",
 }
 
@@ -792,5 +794,6 @@ func coreConnection(connection store.ConnectorConnection) core.Connection {
 		Inputs:             maps.Clone(connection.Inputs),
 		Metadata:           maps.Clone(connection.Metadata),
 		Status:             connection.Status,
+		GrantedScopes:      slices.Clone(connection.GrantedScopes),
 	}
 }

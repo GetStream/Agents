@@ -1002,5 +1002,6 @@ func coreConnection(connection store.ConnectorConnection) core.Connection {
 		Inputs:             maps.Clone(connection.Inputs),
 		Metadata:           maps.Clone(connection.Metadata),
 		Status:             connection.Status,
+		GrantedScopes:      slices.Clone(connection.GrantedScopes),
 	}
 }

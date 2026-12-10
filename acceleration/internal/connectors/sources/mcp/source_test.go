@@ -163,6 +163,51 @@ func (s *SourceSuite) TestAToolWhoseScopeAnAskedScopeCoversIsListedAndOffered() 
 	s.Equal("crm__"+contracttest.ToolLarge, set.Tools()[0].Name)
 }
 
+// TestANarrowableConnectorListsOnlyTheToolsTheGrantCovers: echo needs channels:read and large
+// chat:write, and the connection was granted chat:write alone.
+func (s *SourceSuite) TestANarrowableConnectorListsOnlyTheToolsTheGrantCovers() {
+	binding := s.narrowable([]string{"chat:write"})
+
+	specs, err := s.source.Discover(s.ctx, binding)
+	s.Require().NoError(err)
+	set, err := s.source.Open(s.ctx, binding, s.grants(contracttest.ToolEcho, contracttest.ToolLarge))
+	s.Require().NoError(err)
+	defer set.Close()
+
+	s.ElementsMatch([]string{contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+	s.Len(set.Tools(), 1)
+	s.Equal("crm__"+contracttest.ToolLarge, set.Tools()[0].Name)
+	_, err = set.Call(s.ctx, llm.ToolCall{Name: "crm__" + contracttest.ToolEcho, Arguments: `{"text":"hi"}`})
+	s.Error(err)
+	s.Zero(s.provider.calls(contracttest.ToolEcho))
+}
+
+func (s *SourceSuite) TestANarrowableConnectorGrantedEveryScopeListsEveryTool() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable([]string{"channels:read", "chat:write"}))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// A connection with no stored grant is unknown, so it keeps every tool scopes.list asks for.
+func (s *SourceSuite) TestANarrowableConnectorWithNoStoredGrantListsEveryTool() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable(nil))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// Without scopes.narrowable the grant changes nothing: the tools follow scopes.list alone.
+func (s *SourceSuite) TestAConnectorThatIsNotNarrowableListsEveryToolWhateverTheGrant() {
+	binding := s.narrowable([]string{"chat:write"})
+	binding.Manifest.Scopes.Narrowable = false
+
+	specs, err := s.source.Discover(s.ctx, binding)
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
 func (s *SourceSuite) TestEveryRequestCarriesTheConnectionsCredential() {
 	set := s.open(contracttest.ToolEcho)
 	_, err := set.Call(s.ctx, llm.ToolCall{Name: "crm__echo", Arguments: `{"text":"hi"}`})
@@ -374,6 +419,25 @@ func (s *SourceSuite) unasked() core.ResolvedBinding {
 	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
 		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"channels:read", "channels:manage"}})
 	return binding
+}
+
+// narrowable is the suite's binding on a narrowable manifest asking for channels:read, which
+// echo needs, and chat:write, which large needs, for a connection granted granted.
+func (s *SourceSuite) narrowable(granted []string) core.ResolvedBinding {
+	binding := s.binding()
+	binding.Manifest.Scopes = core.ScopePolicy{List: []string{"channels:read", "chat:write"}, Narrowable: true}
+	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
+		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"chat:write"}})
+	binding.Connection.GrantedScopes = granted
+	return binding
+}
+
+func specNames(specs []core.ToolSpec) []string {
+	var names []string
+	for _, spec := range specs {
+		names = append(names, spec.Name)
+	}
+	return names
 }
 
 func (s *SourceSuite) grants(tools ...string) []core.ToolGrant {

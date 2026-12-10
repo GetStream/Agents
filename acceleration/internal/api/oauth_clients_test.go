@@ -6,8 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -736,14 +737,9 @@ func (s *OAuthClientsSuite) TestASlackConnectionFromRevisionSevenRefreshesWithSt
 // slackRevisionSevenAt is the built-in slack at revision 7, which listed only Stream's client,
 // resolved as a connection pinned to it reads it, with every endpoint at srv.
 func (s *OAuthClientsSuite) slackRevisionSevenAt(srv *fakeprovider.Server) core.ResolvedManifest {
-	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
+	raw, err := os.ReadFile(filepath.Join("..", "store", "testdata", "slack-revision-7.yaml"))
 	s.Require().NoError(err)
-	file := string(raw)
-	for from, to := range map[string]string{"\nrevision: 8\n": "\nrevision: 7\n", "registration: [operator, customer]\n": "registration: [operator]\n"} {
-		s.Require().Equal(1, strings.Count(file, from), from)
-		file = strings.Replace(file, from, to, 1)
-	}
-	manifest, err := core.ParseManifest([]byte(file))
+	manifest, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
 	seven, err := store.ConnectorDefinition{CustomerID: store.BuiltinCustomer, ID: "slack", Revision: 7, Name: manifest.Name,
 		Manifest: manifest}.Resolve(oauth2code.Name, nil, nil)

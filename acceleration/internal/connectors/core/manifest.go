@@ -281,6 +281,30 @@ type ScopePolicy struct {
 	// giving all it gives, so holding one meets that need (Meets). Left out of the JSON when
 	// empty, so the JSON of every manifest stored before it stays as it was.
 	CoveredBy map[string][]string `yaml:"covered_by,omitempty" json:"covered_by,omitempty"`
+	// Narrowable lets an app ask its users for a subset of List. A connection's tools then
+	// follow the scopes it was granted (ForGrant). Left out of the JSON when false, so the JSON
+	// of every manifest stored before it stays as it was.
+	Narrowable bool `yaml:"narrowable,omitempty" json:"narrowable,omitempty"`
+}
+
+// Narrowed is p asking for the scopes of List that subset names, in List's order. A subset
+// that names none of them leaves p as it is, so a consent never asks for nothing.
+func (p ScopePolicy) Narrowed(subset []string) ScopePolicy {
+	kept := slices.DeleteFunc(slices.Clone(p.List), func(scope string) bool { return !slices.Contains(subset, scope) })
+	if len(kept) > 0 {
+		p.List = kept
+	}
+	return p
+}
+
+// ForGrant is the policy a connection's tools are checked against, given the scopes it was
+// granted. A narrowable policy takes the grant as its list, so a tool that needs a scope the
+// grant lacks is left out (UnaskedScopes). An empty grant is unknown and keeps List.
+func (p ScopePolicy) ForGrant(granted []string) ScopePolicy {
+	if p.Narrowable && len(granted) > 0 {
+		p.List = granted
+	}
+	return p
 }
 
 // Meets reports whether scopes hold scope or a scope that covers it (CoveredBy).
@@ -909,6 +933,9 @@ func (m Manifest) Validate() error {
 
 	if m.Scopes.Separator != "" && !slices.Contains(scopeSeparators, m.Scopes.Separator) {
 		fail("scopes.separator", "%q is not one of %q", m.Scopes.Separator, scopeSeparators)
+	}
+	if m.Scopes.Narrowable && len(m.Scopes.List) == 0 {
+		fail("scopes.narrowable", "needs scopes.list to choose from")
 	}
 	m.checkCoveredBy(fail)
 
