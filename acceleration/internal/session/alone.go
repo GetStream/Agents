@@ -25,7 +25,7 @@ const (
 	// defaultAloneRetryInterval is how long the router waits before retrying Stream's call
 	// state verification after a transient error.
 	defaultAloneRetryInterval = 30 * time.Second
-	// aloneQueryTimeout bounds a single GetCall verification request.
+	// aloneQueryTimeout bounds a single QueryCallParticipants verification request.
 	aloneQueryTimeout = 10 * time.Second
 )
 
@@ -40,31 +40,41 @@ type CallSnapshot struct {
 // CallParticipants queries who is currently connected to a Stream call.
 type CallParticipants func(ctx context.Context, callType, callID string) (CallSnapshot, error)
 
-// streamCallParticipants queries Stream's Video GetCall API for the connected participants of
-// a call. A 404 or an ended call session is reported as Ended rather than an error.
+// streamCallParticipants queries Stream's Video QueryCallParticipants API for the connected
+// participants of a call. A 404 or an ended call/session is reported as Ended rather than an
+// error.
 func streamCallParticipants(client *getstream.Stream) CallParticipants {
 	return func(ctx context.Context, callType, callID string) (CallSnapshot, error) {
-		got, err := client.Video().GetCall(ctx, callType, callID, &getstream.GetCallRequest{})
+		got, err := client.Video().QueryCallParticipants(ctx, callID, callType, &getstream.QueryCallParticipantsRequest{})
 		if err != nil {
 			if refused, ok := errors.AsType[*getstream.StreamError](err); ok && refused.StatusCode == http.StatusNotFound {
 				return CallSnapshot{Ended: true}, nil
 			}
 			return CallSnapshot{}, stack.Wrap(err)
 		}
-		if got == nil || got.Data.Call.Session == nil || got.Data.Call.Session.EndedAt != nil {
+		if got == nil {
 			return CallSnapshot{Ended: true}, nil
 		}
-		session := got.Data.Call.Session
-		participants := make([]stt.Participant, 0, len(session.Participants))
-		for _, p := range session.Participants {
+		if got.Data.Call.EndedAt != nil || (got.Data.Call.Session != nil && got.Data.Call.Session.EndedAt != nil) {
+			return CallSnapshot{Ended: true}, nil
+		}
+		participants := make([]stt.Participant, 0, len(got.Data.Participants))
+		for _, p := range got.Data.Participants {
 			participants = append(participants, stt.Participant{
 				ID:     p.UserSessionID,
 				UserID: p.User.ID,
 			})
 		}
+		anonymous := 0
+		if got.Data.Call.Session != nil && got.Data.Call.Session.AnonymousParticipantCount > 0 {
+			anonymous = got.Data.Call.Session.AnonymousParticipantCount
+		}
+		if extra := got.Data.TotalParticipants - len(participants); extra > anonymous {
+			anonymous = extra
+		}
 		return CallSnapshot{
 			Participants: participants,
-			Anonymous:    session.AnonymousParticipantCount,
+			Anonymous:    anonymous,
 		}, nil
 	}
 }

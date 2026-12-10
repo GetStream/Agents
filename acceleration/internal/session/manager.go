@@ -208,8 +208,8 @@ type ManagerOptions struct {
 	// AloneRetryInterval is how long to wait before retrying after a transient verification
 	// error. Zero is 30 seconds.
 	AloneRetryInterval time.Duration
-	// CallParticipants overrides the Stream Video GetCall query used by the alone-in-call
-	// check. Nil queries the Stream client bound to the session.
+	// CallParticipants overrides the Stream Video QueryCallParticipants query used by the
+	// alone-in-call check. Nil queries the Stream client bound to the session.
 	CallParticipants CallParticipants
 	Logger           *slog.Logger
 	// Permissions decides the features of a session an end user's device opened, and of one a

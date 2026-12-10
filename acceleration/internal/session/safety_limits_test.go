@@ -261,7 +261,7 @@ func (s *SafetyLimitsSuite) TestAParticipantJoiningWhileAPIVerificationIsInFligh
 
 	<-started
 	latestEdge().arrives(stt.Participant{ID: "human-1", UserID: "alice"})
-	// Give the event loop a moment to process ParticipantJoined before releasing GetCall.
+	// Give the event loop a moment to process ParticipantJoined before releasing QueryCallParticipants.
 	time.Sleep(30 * time.Millisecond)
 	close(release)
 
@@ -312,22 +312,25 @@ func (s *SafetyLimitsSuite) TestAnAnonymousParticipantConnectedKeepsTheCallAlive
 	s.Equal(Live, created.State())
 }
 
-func (s *SafetyLimitsSuite) TestStreamCallParticipantsQueriesVideoGetCall() {
+func (s *SafetyLimitsSuite) TestStreamCallParticipantsQueriesCallParticipants() {
 	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.Equal(http.MethodPost, r.Method)
+		s.Equal("/api/v2/video/call/agent/call-1/participants", r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		switch mode.Load() {
 		case 0:
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_participants": 3,
+				"participants": []map[string]any{
+					{"user_session_id": "u-sess-1", "user": map[string]any{"id": "alice"}},
+				},
 				"call": map[string]any{
 					"type": "agent",
 					"id":   "call-1",
 					"session": map[string]any{
 						"id":                          "sess-1",
 						"anonymous_participant_count": 2,
-						"participants": []map[string]any{
-							{"user_session_id": "u-sess-1", "user": map[string]any{"id": "alice"}},
-						},
 					},
 				},
 			})
@@ -336,6 +339,8 @@ func (s *SafetyLimitsSuite) TestStreamCallParticipantsQueriesVideoGetCall() {
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 16, "message": "not found"})
 		case 2:
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_participants": 0,
+				"participants":       []map[string]any{},
 				"call": map[string]any{
 					"type": "agent",
 					"id":   "call-1",
@@ -343,6 +348,19 @@ func (s *SafetyLimitsSuite) TestStreamCallParticipantsQueriesVideoGetCall() {
 						"id":       "sess-1",
 						"ended_at": time.Now().UnixNano(),
 					},
+				},
+			})
+		case 3:
+			// Participants returned without call.session must still be treated as active,
+			// and total_participants beyond the page count as additional participants.
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_participants": 5,
+				"participants": []map[string]any{
+					{"user_session_id": "u-sess-2", "user": map[string]any{"id": "bob"}},
+				},
+				"call": map[string]any{
+					"type": "agent",
+					"id":   "call-1",
 				},
 			})
 		}
@@ -369,7 +387,16 @@ func (s *SafetyLimitsSuite) TestStreamCallParticipantsQueriesVideoGetCall() {
 	mode.Store(2)
 	snap, err = query(s.ctx, "agent", "call-1")
 	s.Require().NoError(err)
-	s.True(snap.Ended, "non-nil ended_at must be treated as ended")
+	s.True(snap.Ended, "non-nil session ended_at must be treated as ended")
+
+	mode.Store(3)
+	snap, err = query(s.ctx, "agent", "call-1")
+	s.Require().NoError(err)
+	s.False(snap.Ended, "missing call.session must not be treated as ended")
+	s.Equal(4, snap.Anonymous, "unenumerated total_participants must keep the call alive")
+	s.Require().Len(snap.Participants, 1)
+	s.Equal("u-sess-2", snap.Participants[0].ID)
+	s.Equal("bob", snap.Participants[0].UserID)
 }
 
 func (s *SafetyLimitsSuite) TestAVoiceSessionEndsAtItsMaxDuration() {

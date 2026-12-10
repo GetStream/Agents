@@ -7,7 +7,7 @@ Agent configs (`AgentConfigRequest`, `AgentConfigPatch`, `SyncAgentRequest` and 
 Per-session voice duration override:
 - `CreateSessionRequest`, `StartSessionVoiceRequest` (`POST /v1/agents/sessions/{id}/voice`), and `UpdateSessionRequest` (`PATCH /v1/agents/sessions/{id}`) gain a server-side-only `max_duration_seconds` (integer, minimum 0; `0` disables the limit). Devices sending it receive `403`.
 - `Session` returns `max_duration_seconds` when configured on the session.
-- Three new session end reasons exist: `alone` (automatically ends a Stream call when only the agent is connected for 2 minutes straight, verified against Stream's `GetCall` API), `max_duration`, and `idle`.
+- Three new session end reasons exist: `alone` (automatically ends a Stream call when only the agent is connected for 2 minutes straight, verified against Stream's `QueryCallParticipants` API), `max_duration`, and `idle`.
 
 In `agent.yaml`, limits are written under `limits:` (hyphenated or `snake_case` keys; durations use Go duration strings such as `30m`, `60s`, or `0` for `max-duration`; `max-idle-timeout` cannot be `0`):
 
