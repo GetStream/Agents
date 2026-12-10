@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -21,6 +22,14 @@ def write(root: Path, name: str, content: str) -> None:
     path = root / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
+
+
+def nested_parameters(levels: int) -> str:
+    return (
+        "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+        "    definitions:\n"
+        f"      - {{name: get_location, parameters: {'{a: ' * levels}x{'}' * levels}}}\n"
+    )
 
 
 _SKILL = "---\ndescription: Work it out\n---\nReason it through.\n"
@@ -889,10 +898,17 @@ class TestFolder:
             ("      - get_location\n", "a tool definition is a mapping"),
             ("      - {description: Where.}\n", "a tool definition needs a name"),
             ('      - {name: ""}\n', "a tool definition needs a name"),
-            ("      - {name: 7}\n", "name must be text"),
+            (
+                "      - {name: [get_location]}\n",
+                'tool group "device", definition 1: name must be text',
+            ),
+            (
+                "      - {name: 7}\n",
+                "has a definition of 7, but its tools do not name it",
+            ),
             (
                 "      - {name: get_location, summary: Where.}\n",
-                "unknown tool definition setting: summary",
+                "unknown tool definition setting summary. Remove it or check its spelling.",
             ),
             (
                 "      - {name: get_weather, description: The weather.}\n",
@@ -908,7 +924,7 @@ class TestFolder:
                 "description must be text",
             ),
             (
-                "      - {name: get_location, display_title: 3}\n",
+                "      - {name: get_location, display_title: [Checking]}\n",
                 "display_title must be text",
             ),
             (
@@ -924,12 +940,12 @@ class TestFolder:
                 "parameters must be a JSON Schema object",
             ),
             (
-                "      - {name: get_location, parameters: {default: 2026-01-01}}\n",
-                "Put quotes around a date",
+                "      - {name: get_location, parameters: {default: !!binary aGVsbG8=}}\n",
+                "parameters can hold only",
             ),
             (
-                "      - {name: get_location, parameters: {examples: [2026-01-01]}}\n",
-                "Put quotes around a date",
+                "      - {name: get_location, parameters: {examples: [!!binary aGVsbG8=]}}\n",
+                "parameters can hold only",
             ),
             (
                 "      - {name: get_location, parameters: {properties: {1: x}}}\n",
@@ -961,11 +977,48 @@ class TestFolder:
             ),
             (
                 "      - {name: get_location, approval: {title: Share it, button: Yes}}\n",
-                "unknown approval setting: button",
+                'tool definition "get_location": unknown approval setting button.'
+                " Remove it or check its spelling.",
             ),
             (
                 "      - {name: get_location, approval: {title: [Share it]}}\n",
                 "title must be text",
+            ),
+            (
+                "      - {name: get_location, approval: {message: Shares your city.}}\n",
+                'tool definition "get_location": approval needs a title.',
+            ),
+            (
+                "      - {name: get_location, approval: {}}\n",
+                "approval needs a title",
+            ),
+            (
+                "      - {name: get_location, approval: {title: }}\n",
+                "approval needs a title",
+            ),
+            (
+                '      - {name: get_location, approval: {title: ""}}\n',
+                "approval needs a title",
+            ),
+            (
+                "      - {name: get_location, approval: {title: '  '}}\n",
+                "approval needs a title",
+            ),
+            (
+                "      - {name: get_location, parameters: {maximum: .Inf}}\n",
+                "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, parameters: {maximum: .INF}}\n",
+                "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, parameters: {maximum: .NaN}}\n",
+                "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, parameters: {maximum: .NAN}}\n",
+                "parameters can hold only",
             ),
         ],
     )
@@ -979,6 +1032,284 @@ class TestFolder:
         write(root, "agent.yaml", group + definitions)
 
         with pytest.raises(ValueError, match=re.escape(says)):
+            load(root)
+
+    @pytest.mark.parametrize(
+        ("written", "read"),
+        [
+            ("true", True),
+            ("True", True),
+            ("TRUE", True),
+            ("false", False),
+            ("False", False),
+            ("FALSE", False),
+            ("yes", "yes"),
+            ("no", "no"),
+            ("on", "on"),
+            ("off", "off"),
+            ("y", "y"),
+            ("n", "n"),
+            ("Yes", "Yes"),
+            ("No", "No"),
+            ("YES", "YES"),
+            ("NO", "NO"),
+            ("On", "On"),
+            ("Off", "Off"),
+            ("tRue", "tRue"),
+            ("~", None),
+            ("null", None),
+            ("Null", None),
+            ("NULL", None),
+            ("010", 8),
+            ("0o10", 8),
+            ("0x1F", 31),
+            ("0b101", 5),
+            ("00", 0),
+            ("1_000", 1000),
+            ("+1", 1),
+            ("-1", -1),
+            ("0", 0),
+            ("1e3", 1000.0),
+            ("1E3", 1000.0),
+            ("1e+3", 1000.0),
+            ("1e-3", 0.001),
+            ("1.0e3", 1000.0),
+            ("1.5", 1.5),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("-.5", -0.5),
+            ("+.5", 0.5),
+            (".5e3", 500.0),
+            ("-1e3", -1000.0),
+            ("1_0.5", 10.5),
+            ("08", 8.0),
+            ("1.e3", 1000.0),
+            ("1_e3", 1000.0),
+            ("1:30", "1:30"),
+            ("190:20:30", "190:20:30"),
+            ("1:30.5", "1:30.5"),
+            ("2026-01-01T10:00:00Z", "2026-01-01T10:00:00Z"),
+            ("1e", "1e"),
+            ("1e+", "1e+"),
+            (".e1", ".e1"),
+            ("0.1.2", "0.1.2"),
+            ("12e", "12e"),
+            ("1e3x", "1e3x"),
+            ("0o8", "0o8"),
+            ("0b2", "0b2"),
+            ("_1", "_1"),
+            ("0b1_0", 2),
+            ('"1e3"', "1e3"),
+            ('"yes"', "yes"),
+        ],
+    )
+    def test_a_plain_value_in_parameters_is_read_as_the_go_reader_reads_it(
+        self, tmp_path: Path, written: str, read: object
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            f"      - {{name: get_location, parameters: {{default: [{written}]}}}}\n",
+        )
+
+        parameters = load(root).settings.tools[0].definitions[0].parameters
+
+        # JSON text, since 1 == True and 8 == 8.0 in Python and the types are what is checked.
+        assert json.dumps(parameters) == json.dumps({"default": [read]})
+
+    def test_the_tools_of_a_group_with_definitions_are_still_read_as_before(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [on]\n"
+            "    definitions:\n      - {name: get_location}\n",
+        )
+
+        with pytest.raises(ValueError, match="should name its tools as text"):
+            load(root)
+
+    def test_a_missing_value_in_parameters_is_null(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - name: get_location\n"
+            "        parameters:\n"
+            "          default:\n"
+            "          properties: {on: {type: string}, yes: {type: string}, no: {}, y: {}}\n"
+            "          required: [[[[a]]]]\n",
+        )
+
+        parameters = load(root).settings.tools[0].definitions[0].parameters
+
+        assert json.dumps(parameters, sort_keys=True) == json.dumps(
+            {
+                "default": None,
+                "properties": {
+                    "on": {"type": "string"},
+                    "yes": {"type": "string"},
+                    "no": {},
+                    "y": {},
+                },
+                "required": [[[["a"]]]],
+            },
+            sort_keys=True,
+        )
+
+    @pytest.mark.parametrize(
+        ("written", "read"),
+        [
+            ("true", "true"),
+            ("on", "on"),
+            ("No", "No"),
+            ("7", "7"),
+            ("0x10", "0x10"),
+            ("1e3", "1e3"),
+            ("1_000", "1_000"),
+            ("2026-01-01", "2026-01-01"),
+            ("1:30", "1:30"),
+            (".inf", ".inf"),
+            ("~", ""),
+            ("null", ""),
+            ("NULL", ""),
+        ],
+    )
+    def test_a_text_setting_of_a_definition_is_read_as_written(
+        self, tmp_path: Path, written: str, read: str
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            f"name: triage\ntools:\n  - name: device\n    tools: ['{written}', other]\n"
+            "    definitions:\n"
+            f"      - name: {written if written not in ('~', 'null', 'NULL') else 'other'}\n"
+            f"        description: {written}\n"
+            f"        display_title: {written}\n"
+            "        approval:\n"
+            "          title: Share it?\n"
+            f"          message: {written}\n"
+            f"          reason_argument: {written}\n"
+            f"          allow_title: {written}\n"
+            f"          decline_title: {written}\n",
+        )
+
+        definition = load(root).settings.tools[0].definitions[0]
+
+        assert definition.name == (read or "other")
+        assert definition.description == read
+        assert definition.display_title == read
+        assert definition.approval == ToolApprovalSettings(
+            title="Share it?",
+            message=read,
+            reason_argument=read,
+            allow_title=read,
+            decline_title=read,
+        )
+
+    def test_a_definition_nested_in_lists_too_deep_is_refused(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            f"      - {{name: get_location, parameters: {{a: {'[' * 32}x{']' * 32}}}}}\n",
+        )
+
+        with pytest.raises(ValueError, match="parameters nest more than 32 levels"):
+            load(root)
+
+    def test_values_outside_definitions_are_read_as_before_definitions_existed(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: on\nllm: yes\ngreeting:\n  text: hi\n  mode: yes\ntools:\n"
+            "  - name: on\n    output_retention: on\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - {name: get_location, description: on, parameters: {enum: [yes, on]}}\n"
+            "  - name: yes\n    tools: [lookup]\n",
+        )
+
+        settings = load(root).settings
+
+        # The names and the mode are what the base reader gave: True is read, then written as text.
+        assert (settings.name, settings.llm, settings.greeting) == (
+            "True",
+            "True",
+            GreetingSettings(text="hi", mode="True"),
+        )
+        assert [group.name for group in settings.tools] == ["True", "True"]
+        assert settings.tools[0].output_retention == "True"
+        assert settings.tools[0].definitions[0].parameters == {"enum": ["yes", "on"]}
+        assert settings.tools[0].definitions[0].description == "on"
+
+    def test_parameters_keep_merge_keys_and_anchors(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - name: get_location\n"
+            "        parameters:\n"
+            "          type: object\n"
+            "          properties:\n"
+            "            city: &text {type: string, default: on}\n"
+            "            town: *text\n"
+            "            <<: {street: {type: string}}\n"
+            "          required: [city, <<]\n",
+        )
+
+        parameters = load(root).settings.tools[0].definitions[0].parameters
+
+        assert parameters == {
+            "type": "object",
+            "properties": {
+                "city": {"type": "string", "default": "on"},
+                "town": {"type": "string", "default": "on"},
+                "street": {"type": "string"},
+            },
+            "required": ["city", "<<"],
+        }
+
+    def test_parameters_may_nest_32_levels(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(root, "agent.yaml", nested_parameters(32))
+
+        assert load(root).settings.tools[0].definitions[0].parameters
+
+    def test_parameters_may_not_nest_33_levels(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(root, "agent.yaml", nested_parameters(33))
+
+        with pytest.raises(ValueError, match="parameters nest more than 32 levels"):
+            load(root)
+
+    def test_parameters_that_hold_themselves_are_refused(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - name: get_location\n"
+            "        parameters: &loop\n"
+            "          items: *loop\n",
+        )
+
+        with pytest.raises(ValueError, match="parameters nest more than 32 levels"):
             load(root)
 
     def test_a_definition_of_another_groups_function_is_refused(self, tmp_path: Path):

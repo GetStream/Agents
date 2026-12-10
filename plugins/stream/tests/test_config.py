@@ -796,7 +796,7 @@ class TestSyncAgent:
             "support", path=str(support_dir), url=router.url, customer_id="acme"
         )
 
-        # Compared as JSON, since 1 == True in Python and the types are what is checked.
+        # Compare as JSON text: in Python 1 == True, so a plain == would miss a wrong type.
         assert json.dumps(router.bodies[-1]["tools"], sort_keys=True) == json.dumps(
             [
                 {
@@ -834,6 +834,58 @@ class TestSyncAgent:
                         },
                         {"name": "list_events", "description": "The day's events."},
                     ],
+                }
+            ],
+            sort_keys=True,
+        )
+
+    async def test_tool_definitions_are_sent_as_the_go_reader_sends_them(
+        self, router: Router, support_dir
+    ):
+        (support_dir / "agent.yaml").write_text(
+            "name: support\ntools:\n"
+            "  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - name: get_location\n"
+            "        description: on\n"
+            "        display_title: 2026-01-01\n"
+            "        parameters:\n"
+            "          type: object\n"
+            "          properties:\n"
+            "            mode: {enum: [yes, no, on, off], default: No}\n"
+            "            radius: {maximum: 1e3, minimum: 1:30}\n"
+            "            since: {default: 2026-01-01}\n"
+            "        approval: {title: 7, allow_title: Yes, decline_title: No}\n"
+        )
+
+        await stream.sync_agent(
+            "support", path=str(support_dir), url=router.url, customer_id="acme"
+        )
+
+        assert json.dumps(
+            router.bodies[-1]["tools"][0]["definitions"], sort_keys=True
+        ) == json.dumps(
+            [
+                {
+                    "name": "get_location",
+                    "description": "on",
+                    "display_title": "2026-01-01",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "mode": {
+                                "enum": ["yes", "no", "on", "off"],
+                                "default": "No",
+                            },
+                            "radius": {"maximum": 1000.0, "minimum": "1:30"},
+                            "since": {"default": "2026-01-01"},
+                        },
+                    },
+                    "approval": {
+                        "title": "7",
+                        "allow_title": "Yes",
+                        "decline_title": "No",
+                    },
                 }
             ],
             sort_keys=True,
@@ -885,7 +937,7 @@ class TestSyncAgent:
             "support", path=str(support_dir), url=router.url, customer_id="acme"
         )
 
-        # What the sync sent before tool groups had definitions.
+        # A group without definitions is sent as it was before groups could have them.
         assert router.bodies[-1]["tools"] == [
             {"loading": "summary", "name": "booking", "tools": ["lookup_booking"]},
             {
