@@ -337,7 +337,9 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
 	keys := []string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
 		"name", "revision", "schemes", "scopes", "sources", "tool_sources"}
-	for id, want := range map[string][]string{"slack": keys, "linear": keys, "telnyx": slices.Sorted(slices.Values(append(slices.Clone(keys), "provider_app")))} {
+	// slack takes a subset of its scopes since revision 9, so it says so; linear does not.
+	slack := slices.Sorted(slices.Values(append(slices.Clone(keys), "scopes_narrowable")))
+	for id, want := range map[string][]string{"slack": slack, "linear": keys, "telnyx": slices.Sorted(slices.Values(append(slices.Clone(keys), "provider_app")))} {
 		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
 		s.Require().Equal(http.StatusOK, status)
 		var shown map[string]any
