@@ -435,7 +435,7 @@
           },
           "definitions": {
             "type": "array",
-            "description": "The definitions of the functions in tools, at most one for each name.",
+            "description": "The description, arguments and approval question of each function in tools that a device runs, at most one for each name.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -446,20 +446,21 @@
               "properties": {
                 "name": {
                   "type": "string",
-                  "description": "The name of the function, as tools names it."
+                  "description": "The name of the function, as tools lists it."
                 },
                 "description": {
                   "type": "string",
-                  "description": "What the model is told the function does."
+                  "maxLength": 4096,
+                  "description": "What the function does."
                 },
                 "parameters": {
                   "type": "object",
-                  "description": "A JSON Schema object that describes the arguments. Leave it out for a function that takes no arguments."
+                  "description": "A JSON Schema object for the function's arguments, such as {type: object, properties: {city: {type: string}}}. Leave it out when the function takes no arguments."
                 },
                 "display_title": {
                   "type": "string",
                   "maxLength": 80,
-                  "description": "What a call is doing, in words for the people in the conversation, such as Checking live weather."
+                  "description": "A short title shown while the function runs, such as \"Checking your location\"."
                 },
                 "approval": {
                   "type": "object",
@@ -467,22 +468,22 @@
                   "required": [
                     "title"
                   ],
-                  "description": "The question a person answers before each call runs.",
+                  "description": "The question a person answers before each call runs. Leave it out to ask nothing.",
                   "properties": {
                     "title": {
                       "type": "string",
                       "maxLength": 80,
-                      "description": "The question, such as Share your location?"
+                      "description": "The question, such as \"Share your location?\"."
                     },
                     "message": {
                       "type": "string",
                       "maxLength": 240,
-                      "description": "What allowing it shares or does."
+                      "description": "What allowing the call shares or does, such as \"Only your city is shared.\""
                     },
                     "reason_argument": {
                       "type": "string",
                       "maxLength": 64,
-                      "description": "The argument in which the model says why it wants the call."
+                      "description": "The string argument in which the model says why it wants the call. Its text is shown as the reason."
                     },
                     "allow_title": {
                       "type": "string",
