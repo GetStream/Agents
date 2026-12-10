@@ -190,6 +190,14 @@ func (s *Server) openSocketSession(w http.ResponseWriter, r *http.Request) {
 		refuse(refusal, conflict(store.RedactLogText(err.Error())))
 		return
 	}
+	if errors.Is(err, session.ErrConcurrencyLimited) {
+		refuse(refusal, APIError{
+			Type:    ErrorTypeRateLimited,
+			Code:    codeConcurrencyLimited,
+			Message: "maximum concurrent sessions reached for this agent; try again later",
+		})
+		return
+	}
 	if err != nil {
 		answer, answered := errors.AsType[APIError](refusedRequest(refusalFor(ctx, err)))
 		// A failure that is not the caller's mistake can name where the database is. The device

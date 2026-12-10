@@ -350,6 +350,7 @@ func declareSettings(body *acceleration.SyncAgentRequest, settings Settings) {
 		body.Scheduling = &declared
 	}
 	body.Calls = declareCalls(settings.Calls)
+	body.Limits = declareLimits(settings.Limits)
 	body.FloorControl = declareFloorControl(settings.FloorControl)
 	if len(settings.Keyterms) > 0 {
 		body.Keyterms = &settings.Keyterms
@@ -379,6 +380,38 @@ func declareSettings(body *acceleration.SyncAgentRequest, settings Settings) {
 		body.Video = &acceleration.SessionVideo{MaxFrames: &settings.Video.MaxFrames}
 		setString(&body.Video.Source, settings.Video.Source)
 	}
+}
+
+// declareLimits carries agent.yaml's limits onto the sync request when declared.
+func declareLimits(limits *LimitsSettings) *acceleration.AgentLimits {
+	if limits == nil {
+		return nil
+	}
+	declared := &acceleration.AgentLimits{}
+	if limits.MaxConcurrent != nil {
+		v := *limits.MaxConcurrent
+		declared.MaxConcurrent = &v
+	}
+	if limits.maxDurationSeconds != nil {
+		v := *limits.maxDurationSeconds
+		declared.MaxDurationSeconds = &v
+	} else if limits.MaxDuration != nil {
+		if seconds, err := parseLimitDuration(*limits.MaxDuration); err == nil {
+			declared.MaxDurationSeconds = &seconds
+		}
+	}
+	if limits.maxIdleTimeoutSeconds != nil {
+		v := *limits.maxIdleTimeoutSeconds
+		declared.MaxIdleTimeoutSeconds = &v
+	} else if limits.MaxIdleTimeout != nil {
+		if seconds, err := parsePositiveLimitDuration(*limits.MaxIdleTimeout); err == nil {
+			declared.MaxIdleTimeoutSeconds = &seconds
+		}
+	}
+	if declared.MaxConcurrent == nil && declared.MaxDurationSeconds == nil && declared.MaxIdleTimeoutSeconds == nil {
+		return nil
+	}
+	return declared
 }
 
 // declareCalls always fills the whole block, so a sync resets what a file leaves out.

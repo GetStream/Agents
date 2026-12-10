@@ -70,6 +70,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param instructions What the agent was told, the session's own or its config's. Read by a backend only: a device is never given it.
  * @param lastResponseAt When the agent last answered. This is what a most-recently-used ordering of conversations reads, since a session renamed long after it ended has not become more recent.
  * @param llm The provider and model answering, once routing has picked one.
+ * @param maxDurationSeconds Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
  * @param mode 
  * @param modelOverwrites 
  * @param pinnedAt When the session was pinned. Absent for one that is not pinned.
@@ -176,6 +177,10 @@ internal data class Session (
     /* The provider and model answering, once routing has picked one. */
     @SerialName(value = "llm")
     val llm: kotlin.String? = null,
+
+    /* Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one. */
+    @SerialName(value = "max_duration_seconds")
+    val maxDurationSeconds: kotlin.Long? = null,
 
     @Contextual @SerialName(value = "mode")
     val mode: SessionMode? = null,

@@ -66,6 +66,7 @@ type SyncAgentRequest struct {
 	Agents         *[]ChildAgent      `json:"agents,omitempty" maxItems:"16" doc:"agent.yaml's agents: the app's other text agents this one may hand work to, each as a tool, by name. Sent, they replace the stored list whole, an empty list removing it; left out, the stored list stays. An agent named must already exist, so a directory is synced after the agents it names."`
 	Tools          *[]ToolGroup       `json:"tools,omitempty" maxItems:"64" doc:"agent.yaml's tools: the functions an SDK provides that the agent may offer, in named groups, as AgentConfigRequest's tools names them, with the same rules. Sent, they replace the stored groups whole, an empty list removing them. Left out, the stored ones stay."`
 	Calls          *AgentCalls        `json:"calls,omitempty" doc:"The tools an agent on a phone call is offered: end the call, press keys, transfer. A tool left out keeps what is stored; a tool sent replaces its settings whole."`
+	Limits         *AgentLimits       `json:"limits,omitempty" doc:"agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored."`
 	Scheduling     *AgentScheduling   `json:"scheduling,omitempty" doc:"Whether the agent may schedule tasks for its users, and the defaults those tasks take. A setting left out keeps what is stored."`
 	ResumeHistory  *ResumeHistory     `json:"resume_history,omitempty" doc:"How a conversation is handed back to the model when a session carries it on. A setting left out keeps what is stored."`
 	FloorControl   *FloorControl      `json:"floor_control,omitempty" doc:"agent.yaml's floor_control: the model that controls the agent's floor, and how long a caller may wait once they stop. Sent, it replaces the stored choice whole, and an empty object is no choice again; left out or null, the stored one stays. An agent that chose none gets the router's default: the flow controller, or stream/chorus-asr at the server's default point where the router defaults every agent to it; {model: flow-controller} keeps the flow controller whatever that default. stream/chorus-asr on a router without a chorus-asr server is refused (400), and so is a max_wait_ms shorter than every point the chorus-asr server publishes, before anything is written. When the server cannot be asked the wait is kept and a warning says so, as it does of a point that fails the server's dictation guard."`
@@ -370,9 +371,10 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	// unchanged.
 	missingUI := value(body.UiInstructions) != "" && existing.UIInstructions == ""
 	policyDiffers := body.RoutingPolicy != nil && string(*body.RoutingPolicy) != existing.RoutingPolicy
-	// The same holds for the definitions of a tool group.
+	// The same holds for the definitions of a tool group and limits.
 	missingDefinitions := missesDefinitions(body.Tools, existing.ToolGroups)
-	if found && existing.SyncHash == hash && !missingUI && !policyDiffers && !missingDefinitions {
+	missingLimits := body.Limits != nil && existing.Limits.Empty()
+	if found && existing.SyncHash == hash && !missingUI && !policyDiffers && !missingDefinitions && !missingLimits {
 		drifted, err := s.driftedSinceSync(ctx, customerID, existing.ID, body)
 		if err != nil {
 			return nil, err
@@ -968,6 +970,7 @@ func applySettings(config *store.AgentConfig, body SyncAgentRequest) {
 	}
 	config.Scheduling = schedulingOr(config.Scheduling, body.Scheduling)
 	config.Calls = callsOr(config.Calls, body.Calls)
+	config.Limits = limitsOr(config.Limits, body.Limits)
 	config.ResumeHistory = resumeHistoryOr(config.ResumeHistory, body.ResumeHistory)
 	config.FloorControl = floorControlOr(config.FloorControl, body.FloorControl)
 	if body.Channels != nil {

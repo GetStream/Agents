@@ -298,6 +298,28 @@ type Session struct {
 	// that was moved or cleared while it was firing does not end the session.
 	timeout      *time.Timer
 	timeoutArmed uint64
+	// maxDuration bounds how long a voice call on this session may run; 0 is unlimited.
+	// voiceStartedAt is when the current voice call started; zero while held in writing.
+	// Guarded by s.mu, independent from s.timeout.
+	maxDuration      time.Duration
+	voiceStartedAt   time.Time
+	maxDurationTimer *time.Timer
+	maxDurationArmed uint64
+	// maxIdleTimeout ends a voice call after no conversation activity while a participant is
+	// connected (or on a socket edge). Guarded by s.mu, independent from s.timeout.
+	maxIdleTimeout time.Duration
+	idleActive     bool
+	idleResponding bool
+	idleTools      int
+	idleTimer      *time.Timer
+	idleArmed      uint64
+	// endCall ends the call at Stream when TimeoutAlone or TimeoutMaxDuration ends the session.
+	endCall func(ctx context.Context, spec Spec) error
+	// callParticipants queries Stream's Video API before ending a call for TimeoutAlone.
+	callParticipants   CallParticipants
+	aloneTimeout       time.Duration
+	alonePollInterval  time.Duration
+	aloneRetryInterval time.Duration
 	// end ends this session when its timeout is reached (Manager.end).
 	end func(EndReason)
 	// ended is why the session ended, the first reason given (noteEnd).
@@ -1887,6 +1909,16 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	s.spec.STTTarget, s.spec.TTSTarget = next.STTTarget, next.TTSTarget
 	s.spec.heldCall = next.heldCall
 	s.labelMu.Unlock()
+	if voice {
+		s.startMaxDuration()
+		s.startAlone(run, next)
+		if next.Edge != nil {
+			s.setIdleActive(true)
+		}
+	} else {
+		s.stopMaxDuration()
+		s.resetIdle()
+	}
 	s.mu.Lock()
 	s.transcript = transcript
 	if voice && s.modality == store.ModalityText {
@@ -2181,11 +2213,18 @@ func (s *Session) close() error {
 	wasActive := s.state == Live || s.state == Retiring
 	s.state = Closing
 	s.stopTimeout()
+	s.stopMaxDurationLocked()
+	s.voiceStartedAt = time.Time{}
+	s.idleActive = false
+	s.idleResponding = false
+	s.idleTools = 0
+	s.stopIdleLocked()
 	if s.unwatched != nil {
 		s.unwatched.Stop()
 		s.unwatched = nil
 	}
 	s.mu.Unlock()
+	s.stopAllAlone()
 	s.checked(false)
 	// A card waiting for the caller waits no longer (awaitCaller).
 	s.hearCaller("")
@@ -2270,6 +2309,9 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 			transferred = true
 		}
 		s.observe(run, event)
+		if s.current() == held && !s.Spec().Text {
+			s.observeIdle(event)
+		}
 		s.observeTurn(event, &lost)
 		s.remember(event)
 		s.record(event)

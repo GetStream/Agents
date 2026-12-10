@@ -5027,6 +5027,7 @@ export type components = {
             readonly knowledge_namespace?: string;
             /** @description The connectors agent.yaml names that the last sync left out, because the app has no connection by the id or label they name: an agent that runs without them until the connection exists and it syncs again. Only a sync writes them. Absent when there are none. */
             readonly left_out_connectors?: readonly components["schemas"]["LeftOutConnector"][];
+            readonly limits?: components["schemas"]["AgentLimits"];
             readonly llm?: string;
             /** @description Where a response goes, in order, when llm fails it. Absent when there are none. */
             readonly llm_fallbacks?: readonly string[];
@@ -5097,6 +5098,7 @@ export type components = {
             readonly instructions?: string;
             readonly keyterms?: readonly string[];
             readonly knowledge_namespace?: string;
+            readonly limits?: components["schemas"]["AgentLimits"];
             readonly llm?: string;
             /** @description Replaces the list whole. An empty list removes it. */
             readonly llm_fallbacks?: readonly string[];
@@ -5190,6 +5192,8 @@ export type components = {
             readonly keyterms?: readonly string[];
             /** @description What the agent may look things up in. Empty means it knows only what it was told. */
             readonly knowledge_namespace?: string;
+            /** @description Safety limits on concurrent sessions and voice session duration. Left out on an update, the stored limits stay. */
+            readonly limits?: components["schemas"]["AgentLimits"];
             /** @description The model holding the conversation. */
             readonly llm?: string;
             /** @description Where a response goes when llm fails it, in order: each a provider/model, a capability shortcut or one of your custom/ models, as llm takes. llm stays the first choice. A response it fails is asked of each next one in turn, and one it says nothing in for as long as a reply may is also asked of another, the first to start answering kept, so a model you serve yourself can be backed by one Stream serves. A response that has started is never moved, however slowly it goes on. Omitted or null on an update, the list stored stays as it is; an empty list removes it. A target this deployment does not route, or one with no instance in the agent's region, is refused. */
@@ -5324,6 +5328,15 @@ export type components = {
             readonly user_id?: string;
             /** @description That user's display name, as a session's user_name, and the name the router gives the agent_id's Chat user when it makes it. */
             readonly user_name?: string;
+        };
+        /** @description Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1. */
+        readonly AgentLimits: {
+            /** @description Maximum number of concurrent sessions running this agent at once. Omitted is 100; 0 means unlimited. */
+            readonly max_concurrent?: number;
+            /** @description Maximum duration of a voice session in seconds before the router ends the call automatically. Omitted is 1800 (30 minutes); 0 means unlimited. Can be overridden per call through the session API. */
+            readonly max_duration_seconds?: number;
+            /** @description Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed. */
+            readonly max_idle_timeout_seconds?: number;
         };
         readonly AgentLog: {
             readonly agent_id: string;
@@ -7312,6 +7325,8 @@ export type components = {
             readonly languages?: readonly string[];
             /** @description A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no config. These carry no schema default on purpose: a generated client that filled one in would send it, and a caller naming a config would silently lose the model it configured. Server-side only: a device sending it is refused with a 403. */
             readonly llm?: string;
+            /** @description Maximum duration of a voice call on this session in seconds before the router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403. */
+            readonly max_duration_seconds?: number;
             /** @description Server-side only: a device sending it is refused with a 403. */
             readonly max_tokens?: number;
             /** @description The reply to a tool result, counted since the user last spoke, that is offered no more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws them, for a written conversation that chains many lookups. Server-side only: a device sending it is refused with a 403. */
@@ -10285,6 +10300,11 @@ export type components = {
             readonly last_response_at?: string;
             /** @description The provider and model answering, once routing has picked one. */
             readonly llm?: string;
+            /**
+             * Format: int64
+             * @description Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
+             */
+            readonly max_duration_seconds?: number;
             readonly modality: components["schemas"]["SessionModality"];
             readonly mode?: components["schemas"]["SessionMode"];
             readonly model_overwrites?: components["schemas"]["ModelOverwrites"];
@@ -10362,10 +10382,10 @@ export type components = {
          */
         readonly SessionEndFault: "none" | "caller" | "router" | "vendor" | "carrier" | "customer_config" | "customer_credit";
         /**
-         * @description Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
+         * @description Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); alone, only the agent was connected to the call for too long (fault caller, stage conversation); max_duration, the voice session reached its maximum duration (fault none, stage conversation); idle, the voice session was idle for too long (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
          * @enum {string}
          */
-        readonly SessionEndReason: "agent_hangup" | "transferred" | "hangup" | "start" | "unanswered" | "voicemail" | "closed" | "shutdown" | "agent_failed" | "model_failed" | "model_config_refused" | "model_no_credit";
+        readonly SessionEndReason: "agent_hangup" | "transferred" | "hangup" | "alone" | "max_duration" | "idle" | "start" | "unanswered" | "voicemail" | "closed" | "shutdown" | "agent_failed" | "model_failed" | "model_config_refused" | "model_no_credit";
         /**
          * @description How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.
          * @enum {string}
@@ -10893,6 +10913,8 @@ export type components = {
         readonly StartSessionVoiceRequest: {
             /** @description An existing Stream call for the agent to join, such as the default call the people are already on. Left out, the agent goes back to the call voice was last on, else joins agent:<session id>, which joining creates. Naming a call other than the one voice is on while it is started is refused with a 409: stop voice first to move. The session has to act in the customer's own Stream app: in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) a call is refused with a 403. The call has to be in the Stream app the session acts in, and the router does not ask Stream whether it exists. A phone or socket session takes no call. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Server-side only: a device sending it is refused with a 403. */
             readonly call?: components["schemas"]["SessionCall"];
+            /** @description Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403. */
+            readonly max_duration_seconds?: number;
         };
         readonly StatsBucket: {
             /**
@@ -11180,6 +11202,8 @@ export type components = {
             readonly knowledge_urls?: readonly components["schemas"]["KnowledgeUrlDeclaration"][];
             /** @description The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors. */
             readonly left_out_connectors?: readonly components["schemas"]["LeftOutConnector"][];
+            /** @description agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored. */
+            readonly limits?: components["schemas"]["AgentLimits"];
             readonly llm?: string;
             /**
              * @deprecated
@@ -11935,6 +11959,8 @@ export type components = {
             readonly description?: string;
             /** @description The conversation model, a provider/model or a capability shortcut. */
             readonly llm?: string;
+            /** @description Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403. */
+            readonly max_duration_seconds?: number;
             readonly max_output_tokens?: number;
             /** @description true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included. */
             readonly pinned?: boolean;
@@ -17584,6 +17610,15 @@ export interface operations {
             readonly 404: components["responses"]["NotFound"];
             /** @description A session with that id already exists, another session holds the conversation it names open, or the call placed for this phone session ended without an answer (call_unanswered) */
             readonly 409: {
+                headers: {
+                    readonly [name: string]: unknown;
+                };
+                content: {
+                    readonly "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The agent config has reached its maximum concurrent sessions limit (concurrency_limited) */
+            readonly 429: {
                 headers: {
                     readonly [name: string]: unknown;
                 };

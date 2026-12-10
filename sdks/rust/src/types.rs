@@ -662,6 +662,8 @@ pub struct AgentConfig {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub left_out_connectors: ::std::option::Option<::std::vec::Vec<LeftOutConnector>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<AgentLimits>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
     ///Where a response goes, in order, when llm fails it. Absent when there are none.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -769,6 +771,8 @@ pub struct AgentConfigPatch {
     pub keyterms: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge_namespace: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<AgentLimits>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
     ///Replaces the list whole. An empty list removes it.
@@ -909,6 +913,9 @@ pub struct AgentConfigRequest {
     ///What the agent may look things up in. Empty means it knows only what it was told.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge_namespace: ::std::option::Option<::std::string::String>,
+    ///Safety limits on concurrent sessions and voice session duration. Left out on an update, the stored limits stay.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<AgentLimits>,
     ///The model holding the conversation.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
@@ -1127,6 +1134,20 @@ pub struct AgentIdentity {
     ///That user's display name, as a session's user_name, and the name the router gives the agent_id's Chat user when it makes it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub user_name: ::std::option::Option<::std::string::String>,
+}
+///Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLimits {
+    ///Maximum number of concurrent sessions running this agent at once. Omitted is 100; 0 means unlimited.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_concurrent: ::std::option::Option<i64>,
+    ///Maximum duration of a voice session in seconds before the router ends the call automatically. Omitted is 1800 (30 minutes); 0 means unlimited. Can be overridden per call through the session API.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_duration_seconds: ::std::option::Option<i64>,
+    ///Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_idle_timeout_seconds: ::std::option::Option<i64>,
 }
 ///`AgentLog`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq)]
@@ -5363,6 +5384,9 @@ pub struct CreateSessionRequest {
     ///A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no config. These carry no schema default on purpose: a generated client that filled one in would send it, and a caller naming a config would silently lose the model it configured. Server-side only: a device sending it is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
+    ///Maximum duration of a voice call on this session in seconds before the router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_duration_seconds: ::std::option::Option<i64>,
     ///Server-side only: a device sending it is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub max_tokens: ::std::option::Option<i64>,
@@ -11927,6 +11951,9 @@ pub struct Session {
     ///The provider and model answering, once routing has picked one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
+    ///Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_duration_seconds: ::std::option::Option<i64>,
     pub modality: SessionModality,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub mode: ::std::option::Option<SessionMode>,
@@ -12079,7 +12106,7 @@ impl ::std::convert::TryFrom<::std::string::String> for SessionEndFault {
         value.parse()
     }
 }
-///Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
+///Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); alone, only the agent was connected to the call for too long (fault caller, stage conversation); max_duration, the voice session reached its maximum duration (fault none, stage conversation); idle, the voice session was idle for too long (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
@@ -12090,6 +12117,12 @@ pub enum SessionEndReason {
     Transferred,
     #[serde(rename = "hangup")]
     Hangup,
+    #[serde(rename = "alone")]
+    Alone,
+    #[serde(rename = "max_duration")]
+    MaxDuration,
+    #[serde(rename = "idle")]
+    Idle,
     #[serde(rename = "start")]
     Start,
     #[serde(rename = "unanswered")]
@@ -12118,6 +12151,9 @@ impl ::std::fmt::Display for SessionEndReason {
             Self::AgentHangup => f.write_str("agent_hangup"),
             Self::Transferred => f.write_str("transferred"),
             Self::Hangup => f.write_str("hangup"),
+            Self::Alone => f.write_str("alone"),
+            Self::MaxDuration => f.write_str("max_duration"),
+            Self::Idle => f.write_str("idle"),
             Self::Start => f.write_str("start"),
             Self::Unanswered => f.write_str("unanswered"),
             Self::Voicemail => f.write_str("voicemail"),
@@ -12138,6 +12174,9 @@ impl ::std::str::FromStr for SessionEndReason {
             "agent_hangup" => Ok(Self::AgentHangup),
             "transferred" => Ok(Self::Transferred),
             "hangup" => Ok(Self::Hangup),
+            "alone" => Ok(Self::Alone),
+            "max_duration" => Ok(Self::MaxDuration),
+            "idle" => Ok(Self::Idle),
             "start" => Ok(Self::Start),
             "unanswered" => Ok(Self::Unanswered),
             "voicemail" => Ok(Self::Voicemail),
@@ -13695,6 +13734,9 @@ pub struct StartSessionVoiceRequest {
     ///An existing Stream call for the agent to join, such as the default call the people are already on. Left out, the agent goes back to the call voice was last on, else joins agent:<session id>, which joining creates. Naming a call other than the one voice is on while it is started is refused with a 409: stop voice first to move. The session has to act in the customer's own Stream app: in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) a call is refused with a 403. The call has to be in the Stream app the session acts in, and the router does not ask Stream whether it exists. A phone or socket session takes no call. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Server-side only: a device sending it is refused with a 403.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub call: ::std::option::Option<SessionCall>,
+    ///Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_duration_seconds: ::std::option::Option<i64>,
 }
 ///`StatsBucket`
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
@@ -14179,6 +14221,9 @@ pub struct SyncAgentRequest {
     ///The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub left_out_connectors: ::std::option::Option<::std::vec::Vec<LeftOutConnector>>,
+    ///agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub limits: ::std::option::Option<AgentLimits>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
     ///No longer read: a server named by URL is now a custom connector, so create one for its URL and name it under connectors. A non-empty list is refused (400); an empty one names nothing.
@@ -15509,6 +15554,9 @@ pub struct UpdateSessionRequest {
     ///The conversation model, a provider/model or a capability shortcut.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
+    ///Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub max_duration_seconds: ::std::option::Option<i64>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub max_output_tokens: ::std::option::Option<i64>,
     ///true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included.

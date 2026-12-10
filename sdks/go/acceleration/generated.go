@@ -2714,8 +2714,11 @@ func (e SessionEndFault) Valid() bool {
 const (
 	AgentFailed        SessionEndReason = "agent_failed"
 	AgentHangup        SessionEndReason = "agent_hangup"
+	Alone              SessionEndReason = "alone"
 	Closed             SessionEndReason = "closed"
 	Hangup             SessionEndReason = "hangup"
+	Idle               SessionEndReason = "idle"
+	MaxDuration        SessionEndReason = "max_duration"
 	ModelConfigRefused SessionEndReason = "model_config_refused"
 	ModelFailed        SessionEndReason = "model_failed"
 	ModelNoCredit      SessionEndReason = "model_no_credit"
@@ -2733,9 +2736,15 @@ func (e SessionEndReason) Valid() bool {
 		return true
 	case AgentHangup:
 		return true
+	case Alone:
+		return true
 	case Closed:
 		return true
 	case Hangup:
+		return true
+	case Idle:
+		return true
+	case MaxDuration:
 		return true
 	case ModelConfigRefused:
 		return true
@@ -3847,7 +3856,7 @@ type ActivityDay struct {
 
 // ActivityEnding defines model for ActivityEnding.
 type ActivityEnding struct {
-	// EndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
+	// EndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); alone, only the agent was connected to the call for too long (fault caller, stage conversation); max_duration, the voice session reached its maximum duration (fault none, stage conversation); idle, the voice session was idle for too long (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`
 
 	// Sessions How many ended so.
@@ -3930,7 +3939,7 @@ type ActivitySession struct {
 	// CreatedAt When it was opened.
 	CreatedAt time.Time `json:"created_at"`
 
-	// EndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
+	// EndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); alone, only the agent was connected to the call for too long (fault caller, stage conversation); max_duration, the voice session reached its maximum duration (fault none, stage conversation); idle, the voice session was idle for too long (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`
 
 	// Id The session.
@@ -4088,7 +4097,10 @@ type AgentConfig struct {
 
 	// LeftOutConnectors The connectors agent.yaml names that the last sync left out, because the app has no connection by the id or label they name: an agent that runs without them until the connection exists and it syncs again. Only a sync writes them. Absent when there are none.
 	LeftOutConnectors *[]LeftOutConnector `json:"left_out_connectors,omitempty"`
-	Llm               *string             `json:"llm,omitempty"`
+
+	// Limits Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1.
+	Limits *AgentLimits `json:"limits,omitempty"`
+	Llm    *string      `json:"llm,omitempty"`
 
 	// LlmFallbacks Where a response goes, in order, when llm fails it. Absent when there are none.
 	LlmFallbacks *[]string `json:"llm_fallbacks,omitempty"`
@@ -4194,7 +4206,10 @@ type AgentConfigPatch struct {
 	Instructions       *string   `json:"instructions,omitempty"`
 	Keyterms           *[]string `json:"keyterms,omitempty"`
 	KnowledgeNamespace *string   `json:"knowledge_namespace,omitempty"`
-	Llm                *string   `json:"llm,omitempty"`
+
+	// Limits Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1.
+	Limits *AgentLimits `json:"limits,omitempty"`
+	Llm    *string      `json:"llm,omitempty"`
 
 	// LlmFallbacks Replaces the list whole. An empty list removes it.
 	LlmFallbacks *[]string `json:"llm_fallbacks,omitempty"`
@@ -4330,6 +4345,9 @@ type AgentConfigRequest struct {
 
 	// KnowledgeNamespace What the agent may look things up in. Empty means it knows only what it was told.
 	KnowledgeNamespace *string `json:"knowledge_namespace,omitempty"`
+
+	// Limits Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1.
+	Limits *AgentLimits `json:"limits,omitempty"`
 
 	// Llm The model holding the conversation.
 	Llm *string `json:"llm,omitempty"`
@@ -4506,6 +4524,18 @@ type AgentIdentity struct {
 
 	// UserName That user's display name, as a session's user_name, and the name the router gives the agent_id's Chat user when it makes it.
 	UserName *string `json:"user_name,omitempty"`
+}
+
+// AgentLimits Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1.
+type AgentLimits struct {
+	// MaxConcurrent Maximum number of concurrent sessions running this agent at once. Omitted is 100; 0 means unlimited.
+	MaxConcurrent *int `json:"max_concurrent,omitempty"`
+
+	// MaxDurationSeconds Maximum duration of a voice session in seconds before the router ends the call automatically. Omitted is 1800 (30 minutes); 0 means unlimited. Can be overridden per call through the session API.
+	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
+
+	// MaxIdleTimeoutSeconds Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed.
+	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty"`
 }
 
 // AgentLog defines model for AgentLog.
@@ -6759,6 +6789,9 @@ type CreateSessionRequest struct {
 
 	// Llm A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no config. These carry no schema default on purpose: a generated client that filled one in would send it, and a caller naming a config would silently lose the model it configured. Server-side only: a device sending it is refused with a 403.
 	Llm *string `json:"llm,omitempty"`
+
+	// MaxDurationSeconds Maximum duration of a voice call on this session in seconds before the router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403.
+	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 
 	// MaxTokens Server-side only: a device sending it is refused with a 403.
 	MaxTokens *int `json:"max_tokens,omitempty"`
@@ -10036,7 +10069,7 @@ type Session struct {
 	// EndFault Whose doing a session's end was: none, the agent or the app ended it; caller, the person on the call; router, the router itself; vendor, a model vendor; carrier, the phone carrier; customer_config, the app's configuration or its own key; customer_credit, the organization's credit or spend limits.
 	EndFault *SessionEndFault `json:"end_fault,omitempty"`
 
-	// EndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
+	// EndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); alone, only the agent was connected to the call for too long (fault caller, stage conversation); max_duration, the voice session reached its maximum duration (fault none, stage conversation); idle, the voice session was idle for too long (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
 	EndReason *SessionEndReason `json:"end_reason,omitempty"`
 
 	// EndStage How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.
@@ -10057,6 +10090,9 @@ type Session struct {
 
 	// Llm The provider and model answering, once routing has picked one.
 	Llm *string `json:"llm,omitempty"`
+
+	// MaxDurationSeconds Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
+	MaxDurationSeconds *int64 `json:"max_duration_seconds,omitempty"`
 
 	// Modality How the user took part: text for a conversation held in writing, voice for a call, and video once the agent has seen the user's video. It only moves up, from text or voice to video.
 	Modality SessionModality `json:"modality"`
@@ -10156,7 +10192,7 @@ type SessionConnectorBinding struct {
 // SessionEndFault Whose doing a session's end was: none, the agent or the app ended it; caller, the person on the call; router, the router itself; vendor, a model vendor; carrier, the phone carrier; customer_config, the app's configuration or its own key; customer_credit, the organization's credit or spend limits.
 type SessionEndFault string
 
-// SessionEndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
+// SessionEndReason Why the session ended, with whose fault it was and the stage it came at: agent_hangup, the agent hung up (fault none, stage conversation); transferred, the agent handed the caller to a person (fault none, stage conversation); hangup, the caller left (fault caller, stage conversation); alone, only the agent was connected to the call for too long (fault caller, stage conversation); max_duration, the voice session reached its maximum duration (fault none, stage conversation); idle, the voice session was idle for too long (fault caller, stage conversation); start, nobody joined the phone call in time (fault carrier, stage ringing); unanswered, the call placed was never answered (fault caller, stage ringing); voicemail, an answering machine picked up the call placed, and the agent left its message or hung up (fault none, stage ringing); closed, the session was closed through the API, or replaced by a newer one (fault none, stage conversation); shutdown, the router ended the session as it shut down (fault router, stage conversation); agent_failed, the agent left the call or answered no turn for a failure of the router's own (fault router, stage conversation); model_failed, a model vendor failed: the agent left the call or answered no turn (fault vendor, stage conversation); model_config_refused, the model failed on the customer's own key or model, or refused a setting, and the agent answered no turn (fault customer_config, stage conversation); model_no_credit, the credit or spend limits refused the model's work, and the agent answered no turn (fault customer_credit, stage conversation).
 type SessionEndReason string
 
 // SessionEndStage How far a session had got when it ended: ringing, before a person was on the line of a phone call; conversation, once the session was open.
@@ -10766,6 +10802,9 @@ type SpendScope string
 type StartSessionVoiceRequest struct {
 	// Call An existing Stream call for the agent to join, by its type and id.
 	Call *SessionCall `json:"call,omitempty"`
+
+	// MaxDurationSeconds Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403.
+	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
 }
 
 // StatsBucket defines model for StatsBucket.
@@ -11090,7 +11129,10 @@ type SyncAgentRequest struct {
 
 	// LeftOutConnectors The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
 	LeftOutConnectors *[]LeftOutConnector `json:"left_out_connectors,omitempty"`
-	Llm               *string             `json:"llm,omitempty"`
+
+	// Limits Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1.
+	Limits *AgentLimits `json:"limits,omitempty"`
+	Llm    *string      `json:"llm,omitempty"`
 
 	// McpServers No longer read: a server named by URL is now a custom connector, so create one for its URL and name it under connectors. A non-empty list is refused (400); an empty one names nothing.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
@@ -11850,8 +11892,11 @@ type UpdateSessionRequest struct {
 	Description *string                 `json:"description,omitempty"`
 
 	// Llm The conversation model, a provider/model or a capability shortcut.
-	Llm             *string `json:"llm,omitempty"`
-	MaxOutputTokens *int    `json:"max_output_tokens,omitempty"`
+	Llm *string `json:"llm,omitempty"`
+
+	// MaxDurationSeconds Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403.
+	MaxDurationSeconds *int `json:"max_duration_seconds,omitempty"`
+	MaxOutputTokens    *int `json:"max_output_tokens,omitempty"`
 
 	// Pinned true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included.
 	Pinned *bool `json:"pinned,omitempty"`
@@ -53853,6 +53898,8 @@ type CreateSessionResponse struct {
 	JSON404 *NotFound
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *ErrorResponse
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *ErrorResponse
 	// JSON500 the response for an HTTP 500 `application/json` response
 	JSON500 *InternalError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -53896,6 +53943,11 @@ func (r CreateSessionResponse) GetJSON404() *NotFound {
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
 func (r CreateSessionResponse) GetJSON409() *ErrorResponse {
 	return r.JSON409
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r CreateSessionResponse) GetJSON429() *ErrorResponse {
+	return r.JSON429
 }
 
 // GetJSON500 returns the response for an HTTP 500 `application/json` response
@@ -89898,6 +89950,13 @@ func ParseCreateSessionResponse(rsp *http.Response) (*CreateSessionResponse, err
 			return nil, err
 		}
 		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest ErrorResponse
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError

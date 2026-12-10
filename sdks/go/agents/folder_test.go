@@ -1308,3 +1308,140 @@ func TestAnAgentDirectoryNamedRelativeToTheWorkingDirectoryKeepsItsLinks(t *test
 		t.Fatalf("loading a relative directory whose instructions.md links outside it gave %v", err)
 	}
 }
+
+func TestLimitsOmittedOrEmptyUsesDefaultsWithoutError(t *testing.T) {
+	for name, body := range map[string]string{
+		"omitted": "name: voice-support\nmode: voice\n",
+		"null":    "name: voice-support\nmode: voice\nlimits:\n",
+		"empty":   "name: voice-support\nmode: voice\nlimits: {}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "voice-support")
+			write(t, root, "agent.yaml", body)
+
+			folder, err := Load(root)
+			if err != nil {
+				t.Fatalf("Load(%s) returned unexpected error: %v", name, err)
+			}
+			if declared := declareLimits(folder.Settings.Limits); declared != nil {
+				t.Fatalf("declareLimits(%s) = %+v, want nil (use router defaults)", name, declared)
+			}
+		})
+	}
+
+	t.Run("partial omits max-idle-timeout without error", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "voice-support")
+		write(t, root, "agent.yaml", "name: voice-support\nmode: voice\nlimits:\n  max-concurrent: 25\n")
+
+		folder, err := Load(root)
+		if err != nil {
+			t.Fatalf("Load(partial) returned unexpected error: %v", err)
+		}
+		declared := declareLimits(folder.Settings.Limits)
+		if declared == nil {
+			t.Fatal("expected declareLimits to return non-nil")
+		}
+		if declared.MaxConcurrent == nil || *declared.MaxConcurrent != 25 {
+			t.Fatalf("max_concurrent = %v, want 25", declared.MaxConcurrent)
+		}
+		if declared.MaxDurationSeconds != nil {
+			t.Fatalf("max_duration_seconds = %v, want nil (default)", declared.MaxDurationSeconds)
+		}
+		if declared.MaxIdleTimeoutSeconds != nil {
+			t.Fatalf("max_idle_timeout_seconds = %v, want nil (default)", declared.MaxIdleTimeoutSeconds)
+		}
+	})
+}
+
+func TestLimitsSectionInAgentYAMLIsParsedAndDeclared(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "voice-support")
+	write(t, root, "agent.yaml", `name: voice-support
+mode: voice
+limits:
+  max-concurrent: 100
+  max-duration: 30m
+  max-idle-timeout: 60s
+`)
+
+	folder, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if folder.Settings.Limits == nil {
+		t.Fatal("expected limits to be parsed")
+	}
+	declared := declareLimits(folder.Settings.Limits)
+	if declared == nil {
+		t.Fatal("expected declareLimits to return non-nil")
+	}
+	if declared.MaxConcurrent == nil || *declared.MaxConcurrent != 100 {
+		t.Fatalf("max_concurrent = %v, want 100", declared.MaxConcurrent)
+	}
+	if declared.MaxDurationSeconds == nil || *declared.MaxDurationSeconds != 1800 {
+		t.Fatalf("max_duration_seconds = %v, want 1800", declared.MaxDurationSeconds)
+	}
+	if declared.MaxIdleTimeoutSeconds == nil || *declared.MaxIdleTimeoutSeconds != 60 {
+		t.Fatalf("max_idle_timeout_seconds = %v, want 60", declared.MaxIdleTimeoutSeconds)
+	}
+}
+
+func TestLimitsAcceptZeroAsUnlimitedForConcurrentAndDurationAndSnakeCaseAliases(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "voice-support")
+	write(t, root, "agent.yaml", `name: voice-support
+mode: voice
+limits:
+  max_concurrent: 0
+  max_duration: 0
+  max_idle_timeout: 2m
+`)
+
+	folder, err := Load(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := declareLimits(folder.Settings.Limits)
+	if declared == nil {
+		t.Fatal("expected declareLimits to return non-nil")
+	}
+	if declared.MaxConcurrent == nil || *declared.MaxConcurrent != 0 {
+		t.Fatalf("max_concurrent = %v, want 0", declared.MaxConcurrent)
+	}
+	if declared.MaxDurationSeconds == nil || *declared.MaxDurationSeconds != 0 {
+		t.Fatalf("max_duration_seconds = %v, want 0", declared.MaxDurationSeconds)
+	}
+	if declared.MaxIdleTimeoutSeconds == nil || *declared.MaxIdleTimeoutSeconds != 120 {
+		t.Fatalf("max_idle_timeout_seconds = %v, want 120", declared.MaxIdleTimeoutSeconds)
+	}
+}
+
+func TestLimitsRefuseZeroMaxIdleTimeout(t *testing.T) {
+	for _, raw := range []string{"0", "\"0\"", "0s", "-5s"} {
+		root := filepath.Join(t.TempDir(), "voice-support")
+		write(t, root, "agent.yaml", "name: voice-support\nlimits:\n  max-idle-timeout: "+raw+"\n")
+		if _, err := Load(root); err == nil {
+			t.Fatalf("max-idle-timeout: %s should have been refused", raw)
+		}
+	}
+}
+
+func TestLimitsRefuseInvalidValuesAndUnknownKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{"negative concurrent", "limits:\n  max-concurrent: -1\n"},
+		{"negative duration", "limits:\n  max-duration: -10s\n"},
+		{"sub-second duration", "limits:\n  max-duration: 500ms\n"},
+		{"unknown key", "limits:\n  max-foo: 10\n"},
+		{"duplicate concurrent", "limits:\n  max-concurrent: 10\n  max_concurrent: 20\n"},
+		{"duplicate duration", "limits:\n  max-duration: 10m\n  max_duration: 20m\n"},
+		{"duplicate idle", "limits:\n  max-idle-timeout: 60s\n  max_idle_timeout: 30s\n"},
+	}
+	for _, tc := range cases {
+		root := filepath.Join(t.TempDir(), "voice-support")
+		write(t, root, "agent.yaml", "name: voice-support\n"+tc.yaml)
+		if _, err := Load(root); err == nil {
+			t.Fatalf("%s should have been refused", tc.name)
+		}
+	}
+}

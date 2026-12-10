@@ -108,3 +108,19 @@ func (s *SlotsSuite) TestNoLimitTakesEverySlot() {
 
 	s.True(taken)
 }
+
+func (s *SlotsSuite) TestAHeldSlotRenewsUntilReleased() {
+	realSlots := New(s.redis, nil)
+	release, taken := realSlots.Hold(s.ctx, s.key, 1, 90*time.Millisecond)
+	s.Require().True(taken)
+	defer release()
+
+	time.Sleep(150 * time.Millisecond)
+
+	_, second := realSlots.Take(s.ctx, s.key, 1, time.Minute)
+	s.False(second, "the held slot renewed past its first lease")
+
+	release()
+	_, after := realSlots.Take(s.ctx, s.key, 1, time.Minute)
+	s.True(after, "releasing a held slot frees it at once")
+}

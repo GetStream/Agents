@@ -24,9 +24,10 @@ type UpdateSessionRequest struct {
 	Sts             *string         `json:"sts,omitempty" doc:"A speech-to-speech target, which makes the session native. Empty makes it a cascade again." serverside:"true"`
 	Voice           *string         `json:"voice,omitempty" doc:"The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Empty returns to the provider's default." serverside:"true"`
 	Thinking        *string         `json:"thinking,omitempty" enum:"none,minimal,low,medium,high" serverside:"true"`
-	Temperature     *float64        `json:"temperature,omitempty" serverside:"true"`
-	MaxOutputTokens *int            `json:"max_output_tokens,omitempty" serverside:"true"`
-	Verbosity       *string         `json:"verbosity,omitempty" enum:"low,medium,high" serverside:"true"`
+	Temperature        *float64        `json:"temperature,omitempty" serverside:"true"`
+	MaxOutputTokens    *int            `json:"max_output_tokens,omitempty" serverside:"true"`
+	Verbosity          *string         `json:"verbosity,omitempty" enum:"low,medium,high" serverside:"true"`
+	MaxDurationSeconds *int            `json:"max_duration_seconds,omitempty" minimum:"0" doc:"Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 }
 
 func (*UpdateSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -35,6 +36,7 @@ func (*UpdateSessionRequest) TransformSchema(_ huma.Registry, schema *huma.Schem
 		"user's device may change; everything else needs the session running and a server-side caller."
 	// Rendered as a plain integer, as it was always declared, so the clients keep the type they had.
 	schema.Properties["max_output_tokens"].Format = ""
+	schema.Properties["max_duration_seconds"].Format = ""
 	return schema
 }
 
@@ -99,7 +101,7 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 	labels := session.Labels{Title: body.Title, Description: body.Description, Custom: body.Custom}
 
 	if found.Live == nil {
-		if moving {
+		if moving || body.MaxDurationSeconds != nil {
 			return nil, invalidRequest(
 				"the session has ended, so only its title, description and custom can change")
 		}
@@ -134,6 +136,9 @@ func (s *Server) updateSession(ctx context.Context, request *updateSessionReques
 		if err := live.SetSettings(ctx, settings); err != nil {
 			return nil, settingsRefused(ctx, err)
 		}
+	}
+	if body.MaxDurationSeconds != nil {
+		live.SetMaxDuration(time.Duration(*body.MaxDurationSeconds) * time.Second)
 	}
 	if labels.Title != nil || labels.Description != nil || labels.Custom != nil {
 		live.Describe(ctx, labels)

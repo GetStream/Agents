@@ -357,6 +357,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	// enabled and the zone.
 	config.Scheduling = schedulingOr(existing.Scheduling, request.Body.Scheduling)
 	config.Calls = callsOr(existing.Calls, request.Body.Calls)
+	config.Limits = limitsOr(existing.Limits, request.Body.Limits)
 	config.ResumeHistory = resumeHistoryOr(existing.ResumeHistory, request.Body.ResumeHistory)
 	config.FloorControl = floorControlOr(existing.FloorControl, request.Body.FloorControl)
 	if message, ok := schedulingComplaint(config); !ok {
@@ -1715,6 +1716,7 @@ func storedConfig(request AgentConfigRequest, customerID string) store.AgentConf
 	}
 	config.Scheduling = toStoreScheduling(request.Scheduling)
 	config.Calls = toStoreCalls(request.Calls)
+	config.Limits = toStoreLimits(request.Limits)
 	config.ResumeHistory = resumeHistoryOr(store.ResumeHistory{}, request.ResumeHistory)
 	config.FloorControl = floorControlOr(store.FloorControl{}, request.FloorControl)
 	config.ReviewInstructions = resolveReview("", request.Review)
@@ -1814,6 +1816,7 @@ func toAgentConfig(config store.AgentConfig) AgentConfig {
 	rendered.Tools = renderedToolGroups(config.ToolGroups)
 	rendered.Scheduling = renderedScheduling(config.Scheduling)
 	rendered.Calls = renderedCalls(config.Calls)
+	rendered.Limits = renderedLimits(config.Limits)
 	rendered.ResumeHistory = renderedResumeHistory(config.ResumeHistory)
 	rendered.FloorControl = renderedFloorControl(config.FloorControl)
 	if len(config.Skills) > 0 {
@@ -2083,6 +2086,7 @@ type AgentConfigRequest struct {
 	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The functions an SDK provides that the agent may offer, in named groups, each with how it is loaded. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it: a session declaring one that none names is refused (400 tool_not_configured), and a worker's is left out. The router's own tools, connector tools and other agents are not named here. Omitted or null on an update, the groups stored stay; an empty list removes them all. The mapping this field once was, with progressive and output_retention, is refused: loading summary and output_retention on a group or a connector binding replaced them."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"Whether the agent may schedule tasks for its users, and the defaults those tasks take. Left out on an update, the stored settings stay."`
 	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools an agent on a phone call is offered: end the call, press keys, transfer. Left out, transfer and press are on and end_call is off. On an update, a tool left out keeps its stored settings and a tool sent replaces its settings whole."`
+	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Safety limits on concurrent sessions and voice session duration. Left out on an update, the stored limits stay."`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: the newest 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. Left out on an update, the stored settings stay."`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that controls the floor in this agent's sessions, and how long a caller may wait once they stop. A session request's wins over this. Left out or null on a create, no choice: the router's default rules, the flow controller or stream/chorus-asr where the router defaults every agent to it; left out or null on an update, the stored choice stays; an empty object is no choice again; {model: flow-controller} keeps the flow controller whatever the router's default."`
 	EndOfTurn          any                      `json:"end_of_turn,omitempty" hidden:"true"` // refused: floor_control's max_wait_ms replaced it
@@ -2160,6 +2164,7 @@ type AgentConfig struct {
 	Tools              *[]ToolGroup             `json:"tools,omitempty" doc:"The functions an SDK provides that the agent may offer, in named groups. Empty when there are none, and then the agent offers no function."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty"`
 	Calls              *AgentCalls              `json:"calls,omitempty"`
+	Limits             *AgentLimits             `json:"limits,omitempty"`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty"`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that controls the floor in this agent's sessions, and how long a caller may wait once they stop, as the agent chose it: stream/chorus-asr, or flow-controller for the flow controller whatever the router's default. Absent when it chose none, which the router's default rules."`
 	Connectors         *[]AgentConnectorBinding `json:"connectors,omitempty" doc:"The bindings exactly as they were written. Absent when there are none."`
@@ -2476,6 +2481,86 @@ func renderedResumeHistory(stored store.ResumeHistory) *ResumeHistory {
 	}
 	if stored.MaxCharacters > 0 {
 		rendered.MaxCharacters = &stored.MaxCharacters
+	}
+	return rendered
+}
+
+// AgentLimits bounds how many concurrent sessions an agent may run, how long a voice
+// session may last, and how long a voice session may stay idle.
+type AgentLimits struct {
+	MaxConcurrent         *int `json:"max_concurrent,omitempty" minimum:"0" doc:"Maximum number of concurrent sessions running this agent at once. Omitted is 100; 0 means unlimited."`
+	MaxDurationSeconds    *int `json:"max_duration_seconds,omitempty" minimum:"0" doc:"Maximum duration of a voice session in seconds before the router ends the call automatically. Omitted is 1800 (30 minutes); 0 means unlimited. Can be overridden per call through the session API."`
+	MaxIdleTimeoutSeconds *int `json:"max_idle_timeout_seconds,omitempty" minimum:"1" doc:"Maximum time in seconds a voice session may remain idle with no conversation activity before the router ends the call automatically. Omitted is 60 (60 seconds). Must be at least 1; 0 is not allowed."`
+}
+
+func (*AgentLimits) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Description = "Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds must be at least 1."
+	schema.AdditionalProperties = false
+	schema.Properties["max_concurrent"].Format = ""
+	schema.Properties["max_duration_seconds"].Format = ""
+	schema.Properties["max_idle_timeout_seconds"].Format = ""
+	return schema
+}
+
+// toStoreLimits turns wire limits into stored ones.
+func toStoreLimits(limits *AgentLimits) store.AgentLimits {
+	if limits == nil {
+		return store.AgentLimits{}
+	}
+	var stored store.AgentLimits
+	if limits.MaxConcurrent != nil {
+		v := *limits.MaxConcurrent
+		stored.MaxConcurrent = &v
+	}
+	if limits.MaxDurationSeconds != nil {
+		v := *limits.MaxDurationSeconds
+		stored.MaxDurationSeconds = &v
+	}
+	if limits.MaxIdleTimeoutSeconds != nil {
+		v := *limits.MaxIdleTimeoutSeconds
+		stored.MaxIdleTimeoutSeconds = &v
+	}
+	return stored
+}
+
+// limitsOr writes the fields a caller sent over the stored limits, for an update, patch or
+// sync: a field left out keeps what is stored.
+func limitsOr(stored store.AgentLimits, limits *AgentLimits) store.AgentLimits {
+	if limits == nil {
+		return stored
+	}
+	if limits.MaxConcurrent != nil {
+		v := *limits.MaxConcurrent
+		stored.MaxConcurrent = &v
+	}
+	if limits.MaxDurationSeconds != nil {
+		v := *limits.MaxDurationSeconds
+		stored.MaxDurationSeconds = &v
+	}
+	if limits.MaxIdleTimeoutSeconds != nil {
+		v := *limits.MaxIdleTimeoutSeconds
+		stored.MaxIdleTimeoutSeconds = &v
+	}
+	return stored
+}
+
+// renderedLimits renders stored limits for the wire, and nothing for a config that never set any.
+func renderedLimits(stored store.AgentLimits) *AgentLimits {
+	if stored.Empty() {
+		return nil
+	}
+	rendered := &AgentLimits{}
+	if stored.MaxConcurrent != nil {
+		v := *stored.MaxConcurrent
+		rendered.MaxConcurrent = &v
+	}
+	if stored.MaxDurationSeconds != nil {
+		v := *stored.MaxDurationSeconds
+		rendered.MaxDurationSeconds = &v
+	}
+	if stored.MaxIdleTimeoutSeconds != nil {
+		v := *stored.MaxIdleTimeoutSeconds
+		rendered.MaxIdleTimeoutSeconds = &v
 	}
 	return rendered
 }

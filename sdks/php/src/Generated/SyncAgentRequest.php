@@ -107,6 +107,8 @@ final readonly class SyncAgentRequest
         public ?array $knowledgeFiles = null,
         // agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's p...
         public RoutingPolicy|string|null $routingPolicy = null,
+        // agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored.
+        public ?AgentLimits $limits = null,
     ) {
     }
 
@@ -162,6 +164,7 @@ final readonly class SyncAgentRequest
             promptCacheTtl: array_key_exists('prompt_cache_ttl', $data) && $data['prompt_cache_ttl'] !== null ? Json::enum($data, 'prompt_cache_ttl', PromptCacheTtl::class) : null,
             knowledgeFiles: array_key_exists('knowledge_files', $data) && $data['knowledge_files'] !== null ? array_map(KnowledgeFileDigest::fromArray(...), Json::objects($data, 'knowledge_files')) : null,
             routingPolicy: array_key_exists('routing_policy', $data) && $data['routing_policy'] !== null ? Json::enum($data, 'routing_policy', RoutingPolicy::class) : null,
+            limits: array_key_exists('limits', $data) && $data['limits'] !== null ? AgentLimits::fromArray(Json::object($data, 'limits')) : null,
         );
     }
 
@@ -306,6 +309,9 @@ final readonly class SyncAgentRequest
         }
         if ($this->routingPolicy !== null) {
             $out['routing_policy'] = Json::enumValue($this->routingPolicy);
+        }
+        if ($this->limits !== null) {
+            $out['limits'] = $this->limits->toArray();
         }
         return $out;
     }

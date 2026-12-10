@@ -173,6 +173,10 @@ class CreateSessionRequest:
             instructions that teach UI themselves still do, and a UI block the model writes is still split off the reply.
             Reopening or forking the session keeps it. A device may send it, since it only chooses whether to use what the
             agent's owner wrote.
+        max_duration_seconds (int | Unset): Maximum duration of a voice call on this session in seconds before the
+            router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's
+            limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a
+            403.
     """
 
     agent: str | Unset = UNSET
@@ -219,6 +223,7 @@ class CreateSessionRequest:
     voice: str | Unset = UNSET
     team: str | Unset = UNSET
     ui: bool | Unset = UNSET
+    max_duration_seconds: int | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -349,6 +354,8 @@ class CreateSessionRequest:
 
         ui = self.ui
 
+        max_duration_seconds = self.max_duration_seconds
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -440,6 +447,8 @@ class CreateSessionRequest:
             field_dict["team"] = team
         if ui is not UNSET:
             field_dict["ui"] = ui
+        if max_duration_seconds is not UNSET:
+            field_dict["max_duration_seconds"] = max_duration_seconds
 
         return field_dict
 
@@ -621,6 +630,8 @@ class CreateSessionRequest:
 
         ui = d.pop("ui", UNSET)
 
+        max_duration_seconds = d.pop("max_duration_seconds", UNSET)
+
         create_session_request = cls(
             agent=agent,
             agent_id=agent_id,
@@ -666,6 +677,7 @@ class CreateSessionRequest:
             voice=voice,
             team=team,
             ui=ui,
+            max_duration_seconds=max_duration_seconds,
         )
 
         create_session_request.additional_properties = d

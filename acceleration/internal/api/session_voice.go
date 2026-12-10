@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/refusal"
@@ -24,7 +25,13 @@ type startSessionVoiceRequest struct {
 
 // StartSessionVoiceRequest is what voice is started with.
 type StartSessionVoiceRequest struct {
-	Call *SessionCall `json:"call,omitempty" serverside:"true" doc:"An existing Stream call for the agent to join, such as the default call the people are already on. Left out, the agent goes back to the call voice was last on, else joins agent:<session id>, which joining creates. Naming a call other than the one voice is on while it is started is refused with a 409: stop voice first to move. The session has to act in the customer's own Stream app: in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) a call is refused with a 403. The call has to be in the Stream app the session acts in, and the router does not ask Stream whether it exists. A phone or socket session takes no call. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Server-side only: a device sending it is refused with a 403."`
+	Call               *SessionCall `json:"call,omitempty" serverside:"true" doc:"An existing Stream call for the agent to join, such as the default call the people are already on. Left out, the agent goes back to the call voice was last on, else joins agent:<session id>, which joining creates. Naming a call other than the one voice is on while it is started is refused with a 409: stop voice first to move. The session has to act in the customer's own Stream app: in a Stream app shared with other customers (deployment tenancy, or app tenancy falling back to the deployment's app) a call is refused with a 403. The call has to be in the Stream app the session acts in, and the router does not ask Stream whether it exists. A phone or socket session takes no call. The call runs on its own type's audio settings: the built-in agent type turns DTX and noise cancellation off so turn detection hears every word, and the default type has DTX on and noise cancellation on. Server-side only: a device sending it is refused with a 403."`
+	MaxDurationSeconds *int         `json:"max_duration_seconds,omitempty" minimum:"0" serverside:"true" doc:"Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403."`
+}
+
+func (*StartSessionVoiceRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Properties["max_duration_seconds"].Format = ""
+	return schema
 }
 
 type sessionVoiceResponse struct {
@@ -109,6 +116,9 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 		customerID, _ := CustomerFrom(ctx)
 		s.logNotConfigured(ctx, customerID, err)
 		return nil, refusedRequest(err)
+	}
+	if request.Body != nil && request.Body.MaxDurationSeconds != nil {
+		found.SetMaxDuration(time.Duration(*request.Body.MaxDurationSeconds) * time.Second)
 	}
 	return &sessionVoiceResponse{Body: renderSession(ctx, found)}, nil
 }

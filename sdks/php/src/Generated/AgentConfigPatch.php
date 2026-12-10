@@ -93,6 +93,7 @@ final readonly class AgentConfigPatch
         // Replaces the identity whole. An empty object removes it.
         public ?AgentIdentity $identity = null,
         public PromptCacheTtl|string|null $promptCacheTtl = null,
+        public ?AgentLimits $limits = null,
     ) {
     }
 
@@ -147,6 +148,7 @@ final readonly class AgentConfigPatch
             routingPolicy: array_key_exists('routing_policy', $data) && $data['routing_policy'] !== null ? Json::enum($data, 'routing_policy', RoutingPolicy::class) : null,
             identity: array_key_exists('identity', $data) && $data['identity'] !== null ? AgentIdentity::fromArray(Json::object($data, 'identity')) : null,
             promptCacheTtl: array_key_exists('prompt_cache_ttl', $data) && $data['prompt_cache_ttl'] !== null ? Json::enum($data, 'prompt_cache_ttl', PromptCacheTtl::class) : null,
+            limits: array_key_exists('limits', $data) && $data['limits'] !== null ? AgentLimits::fromArray(Json::object($data, 'limits')) : null,
         );
     }
 
@@ -292,6 +294,9 @@ final readonly class AgentConfigPatch
         }
         if ($this->promptCacheTtl !== null) {
             $out['prompt_cache_ttl'] = Json::enumValue($this->promptCacheTtl);
+        }
+        if ($this->limits !== null) {
+            $out['limits'] = $this->limits->toArray();
         }
         return $out;
     }

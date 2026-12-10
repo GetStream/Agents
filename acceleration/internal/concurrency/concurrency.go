@@ -8,14 +8,14 @@ package concurrency
 import (
 	"context"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/rueidis"
 )
 
-// releaseTimeout bounds a release, which runs after the request that held the slot may
-// already have given up.
+// releaseTimeout bounds a release or renewal, which runs outside the request that took the slot.
 const releaseTimeout = 2 * time.Second
 
 // takeScript holds a slot of KEYS[1], a sorted set of leases scored by when each ends in
@@ -30,6 +30,16 @@ end
 redis.call('ZADD', KEYS[1], ARGV[2], ARGV[3])
 if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[5]) then
   redis.call('PEXPIRE', KEYS[1], ARGV[5])
+end
+return 1
+`)
+
+// renewScript extends an already-held slot's lease to ARGV[1] (Unix milliseconds) and keeps the
+// set alive for at least ARGV[3] milliseconds.
+var renewScript = rueidis.NewLuaScript(`
+redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[3]) then
+  redis.call('PEXPIRE', KEYS[1], ARGV[3])
 end
 return 1
 `)
@@ -77,5 +87,65 @@ func (s *Slots) Take(ctx context.Context, key string, limit int64, lease time.Du
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
 		defer cancel()
 		s.redis.Do(ctx, s.redis.B().Zrem().Key(key).Member(member).Build())
+	}, true
+}
+
+// Hold is Take for work that can outlive lease, such as a voice session: it renews the slot
+// every third of lease until release is called. Calling release stops renewal, removes the slot
+// and is safe to call more than once.
+func (s *Slots) Hold(ctx context.Context, key string, limit int64, lease time.Duration) (release func(), taken bool) {
+	if s == nil || limit <= 0 {
+		return func() {}, true
+	}
+	now := s.now()
+	member := uuid.NewString()
+	held, err := takeScript.Exec(ctx, s.redis, []string{key}, []string{
+		strconv.FormatInt(now.UnixMilli(), 10),
+		strconv.FormatInt(now.Add(lease).UnixMilli(), 10),
+		member,
+		strconv.FormatInt(limit, 10),
+		strconv.FormatInt(lease.Milliseconds(), 10),
+	}).AsInt64()
+	if err != nil {
+		return func() {}, true
+	}
+	if held == 0 {
+		return func() {}, false
+	}
+
+	interval := max(lease/3, 10*time.Millisecond)
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	renewCtx := context.WithoutCancel(ctx)
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-ticker.C:
+				callCtx, cancel := context.WithTimeout(renewCtx, releaseTimeout)
+				now := s.now()
+				renewScript.Exec(callCtx, s.redis, []string{key}, []string{
+					strconv.FormatInt(now.Add(lease).UnixMilli(), 10),
+					member,
+					strconv.FormatInt(lease.Milliseconds(), 10),
+				})
+				cancel()
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stop)
+			<-done
+			callCtx, cancel := context.WithTimeout(renewCtx, releaseTimeout)
+			defer cancel()
+			s.redis.Do(callCtx, s.redis.B().Zrem().Key(key).Member(member).Build())
+		})
 	}, true
 }

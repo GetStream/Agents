@@ -39,6 +39,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param custom Replaces the caller's labels whole. An empty object clears them.
  * @param description 
  * @param llm The conversation model, a provider/model or a capability shortcut.
+ * @param maxDurationSeconds Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403.
  * @param maxOutputTokens 
  * @param pinned true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included.
  * @param sts A speech-to-speech target, which makes the session native. Empty makes it a cascade again.
@@ -64,6 +65,10 @@ internal data class UpdateSessionRequest (
     /* The conversation model, a provider/model or a capability shortcut. */
     @SerialName(value = "llm")
     val llm: kotlin.String? = null,
+
+    /* Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403. */
+    @SerialName(value = "max_duration_seconds")
+    val maxDurationSeconds: kotlin.Int? = null,
 
     @SerialName(value = "max_output_tokens")
     val maxOutputTokens: kotlin.Int? = null,

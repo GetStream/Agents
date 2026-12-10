@@ -43,6 +43,26 @@ type presence struct {
 	// pendingGreeting says the greeting when the first participant joins. It is nil after
 	// the agent says the greeting, or when there is no greeting.
 	pendingGreeting func()
+	// alone watches this voice run and ends the call if only the agent is connected for
+	// aloneTimeout straight, verified via Stream's API. Nil when no participant API exists.
+	alone *aloneMonitor
+}
+
+// reconcilePeople updates run's known non-agent participants from an authoritative Stream API
+// snapshot so missed join or leave events stay in sync with reality.
+func (run *presence) reconcilePeople(others []stt.Participant) {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.retired {
+		return
+	}
+	next := make(map[string]struct{}, len(others))
+	for _, p := range others {
+		if p.ID != "" {
+			next[p.ID] = struct{}{}
+		}
+	}
+	run.people = next
 }
 
 // holdGreeting keeps the greeting until the first participant joins. Call it before the
@@ -101,7 +121,32 @@ func (s *Session) retire(held *agent.Agent) {
 	}
 	run.mu.Lock()
 	run.retired = true
+	alone := run.alone
+	run.alone = nil
 	run.mu.Unlock()
+	if alone != nil {
+		alone.stop()
+	}
+}
+
+// stopAllAlone stops every active voice run's alone monitor when the session closes.
+func (s *Session) stopAllAlone() {
+	s.presenceMu.Lock()
+	runs := make([]*presence, 0, len(s.runs))
+	for _, run := range s.runs {
+		runs = append(runs, run)
+	}
+	s.presenceMu.Unlock()
+	for _, run := range runs {
+		run.mu.Lock()
+		run.retired = true
+		alone := run.alone
+		run.alone = nil
+		run.mu.Unlock()
+		if alone != nil {
+			alone.stop()
+		}
+	}
 }
 
 // phoneSession is whether the router keeps the session's timeout: it was created with a
@@ -124,14 +169,17 @@ func (s *Session) observe(run *presence, event Event) {
 
 	// Held through the timeout call, so a retire either comes first and drops this, or
 	// comes after and the ClearTimeout that follows it wins.
+	var notifyAlone func()
+	var idleChange *bool
 	run.mu.Lock()
-	defer run.mu.Unlock()
 	if run.retired {
+		run.mu.Unlock()
 		return
 	}
 	switch reported := event.(type) {
 	case agent.ParticipantJoined:
 		if isAgent(spec.UserID, reported.Participant) {
+			run.mu.Unlock()
 			return
 		}
 		run.people[reported.Participant.ID] = struct{}{}
@@ -158,18 +206,33 @@ func (s *Session) observe(run *presence, event Event) {
 		if run.settled && s.phoneSession(spec) {
 			s.ClearTimeout()
 		}
+		active := true
+		idleChange = &active
+		if alone := run.alone; alone != nil {
+			notifyAlone = alone.onParticipantJoined
+		}
 	case agent.ParticipantLeft:
 		if _, ok := run.people[reported.Participant.ID]; !ok {
+			run.mu.Unlock()
 			return
 		}
 		delete(run.people, reported.Participant.ID)
 		if run.settled && len(run.people) == 0 && s.callerSeen.Load() {
 			s.SetTimeout(hangupTimeout, TimeoutHangup)
 		}
+		hasPeople := len(run.people) > 0
+		if !hasPeople {
+			inactive := false
+			idleChange = &inactive
+		}
+		if alone := run.alone; alone != nil {
+			notifyAlone = func() { alone.onParticipantLeft(hasPeople) }
+		}
 	case agent.Joined:
 		run.settled = true
 		first := !s.settledOnce.Swap(true)
 		if !s.phoneSession(spec) {
+			run.mu.Unlock()
 			return
 		}
 		switch {
@@ -181,6 +244,13 @@ func (s *Session) observe(run *presence, event Event) {
 		case first && spec.Phone != nil:
 			s.SetTimeout(startTimeout(spec.Phone), TimeoutStart)
 		}
+	}
+	run.mu.Unlock()
+	if idleChange != nil {
+		s.setIdleActive(*idleChange)
+	}
+	if notifyAlone != nil {
+		notifyAlone()
 	}
 }
 

@@ -64,6 +64,7 @@ type CreateSessionRequest struct {
 	Keyterms             *[]string               `json:"keyterms,omitempty" doc:"Business-specific words the transcriber would otherwise get wrong. Up to 100 terms, and providers that cannot be told about vocabulary ignore them."`
 	Languages            *[]string               `json:"languages,omitempty" doc:"Language hints, which narrow the candidates in every modality."`
 	Llm                  *string                 `json:"llm,omitempty" doc:"A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no config. These carry no schema default on purpose: a generated client that filled one in would send it, and a caller naming a config would silently lose the model it configured. Server-side only: a device sending it is refused with a 403." serverside:"true"`
+	MaxDurationSeconds   *int                    `json:"max_duration_seconds,omitempty" minimum:"0" doc:"Maximum duration of a voice call on this session in seconds before the router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	MaxTokens            *int                    `json:"max_tokens,omitempty" doc:"Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	MaxToolRounds        *int                    `json:"max_tool_rounds,omitempty" doc:"The reply to a tool result, counted since the user last spoke, that is offered no more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws them, for a written conversation that chains many lookups. Server-side only: a device sending it is refused with a 403." serverside:"true"`
 	Memory               *SessionMemory          `json:"memory,omitempty"`
@@ -95,6 +96,7 @@ type CreateSessionRequest struct {
 }
 
 func (*CreateSessionRequest) TransformSchema(_ huma.Registry, s *huma.Schema) *huma.Schema {
+	s.Properties["max_duration_seconds"].Format = ""
 	s.Properties["max_tokens"].Format = ""
 	s.Properties["max_tool_rounds"].Format = ""
 	s.Properties["tool_timeout_ms"].Format = ""
@@ -264,8 +266,9 @@ type Session struct {
 	Incognito        *bool                    `json:"incognito,omitempty" doc:"Nothing about this session was recorded. It is reported so a caller can see that what they asked for is what they got, but it is never read back from storage: an incognito session has no row to read it from."`
 	Instructions     *string                  `json:"instructions,omitempty" doc:"What the agent was told, the session's own or its config's. Read by a backend only: a device is never given it."`
 	LastResponseAt   *time.Time               `json:"last_response_at,omitempty" doc:"When the agent last answered. This is what a most-recently-used ordering of conversations reads, since a session renamed long after it ended has not become more recent."`
-	Llm              *string                  `json:"llm,omitempty" doc:"The provider and model answering, once routing has picked one."`
-	Modality         SessionModality          `json:"modality"`
+	Llm                *string                  `json:"llm,omitempty" doc:"The provider and model answering, once routing has picked one."`
+	MaxDurationSeconds *int                     `json:"max_duration_seconds,omitempty" doc:"Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one."`
+	Modality           SessionModality          `json:"modality"`
 	Mode             *schema.SessionMode      `json:"mode,omitempty"`
 	ModelOverwrites  *schema.ModelOverwrites  `json:"model_overwrites,omitempty"`
 	PinnedAt         *time.Time               `json:"pinned_at,omitempty" doc:"When the session was pinned. Absent for one that is not pinned."`

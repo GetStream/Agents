@@ -38,13 +38,18 @@ import kotlinx.serialization.encoding.Encoder
  * 
  *
  * @param call 
+ * @param maxDurationSeconds Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403.
  */
 @Serializable
 
 internal data class StartSessionVoiceRequest (
 
     @SerialName(value = "call")
-    val call: SessionCall? = null
+    val call: SessionCall? = null,
+
+    /* Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403. */
+    @SerialName(value = "max_duration_seconds")
+    val maxDurationSeconds: kotlin.Int? = null
 
 ) {
 

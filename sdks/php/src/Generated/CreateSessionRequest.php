@@ -103,6 +103,8 @@ final readonly class CreateSessionRequest
         public ?string $team = null,
         // Whether the model is told its config's ui_instructions in this session. Left out or true, it is told them a...
         public ?bool $ui = null,
+        // Maximum duration of a voice call on this session in seconds before the router ends it automatically, over t...
+        public ?int $maxDurationSeconds = null,
     ) {
     }
 
@@ -156,6 +158,7 @@ final readonly class CreateSessionRequest
             voice: array_key_exists('voice', $data) && $data['voice'] !== null ? Json::string($data, 'voice') : null,
             team: array_key_exists('team', $data) && $data['team'] !== null ? Json::string($data, 'team') : null,
             ui: array_key_exists('ui', $data) && $data['ui'] !== null ? Json::bool($data, 'ui') : null,
+            maxDurationSeconds: array_key_exists('max_duration_seconds', $data) && $data['max_duration_seconds'] !== null ? Json::int($data, 'max_duration_seconds') : null,
         );
     }
 
@@ -298,6 +301,9 @@ final readonly class CreateSessionRequest
         }
         if ($this->ui !== null) {
             $out['ui'] = $this->ui;
+        }
+        if ($this->maxDurationSeconds !== null) {
+            $out['max_duration_seconds'] = $this->maxDurationSeconds;
         }
         return $out;
     }

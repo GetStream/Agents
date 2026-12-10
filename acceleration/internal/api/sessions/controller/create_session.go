@@ -41,11 +41,12 @@ func (CreateSession) Spec() endpoint.Spec {
 		StatusDescription: "The agent is in the call",
 		Access:            endpoint.AccessClientAccessible,
 		Errors: map[int]string{
-			http.StatusBadRequest:   "",
-			http.StatusUnauthorized: "",
-			http.StatusForbidden:    "",
-			http.StatusNotFound:     "",
-			http.StatusConflict:     "A session with that id already exists, another session holds the conversation it names open, or the call placed for this phone session ended without an answer (call_unanswered)",
+			http.StatusBadRequest:      "",
+			http.StatusUnauthorized:    "",
+			http.StatusForbidden:       "",
+			http.StatusNotFound:        "",
+			http.StatusConflict:        "A session with that id already exists, another session holds the conversation it names open, or the call placed for this phone session ended without an answer (call_unanswered)",
+			http.StatusTooManyRequests: "The agent config has reached its maximum concurrent sessions limit (concurrency_limited)",
 		},
 	}
 }
@@ -109,6 +110,13 @@ func (c CreateSession) refuseFloorControl(ctx context.Context, request payload.C
 func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identity, err error) error {
 	if errors.Is(err, session.ErrSessionExists) {
 		return apierr.Conflict(err.Error())
+	}
+	if errors.Is(err, session.ErrConcurrencyLimited) {
+		return apierr.APIError{
+			Type:    apierr.ErrorTypeRateLimited,
+			Code:    errcode.ConcurrencyLimited,
+			Message: "maximum concurrent sessions reached for this agent; try again later",
+		}
 	}
 	if errors.Is(err, session.ErrNoAgentCallType) {
 		return refusal.ErrNoAgentCallType

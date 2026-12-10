@@ -223,6 +223,12 @@ type Settings struct {
 	// Calls are the tools the agent has on a phone call. A sync always sends them, with
 	// the defaults for what the file leaves out, so it replaces what the dashboard set.
 	Calls *CallSettings `yaml:"calls"`
+	// Limits bounds how many concurrent sessions the agent may run, how long a voice
+	// session may last, and how long a voice session may stay idle. Omitted sections or
+	// fields take the router's defaults (100 concurrent, 30m duration, 60s idle timeout);
+	// 0 means unlimited for max-concurrent and max-duration, while max-idle-timeout must be
+	// at least 1s.
+	Limits *LimitsSettings `yaml:"limits"`
 	// FloorControl is the model that controls the agent's floor, and how long a caller may
 	// wait once they stop. Nil leaves the stored choice; an empty mapping ({}) is the default
 	// flow controller again, which an agent that never chose has.
@@ -583,6 +589,146 @@ type TransferDestination struct {
 	When string `yaml:"when"`
 	// Warm announces the caller to the person answering before connecting them.
 	Warm bool `yaml:"warm"`
+}
+
+// LimitsSettings bounds how many concurrent sessions an agent may run, how long a voice
+// session may last, and how long a voice session may remain idle.
+//
+//	limits:
+//	    max-concurrent: 100
+//	    max-duration: 30m
+//	    max-idle-timeout: 60s
+//
+// Both hyphenated (max-concurrent, max-duration, max-idle-timeout) and snake_case
+// (max_concurrent, max_duration, max_idle_timeout) keys are accepted. Omitted fields take the
+// router's defaults (100 concurrent, 30m duration, 60s idle timeout); 0 means unlimited for
+// max-concurrent and max-duration, while max-idle-timeout must be positive (at least 1s).
+type LimitsSettings struct {
+	MaxConcurrent         *int
+	MaxDuration           *string
+	MaxIdleTimeout        *string
+	maxDurationSeconds    *int
+	maxIdleTimeoutSeconds *int
+}
+
+// UnmarshalYAML reads limits by hand so both hyphenated and snake_case keys are accepted,
+// 0 is accepted as unlimited for max-concurrent/max-duration and refused for max-idle-timeout,
+// and any unknown or invalid value is refused with a clear message.
+func (settings *LimitsSettings) UnmarshalYAML(node *yaml.Node) error {
+	if node.ShortTag() == "!!null" {
+		*settings = LimitsSettings{}
+		return nil
+	}
+	if node.Kind != yaml.MappingNode {
+		return errors.New("limits is a mapping of max-concurrent, max-duration and max-idle-timeout")
+	}
+	var read LimitsSettings
+	var concurrentKey, durationKey, idleKey string
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i].Value, node.Content[i+1]
+		switch key {
+		case "max-concurrent", "max_concurrent":
+			if concurrentKey != "" {
+				return fmt.Errorf("limits cannot set both %s and %s", concurrentKey, key)
+			}
+			concurrentKey = key
+			if value.ShortTag() == "!!null" {
+				continue
+			}
+			var n int
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&n) != nil || n < 0 {
+				return fmt.Errorf("limits.%s must be an integer >= 0 (0 means unlimited)", key)
+			}
+			read.MaxConcurrent = &n
+		case "max-duration", "max_duration":
+			if durationKey != "" {
+				return fmt.Errorf("limits cannot set both %s and %s", durationKey, key)
+			}
+			durationKey = key
+			if value.ShortTag() == "!!null" {
+				continue
+			}
+			if value.Kind != yaml.ScalarNode {
+				return fmt.Errorf("limits.%s must be a duration such as 30m, or 0 for unlimited", key)
+			}
+			switch value.ShortTag() {
+			case "!!int":
+				var n int
+				if value.Decode(&n) != nil || n != 0 {
+					return fmt.Errorf("limits.%s must be a duration such as 30m, or 0 for unlimited", key)
+				}
+				zeroStr := "0"
+				zero := 0
+				read.MaxDuration = &zeroStr
+				read.maxDurationSeconds = &zero
+			case "!!str":
+				seconds, err := parseLimitDuration(value.Value)
+				if err != nil {
+					return fmt.Errorf("limits.%s: %w", key, err)
+				}
+				raw := value.Value
+				read.MaxDuration = &raw
+				read.maxDurationSeconds = &seconds
+			default:
+				return fmt.Errorf("limits.%s must be a duration such as 30m, or 0 for unlimited", key)
+			}
+		case "max-idle-timeout", "max_idle_timeout":
+			if idleKey != "" {
+				return fmt.Errorf("limits cannot set both %s and %s", idleKey, key)
+			}
+			idleKey = key
+			if value.ShortTag() == "!!null" {
+				continue
+			}
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
+				return fmt.Errorf("limits.%s must be a positive duration such as 60s (cannot be 0)", key)
+			}
+			seconds, err := parsePositiveLimitDuration(value.Value)
+			if err != nil {
+				return fmt.Errorf("limits.%s: %w", key, err)
+			}
+			raw := value.Value
+			read.MaxIdleTimeout = &raw
+			read.maxIdleTimeoutSeconds = &seconds
+		default:
+			return fmt.Errorf("%q is not a limits setting; max-concurrent, max-duration and max-idle-timeout are", key)
+		}
+	}
+	*settings = read
+	return nil
+}
+
+// parseLimitDuration turns a duration string such as "30m", "1h", "90s", "0" or "0s" into
+// whole seconds, refusing negative values and sub-second durations.
+func parseLimitDuration(raw string) (int, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d < 0 {
+		return 0, fmt.Errorf("must be a non-negative duration such as 30m, or 0 for unlimited, not %q", raw)
+	}
+	if d == 0 {
+		return 0, nil
+	}
+	if d < time.Second || d%time.Second != 0 {
+		return 0, fmt.Errorf("must be whole seconds (at least 1s), not %q", raw)
+	}
+	return int(d / time.Second), nil
+}
+
+// parsePositiveLimitDuration turns a duration string such as "60s" or "2m" into whole
+// seconds >= 1, refusing 0, negative values, and sub-second durations.
+func parsePositiveLimitDuration(raw string) (int, error) {
+	seconds, err := parseLimitDuration(raw)
+	if err != nil {
+		return 0, fmt.Errorf("must be a positive duration such as 60s (cannot be 0), not %q", raw)
+	}
+	if seconds <= 0 {
+		return 0, fmt.Errorf("must be greater than 0 (a limit must be provided), not %q", raw)
+	}
+	return seconds, nil
 }
 
 // FloorControlSettings is the model that controls the agent's floor, hearing the caller: when

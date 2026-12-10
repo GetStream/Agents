@@ -65,6 +65,7 @@ import kotlinx.serialization.encoding.Encoder
  * @param keyterms Business-specific words the transcriber would otherwise get wrong. Up to 100 terms, and providers that cannot be told about vocabulary ignore them.
  * @param languages Language hints, which narrow the candidates in every modality.
  * @param llm A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no config. These carry no schema default on purpose: a generated client that filled one in would send it, and a caller naming a config would silently lose the model it configured. Server-side only: a device sending it is refused with a 403.
+ * @param maxDurationSeconds Maximum duration of a voice call on this session in seconds before the router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403.
  * @param maxTokens Server-side only: a device sending it is refused with a 403.
  * @param maxToolRounds The reply to a tool result, counted since the user last spoke, that is offered no more tools and made to answer from what it has. Zero is the default of 8; a negative number never withdraws them, for a written conversation that chains many lookups. Server-side only: a device sending it is refused with a 403.
  * @param memory 
@@ -164,6 +165,10 @@ internal data class CreateSessionRequest (
     /* A provider/model or a capability shortcut. Omit it and the config decides, or llm-fast when there is no config. These carry no schema default on purpose: a generated client that filled one in would send it, and a caller naming a config would silently lose the model it configured. Server-side only: a device sending it is refused with a 403. */
     @SerialName(value = "llm")
     val llm: kotlin.String? = null,
+
+    /* Maximum duration of a voice call on this session in seconds before the router ends it automatically, over the agent config's limits.max_duration_seconds. Omitted takes the config's limit (default 1800 / 30 minutes); 0 means unlimited. Server-side only: a device sending it is refused with a 403. */
+    @SerialName(value = "max_duration_seconds")
+    val maxDurationSeconds: kotlin.Int? = null,
 
     /* Server-side only: a device sending it is refused with a 403. */
     @SerialName(value = "max_tokens")

@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from ..models.agent_connector_binding import AgentConnectorBinding
     from ..models.agent_dispatch import AgentDispatch
     from ..models.agent_identity import AgentIdentity
+    from ..models.agent_limits import AgentLimits
     from ..models.agent_review import AgentReview
     from ..models.agent_scheduling import AgentScheduling
     from ..models.child_agent import ChildAgent
@@ -200,6 +201,10 @@ class AgentConfigRequest:
             between requests, on providers that let a request choose. 1h suits an agent with a long shared prefix whose
             sessions or turns are minutes apart; its cache writes bill at a higher rate (at Anthropic, twice the input rate
             rather than 1.25 times) and are metered as cache_write_1h_input_tokens.
+        limits (AgentLimits | Unset): Safety limits on concurrent sessions, voice session duration, and voice idle
+            timeout. Omitted fields take the router defaults (100 concurrent, 1800 seconds / 30 minutes duration, 60 seconds
+            idle timeout); 0 means unlimited for max_concurrent and max_duration_seconds, while max_idle_timeout_seconds
+            must be at least 1.
     """
 
     name: str
@@ -246,6 +251,7 @@ class AgentConfigRequest:
     routing_policy: RoutingPolicy | Unset = UNSET
     identity: AgentIdentity | Unset = UNSET
     prompt_cache_ttl: PromptCacheTtl | Unset = UNSET
+    limits: AgentLimits | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -426,6 +432,10 @@ class AgentConfigRequest:
         if not isinstance(self.prompt_cache_ttl, Unset):
             prompt_cache_ttl = self.prompt_cache_ttl.value
 
+        limits: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.limits, Unset):
+            limits = self.limits.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -519,6 +529,8 @@ class AgentConfigRequest:
             field_dict["identity"] = identity
         if prompt_cache_ttl is not UNSET:
             field_dict["prompt_cache_ttl"] = prompt_cache_ttl
+        if limits is not UNSET:
+            field_dict["limits"] = limits
 
         return field_dict
 
@@ -540,6 +552,7 @@ class AgentConfigRequest:
         from ..models.agent_connector_binding import AgentConnectorBinding
         from ..models.agent_dispatch import AgentDispatch
         from ..models.agent_identity import AgentIdentity
+        from ..models.agent_limits import AgentLimits
         from ..models.agent_review import AgentReview
         from ..models.agent_scheduling import AgentScheduling
         from ..models.child_agent import ChildAgent
@@ -803,6 +816,13 @@ class AgentConfigRequest:
         else:
             prompt_cache_ttl = PromptCacheTtl._decode(_prompt_cache_ttl)
 
+        _limits = d.pop("limits", UNSET)
+        limits: AgentLimits | Unset
+        if isinstance(_limits, Unset):
+            limits = UNSET
+        else:
+            limits = AgentLimits.from_dict(_limits)
+
         agent_config_request = cls(
             name=name,
             calls=calls,
@@ -848,6 +868,7 @@ class AgentConfigRequest:
             routing_policy=routing_policy,
             identity=identity,
             prompt_cache_ttl=prompt_cache_ttl,
+            limits=limits,
         )
 
         agent_config_request.additional_properties = d

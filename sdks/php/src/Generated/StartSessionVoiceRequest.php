@@ -13,6 +13,8 @@ final readonly class StartSessionVoiceRequest
     public function __construct(
         // An existing Stream call for the agent to join, such as the default call the people are already on. Left out...
         public ?SessionCall $call = null,
+        // Maximum duration of this voice call in seconds before the router ends it automatically. Omitted keeps the s...
+        public ?int $maxDurationSeconds = null,
     ) {
     }
 
@@ -23,6 +25,7 @@ final readonly class StartSessionVoiceRequest
     {
         return new self(
             call: array_key_exists('call', $data) && $data['call'] !== null ? SessionCall::fromArray(Json::object($data, 'call')) : null,
+            maxDurationSeconds: array_key_exists('max_duration_seconds', $data) && $data['max_duration_seconds'] !== null ? Json::int($data, 'max_duration_seconds') : null,
         );
     }
 
@@ -36,6 +39,9 @@ final readonly class StartSessionVoiceRequest
         $out = [];
         if ($this->call !== null) {
             $out['call'] = $this->call->toArray();
+        }
+        if ($this->maxDurationSeconds !== null) {
+            $out['max_duration_seconds'] = $this->maxDurationSeconds;
         }
         return $out;
     }
