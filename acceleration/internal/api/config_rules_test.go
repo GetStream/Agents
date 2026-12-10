@@ -382,6 +382,23 @@ func (s *ConfigsSuite) TestATestCopyOfAConfigWithAStoredNameThatCannotBeAFolderI
 	s.Equal(http.StatusBadRequest, otherStatus, otherMessage)
 }
 
+// The dashboard cuts the name so that the copy's name has 100 characters or fewer.
+func (s *ConfigsSuite) TestATestCopyOfAConfigWithALongStoredNameIsHeldTo100Characters() {
+	long := "Customer Support " + strings.Repeat("a", 100)
+	id := s.storedWith(map[string]any{"name": "assistant"}, func(config *store.AgentConfig) { config.Name = long })
+
+	cut := s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": long[:88] + "-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
+	}, nil)
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": long[:89] + "-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
+	})
+
+	s.Equal(http.StatusCreated, cut)
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Contains(message, "have 100 characters or fewer")
+}
+
 func (s *ConfigsSuite) TestATestCopyOfAConfigWithACorrectNameIsHeldToTheRule() {
 	id := s.createConfig(map[string]any{"name": "assistant"}).Id
 
