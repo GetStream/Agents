@@ -77,10 +77,10 @@ type ContactMapEntries struct {
 // Map returns the contact map row of the address entry names, making it with
 // entry.ConversationID and entry.StreamAppPK when the address has none yet. created is
 // whether it did. The id in entry is ignored: Map makes a new one, and the stored row, with
-// its id, is read back into entry. An existing row keeps its omni-channel and its pin. Two first sightings of
-// one address at once make one row: the unique index on the address decides which. A row made
-// for a linked Stream user or number takes the omni-channel and pin of its partner's row under
-// the same agent, the older (joinPartner).
+// its id, is read back into entry. An existing row keeps its omni-channel and its pin. Two
+// first sightings of one address at once make one row: the unique index on the address decides
+// which. A row made for a linked Stream user or number takes the omni-channel and pin of its
+// partner's row under the same agent, the older (joinPartner).
 func (r *ContactMapEntries) Map(ctx context.Context, entry *ContactMapEntry) (created bool, err error) {
 	if err := entry.Validate(); err != nil {
 		return false, stack.Wrap(err)
