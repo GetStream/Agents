@@ -19,8 +19,8 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatinbound/tasks"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -661,7 +661,7 @@ func (d *chatInbounds) message(app int64, configID, source string) string {
 func (d *chatInbounds) messageAt(app int64, configID, source string, at time.Time) string {
 	marked := ""
 	if source != "" {
-		marked = fmt.Sprintf(`, %q: %s`, chatlog.SourceField, source)
+		marked = fmt.Sprintf(`, %q: %s`, conversation.SourceField, source)
 	}
 	return fmt.Sprintf(`{
   "type": "message.new",

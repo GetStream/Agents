@@ -43,7 +43,8 @@ func messageFromVoice(wire getstream.MessageResponse, voiceAgent string) (Messag
 		return Message{}, false
 	}
 	role := ""
-	switch wire.Custom["source"] {
+	source, _ := SourceOf(wire.Custom)
+	switch source {
 	case "agent":
 		if wire.User.ID != voiceAgent {
 			return Message{}, false
@@ -78,7 +79,7 @@ func messageFromVoice(wire getstream.MessageResponse, voiceAgent string) (Messag
 // user content. Its photos are kept as Files, which history tells the model were sent
 // (entryOf) without handing them over again: the reply to the message saw them.
 func messageFromThread(wire getstream.MessageResponse, thread bool) (Message, bool) {
-	if _, sourced := wire.Custom["source"]; !thread || sourced {
+	if _, sourced := SourceOf(wire.Custom); !thread || sourced {
 		return Message{}, false
 	}
 	return messageFromPerson(wire)

@@ -121,8 +121,8 @@ func (s *AppHooksSuite) TestTheAgentsOwnReplyInAChannelOfTheTypeIsNotAnswered() 
 	config := s.answeringIn("callouts")
 	channel := s.groupChannel("callouts", nil)
 	own := strings.Replace(s.groupMessage("callouts", channel, nil), `"user": {"id": "anya", "name": "Anya"}`,
-		fmt.Sprintf(`"user": {"id": %q, "name": "Rota"}, %q: "agent"`, config.ID, chatlog.SourceField), 1)
-	s.Require().Contains(own, chatlog.SourceField)
+		fmt.Sprintf(`"user": {"id": %q, "name": "Rota"}, %q: "agent"`, config.ID, conversation.SourceField), 1)
+	s.Require().Contains(own, conversation.SourceField)
 
 	s.Equal(http.StatusOK, s.fromApp(s.appPath("/v1/chat/hooks/stream"), own))
 

@@ -292,9 +292,39 @@ func (s *MessageHooksSuite) TestAMessageTheRouterWroteItselfReachesNoWorker() {
     "started_at": "2026-10-09T13:30:37Z",
     "thread_channel": "agent:thread-%[2]s"
   }
-}`, s.channelID, s.utils.uuid(), chatlog.SourceField)))
+}`, s.channelID, s.utils.uuid(), conversation.SourceField)))
 
 	s.nothingReaches(worker.Messages(), "the router's own card was handed to a worker")
+}
+
+// A customer's app may put its own "source" field on a message, and the agent answers it all
+// the same: only the router's own mark says a message is one the router wrote.
+func (s *MessageHooksSuite) TestAMessageWithTheCustomersOwnSourceReachesTheWorker() {
+	configID := s.holds()
+	s.ran(configID)
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+
+	s.Require().Equal(http.StatusOK, s.signedly("/v1/chat/hooks/stream", fmt.Sprintf(`{
+  "type": "message.new",
+  "cid": "agent:%[1]s",
+  "channel_id": "%[1]s",
+  "channel_type": "agent",
+  "message": {
+    "id": "message-%[2]s",
+    "text": "does the react sdk retry a failed upload?",
+    "user": {"id": "sam", "name": "Sam"},
+    "%[3]s": "crm"
+  }
+}`, s.channelID, s.utils.uuid(), conversation.LegacySourceField)))
+
+	select {
+	case message := <-worker.Messages():
+		s.Equal(s.channelID, message.ChannelID)
+		s.Equal("does the react sdk retry a failed upload?", message.Text)
+	case <-time.After(settleFor):
+		s.Fail("a message with the customer's own source never reached the worker")
+	}
 }
 
 func (s *MessageHooksSuite) TestAnUnsignedMessageIsRefused() {

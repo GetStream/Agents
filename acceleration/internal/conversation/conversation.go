@@ -568,6 +568,31 @@ func SessionCommandChannel(channelType, id string, custom map[string]any) bool {
 const TriggerField = "support_trigger"
 const SessionCommandTrigger = "session_commands"
 
+// SourceField marks every message the router writes into an agent channel, so the router never answers its own
+// messages. The name is the router's own because a customer's app may put a "source" field on a message it wants
+// answered.
+const SourceField = "stream_agents_source"
+
+// LegacySourceField is the old name of SourceField. The router still writes it with the same value, because
+// clients and Stream Chat's delivery filter still read it.
+const LegacySourceField = "source"
+
+// SetSource marks fields as written by the router, under both names.
+func SetSource(fields map[string]any, source any) {
+	fields[SourceField] = source
+	fields[LegacySourceField] = source
+}
+
+// SourceOf is the source a stored message was written with. A message stored before SourceField existed has
+// only LegacySourceField, so it is read when SourceField is missing.
+func SourceOf(custom map[string]any) (any, bool) {
+	if source, sourced := custom[SourceField]; sourced {
+		return source, true
+	}
+	source, sourced := custom[LegacySourceField]
+	return source, sourced
+}
+
 // RefusedField marks a reply the prompt injection screen refused. It is a field of its own
 // rather than a state, because a client waiting for a reply to settle knows the states it
 // settles in, and a refused reply has failed as far as it is concerned.
@@ -2547,7 +2572,8 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		return err
 	}
 	runtime := runtimeOf(wire)
-	fields := map[string]any{"text": text, "generating": m.FinishedAt == nil, "source": "agent", "support_message": metadata, "support_runtime": runtime}
+	fields := map[string]any{"text": text, "generating": m.FinishedAt == nil, "support_message": metadata, "support_runtime": runtime}
+	SetSource(fields, "agent")
 	if ui != nil {
 		fields["ai_ui"] = ui
 	}
@@ -2579,8 +2605,9 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 		fields["attachments"] = attachments
 	}
 	if op.Create {
-		custom := map[string]any{"source": "agent", "generating": m.FinishedAt == nil,
+		custom := map[string]any{"generating": m.FinishedAt == nil,
 			"support_message": metadata, "support_runtime": runtime}
+		SetSource(custom, "agent")
 		if m.ClientID != "" {
 			custom["client_id"] = m.ClientID
 		}

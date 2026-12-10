@@ -58,11 +58,12 @@ type messageEvent struct {
 			Role string `json:"role"`
 		} `json:"user"`
 		// Source is the one field of what the writer put on the message that matters here:
-		// chatlog.SourceField, which the agent writes on everything it stores. A hook carries
+		// conversation.SourceField, which the agent writes on everything it stores. A hook carries
 		// a message's custom fields at the top level of the message, beside its own, not
 		// under "custom" as the v2 API returns them (Stream Chat docs, «Webhook Events»,
 		// message.new; the classic GET /messages/{id} of an episode card shows the same).
-		Source json.RawMessage `json:"source"`
+		// A customer's own "source" field is not read, so their message is answered.
+		Source json.RawMessage `json:"stream_agents_source"`
 		// Attachments are what was sent with the message; a photo on a thread channel is
 		// answered (photos). Read by photos, one at a time, so an attachment of a shape
 		// nothing here expects costs only itself, not the message's text.
@@ -307,9 +308,9 @@ func chatHookAttribution(event messageEvent) routing.Attribution {
 //
 // Three things it is not. A message outside an agent's own channel: every message in the app
 // is delivered here, and a team's channel has nothing on the other end of it, unless an agent
-// config answers in channels of its type (addressedIn). A message
-// carrying a source: everything the agent stores does, whether it is speech it answered as
-// it was said or its own reply, and answering either is the agent talking to itself, the
+// config answers in channels of its type (addressedIn). A message carrying
+// conversation.SourceField: everything the agent stores does, whether it is speech it answered
+// as it was said or its own reply, and answering either is the agent talking to itself, the
 // voice recording it shows on a person's message included. And a message with no text, photo
 // or voice recording, such as a file or a video on its own, which nothing that answers here
 // reads.

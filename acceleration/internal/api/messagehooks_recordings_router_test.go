@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -155,7 +156,7 @@ func (s *MessageHooksSuite) TestARecordingOnAMessageTheAgentWroteIsNotHeard() {
 	since := time.Now().UTC()
 	var message map[string]any
 	s.Require().NoError(json.Unmarshal([]byte(s.recordedMessage(s.namesConfig(), "", s.recordingAt("hello "+s.utils.uuid()))), &message))
-	message["message"].(map[string]any)["source"] = "agent"
+	message["message"].(map[string]any)[conversation.SourceField] = "agent"
 	payload, err := json.Marshal(message)
 	s.Require().NoError(err)
 

@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
+	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -302,6 +304,25 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsForAMessageByAnotherUs
 
 		s.Nil(s.handed(s.deploymentChat(shared, c.by, true, c.heard+" "+uuid.NewString())), name)
 	}
+}
+
+// Defect: the agent's own replies in the chat count as somebody else's lines, so Anya reads none
+// of her cards once the agent answered her. A reply stored before the mark had its own name has
+// only the old name, and a newer one has the new name, and neither is a person's line.
+func (s *EpisodeReadingSuite) TestAChatSessionReadsCardsAfterTheAgentsRepliesUnderEitherName() {
+	s.at(-3600)
+	earlier := s.chatChannel("anya_123")
+	s.write(earlier, "anya_123", "my address is 1 Main St", nil)
+	s.summarize(s.chatEpisode("anya_123", earlier, 0), "Gave her address: 1 Main St.")
+	s.at(0)
+	chat := s.chatChannel("anya_123")
+	agent := strings.TrimPrefix(chat, "agent:")
+	s.write(chat, "anya_123", "hello", nil)
+	s.write(chat, agent, "Hi Anya, how can I help?", map[string]any{persistent.LegacySourceField: chatlog.SourceAgent})
+	s.write(chat, "anya_123", "is my cleaning still on?", nil)
+	s.write(chat, agent, "Let me check.", map[string]any{persistent.SourceField: chatlog.SourceAgent})
+
+	s.Len(s.handed(s.deploymentChat(chat, "anya_123", true, "thanks")), 1)
 }
 
 // Defect (R1.4): a hand-out that names nobody, as one a node from before it made, reads the

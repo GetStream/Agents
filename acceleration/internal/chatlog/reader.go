@@ -139,7 +139,7 @@ func (r *Reader) Transcript(ctx context.Context, read Read) ([]Spoken, error) {
 		if !read.To.IsZero() && line.At.After(read.To) {
 			continue
 		}
-		source, sourced := stored.Custom[SourceField]
+		source, sourced := conversation.SourceOf(stored.Custom)
 		marked := source == SourceAgent &&
 			(read.Writer == "" || stored.User.ID == read.Writer || stored.User.ID == read.Agent)
 		line.Agent = marked || (!sourced && read.Agent != "" && stored.User.ID == read.Agent)

@@ -48,7 +48,7 @@ const configField = "agent_config_id"
 // channel's own id, as a thread channel's does (channelbridge).
 const agentField = "support_agent_id"
 
-// The card's custom fields beside chatlog.SourceField (channels.md, «Fields of the card»).
+// The card's custom fields beside conversation.SourceField (channels.md, «Fields of the card»).
 const (
 	statusField        = "status"
 	startedAtField     = "started_at"
@@ -270,12 +270,12 @@ func (c *Cards) Write(ctx context.Context, opened Opened) error {
 	}
 	episode := opened.Episode
 	custom := map[string]any{
-		chatlog.SourceField: episode.Source,
-		statusField:         episode.Status,
-		startedAtField:      episode.StartedAt.UTC().Format(time.RFC3339),
-		threadChannelField:  episode.ThreadChannel,
-		episodeField:        episode.ID,
+		statusField:        episode.Status,
+		startedAtField:     episode.StartedAt.UTC().Format(time.RFC3339),
+		threadChannelField: episode.ThreadChannel,
+		episodeField:       episode.ID,
 	}
+	conversation.SetSource(custom, episode.Source)
 	if episode.CallID != "" {
 		custom[callIDField] = episode.CallID
 	}

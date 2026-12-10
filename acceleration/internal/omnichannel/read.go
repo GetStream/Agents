@@ -230,7 +230,7 @@ func (c *Cards) chatContact(ctx context.Context, reading Reading) (store.Contact
 		return store.ContactMapEntry{}, stack.Wrap(store.ErrNoContact)
 	}
 	for _, message := range window.Messages {
-		_, sourced := message.Custom[chatlog.SourceField]
+		_, sourced := conversation.SourceOf(message.Custom)
 		if from, _, _ := lineOf(message); (from == fromPerson || !sourced) && message.User.ID != reading.ChatUser {
 			return store.ContactMapEntry{}, stack.Wrap(store.ErrNoContact)
 		}
@@ -524,7 +524,7 @@ func lineOf(message getstream.MessageResponse) (string, string, bool) {
 		return "", "", false
 	}
 	text := message.Text
-	source, sourced := message.Custom[chatlog.SourceField]
+	source, sourced := conversation.SourceOf(message.Custom)
 	if note := conversation.ThreadPhotoNote(message.Attachments); !sourced && note != "" {
 		if text != "" {
 			text += "\n\n"
