@@ -6,15 +6,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -174,6 +178,24 @@ func (s *ConnectorScopeSubsetSuite) TestAConsentWhoseSubsetReadFailsIsRefused() 
 	s.Contains(string(body), `"code":"internal_error"`)
 }
 
+// A later revision that drops scopes.narrowable asks for every scope again, though the app's
+// subset is still stored, and its consent reads no subset: a read that would fail changes
+// nothing.
+func (s *ConnectorScopeSubsetSuite) TestARevisionThatTakesNoSubsetAsksForEveryScopeAndReadsNone() {
+	id := "slackcopy" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackCopy(id, 1, true)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(id), map[string]any{"scopes": []string{"chat:write"}}, nil))
+	narrowed := s.consentURLAt(id)
+	s.seedSlackCopy(id, 2, false)
+
+	whole := s.consentURLAt(id)
+	s.failQueries("connector_scope_subsets")
+
+	s.Equal(authorizeURLAsking("chat%3Awrite"), narrowed)
+	s.Equal(baseAuthorizeURL, whole)
+	s.Equal(baseAuthorizeURL, s.consentURLAt(id))
+}
+
 func (s *ConnectorScopeSubsetSuite) TestAnEmptyListIsRefused() {
 	s.refused(map[string]any{"scopes": []string{}}, "validation failed: expected array length >= 1 (body.scopes)",
 		map[string]string{"scopes": "expected array length >= 1"})
@@ -241,8 +263,12 @@ func (s *ConnectorScopeSubsetSuite) refusedAt(connector string, sent map[string]
 // consentURL starts a consent of a new app-owned slack connection and returns the authorize URL
 // its launch page sends the browser to, with state and code_challenge cut out.
 func (s *ConnectorScopeSubsetSuite) consentURL() string {
+	return s.consentURLAt("slack")
+}
+
+func (s *ConnectorScopeSubsetSuite) consentURLAt(connector string) string {
 	var created Connection
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
 	var started Authorization
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil, &started))
 	response := newBrowser(&s.RouterSuite, nil).post(started.LaunchURL, consentPublicURL, map[string]string{"handoff_token": started.HandoffToken})
@@ -253,6 +279,26 @@ func (s *ConnectorScopeSubsetSuite) consentURL() string {
 	}
 	s.Require().NoError(json.NewDecoder(response.Body).Decode(&answered))
 	return withoutNonces(answered.AuthorizationURL)
+}
+
+// seedSlackCopy seeds slack.yaml as the built-in id, at revision. It marks no revision broken,
+// since revision 1 has none before it. A built-in outlives the test, so each test takes an id
+// of its own.
+func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narrowable bool) {
+	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+	file := string(raw)
+	head, rest, found := strings.Cut(file, "\nbroken_revisions:\n")
+	s.Require().True(found)
+	_, tail, found := strings.Cut(rest, "\n# [proto]:3-5\n")
+	s.Require().True(found)
+	file = head + "\n# [proto]:3-5\n" + tail
+	file = strings.Replace(file, "\nid: slack\n", "\nid: "+id+"\n", 1)
+	file = regexp.MustCompile(`\nrevision: \d+\n`).ReplaceAllString(file, fmt.Sprintf("\nrevision: %d\n", revision))
+	if !narrowable {
+		file = strings.Replace(file, "  narrowable: true\n", "", 1)
+	}
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
 }
 
 func (s *ConnectorScopeSubsetSuite) connector(id string) Connector {
