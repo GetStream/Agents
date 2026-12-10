@@ -329,8 +329,8 @@ func (s *ConnectorScopeSubsetSuite) consentURLAt(connector string) string {
 }
 
 // seedSlackCopy seeds slack.yaml as the built-in id, at revision. It marks no revision broken,
-// since revision 1 has none before it. A built-in outlives the test, so each test takes an id
-// of its own.
+// since revision 1 has none before it. A built-in outlives the test unless it is deleted, so
+// each test takes an id of its own and the test deletes the definition when it ends.
 func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narrowable bool) {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)
@@ -346,6 +346,10 @@ func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narro
 		file = strings.Replace(file, "  narrowable: true\n", "", 1)
 	}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+	s.T().Cleanup(func() {
+		_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connector_definitions WHERE customer_id = ? AND id = ?", store.BuiltinCustomer, id)
+		s.NoError(err)
+	})
 }
 
 // stepUpURL begins a step-up on a new app-owned slack connection for the scopes the provider
