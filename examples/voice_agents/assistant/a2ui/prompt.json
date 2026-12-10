@@ -1,5 +1,5 @@
 {
-  "components": "../app/SwiftAssistant/UIComponents.json",
+  "components": "../UIComponents.json",
   "catalog_id": "getstream.io:app-catalog",
   "fence": "ui:a2ui@1.0",
   "keep": [

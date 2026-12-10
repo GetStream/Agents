@@ -1,4 +1,4 @@
-module github.com/GetStream/Vision-Agents/examples/voice_agents/swift_assistant/backend
+module github.com/GetStream/Vision-Agents/examples/voice_agents/assistant/backend
 
 go 1.25.0
 

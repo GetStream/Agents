@@ -1,4 +1,4 @@
-module github.com/GetStream/Vision-Agents/examples/voice_agents/swift_demo/configure
+module github.com/GetStream/Vision-Agents/examples/voice_agents/demo/configure
 
 go 1.25.0
 

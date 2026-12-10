@@ -10,7 +10,7 @@ import {
 } from "@stream-io/stream-agents-react";
 
 // The components are described once, for the iOS and Android apps too, beside the iOS app.
-import described from "../../swift_assistant/app/SwiftAssistant/UIComponents.json";
+import described from "../../assistant/UIComponents.json";
 import { Assistant } from "./assistant";
 import type { ChatScreen, ChatScreenSnapshot } from "./chatScreen";
 import { calendarDays } from "./reminders";
