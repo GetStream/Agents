@@ -161,3 +161,20 @@ func (s *SourceSuite) TestACopyOfAPersonsMessageGetsNoMark() {
 	s.NotContains(resent.Custom, SourceField)
 	s.NotContains(resent.Custom, LegacySourceField)
 }
+
+func (s *SourceSuite) TestACopyOfAPersonsMessageWithTheirOwnSourceGetsNoMark() {
+	held := store.AgentBranchMessage{OriginalMessageID: "question-1", AuthorID: "alice",
+		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{LegacySourceField: "web"}}}
+
+	resent := resentMessage(held, map[string]string{"question-1": "copy-1"})
+
+	s.NotContains(resent.Custom, SourceField)
+	s.Equal("web", resent.Custom[LegacySourceField], "the person's own field is kept as they wrote it")
+}
+
+func (s *SourceSuite) TestAThreadMessageWithAPersonsOwnSourceIsTheirs() {
+	message, ok := messageFromThread(s.wire("alice", map[string]any{LegacySourceField: "web"}), true)
+
+	s.Require().True(ok)
+	s.Equal("user", message.Role)
+}

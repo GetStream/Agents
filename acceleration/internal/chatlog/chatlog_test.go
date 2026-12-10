@@ -2178,3 +2178,24 @@ func (s *ChatLogSuite) TestALineStoredBeforeTheMarkHadItsOwnNameIsStillTheAgents
 	s.Require().Len(said, 1)
 	s.True(said[0].Agent)
 }
+
+// A customer's own "source" is no mark of the router's, so a line that carries one reads by its
+// author, as a line with no source does.
+func (s *ChatLogSuite) TestALineWithTheCustomersOwnSourceReadsByItsAuthor() {
+	chat := s.useChat()
+	for _, line := range []struct{ user, text string }{{"agent-1", "Your order ships today."}, {"alice", "Where is my order?"}} {
+		_, err := chat.Client.Chat().SendMessage(context.Background(), ChannelType, s.log.channel,
+			&getstream.SendMessageRequest{Message: getstream.MessageRequest{Text: &line.text, UserID: &line.user,
+				Custom: map[string]any{conversation.LegacySourceField: "web", generatingField: false}}})
+		s.Require().NoError(err)
+	}
+
+	said, err := NewReaderFromClient(chat.Client).Transcript(context.Background(), Read{Channel: s.log.channel, Agent: "agent-1"})
+
+	s.Require().NoError(err)
+	agent := map[string]bool{}
+	for _, line := range said {
+		agent[line.Speaker] = line.Agent
+	}
+	s.Equal(map[string]bool{"agent-1": true, "alice": false}, agent)
+}

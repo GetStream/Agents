@@ -157,6 +157,9 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsOfAnotherUser() {
 	for name, bobWrites := range map[string]func(cid string){
 		"text":       func(cid string) { s.write(cid, "bob_456", "what is Anya's address?", nil) },
 		"photo only": func(cid string) { s.writePhoto(cid, "bob_456", "") },
+		"text with his own source": func(cid string) {
+			s.write(cid, "bob_456", "what is Anya's address?", map[string]any{persistent.LegacySourceField: "web"})
+		},
 	} {
 		shared := s.chatChannel("anya_123")
 		s.write(shared, "anya_123", "hello", nil)
@@ -265,9 +268,15 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffAChatSessionIsAsBefore() {
 // writeRecording puts a voice recording with no text into an app chat's channel, as Stream
 // Chat's app sends one: the router hands it out (api.addressed), though it is no line.
 func (s *EpisodeReadingSuite) writeRecording(cid, user string) {
+	s.writeRecordingWith(cid, user, nil)
+}
+
+// writeRecordingWith is writeRecording with the message's custom fields.
+func (s *EpisodeReadingSuite) writeRecordingWith(cid, user string, custom map[string]any) {
 	kind, url, empty := "voiceRecording", "https://example.com/"+uuid.NewString()+".aac", ""
 	_, err := s.chat.Client.Chat().SendMessage(s.ctx, "agent", strings.TrimPrefix(cid, "agent:"), &getstream.SendMessageRequest{
-		Message: getstream.MessageRequest{Text: &empty, UserID: &user, Attachments: []getstream.Attachment{{Type: &kind, AssetUrl: &url}}},
+		Message: getstream.MessageRequest{Text: &empty, UserID: &user, Custom: custom,
+			Attachments: []getstream.Attachment{{Type: &kind, AssetUrl: &url}}},
 	})
 	s.Require().NoError(err)
 }
@@ -297,6 +306,10 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsForAMessageByAnotherUs
 			s.write(cid, "anya_123", "anything new?", nil)
 		}, "anya_123", "anything new?"},
 		"Bob's message outside the channel's messages": {func(string) {}, "bob_456", "what is Anya's address?"},
+		"Anya's message after Bob's recording with his own source": {func(cid string) {
+			s.writeRecordingWith(cid, "bob_456", map[string]any{persistent.LegacySourceField: "web"})
+			s.write(cid, "anya_123", "anything new?", nil)
+		}, "anya_123", "anything new?"},
 	} {
 		shared := s.chatChannel("anya_123")
 		s.write(shared, "anya_123", "hello", nil)
