@@ -434,23 +434,6 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderNoLongerListsIsNotLef
 // TestAGrantedToolTheConnectorLeavesOutSaysSo (AI-1394): whoami needs a scope the manifest's
 // scopes.list never asks for, so the connector hides it and a required binding that grants it
 // fails with a reason that names that, not a provider that stopped offering it.
-// narrowableConnection is the app's connection to a narrowable connector asking for read and
-// write, whose whoami needs write, holding a grant of granted.
-func (s *AttachConnectorsSuite) narrowableConnection(granted []string) string {
-	s.connectorID = "custom_crm_narrowable"
-	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "tool_sources:",
-		"scopes:\n  list: [read, write]\n  narrowable: true\ntool_sources:", 1) +
-		"    tools:\n      - name: whoami\n        needs_scopes: [write]\n"
-	manifest, err := core.ParseManifest([]byte(scoped))
-	s.Require().NoError(err)
-	definition, err := s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
-	s.Require().NoError(err)
-	s.revision = definition.Revision
-	app := s.connection("", "primary")
-	s.setState(app, func(state *core.CredentialState) { state.Scopes = granted })
-	return app
-}
-
 func (s *AttachConnectorsSuite) TestAGrantedToolTheConnectorLeavesOutSaysSo() {
 	s.connectorID = "custom_crm_scoped"
 	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "tool_sources:",
@@ -470,6 +453,23 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheConnectorLeavesOutSaysSo() {
 	s.ErrorContains(err, "tool_unavailable")
 	s.ErrorContains(err, "needs a scope the connector never asks for")
 	s.ErrorContains(hidden, "is not a tool this session can run", "no schema changed, so nothing says an admin must approve one")
+}
+
+// narrowableConnection is the app's connection to a narrowable connector asking for read and
+// write, whose whoami needs write, holding a grant of granted.
+func (s *AttachConnectorsSuite) narrowableConnection(granted []string) string {
+	s.connectorID = "custom_crm_narrowable"
+	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "tool_sources:",
+		"scopes:\n  list: [read, write]\n  narrowable: true\ntool_sources:", 1) +
+		"    tools:\n      - name: whoami\n        needs_scopes: [write]\n"
+	manifest, err := core.ParseManifest([]byte(scoped))
+	s.Require().NoError(err)
+	definition, err := s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+	s.Require().NoError(err)
+	s.revision = definition.Revision
+	app := s.connection("", "primary")
+	s.setState(app, func(state *core.CredentialState) { state.Scopes = granted })
+	return app
 }
 
 // TestANarrowableConnectorOffersOnlyTheToolsTheConnectionWasGranted: whoami needs write, which
