@@ -255,14 +255,15 @@ const Row = memo(({ row }: { row: MessageListRow }) => {
                 ui={context.ui}
               />
             ) : (
-              <>
+              <View style={styles.tail}>
+                <View />
                 {row.isThinking ? (
                   <Animated.View entering={THINKING_IN}>
                     <AIThinkingView />
                   </Animated.View>
                 ) : null}
                 <Footer showToolCalls={context.showToolCalls} state={context.offers.state} />
-              </>
+              </View>
             )}
           </AIUIErrorBoundary>
         </AIThinkingTurnContext.Provider>
@@ -275,7 +276,7 @@ const Row = memo(({ row }: { row: MessageListRow }) => {
       {...(onLayout ? { onLayout } : {})}
       style={[
         styles.row,
-        { paddingTop: row.kind === "entry" ? ROW_GAPS[row.position] : primitives.spacingMd },
+        row.kind === "entry" ? { paddingTop: ROW_GAPS[row.position] } : null,
         floor > 0 ? { minHeight: floor } : null,
         conversation?.row,
       ]}
@@ -389,4 +390,5 @@ const MessageListContent = ({
 const styles = StyleSheet.create({
   reply: { gap: 8 },
   row: { paddingHorizontal: primitives.spacingMd },
+  tail: { gap: primitives.spacingMd },
 });
