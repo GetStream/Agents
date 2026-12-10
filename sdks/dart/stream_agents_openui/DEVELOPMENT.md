@@ -26,9 +26,14 @@ Beyond the renames the copy script makes:
 - `lib/src/library/openui_translations.dart`: gains `uiActionUntitled` (`Continue`), which was
   Chat AI's `AITranslations.uiActionUntitled`; `lib/src/view/openui_view.dart` reads it there.
 - `lib/src/core/runtime/sort_key.dart` (new) and `builtins.dart`: `@Sort`'s key,
-  `openUISortKey`, is `stream_core`'s `normalizeStringForSort` inlined, with the `diacritic`
-  package's replacement map (BSD, its notice kept in the file), so `stream_core` is not a
-  dependency. It folds case and accents as before.
+  `openUISortKey`, is the package's own: it folds case, drops combining marks and folds Latin
+  letters by `lib/src/core/runtime/sort_key_table.g.dart`, keeping Japanese, Thai and the
+  letters only Vietnamese writes, as before. The table is generated from Unicode's data by
+  `sdks/dart/tool/generate_sort_key_table.py` (Python's `unicodedata`, no download): run
+  `uv run tool/generate_sort_key_table.py` in `sdks/dart` to regenerate it, and `--check` to
+  see whether the committed one is out of date. Unlike before, `ß` folds to `ss`, `ſ` to `s`,
+  `ĳ` to `ij`, more letters with a hook, curl or stroke fold to their base letter, and two
+  non-Latin characters (`ԉ`, `߀`) no longer fold.
 - `lib/src/library/support/openui_icon_map.dart`: Lucide names map to Material's rounded
   `Icons`, ported from Android's table (`sdks/kotlin/openui/.../icons/LucideIcons.kt`) and its
   category fallbacks, plus the names the source's table had that Android's lacks. The lookup
