@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -29,6 +30,81 @@ const (
 	aloneQueryTimeout = 10 * time.Second
 )
 
+// armedTimer is a replaceable time.AfterFunc timer guarded by a caller-held mutex.
+// Stopping or re-arming increments gen so a callback already firing ignores stale ticks.
+type armedTimer struct {
+	timer *time.Timer
+	gen   uint64
+}
+
+func (t *armedTimer) arm(d time.Duration, fn func(gen uint64)) {
+	t.stop()
+	gen := t.gen
+	t.timer = time.AfterFunc(d, func() { fn(gen) })
+}
+
+func (t *armedTimer) stop() {
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
+	t.gen++
+}
+
+func (t *armedTimer) current(gen uint64) bool {
+	return gen == t.gen
+}
+
+type aloneTimings struct {
+	timeout    time.Duration
+	pollEvery  time.Duration
+	retryAfter time.Duration
+}
+
+// voiceIdle tracks voice conversation inactivity and pauses while the agent is busy.
+// All fields are guarded by Session.mu.
+type voiceIdle struct {
+	timeout    time.Duration
+	active     bool
+	responding bool
+	tools      int
+	tasks      map[string]struct{}
+	anonTasks  int
+	timer      armedTimer
+}
+
+func (i *voiceIdle) busy() bool {
+	return i.responding || i.tools > 0 || len(i.tasks) > 0 || i.anonTasks > 0
+}
+
+func (i *voiceIdle) reset() {
+	i.active = false
+	i.responding = false
+	i.tools = 0
+	i.tasks = nil
+	i.anonTasks = 0
+	i.timer.stop()
+}
+
+func (i *voiceIdle) addTask(id string) {
+	if id == "" {
+		i.anonTasks++
+		return
+	}
+	if i.tasks == nil {
+		i.tasks = map[string]struct{}{}
+	}
+	i.tasks[id] = struct{}{}
+}
+
+func (i *voiceIdle) doneTask(id string) {
+	if id != "" {
+		delete(i.tasks, id)
+	} else if i.anonTasks > 0 {
+		i.anonTasks--
+	}
+}
+
 // CallSnapshot is who Stream's Video API reports is connected to a call right now.
 type CallSnapshot struct {
 	// Ended is true when the call no longer exists (404) or its session has ended.
@@ -52,10 +128,7 @@ func streamCallParticipants(client *getstream.Stream) CallParticipants {
 			}
 			return CallSnapshot{}, stack.Wrap(err)
 		}
-		if got == nil {
-			return CallSnapshot{Ended: true}, nil
-		}
-		if got.Data.Call.EndedAt != nil || (got.Data.Call.Session != nil && got.Data.Call.Session.EndedAt != nil) {
+		if got == nil || got.Data.Call.EndedAt != nil || (got.Data.Call.Session != nil && got.Data.Call.Session.EndedAt != nil) {
 			return CallSnapshot{Ended: true}, nil
 		}
 		participants := make([]stt.Participant, 0, len(got.Data.Participants))
@@ -100,37 +173,30 @@ type aloneMonitor struct {
 	callID      string
 	agentUserID string
 	query       CallParticipants
-	timeout     time.Duration
-	pollEvery   time.Duration
-	retryAfter  time.Duration
+	timings     aloneTimings
 
 	mu         sync.Mutex
 	stopped    bool
 	generation uint64
 	phase      alonePhase
-	timer      *time.Timer
-	armed      uint64
+	timer      armedTimer
 	checking   bool
 }
 
 func newAloneMonitor(s *Session, run *presence, spec Spec) *aloneMonitor {
-	if run == nil || s.callParticipants == nil || spec.CallID == "" || spec.Edge != nil {
+	if run == nil || s.callParticipants == nil || spec.CallID == "" || spec.Edge != nil || s.alone.timeout < 0 {
 		return nil
 	}
-	if s.aloneTimeout < 0 {
-		return nil
+	timings := aloneTimings{
+		timeout:    cmp.Or(s.alone.timeout, defaultAloneTimeout),
+		pollEvery:  defaultAlonePollInterval,
+		retryAfter: defaultAloneRetryInterval,
 	}
-	timeout := s.aloneTimeout
-	if timeout == 0 {
-		timeout = defaultAloneTimeout
+	if s.alone.pollEvery > 0 {
+		timings.pollEvery = s.alone.pollEvery
 	}
-	pollEvery := s.alonePollInterval
-	if pollEvery <= 0 {
-		pollEvery = defaultAlonePollInterval
-	}
-	retryAfter := s.aloneRetryInterval
-	if retryAfter <= 0 {
-		retryAfter = defaultAloneRetryInterval
+	if s.alone.retryAfter > 0 {
+		timings.retryAfter = s.alone.retryAfter
 	}
 	return &aloneMonitor{
 		session:     s,
@@ -139,60 +205,33 @@ func newAloneMonitor(s *Session, run *presence, spec Spec) *aloneMonitor {
 		callID:      spec.CallID,
 		agentUserID: spec.UserID,
 		query:       s.callParticipants,
-		timeout:     timeout,
-		pollEvery:   pollEvery,
-		retryAfter:  retryAfter,
+		timings:     timings,
 	}
 }
 
-// start arms the initial timer based on whether non-agent participants are already known.
-func (a *aloneMonitor) start(hasPeople bool) {
+// setOccupied transitions the monitor between periodic verification (hasPeople) and the alone
+// countdown (!hasPeople), serializing setIdleActive under a.mu against verify.
+func (a *aloneMonitor) setOccupied(hasPeople, bumpGen bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
 		return
 	}
+	if bumpGen {
+		a.generation++
+	}
+	a.armPhaseLocked(hasPeople)
+}
+
+func (a *aloneMonitor) armPhaseLocked(hasPeople bool) {
 	if hasPeople {
 		a.phase = phasePoll
-		a.armLocked(a.pollEvery)
-		a.session.setIdleActive(true)
-		return
+		a.timer.arm(a.timings.pollEvery, a.onTimer)
+	} else {
+		a.phase = phaseAloneCheck
+		a.timer.arm(a.timings.timeout, a.onTimer)
 	}
-	a.phase = phaseAloneCheck
-	a.armLocked(a.timeout)
-}
-
-// onParticipantJoined records that a non-agent joined, cancelling any pending alone-end timer
-// and switching to periodic verification. Serializes setIdleActive under a.mu against verify.
-func (a *aloneMonitor) onParticipantJoined() {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.stopped {
-		return
-	}
-	a.generation++
-	a.phase = phasePoll
-	a.armLocked(a.pollEvery)
-	a.session.setIdleActive(true)
-}
-
-// onParticipantLeft records that a non-agent left. When no non-agent remains, the full alone
-// timeout starts fresh and idle tracking pauses under a.mu so verify cannot race with it.
-func (a *aloneMonitor) onParticipantLeft(hasPeople bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.stopped {
-		return
-	}
-	a.generation++
-	if hasPeople {
-		a.phase = phasePoll
-		a.armLocked(a.pollEvery)
-		return
-	}
-	a.phase = phaseAloneCheck
-	a.armLocked(a.timeout)
-	a.session.setIdleActive(false)
+	a.session.setIdleActive(hasPeople)
 }
 
 // stop cancels any pending timer and prevents any in-flight verification from acting.
@@ -200,35 +239,22 @@ func (a *aloneMonitor) stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.stopped = true
-	a.armed++
-	if a.timer != nil {
-		a.timer.Stop()
-		a.timer = nil
-	}
+	a.timer.stop()
 }
 
-func (a *aloneMonitor) armLocked(d time.Duration) {
-	if a.timer != nil {
-		a.timer.Stop()
-	}
-	a.armed++
-	armed := a.armed
-	a.timer = time.AfterFunc(d, func() { a.onTimer(armed) })
-}
-
-func (a *aloneMonitor) onTimer(armed uint64) {
+func (a *aloneMonitor) onTimer(gen uint64) {
 	a.mu.Lock()
-	if a.stopped || armed != a.armed || a.checking {
+	if a.stopped || !a.timer.current(gen) || a.checking {
 		a.mu.Unlock()
 		return
 	}
 	a.checking = true
-	gen := a.generation
+	runGen := a.generation
 	phase := a.phase
 	a.mu.Unlock()
 
 	goroutine.Go(a.session.ctx, func() {
-		a.verify(a.session.ctx, gen, phase)
+		a.verify(a.session.ctx, runGen, phase)
 	})
 }
 
@@ -239,7 +265,6 @@ func (a *aloneMonitor) verify(ctx context.Context, gen uint64, phase alonePhase)
 
 	spec := a.session.Spec()
 	var end func(EndReason)
-	var shouldEnd bool
 
 	a.mu.Lock()
 	a.checking = false
@@ -250,50 +275,37 @@ func (a *aloneMonitor) verify(ctx context.Context, gen uint64, phase alonePhase)
 	if err != nil {
 		a.session.logger.Warn("could not verify call participants for alone check",
 			"session", a.session.id, "call", a.callID, "error", err)
+		delay := a.timings.pollEvery
 		if phase == phaseAloneCheck {
-			a.armLocked(a.retryAfter)
-		} else {
-			a.armLocked(a.pollEvery)
+			delay = a.timings.retryAfter
 		}
+		a.timer.arm(delay, a.onTimer)
 		a.mu.Unlock()
 		return
 	}
 
 	others := nonAgentParticipants(a.agentUserID, snapshot.Participants)
-	someoneConnected := !snapshot.Ended && (len(others) > 0 || snapshot.Anonymous > 0)
-
-	if someoneConnected {
+	if !snapshot.Ended && (len(others) > 0 || snapshot.Anonymous > 0) {
 		a.run.reconcilePeople(a.session, spec, others)
-		a.phase = phasePoll
-		a.armLocked(a.pollEvery)
-		a.session.setIdleActive(true)
+		a.armPhaseLocked(true)
 		a.mu.Unlock()
 		return
 	}
 
 	// Nobody else is connected according to Stream's API.
 	a.run.reconcilePeople(a.session, spec, nil)
-
-	if snapshot.Ended || phase == phaseAloneCheck {
-		a.stopped = true
-		a.armed++
-		if a.timer != nil {
-			a.timer.Stop()
-			a.timer = nil
-		}
-		shouldEnd = true
-		end = a.session.end
-		a.mu.Unlock()
-	} else {
+	if !snapshot.Ended && phase != phaseAloneCheck {
 		// Periodic poll caught a missed ParticipantLeft: start the full alone timeout now.
-		a.phase = phaseAloneCheck
-		a.armLocked(a.timeout)
-		a.session.setIdleActive(false)
+		a.armPhaseLocked(false)
 		a.mu.Unlock()
 		return
 	}
+	a.stopped = true
+	a.timer.stop()
+	end = a.session.end
+	a.mu.Unlock()
 
-	if shouldEnd && end != nil {
+	if end != nil {
 		end(TimeoutAlone)
 	}
 }
@@ -308,13 +320,27 @@ func nonAgentParticipants(agentUserID string, participants []stt.Participant) []
 	return others
 }
 
-// startAlone starts the alone-in-call monitor for run on a voice call, if Stream participant
-// verification is available.
-func (s *Session) startAlone(run *presence, spec Spec) {
-	monitor := newAloneMonitor(s, run, spec)
-	if monitor == nil {
+// startVoiceLimits begins the max-duration timer, alone-in-call monitor, and idle tracking
+// for an active voice run after Join succeeds.
+func (s *Session) startVoiceLimits(run *presence, spec Spec) {
+	s.mu.Lock()
+	if s.state != Closing && s.state != Ended {
+		s.voiceStartedAt = time.Now()
+		s.maxDurationTimer.stop()
+		if s.maxDuration > 0 {
+			s.maxDurationTimer.arm(s.maxDuration, s.maxDurationExpired)
+		}
+	}
+	s.mu.Unlock()
+
+	if spec.Edge != nil {
+		s.setIdleActive(true)
 		return
 	}
+	if run == nil {
+		return
+	}
+	monitor := newAloneMonitor(s, run, spec)
 	run.mu.Lock()
 	if run.retired {
 		run.mu.Unlock()
@@ -323,64 +349,30 @@ func (s *Session) startAlone(run *presence, spec Spec) {
 	run.alone = monitor
 	hasPeople := len(run.people) > 0
 	run.mu.Unlock()
-	monitor.start(hasPeople)
-}
-
-// startMaxDuration begins timing the current voice call against s.maxDuration.
-func (s *Session) startMaxDuration() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.state == Closing || s.state == Ended {
-		return
-	}
-	s.voiceStartedAt = time.Now()
-	s.stopMaxDurationLocked()
-	if s.maxDuration > 0 {
-		armed := s.maxDurationArmed
-		s.maxDurationTimer = time.AfterFunc(s.maxDuration, func() { s.maxDurationExpired(armed) })
+	if monitor != nil {
+		monitor.setOccupied(hasPeople, false)
+	} else if hasPeople {
+		s.setIdleActive(true)
 	}
 }
 
-// stopMaxDuration stops any active max-duration timer and clears voiceStartedAt.
-func (s *Session) stopMaxDuration() {
+// stopVoiceLimits clears voice-only timers when a session moves back to text.
+func (s *Session) stopVoiceLimits() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.voiceStartedAt = time.Time{}
-	s.stopMaxDurationLocked()
-}
-
-// stopMaxDurationLocked stops the max-duration timer and bumps its generation. Called holding s.mu.
-func (s *Session) stopMaxDurationLocked() {
-	if s.maxDurationTimer != nil {
-		s.maxDurationTimer.Stop()
-		s.maxDurationTimer = nil
-	}
-	s.maxDurationArmed++
-}
-
-// setMaxDurationValue updates the configured voice duration limit without arming a timer.
-// Used right before startMaxDuration during StartVoice so there is no window on the prior limit.
-func (s *Session) setMaxDurationValue(d time.Duration) {
-	if d < 0 {
-		return
-	}
-	seconds := int(d / time.Second)
-
-	s.labelMu.Lock()
-	s.spec.Limits.MaxDurationSeconds = &seconds
-	s.labelMu.Unlock()
-
-	s.mu.Lock()
-	if s.state != Closing && s.state != Ended {
-		s.maxDuration = d
-	}
-	s.mu.Unlock()
+	s.maxDurationTimer.stop()
+	s.idle.reset()
 }
 
 // SetMaxDuration updates the voice call's maximum duration limit. Zero means unlimited (cancels
 // any active timer). When voice is running and the new limit is already exceeded, the session
 // ends immediately.
 func (s *Session) SetMaxDuration(d time.Duration) {
+	s.setMaxDuration(d, true)
+}
+
+func (s *Session) setMaxDuration(d time.Duration, rearm bool) {
 	if d < 0 {
 		return
 	}
@@ -396,13 +388,13 @@ func (s *Session) SetMaxDuration(d time.Duration) {
 		return
 	}
 	s.maxDuration = d
-	s.stopMaxDurationLocked()
-	if s.voiceStartedAt.IsZero() || d == 0 {
+	if !rearm {
 		return
 	}
-	remaining := max(d-time.Since(s.voiceStartedAt), 0)
-	armed := s.maxDurationArmed
-	s.maxDurationTimer = time.AfterFunc(remaining, func() { s.maxDurationExpired(armed) })
+	s.maxDurationTimer.stop()
+	if !s.voiceStartedAt.IsZero() && d > 0 {
+		s.maxDurationTimer.arm(max(d-time.Since(s.voiceStartedAt), 0), s.maxDurationExpired)
+	}
 }
 
 // MaxDurationSeconds reports the active voice duration limit in seconds (0 = unlimited), or nil
@@ -424,15 +416,15 @@ func (s *Session) MaxDurationSeconds() *int {
 	return &seconds
 }
 
-func (s *Session) maxDurationExpired(armed uint64) {
+func (s *Session) maxDurationExpired(gen uint64) {
 	s.commandMu.Lock()
 	s.mu.Lock()
-	if s.state == Closing || s.state == Ended || armed != s.maxDurationArmed || s.voiceStartedAt.IsZero() {
+	if s.state == Closing || s.state == Ended || !s.maxDurationTimer.current(gen) || s.voiceStartedAt.IsZero() {
 		s.mu.Unlock()
 		s.commandMu.Unlock()
 		return
 	}
-	s.maxDurationTimer = nil
+	s.maxDurationTimer.timer = nil
 	end := s.end
 	s.mu.Unlock()
 	s.commandMu.Unlock()
@@ -447,48 +439,25 @@ func (s *Session) maxDurationExpired(armed uint64) {
 func (s *Session) setIdleActive(active bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state == Closing || s.state == Ended || s.maxIdleTimeout <= 0 {
-		s.idleActive = false
-		s.stopIdleLocked()
+	if s.state == Closing || s.state == Ended || !s.inVoice || s.idle.timeout <= 0 {
+		s.idle.active = false
+		s.idle.timer.stop()
 		return
 	}
-	if s.idleActive == active {
+	if s.idle.active == active {
 		return
 	}
-	s.idleActive = active
+	s.idle.active = active
 	if !active {
-		s.stopIdleLocked()
+		s.idle.timer.stop()
 		return
 	}
-	if !s.idleBusyLocked() {
-		s.armIdleLocked()
+	if !s.idle.busy() {
+		s.idle.timer.arm(s.idle.timeout, s.idleExpired)
 	}
 }
 
-// resetIdle clears all idle state when voice stops or a session closes.
-func (s *Session) resetIdle() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.resetIdleLocked()
-}
-
-func (s *Session) resetIdleLocked() {
-	s.idleActive = false
-	s.idleResponding = false
-	s.idleTools = 0
-	s.idleTasks = nil
-	s.idleAnonTasks = 0
-	s.stopIdleLocked()
-}
-
-// idleBusyLocked reports whether the agent is actively responding, running a tool, or waiting
-// on a delegated subagent task, during which the idle timer stays paused. Called holding s.mu.
-func (s *Session) idleBusyLocked() bool {
-	return s.idleResponding || s.idleTools > 0 || len(s.idleTasks) > 0 || s.idleAnonTasks > 0
-}
-
-// observeIdle resets or pauses the voice idle timer on conversation activity.
-func (s *Session) observeIdle(event Event) {
+func isIdleActivity(event Event) bool {
 	switch event.(type) {
 	case agent.Responding, agent.Responded, agent.Interrupted,
 		agent.Delegated, agent.TaskSettled, agent.TaskCancelled,
@@ -496,92 +465,56 @@ func (s *Session) observeIdle(event Event) {
 		agent.SpeechStarted, agent.SpeechStopped,
 		agent.Hearing, agent.Heard,
 		agent.ResponseDelta, agent.Said, agent.Speaking, agent.Spoke:
+		return true
 	default:
+		return false
+	}
+}
+
+// observeIdle resets or pauses the voice idle timer on conversation activity.
+func (s *Session) observeIdle(event Event) {
+	if !isIdleActivity(event) {
 		return
 	}
-
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state == Closing || s.state == Ended || s.maxIdleTimeout <= 0 || s.voiceStartedAt.IsZero() {
+	if s.state == Closing || s.state == Ended || !s.inVoice || s.idle.timeout <= 0 {
 		return
 	}
 	switch e := event.(type) {
 	case agent.Responding:
-		s.idleResponding = true
-		s.stopIdleLocked()
+		s.idle.responding = true
 	case agent.Responded, agent.Interrupted:
-		s.idleResponding = false
-		if s.idleActive && !s.idleBusyLocked() {
-			s.armIdleLocked()
-		}
+		s.idle.responding = false
 	case agent.Delegated:
-		if e.TaskID != "" {
-			if s.idleTasks == nil {
-				s.idleTasks = map[string]struct{}{}
-			}
-			s.idleTasks[e.TaskID] = struct{}{}
-		} else {
-			s.idleAnonTasks++
-		}
-		s.stopIdleLocked()
+		s.idle.addTask(e.TaskID)
 	case agent.TaskSettled:
-		if e.TaskID != "" {
-			delete(s.idleTasks, e.TaskID)
-		} else if s.idleAnonTasks > 0 {
-			s.idleAnonTasks--
-		}
-		if s.idleActive && !s.idleBusyLocked() {
-			s.armIdleLocked()
-		}
+		s.idle.doneTask(e.TaskID)
 	case agent.TaskCancelled:
-		if e.TaskID != "" {
-			delete(s.idleTasks, e.TaskID)
-		} else if s.idleAnonTasks > 0 {
-			s.idleAnonTasks--
-		}
-		if s.idleActive && !s.idleBusyLocked() {
-			s.armIdleLocked()
-		}
+		s.idle.doneTask(e.TaskID)
 	case agent.ToolStarted:
-		s.idleTools++
-		s.stopIdleLocked()
+		s.idle.tools++
 	case agent.ToolRan:
-		if s.idleTools > 0 {
-			s.idleTools--
+		if s.idle.tools > 0 {
+			s.idle.tools--
 		}
-		if s.idleActive && !s.idleBusyLocked() {
-			s.armIdleLocked()
-		}
-	default:
-		if s.idleActive && !s.idleBusyLocked() {
-			s.armIdleLocked()
-		}
+	}
+	if s.idle.busy() {
+		s.idle.timer.stop()
+	} else if s.idle.active {
+		s.idle.timer.arm(s.idle.timeout, s.idleExpired)
 	}
 }
 
-func (s *Session) armIdleLocked() {
-	s.stopIdleLocked()
-	armed := s.idleArmed
-	s.idleTimer = time.AfterFunc(s.maxIdleTimeout, func() { s.idleExpired(armed) })
-}
-
-func (s *Session) stopIdleLocked() {
-	if s.idleTimer != nil {
-		s.idleTimer.Stop()
-		s.idleTimer = nil
-	}
-	s.idleArmed++
-}
-
-func (s *Session) idleExpired(armed uint64) {
+func (s *Session) idleExpired(gen uint64) {
 	s.commandMu.Lock()
 	s.mu.Lock()
-	if s.state == Closing || s.state == Ended || armed != s.idleArmed || !s.idleActive || s.idleBusyLocked() {
+	if s.state == Closing || s.state == Ended || !s.idle.timer.current(gen) || !s.idle.active || s.idle.busy() {
 		s.mu.Unlock()
 		s.commandMu.Unlock()
 		return
 	}
-	s.idleTimer = nil
+	s.idle.timer.timer = nil
 	end := s.end
 	s.mu.Unlock()
 	s.commandMu.Unlock()

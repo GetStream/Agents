@@ -335,7 +335,7 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		localSlots:    map[string]int{},
 		conversations: options.Conversations,
 	}
-	if options.Live != nil {
+	if options.Live != nil && options.Live.Redis() != nil {
 		manager.concurrencySlots = concurrency.New(options.Live.Redis(), nil)
 	}
 	if options.Conversations != nil && options.Store != nil {
@@ -633,6 +633,20 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		spec.Tools = slices.DeleteFunc(slices.Clone(spec.Tools), func(tool harness.Tool) bool { return !loading.grouped(tool.Name) })
 	}
 
+	// Enforce max_concurrent before opening Stream channels or taking call holds so refused
+	// requests leave no orphaned resources. Only a request that may free a predecessor's slot
+	// via takeOver or supersede defers rejection until after those run.
+	releaseSlot, slotTaken := m.takeSessionSlot(ctx, spec)
+	if !slotTaken && !(spec.PersistConversation && spec.ConversationID != "") && !m.hasSameSeat(spec) {
+		return nil, stack.Wrap(ErrConcurrencyLimited)
+	}
+	slotHeldBySession := false
+	defer func() {
+		if slotTaken && !slotHeldBySession {
+			releaseSlot()
+		}
+	}()
+
 	// The Stream app the session acts in is settled once, before anything is done there,
 	// and the whole session keeps it: its call, its transcript and the rows it writes.
 	stream, err := m.stream(ctx, spec, generated && spec.ownCall)
@@ -817,18 +831,11 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	m.supersede(spec)
 	m.think(ctx, &spec)
 
-	// After takeOver and supersede so a session replacing an unwatched conversation or a stale
-	// seat on the same call frees its predecessor's slot before checking the concurrency cap.
-	releaseSlot, allowed := m.takeSessionSlot(ctx, spec)
-	if !allowed {
-		return nil, stack.Wrap(ErrConcurrencyLimited)
-	}
-	slotHeldBySession := false
-	defer func() {
-		if !slotHeldBySession {
-			releaseSlot()
+	if !slotTaken {
+		if releaseSlot, slotTaken = m.takeSessionSlot(ctx, spec); !slotTaken {
+			return nil, stack.Wrap(ErrConcurrencyLimited)
 		}
-	}()
+	}
 
 	// Before the call is joined, so a required connector that cannot be used refuses the
 	// session rather than leaving it without the tools it was configured to need.
@@ -1049,13 +1056,16 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	// treats a missing edge as the conversation having no call rather than as a failure.
 	created.supersede = m.supersede
 	created.end = func(reason EndReason) { m.end(created, reason) }
+	created.inVoice = !spec.Text
 	created.maxDuration = spec.Limits.EffectiveMaxDuration()
-	created.maxIdleTimeout = spec.Limits.EffectiveMaxIdleTimeout()
+	created.idle.timeout = spec.Limits.EffectiveMaxIdleTimeout()
 	created.endCall = m.callEnder(stream)
 	created.callParticipants = m.callParticipants(stream)
-	created.aloneTimeout = m.options.AloneTimeout
-	created.alonePollInterval = m.options.AlonePollInterval
-	created.aloneRetryInterval = m.options.AloneRetryInterval
+	created.alone = aloneTimings{
+		timeout:    m.options.AloneTimeout,
+		pollEvery:  m.options.AlonePollInterval,
+		retryAfter: m.options.AloneRetryInterval,
+	}
 	created.machine.unreported = func() {
 		m.Machine(OwnerOf(created.Spec()).CustomerID, created.id, phone.MachineUnknown)
 	}
@@ -1308,11 +1318,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		return nil, stack.Wrap(err)
 	}
 	if !spec.Text {
-		created.startMaxDuration()
-		created.startAlone(run, spec)
-		if spec.Edge != nil {
-			created.setIdleActive(true)
-		}
+		created.startVoiceLimits(run, spec)
 	}
 
 	// If the call does not report its participants, or if the session is text only, the
@@ -1627,6 +1633,20 @@ func sharedWith(ctx context.Context, service *persistent.Service, owner, holder 
 
 // sameSeat reports whether two specs put the same agent in the same call. A text session
 // joins nothing, so it shares a seat with nobody.
+func (m *Manager) hasSameSeat(spec Spec) bool {
+	if spec.Text {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, found := range m.sessions {
+		if sameSeat(found.Spec(), spec) {
+			return true
+		}
+	}
+	return false
+}
+
 func sameSeat(existing, wanted Spec) bool {
 	return !existing.Text && !wanted.Text &&
 		existing.CustomerID == wanted.CustomerID &&

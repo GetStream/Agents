@@ -49,9 +49,9 @@ type presence struct {
 }
 
 // reconcilePeople updates run's known non-agent participants from an authoritative Stream API
-// snapshot so missed join or leave events stay in sync with reality. When non-agent
-// participants are discovered that local presence missed, held greetings and phone caller state
-// catch up too.
+// snapshot so missed join or leave events stay in sync with reality. Only newly discovered
+// participants trigger held greetings and phone caller tracking so unchanged periodic polls
+// never clear unrelated session timeouts (such as hangupTimeout after the agent left).
 func (run *presence) reconcilePeople(s *Session, spec Spec, others []stt.Participant) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -59,14 +59,19 @@ func (run *presence) reconcilePeople(s *Session, spec Spec, others []stt.Partici
 		return
 	}
 	next := make(map[string]struct{}, len(others))
+	var added []stt.Participant
 	for _, p := range others {
-		if p.ID != "" {
-			next[p.ID] = struct{}{}
+		if p.ID == "" {
+			continue
+		}
+		next[p.ID] = struct{}{}
+		if _, known := run.people[p.ID]; !known {
+			added = append(added, p)
 		}
 	}
 	run.people = next
-	if len(others) > 0 {
-		run.noteParticipantsLocked(s, spec, others)
+	if len(added) > 0 {
+		run.noteParticipantsLocked(s, spec, added)
 	}
 }
 
@@ -145,15 +150,7 @@ func (s *Session) untrack(held *agent.Agent) {
 	delete(s.runs, held)
 }
 
-// retire stops held's run from deciding the session's timeout. Called holding commandMu
-// once the session has moved off it.
-func (s *Session) retire(held *agent.Agent) {
-	s.presenceMu.Lock()
-	run := s.runs[held]
-	s.presenceMu.Unlock()
-	if run == nil {
-		return
-	}
+func (run *presence) retire() {
 	run.mu.Lock()
 	run.retired = true
 	alone := run.alone
@@ -161,6 +158,17 @@ func (s *Session) retire(held *agent.Agent) {
 	run.mu.Unlock()
 	if alone != nil {
 		alone.stop()
+	}
+}
+
+// retire stops held's run from deciding the session's timeout. Called holding commandMu
+// once the session has moved off it.
+func (s *Session) retire(held *agent.Agent) {
+	s.presenceMu.Lock()
+	run := s.runs[held]
+	s.presenceMu.Unlock()
+	if run != nil {
+		run.retire()
 	}
 }
 
@@ -173,14 +181,7 @@ func (s *Session) stopAllAlone() {
 	}
 	s.presenceMu.Unlock()
 	for _, run := range runs {
-		run.mu.Lock()
-		run.retired = true
-		alone := run.alone
-		run.alone = nil
-		run.mu.Unlock()
-		if alone != nil {
-			alone.stop()
-		}
+		run.retire()
 	}
 }
 
@@ -220,7 +221,7 @@ func (s *Session) observe(run *presence, event Event) {
 		run.people[reported.Participant.ID] = struct{}{}
 		run.noteParticipantsLocked(s, spec, []stt.Participant{reported.Participant})
 		if alone := run.alone; alone != nil {
-			notifyAlone = alone.onParticipantJoined
+			notifyAlone = func() { alone.setOccupied(true, true) }
 		} else {
 			active := true
 			idleChange = &active
@@ -236,7 +237,7 @@ func (s *Session) observe(run *presence, event Event) {
 		}
 		hasPeople := len(run.people) > 0
 		if alone := run.alone; alone != nil {
-			notifyAlone = func() { alone.onParticipantLeft(hasPeople) }
+			notifyAlone = func() { alone.setOccupied(hasPeople, true) }
 		} else if !hasPeople {
 			inactive := false
 			idleChange = &inactive

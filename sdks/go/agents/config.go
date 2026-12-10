@@ -405,20 +405,14 @@ func declareLimits(limits *LimitsSettings) (*acceleration.AgentLimits, error) {
 		}
 		declared.MaxConcurrent = &v
 	}
-	if limits.maxDurationSeconds != nil {
-		v := *limits.maxDurationSeconds
-		declared.MaxDurationSeconds = &v
-	} else if limits.MaxDuration != nil {
+	if limits.MaxDuration != nil {
 		seconds, err := parseLimitDuration(*limits.MaxDuration)
 		if err != nil {
 			return nil, fmt.Errorf("limits.max-duration: %w", err)
 		}
 		declared.MaxDurationSeconds = &seconds
 	}
-	if limits.maxIdleTimeoutSeconds != nil {
-		v := *limits.maxIdleTimeoutSeconds
-		declared.MaxIdleTimeoutSeconds = &v
-	} else if limits.MaxIdleTimeout != nil {
+	if limits.MaxIdleTimeout != nil {
 		seconds, err := parsePositiveLimitDuration(*limits.MaxIdleTimeout)
 		if err != nil {
 			return nil, fmt.Errorf("limits.max-idle-timeout: %w", err)

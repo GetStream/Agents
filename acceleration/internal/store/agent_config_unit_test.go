@@ -129,6 +129,13 @@ func TestAgentLimitsDefaultsAndZeroSemantics(t *testing.T) {
 		MaxIdleTimeoutSeconds: &idle,
 	}
 	require.False(t, unlimited.Empty())
+	require.True(t, unset.Equal(AgentLimits{}))
+	require.False(t, unset.Equal(unlimited))
+	require.True(t, unlimited.Equal(AgentLimits{
+		MaxConcurrent:         new(0),
+		MaxDurationSeconds:    new(0),
+		MaxIdleTimeoutSeconds: new(120),
+	}))
 	require.Equal(t, 0, unlimited.EffectiveMaxConcurrent())
 	require.Equal(t, time.Duration(0), unlimited.EffectiveMaxDuration())
 	require.Equal(t, 120*time.Second, unlimited.EffectiveMaxIdleTimeout())

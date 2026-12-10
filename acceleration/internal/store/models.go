@@ -341,6 +341,17 @@ func (l AgentLimits) Empty() bool {
 	return l.MaxConcurrent == nil && l.MaxDurationSeconds == nil && l.MaxIdleTimeoutSeconds == nil
 }
 
+// Equal reports whether l and other carry the same limits.
+func (l AgentLimits) Equal(other AgentLimits) bool {
+	return equalIntPtr(l.MaxConcurrent, other.MaxConcurrent) &&
+		equalIntPtr(l.MaxDurationSeconds, other.MaxDurationSeconds) &&
+		equalIntPtr(l.MaxIdleTimeoutSeconds, other.MaxIdleTimeoutSeconds)
+}
+
+func equalIntPtr(a, b *int) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
 // EffectiveMaxConcurrent is the concurrent session cap to enforce, with 0 meaning unlimited.
 func (l AgentLimits) EffectiveMaxConcurrent() int {
 	if l.MaxConcurrent == nil {

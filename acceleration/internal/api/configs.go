@@ -2502,25 +2502,24 @@ func (*AgentLimits) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.
 	return schema
 }
 
+func cloneInt(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
 // toStoreLimits turns wire limits into stored ones.
 func toStoreLimits(limits *AgentLimits) store.AgentLimits {
 	if limits == nil {
 		return store.AgentLimits{}
 	}
-	var stored store.AgentLimits
-	if limits.MaxConcurrent != nil {
-		v := *limits.MaxConcurrent
-		stored.MaxConcurrent = &v
+	return store.AgentLimits{
+		MaxConcurrent:         cloneInt(limits.MaxConcurrent),
+		MaxDurationSeconds:    cloneInt(limits.MaxDurationSeconds),
+		MaxIdleTimeoutSeconds: cloneInt(limits.MaxIdleTimeoutSeconds),
 	}
-	if limits.MaxDurationSeconds != nil {
-		v := *limits.MaxDurationSeconds
-		stored.MaxDurationSeconds = &v
-	}
-	if limits.MaxIdleTimeoutSeconds != nil {
-		v := *limits.MaxIdleTimeoutSeconds
-		stored.MaxIdleTimeoutSeconds = &v
-	}
-	return stored
 }
 
 // limitsOr is what a caller sent in place of stored: left out or null keeps stored limits,
@@ -2537,20 +2536,11 @@ func renderedLimits(stored store.AgentLimits) *AgentLimits {
 	if stored.Empty() {
 		return nil
 	}
-	rendered := &AgentLimits{}
-	if stored.MaxConcurrent != nil {
-		v := *stored.MaxConcurrent
-		rendered.MaxConcurrent = &v
+	return &AgentLimits{
+		MaxConcurrent:         cloneInt(stored.MaxConcurrent),
+		MaxDurationSeconds:    cloneInt(stored.MaxDurationSeconds),
+		MaxIdleTimeoutSeconds: cloneInt(stored.MaxIdleTimeoutSeconds),
 	}
-	if stored.MaxDurationSeconds != nil {
-		v := *stored.MaxDurationSeconds
-		rendered.MaxDurationSeconds = &v
-	}
-	if stored.MaxIdleTimeoutSeconds != nil {
-		v := *stored.MaxIdleTimeoutSeconds
-		rendered.MaxIdleTimeoutSeconds = &v
-	}
-	return rendered
 }
 
 // AgentScheduling is an agent's scheduled-task settings.

@@ -69,7 +69,27 @@ func (s *AgentLimitsSuite) TestLimitsSurviveCreatePatchAndSync() {
 		"limits": map[string]any{},
 	}, &cleared)
 	s.Require().Equal(http.StatusOK, status)
-	s.Nil(cleared.Limits, "empty limits object resets stored limits back to defaults")
+	// Syncing with limits sets them, omitting leaves them, and {} clears them even on matching hash.
+	var synced SyncAgentResult
+	status = s.serverClient.do(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name":   "voice-support",
+		"hash":   "v1",
+		"limits": map[string]any{"max_concurrent": 20, "max_duration_seconds": 600},
+	}, &synced)
+	s.Require().Equal(http.StatusOK, status)
+	s.Require().NotNil(synced.Config.Limits)
+	s.Equal(20, value(synced.Config.Limits.MaxConcurrent))
+	s.Equal(600, value(synced.Config.Limits.MaxDurationSeconds))
+
+	var clearedBySync SyncAgentResult
+	status = s.serverClient.do(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name":   "voice-support",
+		"hash":   "v1",
+		"limits": map[string]any{},
+	}, &clearedBySync)
+	s.Require().Equal(http.StatusOK, status)
+	s.False(clearedBySync.Unchanged, "clearing limits with {} must not be skipped on matching hash")
+	s.Nil(clearedBySync.Config.Limits)
 }
 
 func (s *AgentLimitsSuite) TestZeroMaxIdleTimeoutIsRefused() {

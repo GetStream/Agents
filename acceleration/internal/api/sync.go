@@ -373,8 +373,8 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	policyDiffers := body.RoutingPolicy != nil && string(*body.RoutingPolicy) != existing.RoutingPolicy
 	// The same holds for the definitions of a tool group and limits.
 	missingDefinitions := missesDefinitions(body.Tools, existing.ToolGroups)
-	missingLimits := body.Limits != nil && !toStoreLimits(body.Limits).Empty() && existing.Limits.Empty()
-	if found && existing.SyncHash == hash && !missingUI && !policyDiffers && !missingDefinitions && !missingLimits {
+	limitsDiffers := body.Limits != nil && !toStoreLimits(body.Limits).Equal(existing.Limits)
+	if found && existing.SyncHash == hash && !missingUI && !policyDiffers && !missingDefinitions && !limitsDiffers {
 		drifted, err := s.driftedSinceSync(ctx, customerID, existing.ID, body)
 		if err != nil {
 			return nil, err

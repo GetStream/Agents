@@ -298,30 +298,17 @@ type Session struct {
 	// that was moved or cleared while it was firing does not end the session.
 	timeout      *time.Timer
 	timeoutArmed uint64
-	// maxDuration bounds how long a voice call on this session may run; 0 is unlimited.
-	// voiceStartedAt is when the current voice call started; zero while held in writing.
-	// Guarded by s.mu, independent from s.timeout.
+	// Voice safety limits (alone, max duration, idle). Guarded by s.mu, independent from s.timeout.
+	inVoice          bool
 	maxDuration      time.Duration
 	voiceStartedAt   time.Time
-	maxDurationTimer *time.Timer
-	maxDurationArmed uint64
-	// maxIdleTimeout ends a voice call after no conversation activity while a participant is
-	// connected (or on a socket edge). Guarded by s.mu, independent from s.timeout.
-	maxIdleTimeout time.Duration
-	idleActive     bool
-	idleResponding bool
-	idleTools      int
-	idleTasks      map[string]struct{}
-	idleAnonTasks  int
-	idleTimer      *time.Timer
-	idleArmed      uint64
-	// endCall ends the call at Stream when TimeoutAlone or TimeoutMaxDuration ends the session.
+	maxDurationTimer armedTimer
+	idle             voiceIdle
+	// endCall ends the call at Stream when TimeoutAlone, TimeoutMaxDuration, or TimeoutIdle ends the session.
 	endCall func(ctx context.Context, spec Spec) error
 	// callParticipants queries Stream's Video API before ending a call for TimeoutAlone.
-	callParticipants   CallParticipants
-	aloneTimeout       time.Duration
-	alonePollInterval  time.Duration
-	aloneRetryInterval time.Duration
+	callParticipants CallParticipants
+	alone            aloneTimings
 	// end ends this session when its timeout is reached (Manager.end).
 	end func(EndReason)
 	// ended is why the session ended, the first reason given (noteEnd).
@@ -1899,6 +1886,7 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call, maxDuration *
 	closing = s.state == Closing || s.state == Ended
 	if !closing {
 		s.held.Store(fresh)
+		s.inVoice = voice
 	}
 	s.mu.Unlock()
 	if closing {
@@ -1922,16 +1910,11 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call, maxDuration *
 	s.labelMu.Unlock()
 	if voice {
 		if maxDuration != nil {
-			s.setMaxDurationValue(*maxDuration)
+			s.setMaxDuration(*maxDuration, false)
 		}
-		s.startMaxDuration()
-		s.startAlone(run, next)
-		if next.Edge != nil {
-			s.setIdleActive(true)
-		}
+		s.startVoiceLimits(run, next)
 	} else {
-		s.stopMaxDuration()
-		s.resetIdle()
+		s.stopVoiceLimits()
 	}
 	s.mu.Lock()
 	s.transcript = transcript
@@ -2227,9 +2210,10 @@ func (s *Session) close() error {
 	wasActive := s.state == Live || s.state == Retiring
 	s.state = Closing
 	s.stopTimeout()
-	s.stopMaxDurationLocked()
+	s.inVoice = false
 	s.voiceStartedAt = time.Time{}
-	s.resetIdleLocked()
+	s.maxDurationTimer.stop()
+	s.idle.reset()
 	if s.unwatched != nil {
 		s.unwatched.Stop()
 		s.unwatched = nil

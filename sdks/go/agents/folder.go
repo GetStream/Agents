@@ -605,34 +605,34 @@ type TransferDestination struct {
 // router's defaults (100 concurrent, 30m duration, 60s idle timeout); 0 means unlimited for
 // max-concurrent and max-duration, while max-idle-timeout must be positive (at least 1s).
 type LimitsSettings struct {
-	MaxConcurrent         *int
-	MaxDuration           *string
-	MaxIdleTimeout        *string
-	maxDurationSeconds    *int
-	maxIdleTimeoutSeconds *int
+	MaxConcurrent  *int
+	MaxDuration    *string
+	MaxIdleTimeout *string
 }
 
 // UnmarshalYAML reads limits by hand so both hyphenated and snake_case keys are accepted,
 // 0 is accepted as unlimited for max-concurrent/max-duration and refused for max-idle-timeout,
 // and any unknown or invalid value is refused with a clear message.
 func (settings *LimitsSettings) UnmarshalYAML(node *yaml.Node) error {
-	if node.ShortTag() == "!!null" {
-		*settings = LimitsSettings{}
-		return nil
-	}
 	if node.Kind != yaml.MappingNode {
 		return errors.New("limits is a mapping of max-concurrent, max-duration and max-idle-timeout")
 	}
 	var read LimitsSettings
-	var concurrentKey, durationKey, idleKey string
+	seen := map[string]string{}
+	mark := func(canon, key string) error {
+		if prev := seen[canon]; prev != "" {
+			return fmt.Errorf("limits cannot set both %s and %s", prev, key)
+		}
+		seen[canon] = key
+		return nil
+	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, value := node.Content[i].Value, node.Content[i+1]
 		switch key {
 		case "max-concurrent", "max_concurrent":
-			if concurrentKey != "" {
-				return fmt.Errorf("limits cannot set both %s and %s", concurrentKey, key)
+			if err := mark("max-concurrent", key); err != nil {
+				return err
 			}
-			concurrentKey = key
 			if value.ShortTag() == "!!null" {
 				continue
 			}
@@ -642,55 +642,41 @@ func (settings *LimitsSettings) UnmarshalYAML(node *yaml.Node) error {
 			}
 			read.MaxConcurrent = &n
 		case "max-duration", "max_duration":
-			if durationKey != "" {
-				return fmt.Errorf("limits cannot set both %s and %s", durationKey, key)
+			if err := mark("max-duration", key); err != nil {
+				return err
 			}
-			durationKey = key
 			if value.ShortTag() == "!!null" {
 				continue
 			}
-			if value.Kind != yaml.ScalarNode {
-				return fmt.Errorf("limits.%s must be a duration such as 30m, or 0 for unlimited", key)
-			}
-			switch value.ShortTag() {
-			case "!!int":
-				var n int
-				if value.Decode(&n) != nil || n != 0 {
-					return fmt.Errorf("limits.%s must be a duration such as 30m, or 0 for unlimited", key)
-				}
-				zeroStr := "0"
-				zero := 0
-				read.MaxDuration = &zeroStr
-				read.maxDurationSeconds = &zero
-			case "!!str":
-				seconds, err := parseLimitDuration(value.Value)
-				if err != nil {
+			var n int
+			switch {
+			case value.Kind == yaml.ScalarNode && value.ShortTag() == "!!int" && value.Decode(&n) == nil && n == 0:
+				zero := "0"
+				read.MaxDuration = &zero
+			case value.Kind == yaml.ScalarNode && value.ShortTag() == "!!str":
+				if _, err := parseLimitDuration(value.Value); err != nil {
 					return fmt.Errorf("limits.%s: %w", key, err)
 				}
 				raw := value.Value
 				read.MaxDuration = &raw
-				read.maxDurationSeconds = &seconds
 			default:
 				return fmt.Errorf("limits.%s must be a duration such as 30m, or 0 for unlimited", key)
 			}
 		case "max-idle-timeout", "max_idle_timeout":
-			if idleKey != "" {
-				return fmt.Errorf("limits cannot set both %s and %s", idleKey, key)
+			if err := mark("max-idle-timeout", key); err != nil {
+				return err
 			}
-			idleKey = key
 			if value.ShortTag() == "!!null" {
 				continue
 			}
 			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
 				return fmt.Errorf("limits.%s must be a positive duration such as 60s (cannot be 0)", key)
 			}
-			seconds, err := parsePositiveLimitDuration(value.Value)
-			if err != nil {
+			if _, err := parsePositiveLimitDuration(value.Value); err != nil {
 				return fmt.Errorf("limits.%s: %w", key, err)
 			}
 			raw := value.Value
 			read.MaxIdleTimeout = &raw
-			read.maxIdleTimeoutSeconds = &seconds
 		default:
 			return fmt.Errorf("%q is not a limits setting; max-concurrent, max-duration and max-idle-timeout are", key)
 		}
@@ -713,7 +699,7 @@ func parseLimitDuration(raw string) (int, error) {
 	if d == 0 {
 		return 0, nil
 	}
-	if d < time.Second || d%time.Second != 0 {
+	if d%time.Second != 0 {
 		return 0, fmt.Errorf("must be whole seconds (at least 1s), not %q", raw)
 	}
 	seconds := d / time.Second

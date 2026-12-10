@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 // write puts a file in a directory under the test's own temporary one.
@@ -1309,163 +1311,61 @@ func TestAnAgentDirectoryNamedRelativeToTheWorkingDirectoryKeepsItsLinks(t *test
 	}
 }
 
-func TestLimitsOmittedOrEmptyUsesDefaultsWithoutError(t *testing.T) {
-	for name, body := range map[string]string{
-		"omitted": "name: voice-support\nmode: voice\n",
-		"null":    "name: voice-support\nmode: voice\nlimits:\n",
+func TestLimitsParsedAndDeclared(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want *acceleration.AgentLimits
+	}{
+		{name: "omitted", yaml: "name: voice-support\nmode: voice\n", want: nil},
+		{name: "null", yaml: "name: voice-support\nmode: voice\nlimits:\n", want: nil},
+		{name: "empty resets defaults", yaml: "name: voice-support\nmode: voice\nlimits: {}\n", want: &acceleration.AgentLimits{}},
+		{
+			name: "partial",
+			yaml: "name: voice-support\nmode: voice\nlimits:\n  max-concurrent: 25\n",
+			want: &acceleration.AgentLimits{MaxConcurrent: intPtr(25)},
+		},
+		{
+			name: "hyphenated full",
+			yaml: "name: voice-support\nmode: voice\nlimits:\n  max-concurrent: 100\n  max-duration: 30m\n  max-idle-timeout: 60s\n",
+			want: &acceleration.AgentLimits{MaxConcurrent: intPtr(100), MaxDurationSeconds: intPtr(1800), MaxIdleTimeoutSeconds: intPtr(60)},
+		},
+		{
+			name: "snake_case with zero unlimited",
+			yaml: "name: voice-support\nmode: voice\nlimits:\n  max_concurrent: 0\n  max_duration: 0\n  max_idle_timeout: 2m\n",
+			want: &acceleration.AgentLimits{MaxConcurrent: intPtr(0), MaxDurationSeconds: intPtr(0), MaxIdleTimeoutSeconds: intPtr(120)},
+		},
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "voice-support")
-			write(t, root, "agent.yaml", body)
-
+			write(t, root, "agent.yaml", tc.yaml)
 			folder, err := Load(root)
 			if err != nil {
-				t.Fatalf("Load(%s) returned unexpected error: %v", name, err)
+				t.Fatalf("Load: %v", err)
 			}
-			declared, err := declareLimits(folder.Settings.Limits)
+			got, err := declareLimits(folder.Settings.Limits)
 			if err != nil {
-				t.Fatalf("declareLimits(%s) error: %v", name, err)
+				t.Fatalf("declareLimits: %v", err)
 			}
-			if declared != nil {
-				t.Fatalf("declareLimits(%s) = %+v, want nil (leave stored limits)", name, declared)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("declareLimits = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 
-	t.Run("empty mapping resets stored limits to defaults", func(t *testing.T) {
-		root := filepath.Join(t.TempDir(), "voice-support")
-		write(t, root, "agent.yaml", "name: voice-support\nmode: voice\nlimits: {}\n")
-
-		folder, err := Load(root)
-		if err != nil {
-			t.Fatalf("Load(empty) returned unexpected error: %v", err)
-		}
-		declared, err := declareLimits(folder.Settings.Limits)
-		if err != nil {
-			t.Fatalf("declareLimits(empty) error: %v", err)
-		}
-		if declared == nil || declared.MaxConcurrent != nil || declared.MaxDurationSeconds != nil || declared.MaxIdleTimeoutSeconds != nil {
-			t.Fatalf("declareLimits(empty) = %+v, want non-nil empty AgentLimits", declared)
-		}
-	})
-
-	t.Run("partial omits max-idle-timeout without error", func(t *testing.T) {
-		root := filepath.Join(t.TempDir(), "voice-support")
-		write(t, root, "agent.yaml", "name: voice-support\nmode: voice\nlimits:\n  max-concurrent: 25\n")
-
-		folder, err := Load(root)
-		if err != nil {
-			t.Fatalf("Load(partial) returned unexpected error: %v", err)
-		}
-		declared, err := declareLimits(folder.Settings.Limits)
-		if err != nil {
-			t.Fatalf("declareLimits(partial) error: %v", err)
-		}
-		if declared == nil {
-			t.Fatal("expected declareLimits to return non-nil")
-		}
-		if declared.MaxConcurrent == nil || *declared.MaxConcurrent != 25 {
-			t.Fatalf("max_concurrent = %v, want 25", declared.MaxConcurrent)
-		}
-		if declared.MaxDurationSeconds != nil {
-			t.Fatalf("max_duration_seconds = %v, want nil (default)", declared.MaxDurationSeconds)
-		}
-		if declared.MaxIdleTimeoutSeconds != nil {
-			t.Fatalf("max_idle_timeout_seconds = %v, want nil (default)", declared.MaxIdleTimeoutSeconds)
-		}
-	})
-
 	t.Run("programmatic invalid limits return error", func(t *testing.T) {
-		badDur := "not-a-duration"
-		if _, err := declareLimits(&LimitsSettings{MaxDuration: &badDur}); err == nil {
-			t.Fatal("expected error for invalid programmatic MaxDuration")
-		}
-		zeroIdle := "0s"
-		if _, err := declareLimits(&LimitsSettings{MaxIdleTimeout: &zeroIdle}); err == nil {
-			t.Fatal("expected error for zero programmatic MaxIdleTimeout")
-		}
-		neg := -1
-		if _, err := declareLimits(&LimitsSettings{MaxConcurrent: &neg}); err == nil {
-			t.Fatal("expected error for negative programmatic MaxConcurrent")
+		badDur, zeroIdle, neg := "not-a-duration", "0s", -1
+		for _, bad := range []*LimitsSettings{
+			{MaxDuration: &badDur},
+			{MaxIdleTimeout: &zeroIdle},
+			{MaxConcurrent: &neg},
+		} {
+			if _, err := declareLimits(bad); err == nil {
+				t.Fatalf("expected error for %+v", bad)
+			}
 		}
 	})
-}
-
-func TestLimitsSectionInAgentYAMLIsParsedAndDeclared(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "voice-support")
-	write(t, root, "agent.yaml", `name: voice-support
-mode: voice
-limits:
-  max-concurrent: 100
-  max-duration: 30m
-  max-idle-timeout: 60s
-`)
-
-	folder, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if folder.Settings.Limits == nil {
-		t.Fatal("expected limits to be parsed")
-	}
-	declared, err := declareLimits(folder.Settings.Limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if declared == nil {
-		t.Fatal("expected declareLimits to return non-nil")
-	}
-	if declared.MaxConcurrent == nil || *declared.MaxConcurrent != 100 {
-		t.Fatalf("max_concurrent = %v, want 100", declared.MaxConcurrent)
-	}
-	if declared.MaxDurationSeconds == nil || *declared.MaxDurationSeconds != 1800 {
-		t.Fatalf("max_duration_seconds = %v, want 1800", declared.MaxDurationSeconds)
-	}
-	if declared.MaxIdleTimeoutSeconds == nil || *declared.MaxIdleTimeoutSeconds != 60 {
-		t.Fatalf("max_idle_timeout_seconds = %v, want 60", declared.MaxIdleTimeoutSeconds)
-	}
-}
-
-func TestLimitsAcceptZeroAsUnlimitedForConcurrentAndDurationAndSnakeCaseAliases(t *testing.T) {
-	root := filepath.Join(t.TempDir(), "voice-support")
-	write(t, root, "agent.yaml", `name: voice-support
-mode: voice
-limits:
-  max_concurrent: 0
-  max_duration: 0
-  max_idle_timeout: 2m
-`)
-
-	folder, err := Load(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declared, err := declareLimits(folder.Settings.Limits)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if declared == nil {
-		t.Fatal("expected declareLimits to return non-nil")
-	}
-	if declared.MaxConcurrent == nil || *declared.MaxConcurrent != 0 {
-		t.Fatalf("max_concurrent = %v, want 0", declared.MaxConcurrent)
-	}
-	if declared.MaxDurationSeconds == nil || *declared.MaxDurationSeconds != 0 {
-		t.Fatalf("max_duration_seconds = %v, want 0", declared.MaxDurationSeconds)
-	}
-	if declared.MaxIdleTimeoutSeconds == nil || *declared.MaxIdleTimeoutSeconds != 120 {
-		t.Fatalf("max_idle_timeout_seconds = %v, want 120", declared.MaxIdleTimeoutSeconds)
-	}
-}
-
-func TestLimitsRefuseZeroMaxIdleTimeout(t *testing.T) {
-	for _, raw := range []string{"0", "\"0\"", "0s", "-5s"} {
-		root := filepath.Join(t.TempDir(), "voice-support")
-		write(t, root, "agent.yaml", "name: voice-support\nlimits:\n  max-idle-timeout: "+raw+"\n")
-		if _, err := Load(root); err == nil {
-			t.Fatalf("max-idle-timeout: %s should have been refused", raw)
-		}
-	}
 }
 
 func TestLimitsRefuseInvalidValuesAndUnknownKeys(t *testing.T) {
@@ -1476,6 +1376,10 @@ func TestLimitsRefuseInvalidValuesAndUnknownKeys(t *testing.T) {
 		{"negative concurrent", "limits:\n  max-concurrent: -1\n"},
 		{"negative duration", "limits:\n  max-duration: -10s\n"},
 		{"sub-second duration", "limits:\n  max-duration: 500ms\n"},
+		{"zero idle int", "limits:\n  max-idle-timeout: 0\n"},
+		{"zero idle string", "limits:\n  max-idle-timeout: \"0\"\n"},
+		{"zero idle duration", "limits:\n  max-idle-timeout: 0s\n"},
+		{"negative idle", "limits:\n  max-idle-timeout: -5s\n"},
 		{"unknown key", "limits:\n  max-foo: 10\n"},
 		{"duplicate concurrent", "limits:\n  max-concurrent: 10\n  max_concurrent: 20\n"},
 		{"duplicate duration", "limits:\n  max-duration: 10m\n  max_duration: 20m\n"},
