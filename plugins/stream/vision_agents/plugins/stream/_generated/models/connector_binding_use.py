@@ -6,28 +6,28 @@ from typing import Any, Self, TypeVar
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
-T = TypeVar("T", bound="LeftOutConnector")
+T = TypeVar("T", bound="ConnectorBindingUse")
 
 
 @_attrs_define
-class LeftOutConnector:
-    """A connector agent.yaml names that a sync left out, because the app has no connection by the id or label it names.
+class ConnectorBindingUse:
+    """A binding of an agent config that names a connector.
 
     Attributes:
-        connection (str): The connection id or label agent.yaml named, which no connection of the app has.
-        connector_id (str): The connector agent.yaml named, or the alias when it named none.
-        name (str): The alias agent.yaml gave the connector.
+        config_id (str): The agent config's id.
+        config_name (str): The agent config's name.
+        name (str): The alias the config binds the connector under.
     """
 
-    connection: str
-    connector_id: str
+    config_id: str
+    config_name: str
     name: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        connection = self.connection
+        config_id = self.config_id
 
-        connector_id = self.connector_id
+        config_name = self.config_name
 
         name = self.name
 
@@ -35,8 +35,8 @@ class LeftOutConnector:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
-                "connection": connection,
-                "connector_id": connector_id,
+                "config_id": config_id,
+                "config_name": config_name,
                 "name": name,
             }
         )
@@ -46,20 +46,20 @@ class LeftOutConnector:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        connection = d.pop("connection")
+        config_id = d.pop("config_id")
 
-        connector_id = d.pop("connector_id")
+        config_name = d.pop("config_name")
 
         name = d.pop("name")
 
-        left_out_connector = cls(
-            connection=connection,
-            connector_id=connector_id,
+        connector_binding_use = cls(
+            config_id=config_id,
+            config_name=config_name,
             name=name,
         )
 
-        left_out_connector.additional_properties = d
-        return left_out_connector
+        connector_binding_use.additional_properties = d
+        return connector_binding_use
 
     @property
     def additional_keys(self) -> list[str]:
