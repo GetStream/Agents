@@ -103,9 +103,9 @@ def sync_detailed(
     """Ask a connector's users for fewer scopes
 
      Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection gets only the tools that the scopes it was
-    granted cover. A consent made before keeps its grant until the user connects again. Only a connector
-    whose scopes_narrowable is true takes it.
+    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
+    both in this list and in the connection's grant. A consent made before keeps its grant until the
+    user connects again. Only a connector whose scopes_narrowable is true takes it.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -143,9 +143,9 @@ def sync(
     """Ask a connector's users for fewer scopes
 
      Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection gets only the tools that the scopes it was
-    granted cover. A consent made before keeps its grant until the user connects again. Only a connector
-    whose scopes_narrowable is true takes it.
+    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
+    both in this list and in the connection's grant. A consent made before keeps its grant until the
+    user connects again. Only a connector whose scopes_narrowable is true takes it.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -178,9 +178,9 @@ async def asyncio_detailed(
     """Ask a connector's users for fewer scopes
 
      Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection gets only the tools that the scopes it was
-    granted cover. A consent made before keeps its grant until the user connects again. Only a connector
-    whose scopes_narrowable is true takes it.
+    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
+    both in this list and in the connection's grant. A consent made before keeps its grant until the
+    user connects again. Only a connector whose scopes_narrowable is true takes it.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
@@ -216,9 +216,9 @@ async def asyncio(
     """Ask a connector's users for fewer scopes
 
      Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection gets only the tools that the scopes it was
-    granted cover. A consent made before keeps its grant until the user connects again. Only a connector
-    whose scopes_narrowable is true takes it.
+    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
+    both in this list and in the connection's grant. A consent made before keeps its grant until the
+    user connects again. Only a connector whose scopes_narrowable is true takes it.
 
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 

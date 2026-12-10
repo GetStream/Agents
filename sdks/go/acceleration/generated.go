@@ -15051,7 +15051,7 @@ type ClientInterface interface {
 
 	// SetConnectorScopeSubsetWithBody Ask a connector's users for fewer scopes
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -15062,7 +15062,7 @@ type ClientInterface interface {
 
 	// SetConnectorScopeSubset Ask a connector's users for fewer scopes
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -19557,7 +19557,7 @@ func (c *Client) DeleteConnectorScopeSubset(ctx context.Context, id string, reqE
 
 // SetConnectorScopeSubsetWithBody Ask a connector's users for fewer scopes
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -19578,7 +19578,7 @@ func (c *Client) SetConnectorScopeSubsetWithBody(ctx context.Context, id string,
 
 // SetConnectorScopeSubset Ask a connector's users for fewer scopes
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -39044,7 +39044,7 @@ type ClientWithResponsesInterface interface {
 
 	// SetConnectorScopeSubsetWithBodyWithResponse Ask a connector's users for fewer scopes
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -39055,7 +39055,7 @@ type ClientWithResponsesInterface interface {
 
 	// SetConnectorScopeSubsetWithResponse Ask a connector's users for fewer scopes
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 	//
 	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 	//
@@ -71713,7 +71713,7 @@ func (c *ClientWithResponses) DeleteConnectorScopeSubsetWithResponse(ctx context
 
 // SetConnectorScopeSubsetWithBodyWithResponse Ask a connector's users for fewer scopes
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //
@@ -71730,7 +71730,7 @@ func (c *ClientWithResponses) SetConnectorScopeSubsetWithBodyWithResponse(ctx co
 
 // SetConnectorScopeSubsetWithResponse Ask a connector's users for fewer scopes
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
 //
 // Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 //

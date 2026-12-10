@@ -100,9 +100,9 @@ scopes:
   # (internal/mcp/oauth.go:265-266 at cf62af0d).
   separator: ","
   # An app may ask its users for fewer of these scopes (PUT /v1/agents/connectors/slack/scopes),
-  # and a connection then gets only the tools its grant covers (tools below). Slack takes a
-  # shorter scope list, and a later consent adds scopes to the same token
-  # (https://docs.slack.dev/authentication/installing-with-oauth/, opened 2026-12-09).
+  # and a connection then gets only the tools whose scopes are in that list and in its grant
+  # (tools below). Slack takes a shorter scope list, and a later consent adds scopes to the
+  # same token (https://docs.slack.dev/authentication/installing-with-oauth/, opened 2026-12-09).
   narrowable: true
 capture:
   # The live token response, not [user]'s example. A consent through a real Slack app with
