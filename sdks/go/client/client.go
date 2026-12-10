@@ -19,7 +19,7 @@
 // what arrives here are the events saying so.
 //
 // Types written acceleration.* in this package's signatures come from the generated package
-// github.com/GetStream/Vision-Agents/sdks/go/acceleration, which is part of this module.
+// github.com/GetStream/Agents/sdks/go/acceleration, which is part of this module.
 // Import that path to name or build them; there is no sdks/go/generated/... package.
 package client
 
@@ -35,9 +35,9 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/Agents/sdks/go/acceleration"
+	"github.com/GetStream/Agents/sdks/go/stream"
+	"github.com/GetStream/Agents/sdks/go/tools"
 )
 
 // Client is the backend held once: where the router is, and who is calling it.
@@ -110,6 +110,18 @@ func (c *Client) SetUser(userID, token string) (*Client, error) {
 		return nil, err
 	}
 	return &Client{backend: resolved, watcher: c.watcher, tools: c.tools, logger: c.logger}, nil
+}
+
+// UserTokenOptions are the optional claims and lifetime on a token minted by CreateUserToken.
+type UserTokenOptions = stream.UserTokenOptions
+
+// CreateUserToken mints an HS256 JWT for one end user's device to hold, naming their team and
+// usage categories.
+//
+// The claims are fixed when it is signed, so a device holding it cannot move its own work to
+// another team or category. Server side only, because it is signed with the app's secret.
+func (c *Client) CreateUserToken(userID string, options UserTokenOptions) (string, error) {
+	return c.backend.UserToken(userID, options)
 }
 
 // ServerSide says whether this client speaks for the app itself rather than for one user.

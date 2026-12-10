@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/Agents/sdks/go/acceleration"
+	"github.com/GetStream/Agents/sdks/go/stream"
+	"github.com/GetStream/Agents/sdks/go/tools"
 )
 
 // backend is a stand-in for the acceleration router's configuration paths: enough of them
@@ -1273,13 +1273,94 @@ func TestSyncSendsTheToolGroups(t *testing.T) {
 		t.Fatalf("tools went as %+v", sent)
 	}
 	booking, refunds := (*sent)[0], (*sent)[1]
-	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil {
+	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil || booking.Definitions != nil {
 		t.Errorf("a group that says nothing more went as %+v", booking)
 	}
 	if refunds.Loading == nil || *refunds.Loading != acceleration.ToolLoadingDeferred ||
 		refunds.OutputRetention == nil || *refunds.OutputRetention != "30d" ||
 		!slices.Equal(refunds.Tools, []string{"refund_booking", "void_ticket"}) {
 		t.Errorf("refunds went as %+v", refunds)
+	}
+}
+
+func TestSyncSendsAToolGroupsDefinitionsWithTheirSchemaAsWritten(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", `tools:
+  - name: device
+    tools: [get_location, list_events]
+    definitions:
+      - name: get_location
+        description: Where the person is, as a city.
+        display_title: Checking your location
+        parameters:
+          type: object
+          properties:
+            purpose:
+              type: string
+              description: Why the location is needed.
+            accuracy: {type: integer, minimum: 1}
+          required: [purpose]
+          additionalProperties: false
+        approval:
+          title: Share your location?
+          message: Only your city is shared.
+          reason_argument: purpose
+          allow_title: Share
+          decline_title: Not now
+      - {name: list_events, description: The person's events for a day.}
+`)
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent, err := json.Marshal((*router.syncs[0].Tools)[0].Definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"approval":{"allow_title":"Share","decline_title":"Not now",` +
+		`"message":"Only your city is shared.","reason_argument":"purpose","title":"Share your location?"},` +
+		`"description":"Where the person is, as a city.","display_title":"Checking your location",` +
+		`"name":"get_location","parameters":{"additionalProperties":false,"properties":{` +
+		`"accuracy":{"minimum":1,"type":"integer"},` +
+		`"purpose":{"description":"Why the location is needed.","type":"string"}},` +
+		`"required":["purpose"],"type":"object"}},` +
+		`{"description":"The person's events for a day.","name":"list_events"}]`
+	if string(sent) != want {
+		t.Errorf("the definitions went as\n%s\nnot\n%s", sent, want)
+	}
+}
+
+func TestSyncSendsAnEmptyParametersObjectAsOne(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", `tools:
+  - name: device
+    tools: [get_location, list_events]
+    definitions:
+      - {name: get_location, description: Where the person is., parameters: {}}
+      - {name: list_events, description: The person's events.}
+`)
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent, err := json.Marshal((*router.syncs[0].Tools)[0].Definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"description":"Where the person is.","name":"get_location","parameters":{}},` +
+		`{"description":"The person's events.","name":"list_events"}]`
+	if string(sent) != want {
+		t.Errorf("the definitions went as\n%s\nnot\n%s", sent, want)
 	}
 }
 
@@ -2241,7 +2322,7 @@ func TestSyncSendsALeftOutEntryExactlyAtTheCaps(t *testing.T) {
 
 	router.mu.Lock()
 	defer router.mu.Unlock()
-	want := []acceleration.LeftOutConnector{{Name: alias, ConnectorId: connector, Connection: label}}
+	want := []acceleration.LeftOutConnector{{Name: alias, ConnectorId: connector, Connection: &label}}
 	if got := router.syncs[0].LeftOutConnectors; got == nil || !reflect.DeepEqual(*got, want) {
 		t.Errorf("left_out_connectors went as %+v", got)
 	}

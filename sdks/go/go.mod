@@ -1,4 +1,4 @@
-module github.com/GetStream/Vision-Agents/sdks/go
+module github.com/GetStream/Agents/sdks/go
 
 go 1.25.0
 
