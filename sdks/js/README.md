@@ -1157,8 +1157,9 @@ what moved.
   photos, voice note, UI action and effort.
 - **`connection`** is `idle` (with `startsImmediately: false`, until the first question or
   `open()`), `connecting`, `ready` or `failed` with a message for the person. `isOffline` says
-  the device lost its network, as its browser's `offline` event says (a first reading of none
-  is not believed), or that the router could not be reached; `retry()` opens the session again.
+  the device lost its network, as its browser's `offline` event, or the source given to
+  `setNetworkSource`, says (a first reading of none is not believed), or that the router could
+  not be reached; `retry()` opens the session again.
 - **`activeToolCalls`** are the calls of the answer the agent is working on, every one since the
   person last spoke: all of them until the agent starts to talk; then only those running, waiting
   on the person, or failed; none once the answer is done.
@@ -1203,6 +1204,17 @@ throws, the card shows `failed`, and when it answers false the answer is taken b
 
 `AgentSessionState.preview({ messages, status, reply })` has no session behind it, for a story,
 a test or a design review.
+
+**Views of your own.** The views `@stream-io/stream-agents-react` and
+`@stream-io/stream-agents-react-native` draw are built on what the `/react` entry has besides its
+hooks: the rows of a conversation (`useMessageListRows`), what its list offers a reply
+(`replyActionsOf`, `branchSwitchOf`), a reply typed out as it streams (`useStreamingMessage`), its
+reasoning, tool calls and sign-ins, the composer's state and send (`MessageComposerState`,
+`useComposerSend`), the generated UI's host (`AIUIHost`) and the default strings
+(`coreAgentStrings`). A view of your own, on the web or on React Native, can take the same and
+draw it its own way. `/react/a2ui` is the A2UI runtime both packages draw with, over the optional
+peer `@a2ui/web_core`, and `/react/a2ui-engine` its engine and renderer core without it, for a
+view that loads `@a2ui/web_core` only once a reply shows A2UI.
 
 ## A reply as it is heard
 
@@ -1428,6 +1440,20 @@ While the socket is away:
 - A tool that finishes, or an approval given, is sent once the socket is back.
 - The waits between dials double from half a second to 30 seconds, half of each random. A browser
   that comes back online, or a tab shown again, dials at once.
+- Where there is no browser to say whether the device has a network, as in React Native, nothing
+  is ever `offline` until something says so: `setNetworkSource` names what does, for every
+  session and conversation, the open ones included. `@stream-io/stream-agents-react-native` sets one from
+  `@react-native-community/netinfo` when the app has it. Say none only when the device knows: a
+  session dials nothing while it is told there is no network.
+
+  ```ts
+  import { setNetworkSource } from "@stream-io/stream-agents";
+
+  setNetworkSource({
+    offline: () => !connected,
+    subscribe: (changed) => onConnectivityChange(changed), // returns what stops it
+  });
+  ```
 - After five minutes it gives up: `disconnected` with `gave_up`, and the session ends. Carry the
   conversation on with `sessions.attach(session.id)`. `AgentChat` does that by itself on the next
   question.

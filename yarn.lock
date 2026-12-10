@@ -4893,12 +4893,15 @@ __metadata:
   peerDependencies:
     "@a2ui/web_core": ~0.15.0
     "@react-native-clipboard/clipboard": "*"
+    "@react-native-community/netinfo": "*"
     "@shopify/react-native-skia": ">=2.0.0"
     "@stream-io/stream-agents": ~0.9.0
     "@stream-io/video-react-native-sdk": ^1.48.0
     expo: ">=53.0.0"
+    expo-audio: "*"
     expo-clipboard: "*"
     expo-image-picker: "*"
+    expo-video: "*"
     react: ">=19"
     react-native: ">=0.80.0"
     react-native-gesture-handler: ">=2.18.0"
@@ -4907,6 +4910,7 @@ __metadata:
     react-native-reanimated: ">=3.16.0"
     react-native-safe-area-context: ">=5.4.1"
     react-native-svg: ">=15.8.0"
+    react-native-video: ">=6.18.0 <7.0.0"
     stream-chat: ^9.0.0 || ^10.0.2
     use-sync-external-store: ^1.5.0
     victory-native: ">=41.0.0"
@@ -4915,17 +4919,25 @@ __metadata:
       optional: true
     "@react-native-clipboard/clipboard":
       optional: true
+    "@react-native-community/netinfo":
+      optional: true
     "@shopify/react-native-skia":
       optional: true
     "@stream-io/video-react-native-sdk":
       optional: true
     expo:
       optional: true
+    expo-audio:
+      optional: true
     expo-clipboard:
       optional: true
     expo-image-picker:
       optional: true
+    expo-video:
+      optional: true
     react-native-image-picker:
+      optional: true
+    react-native-video:
       optional: true
     victory-native:
       optional: true
@@ -5001,6 +5013,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@stream-io/stream-agents@workspace:sdks/js"
   dependencies:
+    "@a2ui/web_core": "npm:~0.15.0"
     "@stream-io/logger": "npm:^2.1.0"
     "@stream-io/node-sdk": "npm:^0.9.8"
     "@stream-io/state-store": "npm:^1.4.0"
@@ -5020,11 +5033,14 @@ __metadata:
     ws: "npm:^8.23.1"
     zod: "npm:^4.6.7"
   peerDependencies:
+    "@a2ui/web_core": ~0.15.0
     "@stream-io/video-client": ^1.0.0
     react: ">=18"
     stream-chat: ^9.0.0 || ^10.0.2
     use-sync-external-store: ^1.5.0
   peerDependenciesMeta:
+    "@a2ui/web_core":
+      optional: true
     "@stream-io/video-client":
       optional: true
     react:
@@ -8239,7 +8255,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"expo-audio@npm:58.0.12":
+"expo-audio@npm:58.0.12, expo-audio@npm:~58.0.12":
   version: 58.0.12
   resolution: "expo-audio@npm:58.0.12"
   peerDependencies:
@@ -8530,6 +8546,17 @@ __metadata:
     react: "*"
     react-native: "*"
   checksum: 10c0/6ea62534ac156af30a43c0f3ae350787709894f68491758642930dee7e109d8d2ecdb094901405723b11eb85c091ae08a35f0386954f0834e60bc610ca7e910c
+  languageName: node
+  linkType: hard
+
+"expo-video@npm:~58.0.14":
+  version: 58.0.14
+  resolution: "expo-video@npm:58.0.14"
+  peerDependencies:
+    expo: "*"
+    react: "*"
+    react-native: "*"
+  checksum: 10c0/479c554dd4fa7fc408226935d5fed0e5a5a751fe2c3a8becca6b95b74bbaf22098f3dc93038f36a2e9a6278b1ef8819833123db7ab45fd28de11c69bf6f37281
   languageName: node
   linkType: hard
 
@@ -14322,12 +14349,14 @@ __metadata:
     "@types/react": "npm:~19.3.0"
     babel-preset-expo: "npm:~58.0.0"
     expo: "npm:^58.0.8"
+    expo-audio: "npm:~58.0.12"
     expo-clipboard: "npm:~58.0.3"
     expo-constants: "npm:~58.0.11"
     expo-image-manipulator: "npm:~58.0.14"
     expo-image-picker: "npm:~58.0.10"
     expo-linking: "npm:~58.0.12"
     expo-router: "npm:~58.0.18"
+    expo-video: "npm:~58.0.14"
     jest: "npm:~30.5.2"
     jest-expo: "npm:~58.0.14"
     react: "npm:19.3.0"

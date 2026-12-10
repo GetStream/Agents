@@ -37,10 +37,10 @@ React 19 and React Native 0.80 or later, and `stream-chat` 9 or 10. The package 
 npx expo install @stream-io/stream-agents @stream-io/stream-agents-react-native stream-chat \
   use-sync-external-store react-native-reanimated react-native-worklets react-native-gesture-handler \
   react-native-keyboard-controller react-native-safe-area-context react-native-svg \
-  expo-image-picker expo-clipboard
+  expo-image-picker expo-clipboard @react-native-community/netinfo
 ```
 
-`expo-image-picker` lets the composer attach photos and `expo-clipboard` lets a reply be copied; leave either out to go without. `npx expo install` adds the package's config plugin to `app.json` (check that `plugins` lists `@stream-io/stream-agents-react-native`). It turns on dictation, with the iOS usage texts and the Android permission it needs. Run the app with `npx expo run:ios` or `npx expo run:android`.
+`expo-image-picker` lets the composer attach photos, `expo-clipboard` lets a reply be copied, and `@react-native-community/netinfo` lets the conversation say the device is offline; leave any out to go without. Without NetInfo a lost network shows only as reconnecting, unless the app says where its network is read from with `setNetworkSource`. `npx expo install` adds the package's config plugin to `app.json` (check that `plugins` lists `@stream-io/stream-agents-react-native`). It turns on dictation, with the iOS usage texts and the Android permission it needs. Run the app with `npx expo run:ios` or `npx expo run:android`.
 
 In a React Native app without Expo, install with npm, use `react-native-image-picker` and `@react-native-clipboard/clipboard` in place of the Expo modules, and then:
 
@@ -175,6 +175,7 @@ Pass `approval` to have the person allow each call before it runs. See [Client-s
 - **Custom UI at any depth.** Theme the views with `AgentThemeProvider`, translate them with `AgentStringsProvider`, replace single slots with `componentFactory`, or build your own views on `AgentSessionState`.
 - **Connector sign-ins** open in the system's sign-in browser with `authSessionSignIn()`. See [Each user's account](https://getstream.io/agents/docs/connectors/each-user-account/?client=react-native).
 - **Charts in replies** draw with `@shopify/react-native-skia` and `victory-native` 42; without them a chart shows as its code.
+- **Video and audio in a reply's UI** play in place with `expo-video` or `react-native-video`, and `expo-audio` or `react-native-video`; without them each is a link that opens where the device plays it.
 - **Conversation history.** Query, search, pin, rename and fork sessions, and keep a guest's history before they sign up.
 
 The app only does what a device may: the agent's config, minting user tokens and moving a guest's history onto an account are your backend's, through a server SDK or the Stream CLI.
