@@ -594,8 +594,6 @@ func (s *EventForwardingSuite) TestAMessageAnAppPostedIsSkippedAndLoggedAtInfo()
 	s.NotContains(s.logged.String(), "synthetic-text-never-logged")
 }
 
-// https://docs.slack.dev/reference/events/url_verification: the handshake proves the router's
-// URL to Slack; the customer's URL is not Slack's to call.
 // A slack event from the app's own Slack app is the app's, so it reaches the app's slack
 // destinations as Slack sent it.
 func (s *EventForwardingSuite) TestAnEventOfTheAppsOwnSlackAppReachesItsSlackDestination() {
@@ -610,6 +608,8 @@ func (s *EventForwardingSuite) TestAnEventOfTheAppsOwnSlackAppReachesItsSlackDes
 	s.Equal(body, s.forwardedTo(target, 1)[0].body, "the raw body, byte for byte")
 }
 
+// https://docs.slack.dev/reference/events/url_verification: the handshake proves the router's
+// URL to Slack; the customer's URL is not Slack's to call.
 func (s *EventForwardingSuite) TestAURLVerificationIsNotForwarded() {
 	target := newDestination(s.T())
 	s.createDestination("slack_bot", target.URL, store.ForwardAll)
