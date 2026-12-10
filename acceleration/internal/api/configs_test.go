@@ -2161,7 +2161,7 @@ func (s *ConfigsSuite) TestAnAppNotMarkedInternalCannotBindTheInternalConnector(
 	for _, settings := range []store.AppSettings{{}, {InternalConnectors: new(false)}} {
 		s.useApp(s.data.createAppAdmitting(settings))
 		unknown := sessionInternal("crm")
-		unknown["connector_id"] = "internal_nothing_here"
+		unknown["connector_id"] = unknownInternalID
 
 		unknownStatus, unknownFailure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 			map[string]any{"name": "support", "connectors": []map[string]any{unknown}})
@@ -2170,7 +2170,7 @@ func (s *ConfigsSuite) TestAnAppNotMarkedInternalCannotBindTheInternalConnector(
 
 		s.Equal(http.StatusBadRequest, status)
 		s.Equal(unknownStatus, status)
-		s.Equal(strings.ReplaceAll(unknownFailure, "internal_nothing_here", internaltest.ID), failure, "the answer for an unknown id")
+		s.Equal(strings.ReplaceAll(unknownFailure, unknownInternalID, internaltest.ID), failure, "the answer for an unknown id")
 		var listed []AgentConfig
 		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs?name=support", nil, &listed))
 		s.Empty(listed, "nothing stored")

@@ -262,6 +262,10 @@ func (s *ConnectorsSuite) TestAnAppNotMarkedInternalNeitherListsNorReadsTheInter
 	}
 }
 
+// unknownInternalID is an id no connector has. The answer for it is compared with the answer for
+// the internal connector's id.
+const unknownInternalID = "internal_nothing_here"
+
 // An app not marked internal is told there is no such connector when it connects the internal
 // one, as for an id nobody has, and nothing is stored.
 func (s *ConnectorsSuite) TestAnAppNotMarkedInternalCannotConnectTheInternalConnector() {
@@ -269,12 +273,12 @@ func (s *ConnectorsSuite) TestAnAppNotMarkedInternalCannotConnectTheInternalConn
 		s.useApp(s.data.createAppAdmitting(settings))
 
 		status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(internaltest.ID))
-		unknownStatus, unknown := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned("internal_nothing_here"))
+		unknownStatus, unknown := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", appOwned(unknownInternalID))
 
 		s.Equal(http.StatusBadRequest, status)
 		s.Equal(unknownStatus, status)
 		s.Contains(failure, "no such connector")
-		s.Equal(strings.ReplaceAll(unknown, "internal_nothing_here", internaltest.ID), failure, "the answer for an unknown id")
+		s.Equal(strings.ReplaceAll(unknown, unknownInternalID, internaltest.ID), failure, "the answer for an unknown id")
 		var stored ConnectionPage
 		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?limit=200", nil, &stored))
 		s.Empty(stored.Items)
