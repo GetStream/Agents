@@ -1,22 +1,14 @@
 /**
- * Stream Chat for `session.chat()`, opted into by importing this once:
+ * Stream Chat support for `session.chat()`, `AgentChat` and `AgentSessionState`.
  *
- * ```ts
- * import "@stream-io/stream-agents/chat";
- * ```
- *
- * Its own entry point so `stream-chat` is resolved only for an app that asked for it.
+ * Uses the SDK's built-in lightweight Stream Chat v2 client (zero `stream-chat` dependency);
+ * apps that already hold a `stream-chat` 9 or 10 client can still share it via `client.use({ chat })`.
  */
 
-import * as streamChat from "stream-chat";
+import { LiteChatClient } from "./chat-client.js";
+import { registerChat } from "./stream.js";
 
-import { registerChat, type ChatConstructor, type ChatVersion } from "./stream.js";
-
-// `version` is exported from stream-chat 10.0.2 on, and not at all by 9. Read through a plain
-// object rather than as a named import, which 9 would fail to link and a bundler would warn on.
-const installed: { readonly StreamChat: ChatConstructor; readonly version?: ChatVersion } = streamChat;
-
-registerChat(installed.StreamChat, installed.version);
+registerChat(LiteChatClient, { major: 10 });
 
 export { LiveUI } from "./live-ui.js";
 export {

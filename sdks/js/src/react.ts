@@ -12,15 +12,13 @@
  * const { turns, activity } = useStateStore(session.state, shown);
  * ```
  *
- * Without a selector it answers the whole state, shown again on every change. It is the hook
- * of `@stream-io/state-store/react-bindings`, handed on so an app need not
- * depend on that package itself: the function only, never a copy of it. It needs
- * `use-sync-external-store` installed, reads a store in the browser only, and takes a selector
- * declared outside the component or memoised.
+ * Without a selector it answers the whole state, shown again on every change. It reads any
+ * `StateStore` with React 18's `useSyncExternalStore` directly, requiring no shim package, and
+ * takes a selector declared outside the component or memoised.
  */
 
-import { useStateStore } from "@stream-io/state-store/react-bindings";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { StateStore } from "@stream-io/state-store";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { AgentChat, type AgentChatMessage, type OpenAgentSession } from "./agent-chat.js";
 import { agentChatTransport, type AgentChatTransportOptions, type AgentTransport } from "./agent-chat-transport.js";
@@ -31,7 +29,64 @@ import type { CreateSessionOptions } from "./sessions.js";
 import type { SessionState, ToolCall } from "./state-types.js";
 import { Tools, type Tool } from "./tools.js";
 
-export { useStateStore };
+const noop = () => {};
+
+/**
+ * Subscribes a component to a `StateStore` using React 18's `useSyncExternalStore`.
+ *
+ * - With a `selector`, the component re-renders only when the selection changes (shallow
+ *   comparison, see `StateStore.doSelectionsEqual`) and the hook returns the selection. Keep the
+ *   selector reference stable: a new one re-subscribes.
+ * - Without a `selector`, the component re-renders on every store update and the hook returns the
+ *   whole state.
+ *
+ * Returns `undefined` while `store` is `undefined`.
+ */
+export function useStateStore<T extends Record<string, unknown>>(store: StateStore<T>): T;
+export function useStateStore<T extends Record<string, unknown>>(store: StateStore<T> | undefined): T | undefined;
+export function useStateStore<
+  T extends Record<string, unknown>,
+  O extends Readonly<Record<string, unknown> | readonly unknown[]>,
+>(store: StateStore<T>, selector: (v: T) => O): O;
+export function useStateStore<
+  T extends Record<string, unknown>,
+  O extends Readonly<Record<string, unknown> | readonly unknown[]>,
+>(store: StateStore<T> | undefined, selector: (v: T) => O): O | undefined;
+export function useStateStore<
+  T extends Record<string, unknown>,
+  O extends Readonly<Record<string, unknown> | readonly unknown[]>,
+>(store: StateStore<T> | undefined, selector?: (v: T) => O): T | O | undefined {
+  const wrappedSubscription = useCallback(
+    (onStoreChange: () => void) => {
+      if (!store) return noop;
+      return selector ? store.subscribeWithSelector(selector, onStoreChange) : store.subscribe(onStoreChange);
+    },
+    [store, selector],
+  );
+
+  const wrappedSnapshot = useMemo(() => {
+    let cachedTuple: [T, O] | undefined;
+
+    return () => {
+      const currentValue = store?.getLatestValue();
+
+      if (!currentValue || !selector) return currentValue;
+
+      if (cachedTuple && Object.is(cachedTuple[0], currentValue)) {
+        return cachedTuple[1];
+      }
+
+      const newlySelected = selector(currentValue);
+      const selection =
+        cachedTuple && StateStore.doSelectionsEqual(cachedTuple[1], newlySelected) ? cachedTuple[1] : newlySelected;
+
+      cachedTuple = [currentValue, selection];
+      return selection;
+    };
+  }, [store, selector]);
+
+  return useSyncExternalStore(wrappedSubscription, wrappedSnapshot, wrappedSnapshot);
+}
 
 const EMPTY_TURNS: readonly Turn[] = Object.freeze([]);
 const turnsOf = ({ turns }: SessionState) => ({ turns });
