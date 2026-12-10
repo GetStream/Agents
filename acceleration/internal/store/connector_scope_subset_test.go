@@ -65,3 +65,13 @@ func (s *StoreSuite) TestDeletingAScopeSubsetRemovesItAndAGoneOneIsNoError() {
 	_, err := s.store.ConnectorScopeSubsets.Get(s.ctx, "acme-app", "slack")
 	s.ErrorIs(err, ErrNoConnectorScopeSubset)
 }
+
+func (s *StoreSuite) TestDeletingAnotherConnectorsScopeSubsetLeavesThisOne() {
+	s.Require().NoError(s.store.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme-app", ConnectorID: "slack", Scopes: []string{"chat:write"}}))
+
+	s.Require().NoError(s.store.ConnectorScopeSubsets.Delete(s.ctx, "acme-app", "github"))
+
+	_, err := s.store.ConnectorScopeSubsets.Get(s.ctx, "acme-app", "slack")
+	s.NoError(err)
+}
