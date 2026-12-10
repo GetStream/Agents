@@ -137,9 +137,9 @@ const EntryView = ({ entry, offers, showToolCalls, thinkingSince, ui }: EntryVie
   if (!message) {
     return pending ? <UserMessage attachments={pending.attachments} message={pending.message} text={pending.text} /> : null;
   }
-  const { busy, state } = offers;
+  const { answering, state } = offers;
   if (message.role === "user") {
-    const canEdit = offers.actions.includes("edit") && !busy && state.canEdit(message);
+    const canEdit = offers.actions.includes("edit") && !answering && state.canEdit(message);
     return (
       <UserMessage
         attachments={entry.sentAttachments.length ? entry.sentAttachments : message.attachments}
@@ -348,14 +348,15 @@ const MessageListContent = ({
   const canShowUI = useMemo(() => (ui ? ui.canShow.bind(ui) : undefined), [ui]);
   const [clock] = useState(() => new AIThinkingClock());
   const { anchorKey, rows } = useMessageListRows({ canShowUI, clock, messages: all, status });
-  const busy = isAnswering(status) || isSwitchingBranch;
+  const answering = isAnswering(status);
+  const busy = answering || isSwitchingBranch;
 
   const latestTurnKey = useMemo(() => rows.find((row) => row.key === anchorKey)?.turnKey, [anchorKey, rows]);
   const turnFloor = useMemo<TurnFloor>(() => ({ heights: new Map(), turnKey: latestTurnKey }), [latestTurnKey]);
 
   const contextValue = useMemo<ListContextValue>(
-    () => ({ clock, offers: { actions, busy, ratings, state }, showToolCalls, turnFloor, ui, uiVersion }),
-    [actions, busy, clock, ratings, showToolCalls, state, turnFloor, ui, uiVersion],
+    () => ({ clock, offers: { actions, answering, busy, ratings, state }, showToolCalls, turnFloor, ui, uiVersion }),
+    [actions, answering, busy, clock, ratings, showToolCalls, state, turnFloor, ui, uiVersion],
   );
   const loadOlder = useCallback(() => state.loadOlderMessages(), [state]);
 
