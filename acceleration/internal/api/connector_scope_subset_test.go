@@ -122,6 +122,15 @@ func (s *ConnectorScopeSubsetSuite) TestTheConnectorReadShowsTheSubset() {
 	s.Len(connector.Scopes, 29, "scopes stays the full list")
 }
 
+// A failed read of the app's scopes fails the connector read. It never shows no subset instead.
+func (s *ConnectorScopeSubsetSuite) TestAConnectorReadWhoseSubsetReadFailsFails() {
+	s.failQueries("connector_scope_subsets")
+
+	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/slack", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+}
+
 // A second put replaces the subset, and a delete asks for every scope again.
 func (s *ConnectorScopeSubsetSuite) TestADeleteAsksForEveryScopeAgain() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil))

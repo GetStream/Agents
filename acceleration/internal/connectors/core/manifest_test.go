@@ -1094,6 +1094,30 @@ func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableAsksForItsListWhateverTheS
 	s.Equal(policy, policy.Offered([]string{"chat:write"}, []string{"chat:write"}))
 }
 
+// An app that asks for no subset is offered every tool the list covers, whatever the grant.
+func (s *ManifestSuite) TestWithoutASubsetTheGrantCutsNoTool() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal(policy, policy.Offered(nil, []string{"chat:write"}))
+}
+
+// A grant can hold more than the subset, so the tools follow the scopes both hold.
+func (s *ManifestSuite) TestASubsetOffersTheScopesItAndTheGrantBothHold() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Narrowable: true}
+
+	offered := policy.Offered([]string{"search:read", "chat:write"}, []string{"files:read", "chat:write", "search:read.im"})
+
+	s.Equal([]string{"chat:write"}, offered.List)
+}
+
+// A connection with no stored grant is unknown, not one granted nothing, so only the subset
+// cuts its tools.
+func (s *ManifestSuite) TestASubsetWithNoStoredGrantOffersTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Offered([]string{"chat:write"}, nil).List)
+}
+
 func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {
 	m, err := ParseManifest(minimal("scopes:\n  list: [chat:write]\n  narrowable: true\n"))
 	s.Require().NoError(err)

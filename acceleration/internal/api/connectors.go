@@ -562,12 +562,8 @@ func (s *Server) getConnector(ctx context.Context, request *getConnectorRequest)
 		return nil, err
 	}
 	shown := toConnector(definition, s.publicURL)
-	if definition.Manifest.Scopes.Narrowable {
-		subset, err := s.store.ConnectorScopeSubsets.Get(ctx, customerID, definition.ID)
-		if err != nil && !errors.Is(err, store.ErrNoConnectorScopeSubset) {
-			return nil, err
-		}
-		shown.ScopeSubset = subset.Scopes
+	if shown.ScopeSubset, err = s.store.ConnectorScopeSubsets.Asked(ctx, customerID, definition.ID, definition.Manifest.Scopes); err != nil {
+		return nil, err
 	}
 	if len(uses) > 0 {
 		boundBy := make([]ConnectorBindingUse, 0, len(uses))

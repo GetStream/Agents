@@ -313,16 +313,6 @@ func (p ScopePolicy) Offered(subset, granted []string) ScopePolicy {
 	return asked.Narrowed(granted)
 }
 
-// ForGrant is the policy a connection's tools are checked against, given the scopes it was
-// granted. A narrowable policy takes the grant as its list, so a tool that needs a scope the
-// grant lacks is left out (UnaskedScopes). An empty grant is unknown and keeps List.
-func (p ScopePolicy) ForGrant(granted []string) ScopePolicy {
-	if p.Narrowable && len(granted) > 0 {
-		p.List = granted
-	}
-	return p
-}
-
 // Meets reports whether scopes hold scope or a scope that covers it (CoveredBy).
 func (p ScopePolicy) Meets(scopes []string, scope string) bool {
 	return slices.Contains(scopes, scope) || slices.ContainsFunc(p.CoveredBy[scope], func(broader string) bool {

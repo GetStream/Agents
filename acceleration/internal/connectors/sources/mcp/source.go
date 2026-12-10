@@ -307,15 +307,15 @@ func sourceRule(m core.ResolvedManifest) *core.SourceRule {
 }
 
 // asked is listed without each tool the manifest says needs a scope its scopes.list never
-// asks for (AI-1394): no consent grants that scope, so a call could only be refused. On a
-// narrowable manifest, a scope the connection was not granted counts as never asked for
-// (core.ScopePolicy.ForGrant). Discover and Open both read the list through open, so a
-// validate, the tools it stores and a session never see such a tool.
+// asks for (AI-1394): no consent grants that scope, so a call could only be refused. When the
+// app asks for a subset of the list, a scope outside the subset or the connection's grant
+// counts as never asked for (core.ScopePolicy.Offered). Discover and Open both read the list
+// through open, so a validate, the tools it stores and a session never see such a tool.
 //
 // A tool named core.InstructionsPin is left out too, since its pin would be the one the
 // server's instructions are pinned in.
 func asked(b core.ResolvedBinding, rule *core.SourceRule, listed []*mcp.Tool) []*mcp.Tool {
-	scopes := b.Manifest.Scopes.ForGrant(b.Connection.GrantedScopes)
+	scopes := b.Manifest.Scopes.Offered(b.Connection.ScopeSubset, b.Connection.GrantedScopes)
 	return slices.DeleteFunc(listed, func(tool *mcp.Tool) bool {
 		return tool.Name == core.InstructionsPin || len(rule.UnaskedScopes(scopes, tool.Name)) > 0
 	})

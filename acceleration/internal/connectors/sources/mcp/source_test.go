@@ -163,10 +163,11 @@ func (s *SourceSuite) TestAToolWhoseScopeAnAskedScopeCoversIsListedAndOffered() 
 	s.Equal("crm__"+contracttest.ToolLarge, set.Tools()[0].Name)
 }
 
-// TestANarrowableConnectorListsOnlyTheToolsTheGrantCovers: echo needs channels:read and large
-// chat:write, and the connection was granted chat:write alone.
-func (s *SourceSuite) TestANarrowableConnectorListsOnlyTheToolsTheGrantCovers() {
-	binding := s.narrowable([]string{"chat:write"})
+// echo needs channels:read and large needs chat:write. The app asks for both, and the
+// connection was granted chat:write alone, so only large and broken, which needs nothing,
+// are listed and offered.
+func (s *SourceSuite) TestASubsetAndTheGrantCutTheListedTools() {
+	binding := s.narrowable([]string{"channels:read", "chat:write"}, []string{"chat:write"})
 
 	specs, err := s.source.Discover(s.ctx, binding)
 	s.Require().NoError(err)
@@ -182,24 +183,34 @@ func (s *SourceSuite) TestANarrowableConnectorListsOnlyTheToolsTheGrantCovers() 
 	s.Zero(s.provider.calls(contracttest.ToolEcho))
 }
 
-func (s *SourceSuite) TestANarrowableConnectorGrantedEveryScopeListsEveryTool() {
-	specs, err := s.source.Discover(s.ctx, s.narrowable([]string{"channels:read", "chat:write"}))
+// A grant can hold more than the app asks for, so echo, whose channels:read the app does not
+// ask for, stays out.
+func (s *SourceSuite) TestAGrantBeyondTheSubsetListsOnlyTheSubsetsTools() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable([]string{"chat:write"}, []string{"channels:read", "chat:write"}))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// A connection with no stored grant is unknown, so only the subset cuts its tools.
+func (s *SourceSuite) TestASubsetWithNoStoredGrantListsTheSubsetsTools() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable([]string{"chat:write"}, nil))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
+}
+
+// An app that asks for every scope keeps every tool, whatever the grant, as before subsets.
+func (s *SourceSuite) TestWithoutASubsetTheGrantHidesNoTool() {
+	specs, err := s.source.Discover(s.ctx, s.narrowable(nil, []string{"chat:write"}))
 
 	s.Require().NoError(err)
 	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
 }
 
-// A connection with no stored grant is unknown, so it keeps every tool scopes.list asks for.
-func (s *SourceSuite) TestANarrowableConnectorWithNoStoredGrantListsEveryTool() {
-	specs, err := s.source.Discover(s.ctx, s.narrowable(nil))
-
-	s.Require().NoError(err)
-	s.ElementsMatch([]string{contracttest.ToolEcho, contracttest.ToolLarge, contracttest.ToolBroken}, specNames(specs))
-}
-
-// Without scopes.narrowable the grant changes nothing: the tools follow scopes.list alone.
-func (s *SourceSuite) TestAConnectorThatIsNotNarrowableListsEveryToolWhateverTheGrant() {
-	binding := s.narrowable([]string{"chat:write"})
+// Without scopes.narrowable neither the subset nor the grant hides a tool.
+func (s *SourceSuite) TestAConnectorThatIsNotNarrowableListsEveryToolWhateverTheSubset() {
+	binding := s.narrowable([]string{"chat:write"}, []string{"chat:write"})
 	binding.Manifest.Scopes.Narrowable = false
 
 	specs, err := s.source.Discover(s.ctx, binding)
@@ -421,14 +432,15 @@ func (s *SourceSuite) unasked() core.ResolvedBinding {
 	return binding
 }
 
-// narrowable is the suite's binding on a narrowable manifest asking for channels:read, which
-// echo needs, and chat:write, which large needs, for a connection granted granted.
-func (s *SourceSuite) narrowable(granted []string) core.ResolvedBinding {
+// narrowable is the suite's binding on a manifest whose scopes.list holds channels:read, which
+// echo needs, and chat:write, which large needs. The app asks for subset, and the connection
+// was granted granted.
+func (s *SourceSuite) narrowable(subset, granted []string) core.ResolvedBinding {
 	binding := s.binding()
 	binding.Manifest.Scopes = core.ScopePolicy{List: []string{"channels:read", "chat:write"}, Narrowable: true}
 	binding.Manifest.ToolSources[0].Tools = append(binding.Manifest.ToolSources[0].Tools,
 		core.ToolRule{Name: contracttest.ToolLarge, NeedsScopes: []string{"chat:write"}})
-	binding.Connection.GrantedScopes = granted
+	binding.Connection.ScopeSubset, binding.Connection.GrantedScopes = subset, granted
 	return binding
 }
 

@@ -80,18 +80,35 @@ func (s *SlackSuite) TestEveryScopeAToolNeedsIsOneTheFullListAsksFor() {
 	}
 }
 
-// A grant of chat:write alone keeps the send tool and drops every tool that reads.
-func (s *SlackSuite) TestAGrantOfChatWriteKeepsOnlyTheSendTool() {
+// An app that asks for chat:write alone is offered only the send tool, even on a connection
+// whose grant holds every scope, as one on Stream's shared Slack app can.
+func (s *SlackSuite) TestASubsetOfChatWriteKeepsOnlyTheSendTool() {
+	s.Equal([]string{"slack_send_message"}, s.offered([]string{"chat:write"}, s.manifest.Scopes.List))
+	s.Equal([]string{"slack_send_message"}, s.offered([]string{"chat:write"}, nil))
+}
+
+// An app that asks for no subset keeps every tool, whatever the connection was granted.
+func (s *SlackSuite) TestWithoutASubsetAGrantOfChatWriteKeepsEveryTool() {
+	var every []string
+	for _, tool := range s.manifest.ToolSources[0].Tools {
+		every = append(every, tool.Name)
+	}
+
+	s.Equal(every, s.offered(nil, []string{"chat:write"}))
+}
+
+// offered is the tools slack.yaml names that a connection is offered when the app asks for
+// subset and the connection was granted granted.
+func (s *SlackSuite) offered(subset, granted []string) []string {
 	source := s.manifest.ToolSources[0]
-	granted := s.manifest.Scopes.ForGrant([]string{"chat:write"})
+	scopes := s.manifest.Scopes.Offered(subset, granted)
 	var kept []string
 	for _, tool := range source.Tools {
-		if len(source.UnaskedScopes(granted, tool.Name)) == 0 {
+		if len(source.UnaskedScopes(scopes, tool.Name)) == 0 {
 			kept = append(kept, tool.Name)
 		}
 	}
-
-	s.Equal([]string{"slack_send_message"}, kept)
+	return kept
 }
 
 // revision8 is slack.yaml at revision 8, as main stored it.
