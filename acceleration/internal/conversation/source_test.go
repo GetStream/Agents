@@ -95,6 +95,19 @@ func (s *SourceSuite) TestTheOwnNameIsTheRoutersWhateverItsValue() {
 	s.Equal(chattest.CustomersSource, source)
 }
 
+// A null or empty mark is still the router's: the router skips any message that has the key, so a
+// message it skipped must not read back as a person's turn.
+func (s *SourceSuite) TestAnEmptyOrNullMarkIsStillTheRouters() {
+	for name, mark := range map[string]any{"null": nil, "empty": ""} {
+		s.Run(name, func() {
+			source, sourced := SourceOf(map[string]any{SourceField: mark})
+
+			s.True(sourced)
+			s.Equal(mark, source)
+		})
+	}
+}
+
 func (s *SourceSuite) TestAMessageWithNeitherNameIsNotTheRouters() {
 	_, sourced := SourceOf(map[string]any{"generating": false})
 
