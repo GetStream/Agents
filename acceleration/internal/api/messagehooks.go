@@ -89,9 +89,8 @@ func (e messageEvent) bridged() bool {
 	return json.Unmarshal(e.Message.Bridged, &bridged) == nil && bridged
 }
 
-// routers is whether the router wrote the message, by its source fields as
-// conversation.SourceOf reads them. SourceField counts with any value, null included. A legacy
-// value that is not JSON counts as none.
+// routers is whether the router wrote the message, as conversation.SourceOf decides from its
+// two source fields. SourceField counts with any value, null included.
 func (e messageEvent) routers() bool {
 	custom := map[string]any{}
 	if len(e.Message.Source) > 0 {
@@ -326,8 +325,8 @@ func chatHookAttribution(event messageEvent) routing.Attribution {
 //
 // Three things it is not. A message outside an agent's own channel: every message in the app
 // is delivered here, and a team's channel has nothing on the other end of it, unless an agent
-// config answers in channels of its type (addressedIn). A message carrying
-// conversation.SourceField: everything the agent stores does, whether it is speech it answered
+// config answers in channels of its type (addressedIn). A message the router wrote, as
+// conversation.SourceOf decides: everything the agent stores is, whether it is speech it answered
 // as it was said or its own reply, and answering either is the agent talking to itself, the
 // voice recording it shows on a person's message included. And a message with no text, photo
 // or voice recording, such as a file or a video on its own, which nothing that answers here

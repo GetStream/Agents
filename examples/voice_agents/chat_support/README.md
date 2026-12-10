@@ -42,10 +42,15 @@ reach the agent that was on it:
   with the agent it keeps for that channel, starting one if there is none. The
   agent is given the channel, so its replies land back in the conversation.
 
-Either way the agent's own writing carries a `source` field, so the messages it
-stores are not mistaken for new questions and answered again.
+Either way the agent's own writing carries a `stream_agents_source` field, so the
+messages it stores are not mistaken for new questions and answered again. The router
+also writes the same value under `source`, because older clients still read that name.
 
-So `source` is a reserved custom field on an `agent` channel. The router answers no
-message that carries it, whatever its value, and logs nothing about it
-(`acceleration/internal/api/messagehooks.go`, `addressed`). A client that writes a
-person's message must not set `source` on it, or the message is never answered.
+So `stream_agents_source` is a reserved custom field on an `agent` channel. The router
+answers no message that carries it, whatever its value, and logs nothing about it
+(`acceleration/internal/api/messagehooks.go`, `addressed`). It also skips a message
+whose `source` holds a value the router writes there: `agent`, `speech`, or an episode
+card's `call`, `slack`, `imessage`, `sms`, `whatsapp` or `chat`, since older routers
+write only that name. A client may set `source` to any other value on a person's
+message, and the message is answered. A client must not set `stream_agents_source`,
+or the message is never answered.
