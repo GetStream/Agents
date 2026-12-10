@@ -756,8 +756,7 @@ func (s *ScheduledTasksSuite) placesACall(detect *bool) string {
 	return to
 }
 
-// The deployment's vendor accounts would refuse the call only after the router asked them, which
-// the caller read as a 503 call_not_confirmed: a call that might still ring.
+// The router refuses the call before a vendor is asked, so the caller does not get a 503 call_not_confirmed.
 func (s *ScheduledTasksSuite) TestACallToACountryTheVendorsDoNotCallIsRefused() {
 	s.placingCalls()
 	from := s.lineNumber()
