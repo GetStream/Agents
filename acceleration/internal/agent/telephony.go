@@ -234,8 +234,8 @@ type ToolReport struct {
 	// Client is set when the caller's own code ran the tool and failed it. What it said of the
 	// failure is the caller's, and can carry its users' data, so the line leaves it out.
 	Client bool
-	// Refused is set when the router answered the call itself and never sent it to the tool, so
-	// the line logs it as refused and not as answered.
+	// Refused is set when the router answered the call itself and never sent it to the tool.
+	// The line then logs the call as refused.
 	Refused bool
 }
 
