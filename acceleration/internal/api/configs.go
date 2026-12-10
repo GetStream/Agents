@@ -187,8 +187,8 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 		return nil, err
 	}
 	// A test copy is named after the config it copies, so a name the copied config holds from
-	// before the rule is let through on the copy too.
-	if copied.ID == "" || agentNameFits(copied.Name) {
+	// before the rule is let through on the copy too, and only on the copy's own name.
+	if copied.ID == "" || agentNameFits(copied.Name) || !testCopyNamed(config.Name, copied.Name) {
 		if failure, refused := agentNameRefusal(config.Name, ""); refused {
 			return nil, failure
 		}
@@ -2718,6 +2718,20 @@ var agentNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 // maxAgentNameLength is the longest name the dashboard writes.
 const maxAgentNameLength = 100
 
+// testCopySuffix ends the name the dashboard gives a test copy: <name>-test-<6 hex digits>,
+// with the name cut so the whole has 100 characters or fewer.
+var testCopySuffix = regexp.MustCompile(`-test-[0-9a-f]{6}$`)
+
+// testCopyNamed is whether name is the name the dashboard gives a test copy of a config named
+// copied.
+func testCopyNamed(name, copied string) bool {
+	suffix := testCopySuffix.FindStringIndex(name)
+	if suffix == nil || suffix[0] == 0 {
+		return false
+	}
+	return strings.HasPrefix(strings.TrimSpace(copied), name[:suffix[0]])
+}
+
 func agentNameFits(name string) bool {
 	return len(name) <= maxAgentNameLength && agentNamePattern.MatchString(name)
 }
@@ -2737,8 +2751,8 @@ func agentNameRefusal(name, was string) (APIError, bool) {
 
 // tagsRefusal refuses tags that every session of the agent would refuse as it starts
 // (routing.Tags.Validate in session.Spec.Normalize). A tag the config already held with the same
-// value is let through, as is a count no higher than the count it had, so a config stored before
-// the rule can still be saved (a sync warns: tagsWarning).
+// value is let through, as is a count over the limit but no higher than the count it had, so a
+// config stored before the rule can still be saved (a sync warns: tagsWarning).
 func tagsRefusal(tags, prior map[string]string) (APIError, bool) {
 	changed := routing.Tags{}
 	for key, value := range tags {
@@ -2746,7 +2760,13 @@ func tagsRefusal(tags, prior map[string]string) (APIError, bool) {
 			changed[key] = value
 		}
 	}
-	err := changed.Validate()
+	// Each changed tag is checked alone, so the count is checked only when it grew.
+	var err error
+	for _, key := range slices.Sorted(maps.Keys(changed)) {
+		if err = (routing.Tags{key: changed[key]}).Validate(); err != nil {
+			break
+		}
+	}
 	if err == nil && len(tags) > routing.TagLimit && len(tags) > len(prior) {
 		err = routing.Tags(tags).Validate()
 	}

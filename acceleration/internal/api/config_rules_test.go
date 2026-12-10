@@ -127,6 +127,17 @@ func (s *ConfigsSuite) TestAPatchThatAddsATagToAConfigWith16IsRefused() {
 	s.Contains(message, "the number of tags must be 16 or fewer")
 }
 
+func (s *ConfigsSuite) TestAPatchThatChangesEveryValueOfMoreThan16StoredTagsIsSaved() {
+	tags, sent := map[string]string{}, map[string]any{}
+	for i := range 17 {
+		tags[fmt.Sprintf("label%d", i)] = "x"
+		sent[fmt.Sprintf("label%d", i)] = "y"
+	}
+	id := s.storedWith(map[string]any{"name": "assistant"}, func(config *store.AgentConfig) { config.Tags = tags })
+
+	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id, map[string]any{"tags": sent}, nil))
+}
+
 func (s *ConfigsSuite) TestAPatchOfAnotherFieldKeepsMoreThan16StoredTags() {
 	tags := map[string]string{}
 	for i := range 17 {
@@ -354,6 +365,21 @@ func (s *ConfigsSuite) TestATestCopyOfAConfigWithAStoredNameThatCannotBeAFolderI
 	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "Customer Support-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
 	}, nil))
+}
+
+func (s *ConfigsSuite) TestATestCopyOfAConfigWithAStoredNameThatCannotBeAFolderIsHeldToTheRuleOnAnotherName() {
+	id := s.storedNamedCustomerSupport()
+
+	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "Customer Support", "tags": map[string]any{store.DraftOfTag: id},
+	})
+	otherStatus, otherMessage := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "Sales Team-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
+	})
+
+	s.Equal(http.StatusBadRequest, status, message)
+	s.Equal(nameRefusal, message)
+	s.Equal(http.StatusBadRequest, otherStatus, otherMessage)
 }
 
 func (s *ConfigsSuite) TestATestCopyOfAConfigWithACorrectNameIsHeldToTheRule() {
