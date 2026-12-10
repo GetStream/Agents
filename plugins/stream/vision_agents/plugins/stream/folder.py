@@ -3,10 +3,8 @@
 import hashlib
 import json
 import logging
-import math
 import os
 import re
-from collections.abc import Collection, Iterable
 from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,31 +179,6 @@ TOOL_LOADINGS = ("full", "summary", "deferred")
 
 
 @dataclass
-class ToolApprovalSettings:
-    """The question a person answers before a call of a function runs."""
-
-    title: str = ""
-    message: str = ""
-    reason_argument: str = ""
-    """The argument in which the model says why it wants the call."""
-    allow_title: str = ""
-    decline_title: str = ""
-
-
-@dataclass
-class ToolDefinitionSettings:
-    """The description, arguments, title and approval question of one function that a device runs."""
-
-    name: str
-    description: str = ""
-    parameters: dict[str, object] | None = None
-    """A JSON Schema object of the function's arguments. None when it takes none."""
-    display_title: str = ""
-    approval: ToolApprovalSettings | None = None
-    """The question a person answers before a call runs. None asks nothing."""
-
-
-@dataclass
 class ToolGroupSettings:
     """One group of the agent's functions, and how they are offered."""
 
@@ -216,8 +189,6 @@ class ToolGroupSettings:
     output_retention: str = ""
     """How long sessions keep what the group's tools were given and gave back: none, or a
     duration such as 30d. Empty is as long as the session."""
-    definitions: list[ToolDefinitionSettings] = field(default_factory=list)
-    """The definitions of functions in tools that a device runs, at most one for each name."""
 
 
 @dataclass
@@ -498,223 +469,13 @@ def write_stamp(path: Path, filename: str, fingerprint: str) -> None:
     stamp.write_text(json.dumps({"hash": fingerprint, "synced_at": synced_at}) + "\n")
 
 
-_YAML_BOOL = "tag:yaml.org,2002:bool"
-_YAML_INT = "tag:yaml.org,2002:int"
-_YAML_FLOAT = "tag:yaml.org,2002:float"
-_YAML_STR = "tag:yaml.org,2002:str"
-_YAML_NULL = "tag:yaml.org,2002:null"
-_YAML_MERGE = "tag:yaml.org,2002:merge"
-
-
-class _DefinitionResolver(yaml.resolver.BaseResolver):
-    """Plain scalars as the Go reader and the router read them: true and false are the only
-    booleans, and 1:30 and 2026-01-01 are text."""
-
-
-_DefinitionResolver.add_implicit_resolver(
-    _YAML_BOOL,
-    re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
-    list("tTfF"),
-)
-_DefinitionResolver.add_implicit_resolver(
-    _YAML_INT,
-    re.compile(r"^[-+]?(?:0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+|0[0-7_]*|[1-9][0-9_]*)$"),
-    list("-+0123456789"),
-)
-_DefinitionResolver.add_implicit_resolver(
-    _YAML_FLOAT,
-    re.compile(
-        r"^(?:[-+]?(?:\.[0-9][0-9_]*|[0-9][0-9_]*(?:\.[0-9_]*)?)(?:[eE][-+]?[0-9][0-9_]*)?"
-        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
-    ),
-    list("-+0123456789."),
-)
-_DefinitionResolver.add_implicit_resolver(
-    _YAML_NULL,
-    re.compile(r"^(?:~|null|Null|NULL|)$"),
-    ["~", "n", "N", ""],
-)
-_DefinitionResolver.add_implicit_resolver(_YAML_MERGE, re.compile(r"^(?:<<)$"), ["<"])
-
-_YAML_1_1 = yaml.resolver.Resolver()
-_YAML_CORE = _DefinitionResolver()
-_DEFINITION_TEXT = tuple(
-    key.name for key in fields(ToolDefinitionSettings) if key.type is str
-)
-_MAX_PARAMETER_LEVELS = 32
-_MAX_PARAMETER_VALUES = 65536
-_PAST_LEVELS = "levels"
-_PAST_VALUES = "values"
-_DEFINITIONS = "definitions"
-
-
-class _YamlRefusal(ValueError):
-    """A shape of `agent.yaml` that Go refuses, so Python refuses it with its line."""
-
-
-def _load_agent_yaml(path: Path, text: str) -> object:
-    """Read `agent.yaml` as `yaml.safe_load` does, except the `definitions` of each tool group.
-
-    Those are read as Go reads them, so a value means the same to every reader.
-    """
-    loader = yaml.SafeLoader(text)
-    try:
-        root = loader.get_single_node()
-        if root is None:
-            return None
-        for tools in _values(root, "tools"):
-            if not isinstance(tools, yaml.SequenceNode):
-                continue
-            for group in tools.value:
-                if not isinstance(group, yaml.MappingNode):
-                    continue
-                _refuse_merge(group)
-                _refuse_repeats(group, only=_DEFINITIONS)
-                for index, (key, value) in enumerate(group.value):
-                    if _is_key(key, _DEFINITIONS):
-                        group.value[index] = (key, _definitions_node(value))
-        return loader.construct_document(root)
-    except _YamlRefusal as refusal:
-        raise ValueError(f"{path}: {refusal}") from None
-    finally:
-        loader.dispose()
-
-
-def _refuse_repeats(node: yaml.MappingNode, only: str | None = None) -> None:
-    """Refuse a key given twice, as Go does, so the last one cannot quietly win."""
-    seen: set[tuple[str, str]] = set()
-    for key, _ in node.value:
-        if not isinstance(key, yaml.ScalarNode):
-            continue
-        if only is not None and key.value != only:
-            continue
-        identity = (key.tag, key.value)
-        if identity in seen:
-            raise _YamlRefusal(
-                f"line {key.start_mark.line + 1}: {key.value} is given twice. Keep one."
-            )
-        seen.add(identity)
-
-
-def _refuse_merge(node: yaml.MappingNode) -> None:
-    """Refuse `<<` where Go does, so merged keys cannot skip the checks on written ones."""
-    for key, _ in node.value:
-        if _is_merge(key):
-            raise _YamlRefusal(
-                f"line {key.start_mark.line + 1}: << is not read in a tool group, a tool"
-                " definition or an approval. Write the keys out."
-            )
-
-
-def _is_merge(key: yaml.Node) -> bool:
-    return isinstance(key, yaml.ScalarNode) and key.tag == _YAML_MERGE
-
-
-def _is_key(key: yaml.Node, name: str) -> bool:
-    return isinstance(key, yaml.ScalarNode) and key.value == name
-
-
-def _values(node: yaml.Node, name: str) -> list[yaml.Node]:
-    if not isinstance(node, yaml.MappingNode):
-        return []
-    found = [value for key, value in node.value if _is_key(key, name)]
-    if found:
-        return found
-    for key, value in node.value:
-        if _is_merge(key):
-            sources = value.value if isinstance(value, yaml.SequenceNode) else [value]
-            for source in sources:
-                found.extend(_values(source, name))
-    return found
-
-
-def _definitions_node(node: yaml.Node) -> yaml.Node:
-    """A copy of a group's definitions with every plain scalar read the way Go reads it."""
-    if not isinstance(node, yaml.SequenceNode):
-        return node
-    approval = {key.name for key in fields(ToolApprovalSettings)}
-    items = [
-        _mapping_node(item, {}, _DEFINITION_TEXT, {"approval": approval})
-        if isinstance(item, yaml.MappingNode)
-        else _scalars_node(item, {})
-        for item in node.value
-    ]
-    return yaml.SequenceNode(node.tag, items, node.start_mark, node.end_mark)
-
-
-def _mapping_node(
-    node: yaml.MappingNode,
-    seen: dict[int, yaml.Node],
-    text: Collection[str],
-    nested: dict[str, set[str]],
-) -> yaml.MappingNode:
-    """A copy of a mapping whose `text` keys keep what was written, and whose `nested` keys
-    hold a mapping with text keys of their own."""
-    _refuse_merge(node)
-    _refuse_repeats(node)
-    copy = yaml.MappingNode(
-        node.tag, [], node.start_mark, node.end_mark, node.flow_style
-    )
-    for key, value in node.value:
-        name = key.value if isinstance(key, yaml.ScalarNode) else None
-        if name in text:
-            read = _scalars_node(value, seen, text=True)
-        elif name in nested and isinstance(value, yaml.MappingNode):
-            read = _mapping_node(value, seen, nested[name], {})
-        else:
-            read = _scalars_node(value, seen)
-        copy.value.append((key, read))
-    return copy
-
-
-def _scalars_node(
-    node: yaml.Node, seen: dict[int, yaml.Node], text: bool = False, key: bool = False
-) -> yaml.Node:
-    """A copy of the node with each plain scalar given the type Go reads it as. With `text`,
-    a scalar keeps what was written, whatever it looks like, and only null stays null."""
-    if isinstance(node, yaml.ScalarNode):
-        tag = node.tag
-        if node.style is None and tag == _YAML_1_1.resolve(
-            yaml.ScalarNode, node.value, (True, False)
-        ):
-            tag = _YAML_CORE.resolve(yaml.ScalarNode, node.value, (True, False))
-            if tag == _YAML_MERGE and not key:
-                tag = _YAML_STR
-            if text and tag != _YAML_NULL:
-                tag = _YAML_STR
-        return yaml.ScalarNode(
-            tag, node.value, node.start_mark, node.end_mark, node.style
-        )
-    if id(node) in seen:
-        return seen[id(node)]
-    if isinstance(node, yaml.SequenceNode):
-        sequence = yaml.SequenceNode(
-            node.tag, [], node.start_mark, node.end_mark, node.flow_style
-        )
-        seen[id(node)] = sequence
-        sequence.value = [_scalars_node(item, seen) for item in node.value]
-        return sequence
-    if isinstance(node, yaml.MappingNode):
-        _refuse_repeats(node)
-        mapping = yaml.MappingNode(
-            node.tag, [], node.start_mark, node.end_mark, node.flow_style
-        )
-        seen[id(node)] = mapping
-        mapping.value = [
-            (_scalars_node(k, seen, key=True), _scalars_node(v, seen))
-            for k, v in node.value
-        ]
-        return mapping
-    return node
-
-
 def _declare(path: Path) -> Settings:
     """Read `agent.yaml`: what the agent is called, and what it is run with.
 
     A key nobody knows is refused rather than dropped, since a misspelled `llm` that goes
     quietly is a config running on a model the file does not name.
     """
-    declared = _load_agent_yaml(path, path.read_text()) or {}
+    declared = yaml.safe_load(path.read_text()) or {}
     if not isinstance(declared, dict):
         raise ValueError(f"{path} should describe one agent, as a mapping")
 
@@ -1004,7 +765,7 @@ def _tools(path: Path, value: object) -> list[ToolGroupSettings] | None:
             raise ValueError(
                 f"{path}: a tool group is a mapping with a name and its tools"
             )
-        extra = set(item) - {key.name for key in fields(ToolGroupSettings)}
+        extra = set(item) - {"name", "loading", "tools", "output_retention"}
         if extra:
             raise ValueError(f"{path} unknown tool group setting: {sorted(extra)[0]}")
         name = _text(item.get("name"))
@@ -1023,165 +784,9 @@ def _tools(path: Path, value: object) -> list[ToolGroupSettings] | None:
                 tools=list(tools),
                 loading=_loading(path, f'tool group "{name}"', item.get("loading")),
                 output_retention=_text(item.get("output_retention")),
-                definitions=_tool_definitions(path, name, tools, item),
             )
         )
     return groups
-
-
-def _tool_definitions(
-    path: Path, group: str, tools: list[str], item: dict[str, object]
-) -> list[ToolDefinitionSettings]:
-    """A group's definitions, each checked the way the Go reader and the router check it."""
-    if _DEFINITIONS not in item:
-        return []
-    declared = item[_DEFINITIONS]
-    owner = f'tool group "{group}"'
-    if not isinstance(declared, list):
-        raise ValueError(
-            f"{path}: {owner}: definitions must be a list, one mapping for each function"
-        )
-    definitions: list[ToolDefinitionSettings] = []
-    defined: set[str] = set()
-    for number, entry in enumerate(declared, start=1):
-        if not isinstance(entry, dict):
-            raise ValueError(
-                f"{path}: {owner}: a tool definition is a mapping with a name and a"
-                " description"
-            )
-        extra = set(entry) - {key.name for key in fields(ToolDefinitionSettings)}
-        if extra:
-            raise _unknown_setting(path, owner, "tool definition", extra)
-        name = _definition_text(path, f"{owner}, definition {number}", "name", entry)
-        if not name:
-            raise ValueError(f"{path}: {owner}: a tool definition needs a name")
-        if name not in tools:
-            raise ValueError(
-                f"{path}: {owner} has a definition of {name}, but its tools do not name"
-                f" it. Add {name} to tools or remove the definition."
-            )
-        if name in defined:
-            raise ValueError(
-                f"{path}: {owner} defines {name} twice. Keep one definition."
-            )
-        defined.add(name)
-        definition = f'tool definition "{name}"'
-        parameters = entry.get("parameters")
-        if "parameters" in entry and not isinstance(parameters, dict):
-            raise ValueError(
-                f"{path}: {definition}: parameters must be a JSON Schema object, such as"
-                " {type: object}"
-            )
-        limit = _parameters_limit(parameters)
-        if limit == _PAST_LEVELS:
-            raise ValueError(
-                f"{path}: {definition}: parameters nest more than {_MAX_PARAMETER_LEVELS}"
-                " levels. Flatten the schema."
-            )
-        if limit == _PAST_VALUES:
-            raise ValueError(
-                f"{path}: {definition}: parameters hold more than {_MAX_PARAMETER_VALUES}"
-                " values, and the router takes at most 64 KiB of JSON. Shorten the schema."
-            )
-        if parameters is not None and not _plain_json(parameters):
-            raise ValueError(
-                f"{path}: {definition}: parameters can hold only text, numbers, true,"
-                " false, null, lists and mappings with text keys."
-            )
-        definitions.append(
-            ToolDefinitionSettings(
-                name=name,
-                description=_definition_text(path, definition, "description", entry),
-                parameters=parameters,
-                display_title=_definition_text(
-                    path, definition, "display_title", entry
-                ),
-                approval=_tool_approval(path, definition, entry),
-            )
-        )
-    return definitions
-
-
-def _tool_approval(
-    path: Path, definition: str, entry: dict[str, object]
-) -> ToolApprovalSettings | None:
-    if "approval" not in entry:
-        return None
-    approval = entry["approval"]
-    if not isinstance(approval, dict):
-        raise ValueError(
-            f"{path}: {definition}: approval must be a mapping with a title"
-        )
-    extra = set(approval) - {key.name for key in fields(ToolApprovalSettings)}
-    if extra:
-        raise _unknown_setting(path, definition, "approval", extra)
-    settings = ToolApprovalSettings(
-        **{key: _definition_text(path, definition, key, approval) for key in approval}
-    )
-    if not settings.title.strip():
-        raise ValueError(
-            f"{path}: {definition}: approval needs a title. Add the question the person"
-            " answers, such as title: Share your location?"
-        )
-    return settings
-
-
-def _unknown_setting(
-    path: Path, owner: str, kind: str, extra: Collection[object]
-) -> ValueError:
-    """The refusal of a key nobody knows, named by its text so keys of mixed types sort."""
-    return ValueError(
-        f"{path}: {owner}: unknown {kind} setting {sorted(extra, key=str)[0]}."
-        " Remove it or check its spelling."
-    )
-
-
-def _definition_text(path: Path, owner: str, key: str, entry: dict[str, object]) -> str:
-    """One text setting of a definition or its approval, empty when it gives none."""
-    value = entry.get(key)
-    if value is None:
-        return ""
-    if not isinstance(value, str):
-        raise ValueError(f"{path}: {owner}: {key} must be text")
-    return value
-
-
-def _parameters_limit(value: object) -> str:
-    """Which limit of the router the parameters pass: _PAST_LEVELS for nesting, _PAST_VALUES
-    for more values than 64 KiB of JSON can hold, or empty. An alias counts each time it is
-    used, and the walk stops at the limit, so a mapping that holds itself ends as _PAST_LEVELS
-    and a chain of aliases as _PAST_VALUES, not in a RecursionError or minutes."""
-    pending = [(value, 0)]
-    visited = 0
-    while pending:
-        node, level = pending.pop()
-        visited += 1
-        if visited > _MAX_PARAMETER_VALUES:
-            return _PAST_VALUES
-        if isinstance(node, dict):
-            children: Iterable[object] = node.values()
-        elif isinstance(node, list):
-            children = node
-        else:
-            continue
-        if level >= _MAX_PARAMETER_LEVELS:
-            return _PAST_LEVELS
-        pending.extend((child, level + 1) for child in children)
-    return ""
-
-
-def _plain_json(value: object) -> bool:
-    """Whether JSON can hold the value. YAML also reads sets, binary data and number keys,
-    and the sync request cannot send those."""
-    if isinstance(value, dict):
-        return all(
-            isinstance(key, str) and _plain_json(item) for key, item in value.items()
-        )
-    if isinstance(value, list):
-        return all(_plain_json(item) for item in value)
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return value is None or isinstance(value, (str, int, bool))
 
 
 def _loading(path: Path, owner: str, value: object) -> str:

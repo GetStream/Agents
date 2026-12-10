@@ -43,12 +43,9 @@ from ._generated.models import (
     SimulationDeclarationTags,
     SkillRequest,
     SkillRequestFiles,
-    SessionToolApproval,
     SessionVideo,
     SyncAgentRequest,
     SyncAgentRequestTags,
-    ToolDefinition,
-    ToolDefinitionParameters,
     ToolGroup,
     ToolLoading,
     SyncAgentResult,
@@ -61,7 +58,6 @@ from .folder import (
     Folder,
     Settings,
     Simulation,
-    ToolDefinitionSettings,
     load,
     read_stamp,
     resolve,
@@ -379,7 +375,6 @@ async def _declare_settings(
                 tools=list(group.tools),
                 loading=ToolLoading(group.loading) if group.loading else UNSET,
                 output_retention=group.output_retention or UNSET,
-                definitions=_tool_definitions(group.definitions) or UNSET,
             )
             for group in settings.tools
         ]
@@ -542,30 +537,6 @@ def _simulation(simulation: Simulation) -> SimulationDeclaration:
         tags.additional_properties = dict(simulation.tags)
         declared.tags = tags
     return declared
-
-
-def _tool_definitions(
-    definitions: list[ToolDefinitionSettings],
-) -> list[ToolDefinition]:
-    """A group's definitions as the sync request carries them, with the unset ones left out."""
-    sent: list[ToolDefinition] = []
-    for definition in definitions:
-        one = ToolDefinition(name=definition.name, description=definition.description)
-        if definition.parameters is not None:
-            one.parameters = ToolDefinitionParameters.from_dict(definition.parameters)
-        if definition.display_title:
-            one.display_title = definition.display_title
-        approval = definition.approval
-        if approval is not None:
-            one.approval = SessionToolApproval(
-                title=approval.title,
-                message=approval.message or UNSET,
-                reason_argument=approval.reason_argument or UNSET,
-                allow_title=approval.allow_title or UNSET,
-                decline_title=approval.decline_title or UNSET,
-            )
-        sent.append(one)
-    return sent
 
 
 def _answer(answer: Union[T, ErrorResponse, None]) -> T:
