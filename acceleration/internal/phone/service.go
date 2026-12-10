@@ -1634,7 +1634,7 @@ func (s *Service) call(ctx context.Context, request CallRequest, sent *bool) (Pl
 		if ctx.Err() != nil {
 			committed = true
 			s.logger.Warn("dial interrupted after request was sent; keeping placed leg and resources",
-				"call", callID, "vendor", held.Vendor, "error", err)
+				"call", callID, "vendor", held.Vendor, "error", store.SafeLogText(err.Error()))
 			s.OpenLeg(ctx, request.Owner, store.CallLeg{
 				StreamAppPK: pin, CallType: callType, CallID: callID, Vendor: held.Vendor,
 				Direction: store.Outbound, LocalNumber: request.From, RemoteNumber: request.To, Token: token,

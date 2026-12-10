@@ -181,7 +181,7 @@ func (s *Service) Connect(ctx context.Context, scope store.AppScope, callType, c
 		} else if left != nil {
 			// The phone's leave was kept between the first look and the connect, which did not
 			// see it: the leg ends at it, before the leave is forgotten.
-			ended, err := s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, *left)
+			ended, err := s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, *left, s.now())
 			if err != nil {
 				return err
 			}
@@ -199,7 +199,7 @@ func (s *Service) Left(ctx context.Context, scope store.AppScope, callType, call
 		return nil
 	}
 	at = s.eventAt(at)
-	ended, err := s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, at)
+	ended, err := s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, at, s.now())
 	if err != nil {
 		return err
 	}
@@ -217,7 +217,7 @@ func (s *Service) Left(ctx context.Context, scope store.AppScope, callType, call
 		return err
 	}
 	// A leg given the phone between the two looks did not see the leave: it is ended here.
-	if ended, err = s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, at); err != nil {
+	if ended, err = s.store.CallLegs.EndParticipant(ctx, scope, callType, callID, participant, at, s.now()); err != nil {
 		return err
 	}
 	s.settleLegs(ctx, ended)
@@ -233,7 +233,7 @@ func (s *Service) EndLegs(ctx context.Context, scope store.AppScope, callType, c
 	}
 	at = s.eventAt(at)
 	s.unopened.end(scope, callType, callID, at)
-	ended, err := s.store.CallLegs.EndCall(ctx, scope, callType, callID, at)
+	ended, err := s.store.CallLegs.EndCall(ctx, scope, callType, callID, at, s.now())
 	if err != nil {
 		return err
 	}
