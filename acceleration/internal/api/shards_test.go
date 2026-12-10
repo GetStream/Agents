@@ -250,6 +250,7 @@ func (s *CrossShardSessionSuite) TestASessionLivingInAShardNoNodeAnswersIsUnavai
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal(codeShardUnavailable, answered.Error.Code)
+	s.Equal("the region this session lives in could not be reached", answered.Error.Message)
 }
 
 // Defect: the logs of a session stored in another shard are read here, from rows this shard does
