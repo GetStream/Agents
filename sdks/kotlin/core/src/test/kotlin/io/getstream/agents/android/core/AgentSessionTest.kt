@@ -2841,13 +2841,16 @@ class AgentSessionTest {
             inside.countDown()
             hold.await()
         }
-        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
-        withContext(Dispatchers.IO) { inside.await() }
+        try {
+            router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
+            withContext(Dispatchers.IO) { assertTrue(inside.await(5, TimeUnit.SECONDS)) }
 
-        chat.detach()
-        // The router's connection ends once the client has read its close frame, so the reader has a closed socket to reach.
-        until { router.socketsGone.get() > 0 }
-        hold.countDown()
+            chat.detach()
+            // The router's connection ends once the client has read its close frame, so the reader has a closed socket to reach.
+            until { router.socketsGone.get() > 0 }
+        } finally {
+            hold.countDown()
+        }
         watcher.join()
 
         val ended = withTimeoutOrNull(1_000) { chat.conversation.first { it.state == Conversation.State.Ended } }
