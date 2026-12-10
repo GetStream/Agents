@@ -793,13 +793,7 @@ def _tools(path: Path, value: object) -> list[ToolGroupSettings] | None:
             raise ValueError(
                 f"{path}: a tool group is a mapping with a name and its tools"
             )
-        extra = set(item) - {
-            "name",
-            "loading",
-            "tools",
-            "output_retention",
-            "definitions",
-        }
+        extra = set(item) - {key.name for key in fields(ToolGroupSettings)}
         if extra:
             raise ValueError(f"{path} unknown tool group setting: {sorted(extra)[0]}")
         name = _text(item.get("name"))
