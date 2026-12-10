@@ -89,12 +89,9 @@ from an `A2UIResolvedTheme`; every symbol is `@internal`.
 - `InputDecoration a2uiInputDecoration(A2UIResolvedTheme theme, {String? hintText, bool readsHint = true, String? labelText, String? helperText, String? errorText, bool hasError = false, Widget? suffixIcon})`
 - `a2uiFieldPadding`; `A2UIFieldFrame({required A2UIResolvedTheme theme, bool hasError = false, required Widget child})`: a field's
   outline, drawn over the padding as a text field's, so both are as tall. Fields have no fill.
-- `CheckboxThemeData a2uiCheckboxTheme(theme)`, `SwitchThemeData a2uiSwitchTheme(theme)`,
-  `ListTileThemeData a2uiListTileTheme(theme)`: give them through `CheckboxTheme` / `SwitchTheme` / `ListTileTheme`.
+- `CheckboxThemeData a2uiCheckboxTheme(theme)`: give it through `CheckboxTheme`.
 - `ModalBottomSheetRoute<T> a2uiSheetRoute<T>(BuildContext context, {required A2UIResolvedTheme theme, required A2UISheetBuilder builder, CapturedThemes? capturedThemes})`,
   `typedef A2UISheetBuilder = Widget Function(BuildContext, ScrollController)`; push it, close it with `removeRoute`. A drag
   down past the top of content scrolled by the controller drags the sheet, as the source's sheet did.
 - `A2UISheetHeader({required A2UIResolvedTheme theme, String? title})`: title and a close button that pops.
-- `Route<void> a2uiMediaViewerRoute({required Widget child, String? semanticLabel})`: full-screen `InteractiveViewer`.
-- `A2UIProgress({required Color color, A2UIProgressSize size = medium})`; `enum A2UIProgressSize { small, medium, large }` (16/20/32).
 - Network images: `AINetworkImage` from `package:stream_agents_ui/internal.dart`.

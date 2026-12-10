@@ -161,9 +161,10 @@ class _PreviewState extends State<_Preview> {
       showChrome: _showChrome,
       header: Align(
         alignment: AlignmentDirectional.centerStart,
-        child: OpenUIButton.icon(
-          kind: OpenUIButtonKind.text,
-          size: OpenUIButtonSize.small,
+        // White on the viewer's black, as A2UI's viewer draws it: the card's
+        // button colours are for the card's surface.
+        child: IconButton(
+          color: Colors.white,
           icon: const Icon(Icons.close_rounded),
           tooltip: OpenUITranslations.of(context).done,
           onPressed: () => Navigator.of(context).pop(),

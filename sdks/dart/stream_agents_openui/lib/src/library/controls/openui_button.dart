@@ -188,7 +188,12 @@ class OpenUIButton extends StatelessWidget {
       OpenUIButtonKind.outlined => OutlinedButton(style: style, onPressed: onPressed, child: content),
       OpenUIButtonKind.text => TextButton(style: style, onPressed: onPressed, child: content),
     };
-    if (tooltip case final message?) return Tooltip(message: message, child: button);
-    return button;
+    // An icon button keeps its own size, at the start, where its parent would
+    // stretch it (a card's column), as it does on Android.
+    final sized = icon == null
+        ? button
+        : Align(alignment: AlignmentDirectional.centerStart, widthFactor: 1, heightFactor: 1, child: button);
+    if (tooltip case final message?) return Tooltip(message: message, child: sized);
+    return sized;
   }
 }

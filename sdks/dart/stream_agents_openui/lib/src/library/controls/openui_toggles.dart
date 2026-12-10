@@ -58,7 +58,7 @@ class OpenUISwitch extends StatelessWidget {
       value: value,
       onChanged: onChanged,
       thumbColor: WidgetStateProperty.resolveWith(
-        (states) => states.contains(WidgetState.selected) ? theme.onAccent : theme.surface,
+        (states) => states.contains(WidgetState.selected) ? theme.onAccent : theme.secondaryText,
       ),
       trackColor: WidgetStateProperty.resolveWith(
         (states) => states.contains(WidgetState.selected) ? theme.accent : theme.subtleFill,

@@ -28,7 +28,7 @@ class OpenUIMediaViewer extends StatelessWidget {
   /// Creates a media page.
   const OpenUIMediaViewer({super.key, required this.child, this.header, this.footer, this.showChrome = true});
 
-  /// The media, usually a [PageView] of [OpenUIZoomableMedia].
+  /// The media, usually a [PageView] of images.
   final Widget child;
 
   /// What shows over the top, such as a close button.
@@ -81,22 +81,5 @@ class OpenUIMediaViewer extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-/// [child] that pinches and pans to zoom, up to four times.
-///
-/// Internal to the package.
-@internal
-class OpenUIZoomableMedia extends StatelessWidget {
-  /// Creates zoomable media.
-  const OpenUIZoomableMedia({super.key, required this.child});
-
-  /// The media.
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    return InteractiveViewer(maxScale: 4, child: Center(child: child));
   }
 }

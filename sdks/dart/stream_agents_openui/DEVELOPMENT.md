@@ -53,7 +53,8 @@ Beyond the renames the copy script makes:
   `lib/src/view/openui_view.dart`, `lib/src/library/support/openui_support.dart`: the kit's pager
   button, sheet route and header, media viewer and spinner; `AINetworkImage`, still decoded at
   `openUIDecodeWidth`, and `AIMarkdownBody` drawn under an `AITheme` made from the OpenUI's tokens; no
-  `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`.
+  `OpenUIStreamTheme`; the modal no longer carries a `StreamComponentFactory`. The media viewer's close button is a
+  white `IconButton`: the source's sat on a light `StreamAppBar`, which the viewer no longer has.
 - `lib/src/library/openui_theme.dart`, `openui_theme_ai_theme.dart` (new, a part of it),
   `openui_resolved_theme.dart`, `openui_component_scope.dart`, `lib/src/openui_renderer.dart`:
   `OpenUIThemeData.fromAITheme(AITheme, ThemeData)` (a card is the `AITheme`'s
@@ -145,7 +146,7 @@ theme from `OpenUIViewScope.of(context).theme`. Material 3 only.
 - `ModalBottomSheetRoute<T> openUISheetRoute<T>(BuildContext context, {required OpenUISheetBuilder builder, bool isDismissible = true})`: captures the themes at `context`
 - `Future<T?> showOpenUISheet<T>(BuildContext context, {required OpenUISheetBuilder builder, String? title, bool isDismissible = true})`; `OpenUISheetHeader({required Widget title, VoidCallback? onClose})`
 - `Future<void> showOpenUIMediaViewer(BuildContext context, {required WidgetBuilder builder})`: a general dialog (as the source's `showGeneralDialog`) on the root navigator, themes captured
-- `OpenUIMediaViewer({required Widget child, Widget? header, Widget? footer, bool showChrome = true})`; `OpenUIZoomableMedia({required Widget child})` (`InteractiveViewer`, up to 4x)
+- `OpenUIMediaViewer({required Widget child, Widget? header, Widget? footer, bool showChrome = true})`
 - `enum OpenUISpinnerSize { xs, sm, md, lg }` (16, 20, 24, 32); `OpenUISpinner({OpenUISpinnerSize size = sm, Color? color})`
 - Network images: `AINetworkImage` from `package:stream_agents_ui/internal.dart`.
 - Icons: `IconData openUIIconOf(String name, [String? category])` and `String? openUIIconLabel(String name)` in `support/openui_icon_map.dart`.

@@ -10,7 +10,5 @@ import 'package:meta/meta.dart';
 
 export 'package:stream_agents_a2ui/src/catalog/controls/a2ui_buttons.dart';
 export 'package:stream_agents_a2ui/src/catalog/controls/a2ui_fields.dart';
-export 'package:stream_agents_a2ui/src/catalog/controls/a2ui_media_viewer.dart';
-export 'package:stream_agents_a2ui/src/catalog/controls/a2ui_progress.dart';
 export 'package:stream_agents_a2ui/src/catalog/controls/a2ui_sheet.dart';
 export 'package:stream_agents_a2ui/src/catalog/controls/a2ui_toggles.dart';
