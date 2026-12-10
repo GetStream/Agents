@@ -490,7 +490,18 @@ class _MessageListState extends State<MessageList> {
           padding: widget.padding,
           child: Column(
             children: [
-              Expanded(child: Center(child: widget.emptyContent ?? const SizedBox.shrink())),
+              // Centered while it fits, and scrolled once it doesn't (the keyboard is up, the
+              // screen is short), rather than overflowing.
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) => SingleChildScrollView(
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                      child: Center(child: widget.emptyContent ?? const SizedBox.shrink()),
+                    ),
+                  ),
+                ),
+              ),
               ?widget.footer,
             ],
           ),
