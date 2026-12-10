@@ -3014,7 +3014,17 @@ func (a *Agent) respondTurn(
 	// A spoken turn, or one the caller typed, is counted before its reply starts, so that reply
 	// is not taken for a question still playing.
 	if !listened.typed || callerTyped(sender, scheduled) {
-		a.heardLocked(drained)
+		speaker := participant
+		if listened.typed {
+			userID := sender.UserID
+			if listened.writer.id != "" {
+				userID = listened.writer.id
+			} else if listened.author != "" {
+				userID = listened.author
+			}
+			speaker = stt.Participant{ID: typedCaller, UserID: userID}
+		}
+		a.heardLocked(drained, speaker)
 	}
 	said := participant
 	switch {

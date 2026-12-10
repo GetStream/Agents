@@ -423,7 +423,7 @@ func (a *Agent) adoptSpeculation(ready candidate, note string) (adopted bool, sp
 		spec.drop()
 		return false, spec.id
 	}
-	a.heardLocked(drained)
+	a.heardLocked(drained, ready.Participant)
 	a.keepTurnLocked(ready.Participant, ready.Said(), 0, nil, false)
 	spec.adoptedID = ready.ID
 	if spec.turn.ID != ready.ID {

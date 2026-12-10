@@ -1426,3 +1426,42 @@ func (s *AgentSuite) TestConcurrentApprovalStateTransitionsAreRaceFree() {
 	s.LessOrEqual(len(s.agent.terminalApprovals), 64)
 	s.agent.mu.Unlock()
 }
+
+// In a multi-party call, another participant speaking after an approval question played must
+// not satisfy the approval gate owned by the asked participant.
+func (s *AgentSuite) TestAnotherParticipantSpeakingCannotConfirmACallersApproval() {
+	s.onFakeClock(func() {
+		s.askedToApprove()
+		time.Sleep(time.Second) // Question has finished playing.
+
+		// Bob speaks, and the model attempts to confirm Alice's tool call.
+		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
+		s.says(stt.Participant{ID: "bob"}, "yes go ahead")
+		s.confirmationSays("call-2", "has not spoken since they were asked about lookup_order")
+		s.Empty(s.runner.asked(), "another participant's turn must not run the tool")
+
+		// Once Alice speaks, her confirmation runs the tool.
+		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
+		s.says(stt.Participant{ID: "alice"}, "yes please")
+		s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "alice's own turn must confirm her approval")
+	})
+}
+
+// Another participant typing on their device must not satisfy the asked participant's approval.
+func (s *AgentSuite) TestAnotherParticipantTypingCannotConfirmACallersApproval() {
+	s.onFakeClock(func() {
+		s.askedToApprove()
+		time.Sleep(time.Second)
+
+		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
+		_, err := s.agent.RespondTo(routing.WithCaller(s.ctx, routing.Caller{UserID: "bob"}), "yes", nil, options.LLM{})
+		s.Require().NoError(err)
+		s.confirmationSays("call-2", "has not spoken since they were asked about lookup_order")
+		s.Empty(s.runner.asked(), "another participant's typed yes must not run the tool")
+
+		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
+		_, err = s.agent.RespondTo(routing.WithCaller(s.ctx, routing.Caller{UserID: "alice"}), "yes", nil, options.LLM{})
+		s.Require().NoError(err)
+		s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "alice's typed yes must confirm her approval")
+	})
+}

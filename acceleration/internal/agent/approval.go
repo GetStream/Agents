@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ttsrouter"
 )
 
@@ -98,6 +99,7 @@ type approval struct {
 	call        llm.ToolCall
 	question    string
 	participant string
+	userID      string
 	state       approvalState
 	// turn is the turn a cascade says the question in, as written.
 	turn string
@@ -106,11 +108,34 @@ type approval struct {
 	// voice failed, before it finished playing (Agent.interrupted).
 	said, cut bool
 	// played is set once the question finished playing, with heard the caller's turns then: a
-	// yes counts only in reply to a turn they spoke after it.
-	played bool
-	heard  int
+	// yes counts only once the asked participant speaks or types a turn after it (answered).
+	played   bool
+	heard    int
+	answered bool
 	// expires is when silence declines the call, set once the question finished playing.
 	expires time.Time
+}
+
+// answeredBy reports whether a turn from speaker can count as an answer to w. In a
+// multi-party call, another participant speaking or typing cannot satisfy the caller's
+// approval gate.
+func (w *approval) answeredBy(speaker stt.Participant) bool {
+	if w.participant == "" && w.userID == "" {
+		return true
+	}
+	if speaker.ID == "" && speaker.UserID == "" {
+		return true
+	}
+	if w.participant != "" && speaker.ID == w.participant {
+		return true
+	}
+	if w.userID != "" && speaker.UserID == w.userID {
+		return true
+	}
+	if w.participant != "" && speaker.ID == typedCaller && speaker.UserID == w.participant {
+		return true
+	}
+	return false
 }
 
 // approvedRun is a call the caller said yes to, running under the confirmation that ran it.
@@ -216,9 +241,15 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 		answer = nativeApprovalAnswer
 	}
 	participant := a.turns.participantOf(call.TurnID)
+	userID := a.turns.userIDOf(call.TurnID)
 	a.mu.Lock()
 	if participant == "" {
 		participant = a.lastParticipant.ID
+		if userID == "" {
+			userID = a.lastParticipant.UserID
+		}
+	} else if userID == "" && a.lastParticipant.ID == participant {
+		userID = a.lastParticipant.UserID
 	}
 	if participant != "" {
 		if _, departed := a.departed[participant]; departed {
@@ -231,7 +262,7 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 	if a.approvals == nil {
 		a.approvals = map[string]*approval{}
 	}
-	entry := &approval{call: call, question: question, participant: participant, state: approvalStateQueued}
+	entry := &approval{call: call, question: question, participant: participant, userID: userID, state: approvalStateQueued}
 	a.approvals[call.ID] = entry
 	if !native {
 		a.approvalQuestions = append(a.approvalQuestions, approvalQuestion{entry: entry, text: question})
@@ -242,12 +273,18 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 	return llm.TextParts(fmt.Sprintf(answer, call.Name, question, call.ID, call.Name)), true
 }
 
-// heardLocked counts a turn the caller spoke, first marking as played each question said before
+// heardLocked counts a turn speaker took, first marking as played each question said before
 // it when drained, the edge has no speech left to play, and the agent is quiet: the edge is
-// also empty between a question handed to the voice and its first audio. The caller holds the lock.
-func (a *Agent) heardLocked(drained bool) {
+// also empty between a question handed to the voice and its first audio. Only a turn from the
+// participant who owns a played approval marks it answered. The caller holds the lock.
+func (a *Agent) heardLocked(drained bool, speaker stt.Participant) {
 	a.playedLocked(drained && a.quietLocked())
 	a.callerTurns++
+	for _, waiting := range a.approvals {
+		if waiting.state.pending() && waiting.played && waiting.answeredBy(speaker) {
+			waiting.answered = true
+		}
+	}
 }
 
 // callerTyped says whether a typed turn is the caller's own, written on their device: not a
@@ -503,7 +540,7 @@ func (a *Agent) unansweredLocked(waiting *approval) string {
 		return fmt.Sprintf(approvalCut, name, name)
 	case !waiting.played:
 		return fmt.Sprintf(approvalUnheard, name)
-	case a.callerTurns <= waiting.heard:
+	case !waiting.answered:
 		return fmt.Sprintf(approvalUnanswered, name)
 	}
 	return ""

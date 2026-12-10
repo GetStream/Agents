@@ -121,6 +121,9 @@ type origin struct {
 	scheduled bool
 	// participant is the ID of the participant whose turn this is, recorded by begin.
 	participant string
+	// userID is the user ID of that participant when known, so a typed reply from the same
+	// user can still match their spoken turn.
+	userID string
 }
 
 // openTurn is a turn that has not finished yet.
@@ -356,6 +359,30 @@ func (t *turnTracker) participantOf(turnID string) string {
 	return ""
 }
 
+// userIDOf returns the user ID of the participant that owns turnID, following a tool or
+// follow-up turn back to its parent caller turn.
+func (t *turnTracker) userIDOf(turnID string) string {
+	if t == nil || turnID == "" {
+		return ""
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if started, ok := t.origins[turnID]; ok {
+		if started.kind != kindCaller && started.parent != "" {
+			if parent := t.origins[started.parent].userID; parent != "" {
+				return parent
+			}
+		}
+		if started.userID != "" {
+			return started.userID
+		}
+	}
+	if current := t.open[turnID]; current != nil {
+		return current.participant.UserID
+	}
+	return ""
+}
+
 // wentOut records when a turn's first audio was sent to the call, the earliest the call can
 // have heard any of it. It outlives the turn's measurement, as its origin does, since the
 // audio may play on after the turn has closed.
@@ -412,12 +439,13 @@ func (t *turnTracker) begin(turnID string, participant stt.Participant, readyAt,
 	}
 	current.marks = turnMarks{tracker: t, id: turnID, turn: current}
 	t.open[turnID] = current
-	if participant.ID != "" {
+	if participant.ID != "" || participant.UserID != "" {
 		if started, known := t.origins[turnID]; known {
 			started.participant = participant.ID
+			started.userID = participant.UserID
 			t.origins[turnID] = started
 		} else {
-			t.remember(turnID, origin{participant: participant.ID})
+			t.remember(turnID, origin{participant: participant.ID, userID: participant.UserID})
 		}
 	}
 }
