@@ -1153,7 +1153,7 @@ func resentMessage(m store.AgentBranchMessage, remap map[string]string) getstrea
 		}
 	}
 	// A copy of a message stored before SourceField existed has only the old name. Both names are set, so the
-	// router does not answer its own message when it sends it again.
+	// copy carries the new name for clients, and for the release that stops reading the old one.
 	if source, sourced := SourceOf(held.Custom); sourced {
 		SetSource(held.Custom, source)
 	}

@@ -52,5 +52,7 @@ answers no message that carries it, whatever its value, and logs nothing about i
 whose `source` holds a value the router writes there: `agent`, `speech`, or an episode
 card's `call`, `slack`, `imessage`, `sms`, `whatsapp` or `chat`, since older routers
 write only that name. A client may set `source` to any other value on a person's
-message, and the message is answered. A client must not set `stream_agents_source`,
-or the message is never answered.
+message, and the router answers it once it gets it. Stream Chat's delivery still drops
+a message that has a `source` key, until it reads the new name. Until then a client
+should not set `source` on a person's message. A client must not set
+`stream_agents_source`, or the message is never answered.
