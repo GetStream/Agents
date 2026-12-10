@@ -15,15 +15,15 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
-// ErrNoConnectorScopeSubset says the customer asks for every scope the connector lists.
+// ErrNoConnectorScopeSubset means the customer has no subset, so its consents ask for every
+// scope the connector lists.
 var ErrNoConnectorScopeSubset = errors.New("store: no scope subset for this connector")
 
-// errNoScopeSubsetKey is a call that names no customer or no connector.
+// errNoScopeSubsetKey is returned when a call names no customer or no connector.
 var errNoScopeSubsetKey = errors.New("store: a customer and a connector id are required")
 
-// ConnectorScopeSubset is the scopes one customer asks its users for at one connector, when it
-// asks for fewer than the connector's manifest lists. A consent asks for these instead of the
-// full list.
+// ConnectorScopeSubset holds the scopes one customer asks its users for at one connector, when
+// it asks for fewer than the manifest lists. A consent asks for these instead of the full list.
 type ConnectorScopeSubset struct {
 	bun.BaseModel `bun:"table:connector_scope_subsets,alias:css"`
 
@@ -49,7 +49,8 @@ func (s *ConnectorScopeSubset) Validate() error {
 	return v.done()
 }
 
-// ConnectorScopeSubsets are the scope subsets customers chose for their connectors.
+// ConnectorScopeSubsets reads and writes the scope subsets that customers chose for their
+// connectors.
 type ConnectorScopeSubsets struct {
 	store *Store
 }

@@ -10,7 +10,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// DeleteConnectorScopeSubset has an app ask its users for every scope a connector lists again.
+// DeleteConnectorScopeSubset removes the app's subset, so its users are asked for every scope
+// again.
 type DeleteConnectorScopeSubset struct {
 	Deps Deps
 }

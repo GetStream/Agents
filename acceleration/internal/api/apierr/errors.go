@@ -11,8 +11,8 @@ var ErrMissingCustomer = APIError{
 // They are stored rather than computed, so there is nothing to serve without one.
 var ErrNoConfigs = NotConfigured("agent_configs", "agent configs are not available: no database configured")
 
-// ErrNoConnectors is what the connector paths say on a deployment without a database, where
-// no connector definition is stored.
+// ErrNoConnectors is returned by the connector routes when the deployment has no database, so
+// no connector definitions exist.
 var ErrNoConnectors = NotConfigured("connectors", "connector definitions are not available: no database configured")
 
 // ErrUnknownConfig is what a caller is told about a config that is not theirs, which is the

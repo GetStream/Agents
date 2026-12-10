@@ -1324,8 +1324,8 @@ func (s *ConnectionToolsSuite) scoped(scope string) string {
 }
 
 // narrowable is a connection whose grant was imported with granted, to a new connector with
-// scopes.narrowable, whose echo needs chat:write and fail needs failNeeds. It returns the
-// connection's id and the connector's.
+// scopes.narrowable. `echo` and `fail` are the fake provider's two tools: echo needs chat:write
+// and fail needs failNeeds. It returns the connection's id and the connector's.
 func (s *ConnectionToolsSuite) narrowable(granted, failNeeds string) (string, string) {
 	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	yaml := strings.Replace(s.manifest(id, 1, oauth2code.Name, "    tools:\n      - name: echo\n        needs_scopes: [chat:write]\n"+

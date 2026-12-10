@@ -45,8 +45,8 @@ func (s *SlackSuite) TestARevision7ConnectionReadsAsRevision8() {
 	s.Equal([]core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}, eight.Client.Registration)
 }
 
-// Revision 9 adds only scopes.narrowable and the tools' needs_scopes to revision 8 as main
-// stored it (internal/store/testdata/slack-revision-8.json).
+// Revision 9 adds only scopes.narrowable and the tools' needs_scopes to revision 8, whose
+// stored copy is internal/store/testdata/slack-revision-8.json.
 func (s *SlackSuite) TestRevision9OnlyAddsTheSubsetAndTheToolsNeeds() {
 	s.Require().Equal(9, s.manifest.Revision)
 	s.True(s.manifest.Scopes.Narrowable)
@@ -60,8 +60,8 @@ func (s *SlackSuite) TestRevision9OnlyAddsTheSubsetAndTheToolsNeeds() {
 	s.Equal(s.revision8(), without)
 }
 
-// A connection pinned to revision 8 reads its tools without needs_scopes, so it keeps every
-// tool whatever it was granted. It shows as outdated beside revision 9, whose tools differ.
+// A connection on revision 8 reads its tools without needs_scopes, so it keeps every tool.
+// Revision 9's tools differ, so the connection shows as outdated.
 func (s *SlackSuite) TestARevision8ConnectionIsOutdatedOnRevision9() {
 	eight := s.revision8()
 
@@ -70,8 +70,8 @@ func (s *SlackSuite) TestARevision8ConnectionIsOutdatedOnRevision9() {
 	s.Empty(eight.ToolSources[0].Tools)
 }
 
-// An app that sets no subset asks for scopes.list, which meets every scope a tool needs, so
-// no tool is left out, as on revision 8. reactions:read and todos:* are not in the list, so no
+// An app with no subset asks for scopes.list, which holds every scope a tool needs, so no
+// tool is left out, as on revision 8. reactions:read and todos:* are not in the list, so no
 // tool may need them.
 func (s *SlackSuite) TestEveryScopeAToolNeedsIsOneTheFullListAsksFor() {
 	source := s.manifest.ToolSources[0]
@@ -111,7 +111,7 @@ func (s *SlackSuite) offered(subset, granted []string) []string {
 	return kept
 }
 
-// revision8 is slack.yaml at revision 8, as main stored it.
+// revision8 is slack.yaml at revision 8, read from its stored copy.
 func (s *SlackSuite) revision8() core.Manifest {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "slack-revision-8.json"))
 	s.Require().NoError(err)
