@@ -2826,7 +2826,7 @@ class AgentSessionTest {
 
         router.script.send(Script.Close(1012, "the router is restarting"))
 
-        watcher.join()
+        withTimeout(5.seconds) { watcher.join() }
         assertEquals(1012, assertIs<AgentsException.SocketClosed>(withTimeout(5.seconds) { seen.await() }).code)
     }
 
