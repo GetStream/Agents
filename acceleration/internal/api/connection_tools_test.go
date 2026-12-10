@@ -951,6 +951,50 @@ func (s *ConnectionToolsSuite) TestAGrantLackingAScopeAToolNeedsValidatesAsNeeds
 	s.Equal([]string{"channels:read"}, tools.Tools[1].NeedsScopes)
 }
 
+// On a narrowable connector a grant of chat:write alone leaves out fail, which needs
+// channels:read, so the validate passes and the tools list only echo. The same grant on a
+// connector that is not narrowable lists both and needs_scopes
+// (TestAGrantLackingAScopeAToolNeedsValidatesAsNeedsScopesAndNamesIt).
+func (s *ConnectionToolsSuite) TestANarrowableConnectionIsOfferedOnlyTheToolsItsGrantCovers() {
+	id := s.narrowable("chat:write")
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.MissingScopes)
+	s.Require().Len(tools.Tools, 1)
+	s.Equal("echo", tools.Tools[0].Name)
+}
+
+func (s *ConnectionToolsSuite) TestANarrowableConnectionGrantedEveryScopeIsOfferedEveryTool() {
+	id := s.narrowable("chat:write,channels:read")
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Len(tools.Tools, 2)
+}
+
+// A connection with no stored grant is unknown: it keeps every tool, and its validate says
+// needs_scopes as on a connector that is not narrowable.
+func (s *ConnectionToolsSuite) TestANarrowableConnectionWithNoStoredGrantIsOfferedEveryTool() {
+	id := s.narrowable("chat:write")
+	_, err := s.store.GlobalDB().ExecContext(context.Background(), "UPDATE connector_connections SET granted_scopes = '[]'::jsonb WHERE id = ?", id)
+	s.Require().NoError(err)
+
+	validation := s.validate(id)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
+
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal([]string{"channels:read", "chat:write"}, validation.MissingScopes)
+	s.Len(tools.Tools, 2)
+}
+
 // TestAToolNeedingAScopeTheConnectorNeverAsksForIsLeftOut (AI-1394): fail needs
 // channels:history, which scopes.list does not hold, so no consent grants it. It is not listed,
 // not checked against the grant, and naming it is refused like any tool not offered.
@@ -1205,6 +1249,25 @@ func (s *ConnectionToolsSuite) scoped(scope string) string {
       - name: fail
         needs_scopes: [channels:read]
 `, scope)
+}
+
+// narrowable is scoped on a connector whose scopes.narrowable is true.
+func (s *ConnectionToolsSuite) narrowable(scope string) string {
+	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	yaml := strings.Replace(s.manifest(id, 1, oauth2code.Name, "    tools:\n      - name: echo\n        needs_scopes: [chat:write]\n"+
+		"      - name: fail\n        needs_scopes: [channels:read]\n"),
+		"  list: [chat:write, channels:read]\n", "  list: [chat:write, channels:read]\n  narrowable: true\n", 1)
+	manifest, err := core.ParseManifest([]byte(yaml))
+	s.Require().NoError(err)
+	s.Require().True(manifest.Scopes.Narrowable)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	s.withFakeClient(id)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(id), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		s.importedGrant(s.token, scope), nil))
+	return created.ID
 }
 
 // Google Drive's scopes, as google_drive.yaml names them.

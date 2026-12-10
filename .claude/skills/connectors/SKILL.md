@@ -149,6 +149,37 @@ Each Slack app's events end only the logins that app made. An event at
 connection made through Stream's app keeps working after you put your own app. It moves to
 your app the next time its person logs in.
 
+### Ask for fewer scopes
+
+A consent asks for every scope in the connector's `scopes.list`. An app can ask its users for
+fewer, on a connector whose manifest says `scopes.narrowable: true` (`slack` since revision 9;
+`scopes_narrowable` in `GET /v1/agents/connectors/{id}`). Example: an agent that only posts to
+Slack needs `chat:write`.
+
+1. `PUT /v1/agents/connectors/slack/scopes` with `{"scopes": ["chat:write"]}`. Each scope must be
+   in the connector's `scopes`, and each only once. The answer lists them in the connector's
+   order. It works the same for an app on Stream's Slack app and for one with its own.
+2. Every later consent of the app's `slack` connections asks for those scopes only.
+   `GET /v1/agents/connectors/slack` shows them as `scope_subset`.
+3. A connection is offered only the tools that the scopes it was granted cover: each tool's
+   `needs_scopes` in the manifest. With `chat:write` alone, an agent gets `slack_send_message`
+   and none of the search and read tools. A tool that the manifest gives no `needs_scopes` is
+   offered as before.
+
+`DELETE /v1/agents/connectors/slack/scopes` asks for every scope again.
+
+Slack adds scopes and never removes them
+([installing with OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)):
+
+- **Asking for more later** takes effect at a connection's next consent: Slack adds the new
+  scopes to the person's token, and the connection gets their tools.
+- **Asking for fewer later** changes nothing for a connection that already has a grant: it keeps
+  the scopes and the tools it has. Only a new person, or one whose grant was revoked, consents
+  to the smaller list.
+
+A connection made on an earlier revision of the manifest keeps every tool until its person
+connects again.
+
 ## 3. Give an agent the tools
 
 Dashboard: open the agent › **Tools** › **Connectors** › **Add connector**.

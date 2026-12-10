@@ -1,0 +1,252 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+)
+
+// ConnectorScopeSubsetSuite is PUT and DELETE /v1/agents/connectors/{id}/scopes and the consents
+// they change, on the built-in slack connector. Slack's endpoints are pinned in slack.yaml and a
+// consent only builds its authorize URL, so no request reaches Slack.
+type ConnectorScopeSubsetSuite struct {
+	RouterSuite
+}
+
+func TestConnectorScopeSubsetSuite(t *testing.T) {
+	runSuite(t, new(ConnectorScopeSubsetSuite))
+}
+
+// baseAuthorizeURL is the authorize URL of a slack consent for an app on the operator's client,
+// with state and code_challenge cut out, as main at 4b419b4e2 builds it: a probe of this suite's
+// consent on that commit printed it.
+const baseAuthorizeURL = "https://slack.com/oauth/v2_user/authorize?client_id=streams-slack-client&code_challenge=CHALLENGE&code_challenge_method=S256&redirect_uri=https%3A%2F%2Frouter.example%2Fv1%2Fagents%2Fconnectors%2Foauth%2Fcallback&resource=https%3A%2F%2Fmcp.slack.com&response_type=code&scope=search%3Aread.public%2Csearch%3Aread.private%2Csearch%3Aread.mpim%2Csearch%3Aread.im%2Csearch%3Aread.files%2Csearch%3Aread.users%2Cfiles%3Aread%2Cfiles%3Awrite%2Cemoji%3Aread%2Cchat%3Awrite%2Cchannels%3Ahistory%2Cgroups%3Ahistory%2Cmpim%3Ahistory%2Cim%3Ahistory%2Cchannels%3Awrite%2Cgroups%3Awrite%2Cim%3Awrite%2Cmpim%3Awrite%2Creactions%3Awrite%2Ccanvases%3Aread%2Ccanvases%3Awrite%2Cusers%3Aread%2Cusers%3Aread.email%2Cchannels%3Aread%2Cgroups%3Aread%2Cmpim%3Aread%2Cim%3Aread%2Clists%3Aread%2Clists%3Awrite&state=STATE"
+
+func (s *ConnectorScopeSubsetSuite) SetupSuite() {
+	provider := fakeprovider.New(s.T())
+	environment := map[string]string{"SLACK_MCP_CLIENT_ID": streamsSlackClient, "SLACK_MCP_CLIENT_SECRET": "streams-slack-secret"}
+	scheme, err := oauth2code.New(oauth2code.Config{
+		HTTP: provider.Client(),
+		Clients: func(ctx context.Context, ref core.ConnectionRef, m core.ResolvedManifest, registration core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+			return ConnectorClients(s.store, s.sealer, nil, func(name string) string { return environment[name] })(ctx, ref, m, registration)
+		},
+		// Only Slack's two hosts pass, without a DNS lookup, so the test needs no network.
+		PublicEndpoint: func(_ context.Context, raw string) error {
+			parsed, err := url.Parse(raw)
+			if err != nil || parsed.Scheme != "https" || !slices.Contains([]string{"slack.com", "mcp.slack.com"}, parsed.Host) {
+				return errors.New("only slack.com and mcp.slack.com are reached in this test")
+			}
+			return nil
+		},
+	})
+	s.Require().NoError(err)
+	s.connectors = core.Registry{Schemes: map[string]core.Scheme{oauth2code.Name: scheme}}
+	s.publicURL, s.dashboardURL = consentPublicURL, consentDashboard
+	s.RouterSuite.SetupSuite()
+	s.seedConnectors()
+}
+
+func (s *ConnectorScopeSubsetSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+func (s *ConnectorScopeSubsetSuite) TestOnlyTheAppsBackendMaySetOrRemoveTheSubset() {
+	s.assertPosture(serverOnly, func(as *testClient) int {
+		return as.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil)
+	})
+	s.assertPosture(serverOnly, func(as *testClient) int {
+		return as.do(http.MethodDelete, scopesPath("slack"), nil, nil)
+	})
+}
+
+// The control: an app that sets nothing asks for every scope, at the URL main built.
+func (s *ConnectorScopeSubsetSuite) TestAnAppThatSetsNoSubsetAsksForEveryScopeAsOnMain() {
+	s.Equal(baseAuthorizeURL, s.consentURL())
+	connector := s.connector("slack")
+	s.True(connector.ScopesNarrowable)
+	s.Nil(connector.ScopeSubset)
+}
+
+func (s *ConnectorScopeSubsetSuite) TestAConsentOnStreamsSlackAppAsksForTheSubset() {
+	var set map[string]any
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"),
+		map[string]any{"scopes": []string{"chat:write"}}, &set))
+
+	consent := s.consentURL()
+
+	delete(set, "duration")
+	s.Equal(map[string]any{"scopes": []any{"chat:write"}}, set)
+	s.Equal(authorizeURLAsking("chat%3Awrite"), consent)
+}
+
+// The subset is stored and sent in the order slack.yaml lists the scopes, whatever order it
+// was sent in.
+func (s *ConnectorScopeSubsetSuite) TestAConsentOnTheAppsOwnSlackAppAsksForTheSubset() {
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("slack"), confidentialClient("the-apps-secret"), nil))
+	var set map[string]any
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"),
+		map[string]any{"scopes": []string{"channels:history", "chat:write"}}, &set))
+
+	consent := s.consentURL()
+
+	delete(set, "duration")
+	s.Equal(map[string]any{"scopes": []any{"chat:write", "channels:history"}}, set)
+	s.Equal(strings.Replace(authorizeURLAsking("chat%3Awrite%2Cchannels%3Ahistory"), "client_id="+streamsSlackClient,
+		"client_id=the-apps-client", 1), consent)
+}
+
+func (s *ConnectorScopeSubsetSuite) TestTheConnectorReadShowsTheSubset() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"),
+		map[string]any{"scopes": []string{"chat:write", "files:read"}}, nil))
+
+	connector := s.connector("slack")
+
+	s.Equal([]string{"files:read", "chat:write"}, connector.ScopeSubset)
+	s.Len(connector.Scopes, 29, "scopes stays the full list")
+}
+
+// A second put replaces the subset, and a delete asks for every scope again.
+func (s *ConnectorScopeSubsetSuite) TestADeleteAsksForEveryScopeAgain() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"files:read"}}, nil))
+	replaced := s.consentURL()
+
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, scopesPath("slack"), nil, nil))
+
+	s.Equal(authorizeURLAsking("files%3Aread"), replaced)
+	s.Equal(baseAuthorizeURL, s.consentURL())
+	s.Nil(s.connector("slack").ScopeSubset)
+	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, scopesPath("slack"), nil, nil), "nothing left to delete is no error")
+}
+
+// One app's subset is its own: another app's consent asks for every scope.
+func (s *ConnectorScopeSubsetSuite) TestAnotherAppsConsentAsksForEveryScope() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	s.useApp(s.data.createApp())
+
+	s.Equal(baseAuthorizeURL, s.consentURL())
+	s.Nil(s.connector("slack").ScopeSubset)
+}
+
+func (s *ConnectorScopeSubsetSuite) TestAnEmptyListIsRefused() {
+	s.refused(map[string]any{"scopes": []string{}}, "validation failed: expected array length >= 1 (body.scopes)",
+		map[string]string{"scopes": "expected array length >= 1"})
+}
+
+func (s *ConnectorScopeSubsetSuite) TestNoListIsRefused() {
+	s.refused(map[string]any{}, "validation failed: expected required property scopes to be present (body)",
+		map[string]string{"scopes": "Enter a value."})
+	s.refused(map[string]any{"scopes": nil}, "validation failed: expected array (body.scopes)",
+		map[string]string{"scopes": "expected array"})
+}
+
+func (s *ConnectorScopeSubsetSuite) TestAScopeTheConnectorDoesNotListIsRefused() {
+	s.refused(map[string]any{"scopes": []string{"chat:write", "admin"}},
+		"validation failed: is not one of the connector's scopes: use one listed in scopes of the connector (body.scopes[1]: admin)",
+		map[string]string{"scopes.1": "is not one of the connector's scopes: use one listed in scopes of the connector"})
+}
+
+func (s *ConnectorScopeSubsetSuite) TestAScopeListedTwiceIsRefused() {
+	s.refused(map[string]any{"scopes": []string{"chat:write", "chat:write"}},
+		"validation failed: expected array items to be unique (body.scopes)",
+		map[string]string{"scopes": "expected array items to be unique"})
+}
+
+// github's manifest does not say scopes.narrowable, so it takes no subset and its consents
+// keep asking for its full list.
+func (s *ConnectorScopeSubsetSuite) TestAConnectorThatTakesNoSubsetRefusesOne() {
+	s.refusedAt("github", map[string]any{"scopes": []string{"repo"}},
+		`validation failed: the connector "github" asks for all of its scopes and takes no subset (body.scopes)`,
+		map[string]string{"scopes": `the connector "github" asks for all of its scopes and takes no subset`})
+	s.False(s.connector("github").ScopesNarrowable)
+}
+
+func (s *ConnectorScopeSubsetSuite) TestAnUnknownConnectorIsNotFound() {
+	id := "custom_nothing_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		status, body := s.serverClient.call(method, scopesPath(id), map[string]any{"scopes": []string{"chat:write"}})
+
+		s.Equal(http.StatusNotFound, status, method)
+		var answered ErrorResponse
+		s.Require().NoError(json.Unmarshal(body, &answered))
+		s.Equal("not_found", answered.Error.Code, method)
+		s.Equal(`the connector with ID "`+id+`" does not exist`, answered.Error.Message, method)
+		s.Nil(answered.Error.ExceptionFields, method)
+	}
+}
+
+// refused puts sent for slack and expects a 400 validation_failed with message and fields.
+func (s *ConnectorScopeSubsetSuite) refused(sent map[string]any, message string, fields map[string]string) {
+	s.refusedAt("slack", sent, message, fields)
+}
+
+func (s *ConnectorScopeSubsetSuite) refusedAt(connector string, sent map[string]any, message string, fields map[string]string) {
+	status, body := s.serverClient.call(http.MethodPut, scopesPath(connector), sent)
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("validation_failed", answered.Error.Code)
+	s.Equal(message, answered.Error.Message)
+	s.Equal(fields, answered.Error.ExceptionFields)
+	s.Nil(s.connector(connector).ScopeSubset, "nothing is stored")
+}
+
+// consentURL starts a consent of a new app-owned slack connection and returns the authorize URL
+// its launch page sends the browser to, with state and code_challenge cut out.
+func (s *ConnectorScopeSubsetSuite) consentURL() string {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
+	var started Authorization
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil, &started))
+	response := newBrowser(&s.RouterSuite, nil).post(started.LaunchURL, consentPublicURL, map[string]string{"handoff_token": started.HandoffToken})
+	defer response.Body.Close()
+	s.Require().Equal(http.StatusOK, response.StatusCode)
+	var answered struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+	s.Require().NoError(json.NewDecoder(response.Body).Decode(&answered))
+	return withoutNonces(answered.AuthorizationURL)
+}
+
+func (s *ConnectorScopeSubsetSuite) connector(id string) Connector {
+	var connector Connector
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connectors/"+id, nil, &connector))
+	return connector
+}
+
+func scopesPath(connector string) string {
+	return "/v1/agents/connectors/" + connector + "/scopes"
+}
+
+// authorizeURLAsking is baseAuthorizeURL asking for scope, already escaped.
+func authorizeURLAsking(scope string) string {
+	return regexp.MustCompile(`scope=[^&]+`).ReplaceAllString(baseAuthorizeURL, "scope="+scope)
+}
+
+var nonces = regexp.MustCompile(`(code_challenge|state)=[^&]+`)
+
+// withoutNonces is address with the values of state and code_challenge, new on every consent,
+// replaced by fixed words.
+func withoutNonces(address string) string {
+	return nonces.ReplaceAllStringFunc(address, func(pair string) string {
+		name, _, _ := strings.Cut(pair, "=")
+		if name == "state" {
+			return "state=STATE"
+		}
+		return "code_challenge=CHALLENGE"
+	})
+}
