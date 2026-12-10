@@ -84,6 +84,28 @@ void main() {
       expect(taps, isEmpty);
     });
 
+    testWidgets('shows the description as it was written', (tester) async {
+      await pumpReply(
+        tester,
+        '![Today\'s "forecast" <v2> & more](https://images.example.com/a.png)',
+      );
+
+      expect(
+        find.text('Image: Today\'s "forecast" <v2> & more', findRichText: true),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('opens the link an image sits in, not the image', (tester) async {
+      await pumpReply(
+        tester,
+        '[![build](https://badges.example.com/build.svg)](https://github.com/acme/repo)',
+      );
+
+      await tester.tap(find.text('Image: build', findRichText: true));
+      expect(taps, ['https://github.com/acme/repo']);
+    });
+
     testWidgets('blocks a reference-style image too', (tester) async {
       await pumpReply(tester, '![a chart][chart]\n\n[chart]: https://images.example.com/chart.png');
 

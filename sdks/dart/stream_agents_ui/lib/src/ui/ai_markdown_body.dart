@@ -41,7 +41,8 @@ void debugClearFenceCaches() => _fenceCache.clear();
 /// * Framed [CodeBlockView] widgets wrapped in an LRU [RepaintBoundary] cache so streaming ticks
 ///   never repaint finished code fences above the growing text.
 /// * Optional [fenceBuilder] hook for custom fenced blocks such as interactive charts.
-/// * No image loaded unless [imageLoading] allows it: each other one is a link to its address.
+/// * No image loaded unless [imageLoading] allows it: each other one is a link to its address, or
+///   plain text when that is not a web address.
 class AIMarkdownBody extends StatefulWidget {
   /// Creates an [AIMarkdownBody].
   const AIMarkdownBody({
@@ -83,8 +84,9 @@ class AIMarkdownBody extends StatefulWidget {
   /// Optional syntax highlighter forwarded to [CodeBlockView].
   final CodeHighlighter? codeHighlighter;
 
-  /// Which images load. Defaults to [AIMarkdownImageLoading.never]: each image is a link to its
-  /// address, which [onTapLink] receives when it is tapped.
+  /// Which images load. Defaults to [AIMarkdownImageLoading.never]. Each other image is a link to
+  /// its address, which [onTapLink] receives when it is tapped, or plain text when that is not a web
+  /// address.
   final AIMarkdownImageLoading imageLoading;
 
   @override
@@ -126,6 +128,7 @@ class _AIMarkdownBodyState extends State<AIMarkdownBody> {
     ];
     _inlineSyntaxes = <md.InlineSyntax>[
       imageLoadingSyntax(() => widget.imageLoading),
+      linkSyntax(),
       md.CodeSyntax(),
       MathInlineSyntax(useDollarDelimiters: widget.useDollarDelimitersForMath),
     ];

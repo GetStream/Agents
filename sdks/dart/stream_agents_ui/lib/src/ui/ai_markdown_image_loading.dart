@@ -5,7 +5,7 @@ import 'package:markdown/markdown.dart' as md;
 ///
 /// A model writes the replies, so an image can point at any address, and loading it sends a
 /// request there. So no image loads by default. Each one shows as a link to its address instead,
-/// which opens only when tapped.
+/// which opens only when tapped, or as plain text when that is not a web address.
 ///
 /// ```dart
 /// AgentSessionView(
@@ -16,7 +16,7 @@ import 'package:markdown/markdown.dart' as md;
 @immutable
 final class AIMarkdownImageLoading {
   /// Loads the images served over HTTPS whose address [shouldLoad] accepts. Other images show as
-  /// links.
+  /// links, or as plain text when their address is not a web address.
   const AIMarkdownImageLoading.custom(bool Function(Uri url) shouldLoad)
     : _shouldLoad = shouldLoad,
       _hosts = null;
@@ -75,11 +75,13 @@ final class _ImageLoadingSyntax extends md.LinkSyntax {
     String? title, {
     required List<md.Node> Function() getChildren,
   }) {
-    final image = _image.createNode(destination, title, getChildren: getChildren);
+    final children = getChildren();
+    final image = _image.createNode(destination, title, getChildren: () => children);
     final source = image.attributes['src']!;
     final url = Uri.tryParse(source);
     if (url != null && _loading()._loads(url)) return image;
-    final description = image.attributes['alt'] ?? '';
+    // The text as written: the `alt` attribute is escaped for HTML.
+    final description = children.map((child) => child.textContent).join();
     final host = url?.host ?? '';
     final label =
         'Image: ${description.isNotEmpty ? description : (host.isNotEmpty ? host : source)}';
@@ -87,4 +89,28 @@ final class _ImageLoadingSyntax extends md.LinkSyntax {
     if (scheme != 'http' && scheme != 'https') return md.Text(label);
     return md.Element('a', [md.Text(label)])..attributes['href'] = source;
   }
+}
+
+/// Reads `[text](address)` as Markdown does, with any link inside its text, such as an image that
+/// became one, left as its text: a tap opens this link, not the one inside it.
+@internal
+md.InlineSyntax linkSyntax() => _UnnestedLinkSyntax();
+
+final class _UnnestedLinkSyntax extends md.LinkSyntax {
+  @override
+  md.Node createNode(
+    String destination,
+    String? title, {
+    required List<md.Node> Function() getChildren,
+  }) => super.createNode(destination, title, getChildren: () => _unlinked(getChildren()));
+
+  static List<md.Node> _unlinked(List<md.Node> nodes) => [
+    for (final node in nodes)
+      if (node is md.Element && node.tag == 'a')
+        ..._unlinked(node.children ?? const [])
+      else if (node is md.Element && node.children != null)
+        node..children!.replaceRange(0, node.children!.length, _unlinked(node.children!))
+      else
+        node,
+  ];
 }
