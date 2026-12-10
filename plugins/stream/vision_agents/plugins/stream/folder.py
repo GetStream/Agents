@@ -498,23 +498,31 @@ def write_stamp(path: Path, filename: str, fingerprint: str) -> None:
     stamp.write_text(json.dumps({"hash": fingerprint, "synced_at": synced_at}) + "\n")
 
 
+_YAML_BOOL = "tag:yaml.org,2002:bool"
+_YAML_INT = "tag:yaml.org,2002:int"
+_YAML_FLOAT = "tag:yaml.org,2002:float"
+_YAML_STR = "tag:yaml.org,2002:str"
+_YAML_NULL = "tag:yaml.org,2002:null"
+_YAML_MERGE = "tag:yaml.org,2002:merge"
+
+
 class _DefinitionResolver(yaml.resolver.BaseResolver):
     """Plain scalars as the Go reader and the router read them: true and false are the only
     booleans, and 1:30 and 2026-01-01 are text."""
 
 
 _DefinitionResolver.add_implicit_resolver(
-    "tag:yaml.org,2002:bool",
+    _YAML_BOOL,
     re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$"),
     list("tTfF"),
 )
 _DefinitionResolver.add_implicit_resolver(
-    "tag:yaml.org,2002:int",
+    _YAML_INT,
     re.compile(r"^[-+]?(?:0b[01_]+|0o[0-7_]+|0x[0-9a-fA-F_]+|0[0-7_]*|[1-9][0-9_]*)$"),
     list("-+0123456789"),
 )
 _DefinitionResolver.add_implicit_resolver(
-    "tag:yaml.org,2002:float",
+    _YAML_FLOAT,
     re.compile(
         r"^(?:[-+]?(?:\.[0-9][0-9_]*|[0-9][0-9_]*(?:\.[0-9_]*)?)(?:[eE][-+]?[0-9][0-9_]*)?"
         r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$"
@@ -522,21 +530,21 @@ _DefinitionResolver.add_implicit_resolver(
     list("-+0123456789."),
 )
 _DefinitionResolver.add_implicit_resolver(
-    "tag:yaml.org,2002:null",
+    _YAML_NULL,
     re.compile(r"^(?:~|null|Null|NULL|)$"),
     ["~", "n", "N", ""],
 )
 _DefinitionResolver.add_implicit_resolver(
-    "tag:yaml.org,2002:merge", re.compile(r"^(?:<<)$"), ["<"]
+    _YAML_MERGE, re.compile(r"^(?:<<)$"), ["<"]
 )
 
 _YAML_1_1 = yaml.resolver.Resolver()
 _YAML_CORE = _DefinitionResolver()
-_YAML_STR = "tag:yaml.org,2002:str"
-_YAML_NULL = "tag:yaml.org,2002:null"
-_YAML_MERGE = "tag:yaml.org,2002:merge"
-_DEFINITION_TEXT = ("name", "description", "display_title")
+_DEFINITION_TEXT = tuple(
+    key.name for key in fields(ToolDefinitionSettings) if key.type is str
+)
 _MAX_PARAMETER_LEVELS = 32
+_MAX_PARAMETER_VALUES = 65536
 
 
 def _load_agent_yaml(text: str) -> object:
@@ -993,10 +1001,7 @@ def _tool_definitions(
             )
         extra = set(entry) - {key.name for key in fields(ToolDefinitionSettings)}
         if extra:
-            raise ValueError(
-                f"{path}: {owner}: unknown tool definition setting {sorted(extra)[0]}."
-                " Remove it or check its spelling."
-            )
+            raise _unknown_setting(path, owner, "tool definition", extra)
         name = _definition_text(path, f"{owner}, definition {number}", "name", entry)
         if not name:
             raise ValueError(f"{path}: {owner}: a tool definition needs a name")
@@ -1017,10 +1022,16 @@ def _tool_definitions(
                 f"{path}: {definition}: parameters must be a JSON Schema object, such as"
                 " {type: object}"
             )
-        if _too_deep(parameters):
+        limit = _parameters_limit(parameters)
+        if limit == "levels":
             raise ValueError(
                 f"{path}: {definition}: parameters nest more than {_MAX_PARAMETER_LEVELS}"
                 " levels. Flatten the schema."
+            )
+        if limit == "values":
+            raise ValueError(
+                f"{path}: {definition}: parameters hold more than {_MAX_PARAMETER_VALUES}"
+                " values, and the router takes at most 64 KiB of JSON. Shorten the schema."
             )
         if parameters is not None and not _plain_json(parameters):
             raise ValueError(
@@ -1053,10 +1064,7 @@ def _tool_approval(
         )
     extra = set(approval) - {key.name for key in fields(ToolApprovalSettings)}
     if extra:
-        raise ValueError(
-            f"{path}: {definition}: unknown approval setting {sorted(extra)[0]}."
-            " Remove it or check its spelling."
-        )
+        raise _unknown_setting(path, definition, "approval", extra)
     settings = ToolApprovalSettings(
         **{key: _definition_text(path, definition, key, approval) for key in approval}
     )
@@ -1066,6 +1074,16 @@ def _tool_approval(
             " answers, such as title: Share your location?"
         )
     return settings
+
+
+def _unknown_setting(
+    path: Path, owner: str, kind: str, extra: Collection[object]
+) -> ValueError:
+    """The refusal of a key nobody knows, named by its text so keys of mixed types sort."""
+    return ValueError(
+        f"{path}: {owner}: unknown {kind} setting {sorted(extra, key=str)[0]}."
+        " Remove it or check its spelling."
+    )
 
 
 def _definition_text(path: Path, owner: str, key: str, entry: dict[str, object]) -> str:
@@ -1078,18 +1096,28 @@ def _definition_text(path: Path, owner: str, key: str, entry: dict[str, object])
     return value
 
 
-def _too_deep(value: object, level: int = 0) -> bool:
-    """Whether objects and lists nest more levels than the router takes. It stops at the
-    limit, so a mapping that holds itself ends here and not in a RecursionError."""
-    if isinstance(value, dict):
-        children: Iterable[object] = value.values()
-    elif isinstance(value, list):
-        children = value
-    else:
-        return False
-    return level >= _MAX_PARAMETER_LEVELS or any(
-        _too_deep(child, level + 1) for child in children
-    )
+def _parameters_limit(value: object) -> str:
+    """Which limit of the router the parameters pass: "levels" for nesting, "values" for
+    more values than 64 KiB of JSON can hold, or empty. An alias counts each time it is
+    used, and the walk stops at the limit, so a mapping that holds itself ends as "levels"
+    and a chain of aliases as "values", not in a RecursionError or minutes."""
+    pending = [(value, 0)]
+    visited = 0
+    while pending:
+        node, level = pending.pop()
+        visited += 1
+        if visited > _MAX_PARAMETER_VALUES:
+            return "values"
+        if isinstance(node, dict):
+            children: Iterable[object] = node.values()
+        elif isinstance(node, list):
+            children = node
+        else:
+            continue
+        if level >= _MAX_PARAMETER_LEVELS:
+            return "levels"
+        pending.extend((child, level + 1) for child in children)
+    return ""
 
 
 def _plain_json(value: object) -> bool:

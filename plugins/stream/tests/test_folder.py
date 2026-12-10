@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -1311,6 +1312,125 @@ class TestFolder:
 
         with pytest.raises(ValueError, match="parameters nest more than 32 levels"):
             load(root)
+
+    @pytest.mark.parametrize("text", ["", "# only a comment\n"])
+    def test_an_agent_yaml_with_nothing_in_it_loads_with_defaults(
+        self, tmp_path: Path, text: str
+    ):
+        root = tmp_path / "triage"
+        write(root, "agent.yaml", text)
+
+        assert load(root).settings.tools is None
+
+    @pytest.mark.parametrize(
+        ("agent_yaml", "says"),
+        [
+            ("- a\n- b\n", "should describe one agent, as a mapping"),
+            ("just text\n", "should describe one agent, as a mapping"),
+            (
+                "name: x\ntools:\n  - search\n",
+                "a tool group is a mapping with a name and its tools",
+            ),
+        ],
+    )
+    def test_an_agent_yaml_of_the_wrong_shape_is_refused_by_name(
+        self, tmp_path: Path, agent_yaml: str, says: str
+    ):
+        root = tmp_path / "triage"
+        write(root, "agent.yaml", agent_yaml)
+
+        with pytest.raises(ValueError, match=re.escape(says)):
+            load(root)
+
+    def test_parameters_that_hold_a_list_of_themselves_are_refused(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - {name: get_location, parameters: {type: object, x: &l [*l]}}\n",
+        )
+
+        with pytest.raises(ValueError, match="parameters nest more than 32 levels"):
+            load(root)
+
+    @pytest.mark.parametrize(
+        ("definition", "says"),
+        [
+            (
+                "{name: get_location, summary: Where.}",
+                'tool group "device": unknown tool definition setting summary.',
+            ),
+            (
+                "{name: get_location, b: y, 1: x}",
+                "unknown tool definition setting 1. Remove it or check its spelling.",
+            ),
+            (
+                "{name: get_location, approval: {title: Share it, b: y, 2: x}}",
+                'tool definition "get_location": unknown approval setting 2.',
+            ),
+        ],
+    )
+    def test_an_unknown_setting_names_its_owner_and_keys_of_two_types_are_sorted(
+        self, tmp_path: Path, definition: str, says: str
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            f"    definitions:\n      - {definition}\n",
+        )
+
+        with pytest.raises(ValueError, match=re.escape(says)):
+            load(root)
+
+    def test_an_alias_chain_in_parameters_is_refused_at_once(self, tmp_path: Path):
+        anchors = "".join(
+            f"            l{level}: &a{level} [{', '.join([f'*a{level - 1}'] * 10)}]\n"
+            for level in range(1, 9)
+        )
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            "    definitions:\n      - name: get_location\n        parameters:\n"
+            "          type: object\n          properties:\n"
+            "            l0: &a0 [x]\n" + anchors,
+        )
+
+        started = time.monotonic()
+        with pytest.raises(ValueError, match="parameters hold more than 65536 values"):
+            load(root)
+        assert time.monotonic() - started < 1
+
+    @pytest.mark.parametrize(("items", "refused"), [(65534, False), (65535, True)])
+    def test_parameters_may_hold_65536_values_and_no_more(
+        self, tmp_path: Path, items: int, refused: bool
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            f"    definitions:\n      - {{name: get_location, parameters: {{a: [{'0,' * items}]}}}}\n",
+        )
+
+        if refused:
+            with pytest.raises(
+                ValueError,
+                match=re.escape(
+                    "parameters hold more than 65536 values, and the router takes at"
+                    " most 64 KiB of JSON. Shorten the schema."
+                ),
+            ):
+                load(root)
+        else:
+            assert load(root).settings.tools[0].definitions[0].parameters
 
     def test_a_definition_of_another_groups_function_is_refused(self, tmp_path: Path):
         root = tmp_path / "triage"
