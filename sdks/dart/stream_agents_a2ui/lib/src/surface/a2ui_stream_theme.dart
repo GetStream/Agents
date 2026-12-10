@@ -84,6 +84,10 @@ StreamTheme a2uiStreamThemeOf(BuildContext context) {
   return stream.copyWith(
         colorScheme: colors.copyWith(
           accentPrimary: ai.primaryColor,
+          // A focused field's outline and links take the brand too.
+          borderActive: ai.primaryColor,
+          borderFocus: ai.primaryColor,
+          textLink: ai.primaryColor,
           textOnAccent: ai.onPrimaryColor,
           textPrimary: ai.textPrimaryColor,
           textSecondary: ai.textSecondaryColor,

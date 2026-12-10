@@ -71,6 +71,10 @@ StreamTheme openUIStreamThemeOf(BuildContext context) {
   return stream.copyWith(
         colorScheme: colors.copyWith(
           accentPrimary: ai.primaryColor,
+          // A focused field's outline and links take the brand too.
+          borderActive: ai.primaryColor,
+          borderFocus: ai.primaryColor,
+          textLink: ai.primaryColor,
           textOnAccent: ai.onPrimaryColor,
           textPrimary: ai.textPrimaryColor,
           textSecondary: ai.textSecondaryColor,
@@ -100,6 +104,8 @@ StreamTheme _streamThemeOf(StreamTheme stream, OpenUIResolvedTheme theme) {
           // Links take the accent, unless it is the design system's own,
           // whose links may have their own color.
           textLink: theme.accent == stream.colorScheme.accentPrimary ? stream.colorScheme.textLink : theme.accent,
+          // A focused field's outline takes the accent, as in A2UI.
+          borderActive: theme.accent,
           textOnAccent: theme.onAccent,
           textPrimary: theme.text,
           textSecondary: theme.secondaryText,

@@ -224,6 +224,7 @@ void main() {
 
     final colors = StreamTheme.of(tester.element(find.byType(StreamButton))).colorScheme;
     expect(colors.accentPrimary, brand);
+    expect(colors.borderActive, brand, reason: "a focused field's outline");
     expect(colors.backgroundSurfaceCard, StreamTheme(brightness: Brightness.dark).colorScheme.backgroundSurfaceCard);
   });
 

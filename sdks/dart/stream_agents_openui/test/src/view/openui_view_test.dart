@@ -232,6 +232,8 @@ void main() {
 
     final colors = _spinnerTheme(tester).colorScheme;
     expect(colors.accentPrimary, brand);
+    expect(colors.borderActive, brand, reason: "a focused field's outline");
+    expect(colors.textLink, brand);
     expect(colors.backgroundSurfaceCard, StreamTheme(brightness: Brightness.dark).colorScheme.backgroundSurfaceCard);
   });
 
@@ -248,6 +250,7 @@ void main() {
     );
 
     expect(_spinnerTheme(tester).colorScheme.accentPrimary, teal);
+    expect(_spinnerTheme(tester).colorScheme.borderActive, teal, reason: "a focused field's outline");
   });
 
   testWidgets('the view theme restyles the design system components inside', (tester) async {
