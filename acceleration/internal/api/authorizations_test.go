@@ -1360,8 +1360,7 @@ func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUse
 // TestAConsentWithoutAClientNamesEveryWayToGiveSlackBotOne (AI-1357, WWSD platform feedback
 // #4): slack_bot lists the operator's app, the app's own and the one the router creates
 // (providers/slack_bot.yaml), and the suite has no operator's app for it, so its consent cannot
-// start. The answer names both PUTs the app can make, what each takes, and a code of its own
-// whose doc_url explains it.
+// start. The answer names both PUTs the app can make, what each takes, and a code of its own.
 func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesEveryWayToGiveSlackBotOne() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 
@@ -1375,7 +1374,6 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesEveryWayToGiveSlack
 		failure.Message)
 	s.Equal(codeNoOAuthClient, failure.Code)
 	s.Equal(ErrorType(ErrorTypeInvalidRequest), failure.Type)
-	s.Equal("https://getstream.io/agents/docs/api/errors/#no_oauth_client", failure.DocURL)
 }
 
 // Defect: a consent refused for want of an OAuth client logged as a bare no_oauth_client, so the

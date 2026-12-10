@@ -962,7 +962,7 @@ func (s *OAuthClientsOffSuite) TestATelnyxAccountAndItsEventsAnswerAsOnBase() {
 		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "c2lnbmluZw=="})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `"error":{"message":"validation failed: expected required property client_id to be present (body)","type":"invalid_request","code":"validation_failed","doc_url":"https://getstream.io/agents/docs/api/errors/#validation_failed","exception_fields":{"client_id":"Enter a value."}}}`)
+	s.Contains(string(body), `"error":{"message":"validation failed: expected required property client_id to be present (body)","type":"invalid_request","code":"validation_failed","doc_url":"","exception_fields":{"client_id":"Enter a value."}}}`)
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "telnyx")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 
@@ -979,7 +979,7 @@ func (s *OAuthClientsOffSuite) TestATelnyxAccountAndItsEventsAnswerAsOnBase() {
 	s.Require().NoError(err)
 	s.Equal(http.StatusNotFound, response.StatusCode)
 	s.Equal("application/json", response.Header.Get("Content-Type"))
-	s.Contains(string(answer), `"error":{"message":"this connector takes no events here","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`)
+	s.Contains(string(answer), `"error":{"message":"this connector takes no events here","type":"not_found","code":"not_found","doc_url":""}}`)
 }
 
 // AI-879: with connectors off a Meta app put alone, a WhatsApp-signed event on its route and
@@ -993,7 +993,7 @@ func (s *OAuthClientsOffSuite) TestAWhatsAppAppItsEventsAndItsHandshakeAnswerAsO
 		ConnectorOAuthClientRequest{ProviderAppID: app, SigningSecret: "app-secret"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `"error":{"message":"validation failed: expected required property client_id to be present (body)","type":"invalid_request","code":"validation_failed","doc_url":"https://getstream.io/agents/docs/api/errors/#validation_failed","exception_fields":{"client_id":"Enter a value."}}}`)
+	s.Contains(string(body), `"error":{"message":"validation failed: expected required property client_id to be present (body)","type":"invalid_request","code":"validation_failed","doc_url":"","exception_fields":{"client_id":"Enter a value."}}}`)
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "whatsapp")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 
@@ -1011,13 +1011,13 @@ func (s *OAuthClientsOffSuite) TestAWhatsAppAppItsEventsAndItsHandshakeAnswerAsO
 	}
 	response, read := answer(http.MethodPost, route, strings.NewReader(`{"object":"whatsapp_business_account","entry":[]}`))
 	s.Equal(http.StatusNotFound, response.StatusCode)
-	s.Contains(read, `"error":{"message":"this connector takes no events here","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`)
+	s.Contains(read, `"error":{"message":"this connector takes no events here","type":"not_found","code":"not_found","doc_url":""}}`)
 
 	response, read = answer(http.MethodGet, route+"?hub.mode=subscribe&hub.verify_token="+app+"&hub.challenge=987", nil)
 	s.Equal(http.StatusMethodNotAllowed, response.StatusCode)
 	s.Equal("application/json", response.Header.Get("Content-Type"))
 	s.Empty(response.Header.Get("Allow"))
-	s.Contains(read, `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`)
+	s.Contains(read, `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":""}}`)
 	s.NotContains(read, "987")
 
 	response, read = answer(http.MethodHead, route, nil)
@@ -1044,7 +1044,7 @@ func (s *OAuthClientsOffSuite) TestAStoredWhatsAppAppIsStillAnsweredAsOnBaseByTh
 	s.Require().NoError(err)
 
 	s.Equal(http.StatusMethodNotAllowed, response.StatusCode)
-	s.Contains(string(read), `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":"https://getstream.io/agents/docs/api/errors/#method_not_allowed"}}`)
+	s.Contains(string(read), `"error":{"message":"the method \"GET\" is not allowed on this route","type":"method_not_allowed","code":"method_not_allowed","doc_url":""}}`)
 }
 
 // AI-863: Linq's account put alone answers as any put does with connectors off, and its

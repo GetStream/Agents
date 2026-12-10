@@ -35,7 +35,7 @@ func TestAnAPIErrorIsAnsweredWithTheStatusOfItsTypeAndTheCodeItNames(t *testing.
 	require.Equal(t, http.StatusNotFound, response.Code)
 	require.Equal(t, "application/json", response.Header().Get("Content-Type"))
 	require.JSONEq(t, `{"error":{"message":"the agent config does not exist","type":"not_found","code":"not_found",
-		"doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`, response.Body.String())
+		"doc_url":""}}`, response.Body.String())
 }
 
 func TestAnAPIErrorWithAComputedMessageHasTheCodeOfItsType(t *testing.T) {

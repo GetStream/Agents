@@ -170,7 +170,7 @@ func (s *SessionSuite) TestACallerReadsWhichModelOfTheSessionRefusedTheRequest()
 	s.speech = func() (sts.STS, error) { return nil, routing.Refused(errors.New(`the voice "nova-x" does not exist`)) }
 	s.manages()
 
-	_, err := s.manager.Create(s.ctx, Spec{CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
+	_, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CallID: "call-1", CustomerID: "acme", STSTarget: "en-low-latency"})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
 	s.Equal(`the sts model of the session cannot start: for the model "stub/stub-model", the voice "nova-x" does not exist`, CallerText(err))
