@@ -93,6 +93,7 @@ final readonly class AgentConfigPatch
         // Replaces the identity whole. An empty object removes it.
         public ?AgentIdentity $identity = null,
         public PromptCacheTtl|string|null $promptCacheTtl = null,
+        // Replaces the stored limits whole. Left out or null, the stored limits stay; an empty object resets every li...
         public ?AgentLimits $limits = null,
     ) {
     }

@@ -1313,7 +1313,6 @@ func TestLimitsOmittedOrEmptyUsesDefaultsWithoutError(t *testing.T) {
 	for name, body := range map[string]string{
 		"omitted": "name: voice-support\nmode: voice\n",
 		"null":    "name: voice-support\nmode: voice\nlimits:\n",
-		"empty":   "name: voice-support\nmode: voice\nlimits: {}\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "voice-support")
@@ -1323,11 +1322,32 @@ func TestLimitsOmittedOrEmptyUsesDefaultsWithoutError(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Load(%s) returned unexpected error: %v", name, err)
 			}
-			if declared := declareLimits(folder.Settings.Limits); declared != nil {
-				t.Fatalf("declareLimits(%s) = %+v, want nil (use router defaults)", name, declared)
+			declared, err := declareLimits(folder.Settings.Limits)
+			if err != nil {
+				t.Fatalf("declareLimits(%s) error: %v", name, err)
+			}
+			if declared != nil {
+				t.Fatalf("declareLimits(%s) = %+v, want nil (leave stored limits)", name, declared)
 			}
 		})
 	}
+
+	t.Run("empty mapping resets stored limits to defaults", func(t *testing.T) {
+		root := filepath.Join(t.TempDir(), "voice-support")
+		write(t, root, "agent.yaml", "name: voice-support\nmode: voice\nlimits: {}\n")
+
+		folder, err := Load(root)
+		if err != nil {
+			t.Fatalf("Load(empty) returned unexpected error: %v", err)
+		}
+		declared, err := declareLimits(folder.Settings.Limits)
+		if err != nil {
+			t.Fatalf("declareLimits(empty) error: %v", err)
+		}
+		if declared == nil || declared.MaxConcurrent != nil || declared.MaxDurationSeconds != nil || declared.MaxIdleTimeoutSeconds != nil {
+			t.Fatalf("declareLimits(empty) = %+v, want non-nil empty AgentLimits", declared)
+		}
+	})
 
 	t.Run("partial omits max-idle-timeout without error", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "voice-support")
@@ -1337,7 +1357,10 @@ func TestLimitsOmittedOrEmptyUsesDefaultsWithoutError(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Load(partial) returned unexpected error: %v", err)
 		}
-		declared := declareLimits(folder.Settings.Limits)
+		declared, err := declareLimits(folder.Settings.Limits)
+		if err != nil {
+			t.Fatalf("declareLimits(partial) error: %v", err)
+		}
 		if declared == nil {
 			t.Fatal("expected declareLimits to return non-nil")
 		}
@@ -1349,6 +1372,21 @@ func TestLimitsOmittedOrEmptyUsesDefaultsWithoutError(t *testing.T) {
 		}
 		if declared.MaxIdleTimeoutSeconds != nil {
 			t.Fatalf("max_idle_timeout_seconds = %v, want nil (default)", declared.MaxIdleTimeoutSeconds)
+		}
+	})
+
+	t.Run("programmatic invalid limits return error", func(t *testing.T) {
+		badDur := "not-a-duration"
+		if _, err := declareLimits(&LimitsSettings{MaxDuration: &badDur}); err == nil {
+			t.Fatal("expected error for invalid programmatic MaxDuration")
+		}
+		zeroIdle := "0s"
+		if _, err := declareLimits(&LimitsSettings{MaxIdleTimeout: &zeroIdle}); err == nil {
+			t.Fatal("expected error for zero programmatic MaxIdleTimeout")
+		}
+		neg := -1
+		if _, err := declareLimits(&LimitsSettings{MaxConcurrent: &neg}); err == nil {
+			t.Fatal("expected error for negative programmatic MaxConcurrent")
 		}
 	})
 }
@@ -1370,7 +1408,10 @@ limits:
 	if folder.Settings.Limits == nil {
 		t.Fatal("expected limits to be parsed")
 	}
-	declared := declareLimits(folder.Settings.Limits)
+	declared, err := declareLimits(folder.Settings.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if declared == nil {
 		t.Fatal("expected declareLimits to return non-nil")
 	}
@@ -1399,7 +1440,10 @@ limits:
 	if err != nil {
 		t.Fatal(err)
 	}
-	declared := declareLimits(folder.Settings.Limits)
+	declared, err := declareLimits(folder.Settings.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if declared == nil {
 		t.Fatal("expected declareLimits to return non-nil")
 	}

@@ -107,7 +107,7 @@ final readonly class SyncAgentRequest
         public ?array $knowledgeFiles = null,
         // agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's p...
         public RoutingPolicy|string|null $routingPolicy = null,
-        // agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored.
+        // agent.yaml's limits: concurrent session, voice duration, and voice idle caps. Sent, it replaces the stored...
         public ?AgentLimits $limits = null,
     ) {
     }

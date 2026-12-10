@@ -100,25 +100,28 @@ func (s *Server) startSessionVoice(ctx context.Context, request *startSessionVoi
 		}
 		call = session.Call{Type: named.Type, ID: named.Id}
 	}
-	if err := found.StartVoice(ctx, call); err != nil {
-		if errors.Is(err, session.ErrOnAnotherCall) {
+	var startErr error
+	if request.Body != nil && request.Body.MaxDurationSeconds != nil {
+		startErr = found.StartVoiceWithMaxDuration(ctx, call, time.Duration(*request.Body.MaxDurationSeconds)*time.Second)
+	} else {
+		startErr = found.StartVoice(ctx, call)
+	}
+	if startErr != nil {
+		if errors.Is(startErr, session.ErrOnAnotherCall) {
 			return nil, errVoiceOnAnotherCall
 		}
-		if errors.Is(err, session.ErrVoiceUnavailable) {
+		if errors.Is(startErr, session.ErrVoiceUnavailable) {
 			return nil, errVoiceUnavailable
 		}
-		if errors.Is(err, session.ErrNoAgentCallType) {
+		if errors.Is(startErr, session.ErrNoAgentCallType) {
 			return nil, errNoAgentCallType
 		}
-		if errors.Is(err, socketedge.ErrLeft) {
+		if errors.Is(startErr, socketedge.ErrLeft) {
 			return nil, errSocketVoiceEnded
 		}
 		customerID, _ := CustomerFrom(ctx)
-		s.logNotConfigured(ctx, customerID, err)
-		return nil, refusedRequest(err)
-	}
-	if request.Body != nil && request.Body.MaxDurationSeconds != nil {
-		found.SetMaxDuration(time.Duration(*request.Body.MaxDurationSeconds) * time.Second)
+		s.logNotConfigured(ctx, customerID, startErr)
+		return nil, refusedRequest(startErr)
 	}
 	return &sessionVoiceResponse{Body: renderSession(ctx, found)}, nil
 }

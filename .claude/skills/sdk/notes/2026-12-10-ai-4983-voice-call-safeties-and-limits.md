@@ -1,6 +1,6 @@
-Agent configs (`AgentConfigRequest`, `AgentConfigPatch`, `SyncAgentRequest` and `AgentConfig`) gain an optional `limits` object (`AgentLimits`):
+Agent configs (`AgentConfigRequest`, `AgentConfigPatch`, `SyncAgentRequest` and `AgentConfig`) gain an optional `limits` object (`AgentLimits`). Omitted or `null` leaves stored limits untouched; sent, it replaces stored limits whole, and an empty object (`{}`) resets every limit back to the router defaults:
 
-- `max_concurrent` (integer, minimum 0): maximum concurrent active sessions for the agent. Omitted uses the default (`100`); `0` disables the cap (unlimited). Reaching the cap returns HTTP `429 Too Many Requests` with error code `concurrency_limited` on `POST /v1/agents/sessions`, session forks, and WebSocket session openings.
+- `max_concurrent` (integer, minimum 0): maximum concurrent active sessions for the agent. Omitted uses the default (`100`); `0` disables the cap (unlimited). Reaching the cap returns HTTP `429 Too Many Requests` with error code `concurrency_limited` on `POST /v1/agents/sessions`, `POST /v1/agents/runs`, session forks, and WebSocket session openings.
 - `max_duration_seconds` (integer, minimum 0): maximum duration in seconds of a voice session before the agent ends the call (`end_reason: "max_duration"`). Omitted uses the default (`1800`, 30 minutes); `0` disables the limit (unlimited).
 - `max_idle_timeout_seconds` (integer, minimum 1): maximum idle time in seconds on a voice session while participants are connected before the agent ends the call (`end_reason: "idle"`). Omitted uses the default (`60`); `0` is refused (`400 validation_failed` naming `limits.max_idle_timeout_seconds`).
 

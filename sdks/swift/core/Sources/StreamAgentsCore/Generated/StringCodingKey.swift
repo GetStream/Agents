@@ -105,6 +105,7 @@ extension StringCodingKey {
     static let lt: StringCodingKey = "$lt"
     static let maxAgeHours: StringCodingKey = "max_age_hours"
     static let maxCharacters: StringCodingKey = "max_characters"
+    static let maxDurationSeconds: StringCodingKey = "max_duration_seconds"
     static let maxFrames: StringCodingKey = "max_frames"
     static let maxMessages: StringCodingKey = "max_messages"
     static let maxOutputTokens: StringCodingKey = "max_output_tokens"

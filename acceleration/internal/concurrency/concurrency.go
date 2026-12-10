@@ -35,9 +35,13 @@ return 1
 `)
 
 // renewScript extends an already-held slot's lease to ARGV[1] (Unix milliseconds) and keeps the
-// set alive for at least ARGV[3] milliseconds.
+// set alive for at least ARGV[3] milliseconds. It updates only if the member is still present,
+// so a paused pod whose lease already lapsed does not resurrect its slot over another caller's.
 var renewScript = rueidis.NewLuaScript(`
-redis.call('ZADD', KEYS[1], ARGV[1], ARGV[2])
+if not redis.call('ZSCORE', KEYS[1], ARGV[2]) then
+  return 0
+end
+redis.call('ZADD', KEYS[1], 'XX', ARGV[1], ARGV[2])
 if redis.call('PTTL', KEYS[1]) < tonumber(ARGV[3]) then
   redis.call('PEXPIRE', KEYS[1], ARGV[3])
 end
@@ -114,16 +118,16 @@ func (s *Slots) Hold(ctx context.Context, key string, limit int64, lease time.Du
 	}
 
 	interval := max(lease/3, 10*time.Millisecond)
-	stop := make(chan struct{})
+	baseCtx := context.WithoutCancel(ctx)
+	renewCtx, cancelRenew := context.WithCancel(baseCtx)
 	done := make(chan struct{})
-	renewCtx := context.WithoutCancel(ctx)
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stop:
+			case <-renewCtx.Done():
 				return
 			case <-ticker.C:
 				callCtx, cancel := context.WithTimeout(renewCtx, releaseTimeout)
@@ -141,9 +145,9 @@ func (s *Slots) Hold(ctx context.Context, key string, limit int64, lease time.Du
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			close(stop)
+			cancelRenew()
 			<-done
-			callCtx, cancel := context.WithTimeout(renewCtx, releaseTimeout)
+			callCtx, cancel := context.WithTimeout(baseCtx, releaseTimeout)
 			defer cancel()
 			s.redis.Do(callCtx, s.redis.B().Zrem().Key(key).Member(member).Build())
 		})

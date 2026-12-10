@@ -114,7 +114,7 @@ class Session:
         region (str | Unset): The shard the session is kept in, which answers for its logs. Set on a listed session of a
             deployment with shards.
         max_duration_seconds (int | Unset): Maximum duration of a voice call on this session in seconds, 0 for
-            unlimited. Absent on a text-only session that did not set one.
+            unlimited. Absent on a text-only session when neither the session nor its agent config set one.
     """
 
     agent_id: str

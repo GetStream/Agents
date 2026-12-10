@@ -615,17 +615,6 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		return nil, err
 	}
 
-	releaseSlot, allowed := m.takeSessionSlot(ctx, spec)
-	if !allowed {
-		return nil, stack.Wrap(ErrConcurrencyLimited)
-	}
-	slotHeldBySession := false
-	defer func() {
-		if !slotHeldBySession {
-			releaseSlot()
-		}
-	}()
-
 	if m.records != nil && !spec.Incognito {
 		floor, err := m.options.Policies.ToolOutputRetention(ctx, spec.CustomerID)
 		if err != nil {
@@ -827,6 +816,19 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	m.supersede(spec)
 	m.think(ctx, &spec)
+
+	// After takeOver and supersede so a session replacing an unwatched conversation or a stale
+	// seat on the same call frees its predecessor's slot before checking the concurrency cap.
+	releaseSlot, allowed := m.takeSessionSlot(ctx, spec)
+	if !allowed {
+		return nil, stack.Wrap(ErrConcurrencyLimited)
+	}
+	slotHeldBySession := false
+	defer func() {
+		if !slotHeldBySession {
+			releaseSlot()
+		}
+	}()
 
 	// Before the call is joined, so a required connector that cannot be used refuses the
 	// session rather than leaving it without the tools it was configured to need.
@@ -1174,7 +1176,15 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		return nil, stack.Wrap(err)
 	}
 	created.held.Store(built)
-	created.closers = append(created.closers, releaseSlot)
+	created.closers = append(created.closers, func() {
+		// Sessions are closed one after another as the router stops, and a Redis that does not
+		// answer would have each wait. A lease not taken back lapses on its own.
+		if m.stopping.Load() {
+			goroutine.Go(context.WithoutCancel(ctx), releaseSlot)
+			return
+		}
+		releaseSlot()
+	})
 	slotHeldBySession = true
 
 	if box != nil {

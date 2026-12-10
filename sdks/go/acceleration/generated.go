@@ -10091,7 +10091,7 @@ type Session struct {
 	// Llm The provider and model answering, once routing has picked one.
 	Llm *string `json:"llm,omitempty"`
 
-	// MaxDurationSeconds Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
+	// MaxDurationSeconds Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session when neither the session nor its agent config set one.
 	MaxDurationSeconds *int64 `json:"max_duration_seconds,omitempty"`
 
 	// Modality How the user took part: text for a conversation held in writing, voice for a call, and video once the agent has seen the user's video. It only moves up, from text or voice to video.

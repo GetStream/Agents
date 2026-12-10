@@ -155,6 +155,7 @@ func (a *aloneMonitor) start(hasPeople bool) {
 	if hasPeople {
 		a.phase = phasePoll
 		a.armLocked(a.pollEvery)
+		a.session.setIdleActive(true)
 		return
 	}
 	a.phase = phaseAloneCheck
@@ -162,7 +163,7 @@ func (a *aloneMonitor) start(hasPeople bool) {
 }
 
 // onParticipantJoined records that a non-agent joined, cancelling any pending alone-end timer
-// and switching to periodic verification.
+// and switching to periodic verification. Serializes setIdleActive under a.mu against verify.
 func (a *aloneMonitor) onParticipantJoined() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -172,10 +173,11 @@ func (a *aloneMonitor) onParticipantJoined() {
 	a.generation++
 	a.phase = phasePoll
 	a.armLocked(a.pollEvery)
+	a.session.setIdleActive(true)
 }
 
 // onParticipantLeft records that a non-agent left. When no non-agent remains, the full alone
-// timeout starts fresh.
+// timeout starts fresh and idle tracking pauses under a.mu so verify cannot race with it.
 func (a *aloneMonitor) onParticipantLeft(hasPeople bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -190,6 +192,7 @@ func (a *aloneMonitor) onParticipantLeft(hasPeople bool) {
 	}
 	a.phase = phaseAloneCheck
 	a.armLocked(a.timeout)
+	a.session.setIdleActive(false)
 }
 
 // stop cancels any pending timer and prevents any in-flight verification from acting.
@@ -234,6 +237,7 @@ func (a *aloneMonitor) verify(ctx context.Context, gen uint64, phase alonePhase)
 	snapshot, err := a.query(queryCtx, a.callType, a.callID)
 	cancel()
 
+	spec := a.session.Spec()
 	var end func(EndReason)
 	var shouldEnd bool
 
@@ -259,16 +263,16 @@ func (a *aloneMonitor) verify(ctx context.Context, gen uint64, phase alonePhase)
 	someoneConnected := !snapshot.Ended && (len(others) > 0 || snapshot.Anonymous > 0)
 
 	if someoneConnected {
-		a.run.reconcilePeople(others)
+		a.run.reconcilePeople(a.session, spec, others)
 		a.phase = phasePoll
 		a.armLocked(a.pollEvery)
-		a.mu.Unlock()
 		a.session.setIdleActive(true)
+		a.mu.Unlock()
 		return
 	}
 
 	// Nobody else is connected according to Stream's API.
-	a.run.reconcilePeople(nil)
+	a.run.reconcilePeople(a.session, spec, nil)
 
 	if snapshot.Ended || phase == phaseAloneCheck {
 		a.stopped = true
@@ -284,8 +288,8 @@ func (a *aloneMonitor) verify(ctx context.Context, gen uint64, phase alonePhase)
 		// Periodic poll caught a missed ParticipantLeft: start the full alone timeout now.
 		a.phase = phaseAloneCheck
 		a.armLocked(a.timeout)
-		a.mu.Unlock()
 		a.session.setIdleActive(false)
+		a.mu.Unlock()
 		return
 	}
 
@@ -354,6 +358,25 @@ func (s *Session) stopMaxDurationLocked() {
 	s.maxDurationArmed++
 }
 
+// setMaxDurationValue updates the configured voice duration limit without arming a timer.
+// Used right before startMaxDuration during StartVoice so there is no window on the prior limit.
+func (s *Session) setMaxDurationValue(d time.Duration) {
+	if d < 0 {
+		return
+	}
+	seconds := int(d / time.Second)
+
+	s.labelMu.Lock()
+	s.spec.Limits.MaxDurationSeconds = &seconds
+	s.labelMu.Unlock()
+
+	s.mu.Lock()
+	if s.state != Closing && s.state != Ended {
+		s.maxDuration = d
+	}
+	s.mu.Unlock()
+}
+
 // SetMaxDuration updates the voice call's maximum duration limit. Zero means unlimited (cancels
 // any active timer). When voice is running and the new limit is already exceeded, the session
 // ends immediately.
@@ -383,7 +406,7 @@ func (s *Session) SetMaxDuration(d time.Duration) {
 }
 
 // MaxDurationSeconds reports the active voice duration limit in seconds (0 = unlimited), or nil
-// for a text-only session that has not set an explicit override.
+// for a text-only session when neither the session nor its agent config set one.
 func (s *Session) MaxDurationSeconds() *int {
 	s.labelMu.Lock()
 	text := s.spec.Text
@@ -446,6 +469,10 @@ func (s *Session) setIdleActive(active bool) {
 func (s *Session) resetIdle() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.resetIdleLocked()
+}
+
+func (s *Session) resetIdleLocked() {
 	s.idleActive = false
 	s.idleResponding = false
 	s.idleTools = 0
@@ -475,7 +502,7 @@ func (s *Session) observeIdle(event Event) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.state == Closing || s.state == Ended || s.maxIdleTimeout <= 0 {
+	if s.state == Closing || s.state == Ended || s.maxIdleTimeout <= 0 || s.voiceStartedAt.IsZero() {
 		return
 	}
 	switch e := event.(type) {

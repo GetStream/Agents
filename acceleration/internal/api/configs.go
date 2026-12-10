@@ -2086,7 +2086,7 @@ type AgentConfigRequest struct {
 	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"The functions an SDK provides that the agent may offer, in named groups, each with how it is loaded. A function an SDK registers, declares on a session or hosts in a worker is offered only when a group names it: a session declaring one that none names is refused (400 tool_not_configured), and a worker's is left out. The router's own tools, connector tools and other agents are not named here. Omitted or null on an update, the groups stored stay; an empty list removes them all. The mapping this field once was, with progressive and output_retention, is refused: loading summary and output_retention on a group or a connector binding replaced them."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty" doc:"Whether the agent may schedule tasks for its users, and the defaults those tasks take. Left out on an update, the stored settings stay."`
 	Calls              *AgentCalls              `json:"calls,omitempty" doc:"The tools an agent on a phone call is offered: end the call, press keys, transfer. Left out, transfer and press are on and end_call is off. On an update, a tool left out keeps its stored settings and a tool sent replaces its settings whole."`
-	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Safety limits on concurrent sessions and voice session duration. Left out on an update, the stored limits stay."`
+	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Left out or null on an update, the stored limits stay; sent, they replace the stored limits whole, and an empty object resets every limit back to the router defaults."`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty" doc:"How a conversation is handed back to the model when a session under this agent carries it on: reopened, resumed by id, joined by voice or forked. Each field set here wins over the app's and the organization's policy, and a session request's wins over this; a field set nowhere is the router's default: the newest 100 turns within 60000 characters, as text, with tool calls added for a session that offers tools on a thread channel. Left out on an update, the stored settings stay."`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The model that controls the floor in this agent's sessions, and how long a caller may wait once they stop. A session request's wins over this. Left out or null on a create, no choice: the router's default rules, the flow controller or stream/chorus-asr where the router defaults every agent to it; left out or null on an update, the stored choice stays; an empty object is no choice again; {model: flow-controller} keeps the flow controller whatever the router's default."`
 	EndOfTurn          any                      `json:"end_of_turn,omitempty" hidden:"true"` // refused: floor_control's max_wait_ms replaced it
@@ -2523,25 +2523,13 @@ func toStoreLimits(limits *AgentLimits) store.AgentLimits {
 	return stored
 }
 
-// limitsOr writes the fields a caller sent over the stored limits, for an update, patch or
-// sync: a field left out keeps what is stored.
+// limitsOr is what a caller sent in place of stored: left out or null keeps stored limits,
+// sent replaces them whole, and an empty object resets every limit back to router defaults.
 func limitsOr(stored store.AgentLimits, limits *AgentLimits) store.AgentLimits {
 	if limits == nil {
 		return stored
 	}
-	if limits.MaxConcurrent != nil {
-		v := *limits.MaxConcurrent
-		stored.MaxConcurrent = &v
-	}
-	if limits.MaxDurationSeconds != nil {
-		v := *limits.MaxDurationSeconds
-		stored.MaxDurationSeconds = &v
-	}
-	if limits.MaxIdleTimeoutSeconds != nil {
-		v := *limits.MaxIdleTimeoutSeconds
-		stored.MaxIdleTimeoutSeconds = &v
-	}
-	return stored
+	return toStoreLimits(limits)
 }
 
 // renderedLimits renders stored limits for the wire, and nothing for a config that never set any.

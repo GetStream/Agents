@@ -51,7 +51,25 @@ func (s *AgentLimitsSuite) TestLimitsSurviveCreatePatchAndSync() {
 	s.Equal(0, *patched.Limits.MaxConcurrent)
 	s.Require().NotNil(patched.Limits.MaxDurationSeconds)
 	s.Equal(0, *patched.Limits.MaxDurationSeconds)
-	s.Equal(90, value(patched.Limits.MaxIdleTimeoutSeconds), "omitted field keeps its stored value")
+	s.Nil(patched.Limits.MaxIdleTimeoutSeconds, "sent limits replaces stored limits whole")
+
+	// Omitting limits on PATCH leaves stored limits untouched.
+	var kept AgentConfig
+	status = s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id, map[string]any{
+		"instructions": "updated",
+	}, &kept)
+	s.Require().Equal(http.StatusOK, status)
+	s.Require().NotNil(kept.Limits)
+	s.Require().NotNil(kept.Limits.MaxConcurrent)
+	s.Equal(0, *kept.Limits.MaxConcurrent)
+
+	// Sending an empty limits object resets every limit back to router defaults.
+	var cleared AgentConfig
+	status = s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id, map[string]any{
+		"limits": map[string]any{},
+	}, &cleared)
+	s.Require().Equal(http.StatusOK, status)
+	s.Nil(cleared.Limits, "empty limits object resets stored limits back to defaults")
 }
 
 func (s *AgentLimitsSuite) TestZeroMaxIdleTimeoutIsRefused() {
@@ -75,7 +93,12 @@ func (s *AgentLimitsSuite) TestMaxConcurrentEnforcesCapWith429() {
 	s.Require().Equal(http.StatusCreated, status)
 
 	first := s.serverClient.createSession(CreateSessionRequest{ConfigId: &created.Id})
-	s.T().Cleanup(func() { s.serverClient.stopSession(first.Id) })
+	firstStopped := false
+	s.T().Cleanup(func() {
+		if !firstStopped {
+			s.serverClient.stopSession(first.Id)
+		}
+	})
 
 	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", map[string]any{
 		"config_id": created.Id,
@@ -83,7 +106,16 @@ func (s *AgentLimitsSuite) TestMaxConcurrentEnforcesCapWith429() {
 	s.Equal(http.StatusTooManyRequests, status, string(body))
 	s.Contains(string(body), string(codeConcurrencyLimited))
 
+	// POST /v1/agents/runs must also return 429 concurrency_limited rather than 500.
+	runStatus, runBody := s.serverClient.call(http.MethodPost, "/v1/agents/runs", map[string]any{
+		"config_id": created.Id,
+		"input":     "hello",
+	})
+	s.Equal(http.StatusTooManyRequests, runStatus, string(runBody))
+	s.Contains(string(runBody), string(codeConcurrencyLimited))
+
 	s.serverClient.stopSession(first.Id)
+	firstStopped = true
 
 	second := s.serverClient.createSession(CreateSessionRequest{ConfigId: &created.Id})
 	s.serverClient.stopSession(second.Id)

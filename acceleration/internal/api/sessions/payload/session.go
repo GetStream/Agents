@@ -267,7 +267,7 @@ type Session struct {
 	Instructions     *string                  `json:"instructions,omitempty" doc:"What the agent was told, the session's own or its config's. Read by a backend only: a device is never given it."`
 	LastResponseAt   *time.Time               `json:"last_response_at,omitempty" doc:"When the agent last answered. This is what a most-recently-used ordering of conversations reads, since a session renamed long after it ended has not become more recent."`
 	Llm                *string                  `json:"llm,omitempty" doc:"The provider and model answering, once routing has picked one."`
-	MaxDurationSeconds *int                     `json:"max_duration_seconds,omitempty" doc:"Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one."`
+	MaxDurationSeconds *int                     `json:"max_duration_seconds,omitempty" doc:"Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session when neither the session nor its agent config set one."`
 	Modality           SessionModality          `json:"modality"`
 	Mode             *schema.SessionMode      `json:"mode,omitempty"`
 	ModelOverwrites  *schema.ModelOverwrites  `json:"model_overwrites,omitempty"`

@@ -49,8 +49,10 @@ type presence struct {
 }
 
 // reconcilePeople updates run's known non-agent participants from an authoritative Stream API
-// snapshot so missed join or leave events stay in sync with reality.
-func (run *presence) reconcilePeople(others []stt.Participant) {
+// snapshot so missed join or leave events stay in sync with reality. When non-agent
+// participants are discovered that local presence missed, held greetings and phone caller state
+// catch up too.
+func (run *presence) reconcilePeople(s *Session, spec Spec, others []stt.Participant) {
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	if run.retired {
@@ -63,6 +65,39 @@ func (run *presence) reconcilePeople(others []stt.Participant) {
 		}
 	}
 	run.people = next
+	if len(others) > 0 {
+		run.noteParticipantsLocked(s, spec, others)
+	}
+}
+
+// noteParticipantsLocked triggers a held greeting and phone caller tracking for non-agent
+// participants in the call. Called holding run.mu.
+func (run *presence) noteParticipantsLocked(s *Session, spec Spec, others []stt.Participant) {
+	// Say the greeting in a different goroutine, because the events of the greeting come
+	// back through this event loop.
+	if greet := run.pendingGreeting; greet != nil {
+		run.pendingGreeting = nil
+		delay := greetingDelay
+		s.running.Go(func() {
+			time.Sleep(delay)
+			greet()
+		})
+	}
+	for _, p := range others {
+		if number, ok := phone.CallerNumber(p.UserID); ok {
+			s.callerSeen.Store(true)
+			// The line's own number is the vendor's leg of a call the agent placed.
+			if !ownLine(spec, number) {
+				s.hearCaller(number)
+			}
+			if spec.Voicemail != nil {
+				s.answered()
+			}
+		}
+	}
+	if run.settled && s.phoneSession(spec) {
+		s.ClearTimeout()
+	}
 }
 
 // holdGreeting keeps the greeting until the first participant joins. Call it before the
@@ -183,33 +218,12 @@ func (s *Session) observe(run *presence, event Event) {
 			return
 		}
 		run.people[reported.Participant.ID] = struct{}{}
-		// Say the greeting in a different goroutine, because the events of the greeting come
-		// back through this event loop.
-		if greet := run.pendingGreeting; greet != nil {
-			run.pendingGreeting = nil
-			delay := greetingDelay
-			s.running.Go(func() {
-				time.Sleep(delay)
-				greet()
-			})
-		}
-		if number, ok := phone.CallerNumber(reported.Participant.UserID); ok {
-			s.callerSeen.Store(true)
-			// The line's own number is the vendor's leg of a call the agent placed.
-			if !ownLine(spec, number) {
-				s.hearCaller(number)
-			}
-			if spec.Voicemail != nil {
-				s.answered()
-			}
-		}
-		if run.settled && s.phoneSession(spec) {
-			s.ClearTimeout()
-		}
-		active := true
-		idleChange = &active
+		run.noteParticipantsLocked(s, spec, []stt.Participant{reported.Participant})
 		if alone := run.alone; alone != nil {
 			notifyAlone = alone.onParticipantJoined
+		} else {
+			active := true
+			idleChange = &active
 		}
 	case agent.ParticipantLeft:
 		if _, ok := run.people[reported.Participant.ID]; !ok {
@@ -221,12 +235,11 @@ func (s *Session) observe(run *presence, event Event) {
 			s.SetTimeout(hangupTimeout, TimeoutHangup)
 		}
 		hasPeople := len(run.people) > 0
-		if !hasPeople {
-			inactive := false
-			idleChange = &inactive
-		}
 		if alone := run.alone; alone != nil {
 			notifyAlone = func() { alone.onParticipantLeft(hasPeople) }
+		} else if !hasPeople {
+			inactive := false
+			idleChange = &inactive
 		}
 	case agent.Joined:
 		run.settled = true

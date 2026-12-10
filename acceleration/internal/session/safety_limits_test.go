@@ -740,3 +740,87 @@ func (s *SafetyLimitsSuite) TestSwapUpdatesOwnCallOnStartVoiceAndStopVoice() {
 	s.False(created.Spec().ownCall, "rejoining held shared call must keep ownCall=false")
 	s.Equal("shared-room", created.Spec().CallID)
 }
+
+// Regression test: superseding a stale session in the same call must free its slot before
+// checking max_concurrent, so max_concurrent=1 does not self-block rejoining the same call.
+func (s *SafetyLimitsSuite) TestSupersedingSameCallSucceedsAtMaxConcurrentOne() {
+	manager, _ := s.newManager(nil)
+
+	spec := voiceSpec(store.AgentLimits{MaxConcurrent: intPtr(1), MaxDurationSeconds: intPtr(0)})
+	spec.CallID = "room-1"
+	first, err := manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+
+	second, err := manager.Create(s.ctx, spec)
+	s.Require().NoError(err, "superseding the stale session on room-1 must not hit concurrency_limited")
+	defer func() { _, _ = manager.Close(second.ID(), Owner{CustomerID: "app-1"}) }()
+	s.Equal(Ended, first.State())
+	s.Equal(Live, second.State())
+}
+
+// Regression test: StartVoiceWithMaxDuration applies the duration override before arming the
+// timer, and does not mutate the session's limit when StartVoice fails.
+func (s *SafetyLimitsSuite) TestStartVoiceWithMaxDurationIsAtomic() {
+	manager, _ := s.newManager(nil)
+
+	sp := voiceSpec(store.AgentLimits{MaxDurationSeconds: intPtr(1)})
+	sp.Text = true
+	created, err := manager.Create(s.ctx, sp)
+	s.Require().NoError(err)
+	defer func() { _, _ = manager.Close(created.ID(), Owner{CustomerID: "app-1"}) }()
+
+	// Override to unlimited (0) on StartVoice: must outlive the previous 1s limit.
+	s.Require().NoError(created.StartVoiceWithMaxDuration(s.ctx, Call{}, 0))
+	s.Require().NotNil(created.MaxDurationSeconds())
+	s.Equal(0, *created.MaxDurationSeconds())
+
+	// Asking for another call while voice is running must fail without mutating maxDuration.
+	s.ErrorIs(created.StartVoiceWithMaxDuration(s.ctx, Call{Type: "default", ID: "other-call"}, 5*time.Second), ErrOnAnotherCall)
+	s.Equal(0, *created.MaxDurationSeconds())
+
+	time.Sleep(1200 * time.Millisecond)
+	s.Equal(Live, created.State(), "atomic unlimited override must prevent the old 1s limit from firing")
+}
+
+// Regression test: when aloneMonitor.verify discovers a participant whose ParticipantJoined
+// event was missed, reconcilePeople still fires a held greeting.
+func (s *SafetyLimitsSuite) TestReconcilePeopleTriggersHeldGreeting() {
+	manager, _ := s.newManager(func(opts *ManagerOptions) {
+		opts.AloneTimeout = 30 * time.Millisecond
+		opts.CallParticipants = func(context.Context, string, string) (CallSnapshot, error) {
+			return CallSnapshot{Participants: []stt.Participant{{ID: "p-1", UserID: "alice"}}}, nil
+		}
+	})
+	prev := greetingDelay
+	greetingDelay = 0
+	s.T().Cleanup(func() { greetingDelay = prev })
+
+	sp := voiceSpec(store.AgentLimits{MaxDurationSeconds: intPtr(0)})
+	sp.Greeting = "Welcome aboard!"
+	created, err := manager.Create(s.ctx, sp)
+	s.Require().NoError(err)
+	defer func() { _, _ = manager.Close(created.ID(), Owner{CustomerID: "app-1"}) }()
+
+	events, detach := created.Watch()
+	defer detach()
+
+	greeted := make(chan struct{})
+	go func() {
+		for ev := range events {
+			if _, ok := ev.(agent.Responded); ok {
+				close(greeted)
+				return
+			}
+			if _, ok := ev.(agent.Speaking); ok {
+				close(greeted)
+				return
+			}
+		}
+	}()
+
+	select {
+	case <-greeted:
+	case <-time.After(2 * time.Second):
+		s.FailNow("reconcilePeople must release a held greeting when catching a missed join")
+	}
+}

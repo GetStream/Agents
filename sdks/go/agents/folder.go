@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -636,8 +637,8 @@ func (settings *LimitsSettings) UnmarshalYAML(node *yaml.Node) error {
 				continue
 			}
 			var n int
-			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&n) != nil || n < 0 {
-				return fmt.Errorf("limits.%s must be an integer >= 0 (0 means unlimited)", key)
+			if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&n) != nil || n < 0 || n > math.MaxInt32 {
+				return fmt.Errorf("limits.%s must be an integer between 0 and %d (0 means unlimited)", key, math.MaxInt32)
 			}
 			read.MaxConcurrent = &n
 		case "max-duration", "max_duration":
@@ -715,7 +716,11 @@ func parseLimitDuration(raw string) (int, error) {
 	if d < time.Second || d%time.Second != 0 {
 		return 0, fmt.Errorf("must be whole seconds (at least 1s), not %q", raw)
 	}
-	return int(d / time.Second), nil
+	seconds := d / time.Second
+	if seconds > math.MaxInt32 {
+		return 0, fmt.Errorf("exceeds maximum duration (%ds), not %q", math.MaxInt32, raw)
+	}
+	return int(seconds), nil
 }
 
 // parsePositiveLimitDuration turns a duration string such as "60s" or "2m" into whole

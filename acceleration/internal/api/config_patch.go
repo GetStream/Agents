@@ -54,7 +54,7 @@ type AgentConfigPatch struct {
 	Tools              *[]ToolGroup             `json:"tools,omitempty" maxItems:"64" doc:"Replaces the tool groups whole; an empty list removes them all."`
 	Scheduling         *AgentScheduling         `json:"scheduling,omitempty"`
 	Calls              *AgentCalls              `json:"calls,omitempty"`
-	Limits             *AgentLimits             `json:"limits,omitempty"`
+	Limits             *AgentLimits             `json:"limits,omitempty" doc:"Replaces the stored limits whole. Left out or null, the stored limits stay; an empty object resets every limit back to the router defaults."`
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty"`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"Replaces the choice whole. Left out or null, the stored choice stays; an empty object is no choice again, which the router's default rules; {model: flow-controller} keeps the flow controller whatever that default."`
 	EndOfTurn          any                      `json:"end_of_turn,omitempty" hidden:"true"` // refused: floor_control's max_wait_ms replaced it

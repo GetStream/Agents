@@ -1171,6 +1171,9 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("knowledge_namespace")]
         public string? KnowledgeNamespace { get; set; } = default!;
 
+        /// <summary>
+        /// Replaces the stored limits whole. Left out or null, the stored limits stay; an empty object resets every limit back to the router defaults.
+        /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("limits")]
         public AgentLimits? Limits { get; set; } = default!;
 
@@ -1394,7 +1397,7 @@ namespace GetStream.VisionAgents.Models
         public string? KnowledgeNamespace { get; set; } = default!;
 
         /// <summary>
-        /// Safety limits on concurrent sessions and voice session duration. Left out on an update, the stored limits stay.
+        /// Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Left out or null on an update, the stored limits stay; sent, they replace the stored limits whole, and an empty object resets every limit back to the router defaults.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("limits")]
         public AgentLimits? Limits { get; set; } = default!;
@@ -14557,7 +14560,7 @@ namespace GetStream.VisionAgents.Models
         public string? Llm { get; set; } = default!;
 
         /// <summary>
-        /// Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
+        /// Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session when neither the session nor its agent config set one.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("max_duration_seconds")]
         public long? MaxDurationSeconds { get; set; } = default!;
@@ -16866,7 +16869,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<LeftOutConnector>? LeftOutConnectors { get; set; } = default!;
 
         /// <summary>
-        /// agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored.
+        /// agent.yaml's limits: concurrent session, voice duration, and voice idle caps. Sent, it replaces the stored limits whole, and an empty object resets every limit back to the router defaults; left out or null, the stored limits stay.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("limits")]
         public AgentLimits? Limits { get; set; } = default!;

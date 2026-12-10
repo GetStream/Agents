@@ -34,6 +34,8 @@ final class UpdateSessionRequest: Sendable, Encodable {
     let description: String?
     /// The conversation model, a provider/model or a capability shortcut.
     let llm: String?
+    /// Maximum duration of a voice call on this session in seconds, measured from when voice started. 0 means unlimited and cancels any active duration timer. Server-side only: a device sending it is refused with a 403.
+    let maxDurationSeconds: Int?
     let maxOutputTokens: Int?
     /// true pins the session and false unpins it. Pinning one that is already pinned keeps the time it was first pinned. A pin changes nothing else about the session, its place in a last_message_at sort included.
     let pinned: Bool?
@@ -48,10 +50,11 @@ final class UpdateSessionRequest: Sendable, Encodable {
     /// The voice to speak in: a provider's own voice id, or one of your voices by id or by the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A native session (sts) takes the vendor's own voice name instead, such as marin at OpenAI. Empty returns to the provider's default.
     let voice: String?
 
-    init(custom: [String: RawJSON]? = nil, description: String? = nil, llm: String? = nil, maxOutputTokens: Int? = nil, pinned: Bool? = nil, sts: String? = nil, stt: String? = nil, temperature: Double? = nil, thinking: UpdateSessionRequestThinking? = nil, title: String? = nil, tts: String? = nil, verbosity: UpdateSessionRequestVerbosity? = nil, voice: String? = nil) {
+    init(custom: [String: RawJSON]? = nil, description: String? = nil, llm: String? = nil, maxDurationSeconds: Int? = nil, maxOutputTokens: Int? = nil, pinned: Bool? = nil, sts: String? = nil, stt: String? = nil, temperature: Double? = nil, thinking: UpdateSessionRequestThinking? = nil, title: String? = nil, tts: String? = nil, verbosity: UpdateSessionRequestVerbosity? = nil, voice: String? = nil) {
         self.custom = custom
         self.description = description
         self.llm = llm
+        self.maxDurationSeconds = maxDurationSeconds
         self.maxOutputTokens = maxOutputTokens
         self.pinned = pinned
         self.sts = sts
@@ -69,6 +72,7 @@ final class UpdateSessionRequest: Sendable, Encodable {
         try container.encodeIfPresent(custom, forKey: .custom)
         try container.encodeIfPresent(description, forKey: .description)
         try container.encodeIfPresent(llm, forKey: .llm)
+        try container.encodeIfPresent(maxDurationSeconds, forKey: .maxDurationSeconds)
         try container.encodeIfPresent(maxOutputTokens, forKey: .maxOutputTokens)
         try container.encodeIfPresent(pinned, forKey: .pinned)
         try container.encodeIfPresent(sts, forKey: .sts)

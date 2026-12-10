@@ -1790,19 +1790,25 @@ func (s *Session) Voicing() bool {
 // conversation. The zero Call is the one voice was last on, else agent:<id>. It does nothing
 // when voice is already started on that call, and refuses another one (ErrOnAnotherCall).
 func (s *Session) StartVoice(ctx context.Context, call Call) error {
-	return s.swap(ctx, true, call)
+	return s.swap(ctx, true, call, nil)
+}
+
+// StartVoiceWithMaxDuration is StartVoice with a per-call voice duration override applied
+// atomically before the duration timer starts (0 = unlimited).
+func (s *Session) StartVoiceWithMaxDuration(ctx context.Context, call Call, maxDuration time.Duration) error {
+	return s.swap(ctx, true, call, &maxDuration)
 }
 
 // StopVoice takes the agent off the call and carries the conversation on in writing. It
 // does nothing when voice is not started.
 func (s *Session) StopVoice(ctx context.Context) error {
-	return s.swap(ctx, false, Call{})
+	return s.swap(ctx, false, Call{}, nil)
 }
 
 // swap moves the conversation onto a new agent, on the call or in writing, and closes the
 // one that held it. The new agent is joined before anything changes, so a call that cannot
 // be joined leaves the session as it was, as does a session that begins to close meanwhile.
-func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
+func (s *Session) swap(ctx context.Context, voice bool, call Call, maxDuration *time.Duration) error {
 	moved, err := s.move(ctx)
 	if err != nil {
 		return err
@@ -1819,6 +1825,9 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	if voice == !current.Text {
 		if voice && call.ID != "" && call != (Call{Type: current.CallType, ID: current.CallID}) {
 			return stack.Wrap(ErrOnAnotherCall)
+		}
+		if voice && maxDuration != nil {
+			s.SetMaxDuration(*maxDuration)
 		}
 		return nil
 	}
@@ -1912,6 +1921,9 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 	s.spec.heldCall = next.heldCall
 	s.labelMu.Unlock()
 	if voice {
+		if maxDuration != nil {
+			s.setMaxDurationValue(*maxDuration)
+		}
 		s.startMaxDuration()
 		s.startAlone(run, next)
 		if next.Edge != nil {
@@ -2217,10 +2229,7 @@ func (s *Session) close() error {
 	s.stopTimeout()
 	s.stopMaxDurationLocked()
 	s.voiceStartedAt = time.Time{}
-	s.idleActive = false
-	s.idleResponding = false
-	s.idleTools = 0
-	s.stopIdleLocked()
+	s.resetIdleLocked()
 	if s.unwatched != nil {
 		s.unwatched.Stop()
 		s.unwatched = nil
@@ -2311,7 +2320,7 @@ func (s *Session) consume(held *agent.Agent, transcript Transcript, run *presenc
 			transferred = true
 		}
 		s.observe(run, event)
-		if s.current() == held && !s.Spec().Text {
+		if s.current() == held {
 			s.observeIdle(event)
 		}
 		s.observeTurn(event, &lost)

@@ -771,6 +771,7 @@ pub struct AgentConfigPatch {
     pub keyterms: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge_namespace: ::std::option::Option<::std::string::String>,
+    ///Replaces the stored limits whole. Left out or null, the stored limits stay; an empty object resets every limit back to the router defaults.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub limits: ::std::option::Option<AgentLimits>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -913,7 +914,7 @@ pub struct AgentConfigRequest {
     ///What the agent may look things up in. Empty means it knows only what it was told.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub knowledge_namespace: ::std::option::Option<::std::string::String>,
-    ///Safety limits on concurrent sessions and voice session duration. Left out on an update, the stored limits stay.
+    ///Safety limits on concurrent sessions, voice session duration, and voice idle timeout. Left out or null on an update, the stored limits stay; sent, they replace the stored limits whole, and an empty object resets every limit back to the router defaults.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub limits: ::std::option::Option<AgentLimits>,
     ///The model holding the conversation.
@@ -11951,7 +11952,7 @@ pub struct Session {
     ///The provider and model answering, once routing has picked one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub llm: ::std::option::Option<::std::string::String>,
-    ///Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session that did not set one.
+    ///Maximum duration of a voice call on this session in seconds, 0 for unlimited. Absent on a text-only session when neither the session nor its agent config set one.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub max_duration_seconds: ::std::option::Option<i64>,
     pub modality: SessionModality,
@@ -14221,7 +14222,7 @@ pub struct SyncAgentRequest {
     ///The connectors agent.yaml names that the client left out of connectors, because the app has no connector by the id they name or no connection by the id or label they name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub left_out_connectors: ::std::option::Option<::std::vec::Vec<LeftOutConnector>>,
-    ///agent.yaml's limits: concurrent session and voice duration caps. A field left out keeps what is stored.
+    ///agent.yaml's limits: concurrent session, voice duration, and voice idle caps. Sent, it replaces the stored limits whole, and an empty object resets every limit back to the router defaults; left out or null, the stored limits stay.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub limits: ::std::option::Option<AgentLimits>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
