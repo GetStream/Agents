@@ -122,7 +122,7 @@ export class StreamPeers {
     }
     return this.shared("chat", this.chats, async () => {
       const credentials = await this.credentials("chat");
-      const StreamChat = installed(registered.chat, "chat", "stream-chat");
+      const StreamChat = installed(registered.chat, "chat");
       const client = new StreamChat(credentials.apiKey);
       await client.connectUser(
         chatUser(registered.chatVersion, credentials.user),
@@ -344,11 +344,14 @@ export function streamTokens(
 }
 
 /** The class an entry point registered, or the error saying which one to import. */
-function installed<T>(registered: T | undefined, what: string, peer: string): T {
+function installed<T>(registered: T | undefined, what: string, peer?: string): T {
   if (!registered) {
     throw new ConfigurationError(
-      `${what} needs ${peer}: install it with npm install ${peer}, then import ` +
-        `"@stream-io/stream-agents/${what}" once, beside the import of this package`,
+      peer
+        ? `${what} needs ${peer}: install it with npm install ${peer}, then import ` +
+            `"@stream-io/stream-agents/${what}" once, beside the import of this package`
+        : `${what} needs "@stream-io/stream-agents/${what}": import ` +
+            `"@stream-io/stream-agents/${what}" once, beside the import of this package`,
     );
   }
   return registered;

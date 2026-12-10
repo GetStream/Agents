@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 
 import type { AIUIMediaURL } from "../generative-ui/AIUIMedia.js";
 import { cx } from "../internal/utils.js";
-import { AIMarkdown, type AIMarkdownCodeBlocks } from "../markdown/AIMarkdown.js";
+import { AIMarkdown, type AIMarkdownCodeBlocks, type AIMarkdownCodeHighlighter } from "../markdown/AIMarkdown.js";
 
 // However much of the answer has arrived is written out within this, so the text on screen is
 // never far behind the agent: a long chunk is typed fast, a trickle at the pace it comes.
@@ -45,17 +45,18 @@ export type StreamingMessageViewProps = {
   /** The text in Markdown. What it gains after it first shows is typed out. */
   readonly text: string;
   readonly codeBlocks?: AIMarkdownCodeBlocks | undefined;
+  readonly codeHighlighter?: AIMarkdownCodeHighlighter | undefined;
   /** Which images load, as `AIMarkdown`'s `imageUrl`. None by default: each shows as a link. */
   readonly imageUrl?: AIUIMediaURL | undefined;
   readonly className?: string | undefined;
 };
 
 /** A reply's text as Markdown, typed out as it streams in. */
-export const StreamingMessageView = ({ className, codeBlocks, imageUrl, text }: StreamingMessageViewProps) => {
+export const StreamingMessageView = ({ className, codeBlocks, codeHighlighter, imageUrl, text }: StreamingMessageViewProps) => {
   const typed = useTypedText(text);
   return (
     <div className={cx("str-agents__streaming-message", className)}>
-      <AIMarkdown codeBlocks={codeBlocks} imageUrl={imageUrl}>
+      <AIMarkdown codeBlocks={codeBlocks} codeHighlighter={codeHighlighter} imageUrl={imageUrl}>
         {typed}
       </AIMarkdown>
     </div>

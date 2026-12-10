@@ -20,7 +20,7 @@ The official React SDK for [Stream Agents](https://getstream.io/agents/docs/). B
 
 ## Requirements
 
-React 18 or later, and `stream-chat` 9 or 10. The views render in the browser only: in a server-rendered app such as Next.js, mount them in a `"use client"` component loaded with `ssr: false`.
+React 18 or later. The views render in the browser only: in a server-rendered app such as Next.js, mount them in a `"use client"` component loaded with `ssr: false`.
 
 ## Packages
 
@@ -28,18 +28,22 @@ React 18 or later, and `stream-chat` 9 or 10. The views render in the browser on
 | --- | --- |
 | `@stream-io/stream-agents` | The client (`Client`), sessions, tools (`Tools`), and the conversation state: `AgentSessionState` in `/chat`, `VoiceState` in `/video`. No UI. |
 | `@stream-io/stream-agents-react` | Drop-in views: `AgentSessionView`, `MessageList`, `MessageComposer`, reasoning, tool call and approval cards, connector sign-in, and `styles.css`. |
+| `@stream-io/stream-agents-react/code` | Syntax highlighting for fenced code blocks in replies (`AICodeHighlighter`). Needs `react-syntax-highlighter`. |
+| `@stream-io/stream-agents-react/charts` | Chart.js rendering for `chartjs` / `json` blocks in replies (`AIChart`, `chartCodeBlocks`). Needs `chart.js`. |
 | `@stream-io/stream-agents-react/voice` | A voice call with the agent: `VoiceView`, `VoiceGlow`, `VoiceWave`. Needs `@stream-io/video-client`. |
 | `@stream-io/stream-agents-react/openui`, `/a2ui` | Render the interactive UI an agent writes, in OpenUI or A2UI. Each needs its own peers, listed in [Generative UI](https://getstream.io/agents/docs/ui/?client=react#show-it-in-your-app). |
 
 ## Installation
 
 ```bash
-npm install @stream-io/stream-agents @stream-io/stream-agents-react stream-chat use-sync-external-store
+npm install @stream-io/stream-agents @stream-io/stream-agents-react
+# Optional: syntax highlighting and/or charts in Markdown replies
+npm install react-syntax-highlighter chart.js
 # Only for real-time voice
 npm install @stream-io/video-client
 ```
 
-`stream-chat` holds the conversation's messages, and `use-sync-external-store` is what the views read the state with.
+Apps that already hold a `stream-chat` 9 or 10 client can still share it via `client.use({ chat })`, but `stream-chat` is not required.
 
 ## Quickstart
 
@@ -125,6 +129,7 @@ Pass `approval` to have the person allow each call before it runs. See [Client-s
 ## What else is in the box
 
 - **Custom UI at any depth.** Restyle the views with `--str-agents__` CSS variables (the dark theme is the `str-agents__theme-dark` class), translate them with `AgentStringsProvider`, replace single slots with `componentFactory`, or build your own views on `AgentSessionState` and `VoiceState`.
+- **Syntax highlighting and charts in replies** are opt-in via `@stream-io/stream-agents-react/code` and `/charts` with `AIMarkdownCodeProvider`, so apps that don't need them don't install `react-syntax-highlighter` or `chart.js`.
 - **Images in replies stay links** until you allow their hosts with `AIMarkdownImageUrlProvider`, since loading one sends a request wherever the model pointed it.
 - **Connector sign-ins** open in a popup with `popupSignIn()`. See [Each user's account](https://getstream.io/agents/docs/connectors/each-user-account/?client=react).
 - **Conversation history.** Query, search, pin, rename and fork sessions, and keep a guest's history before they sign up.

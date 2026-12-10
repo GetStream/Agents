@@ -839,10 +839,8 @@ function Transcript({ session }: { session: Session }) {
 
 Have a selector return the state's own fields: each field is the same object until it changes,
 so a selector that returns them as they are stays quiet. Declare it outside the component, or
-memoise it: `useStateStore` is the hook of `@stream-io/state-store/react-bindings`, which
-subscribes again when it is handed another selector. It needs `use-sync-external-store`
-installed, and reads the store in the browser only: a server render of a component using it
-throws.
+memoise it: `useStateStore` subscribes again when it is handed another selector, using React 18's
+built-in `useSyncExternalStore` directly.
 It reads `chat.state`, `voice.state` and `dispatch.state` the same way. Without a selector,
 `useStateStore(session.state)` is the whole state, shown again on every change. From the same entry,
 `useAgentChatSessionState` reads the session an `AgentChat` is held in,

@@ -87,28 +87,19 @@
     "react-dom": "^19.3.1",
     "stream-chat": "^10.5.0",
     "typescript": "^5.9.3",
-    "use-sync-external-store": "^1.7.0",
     "vite": "^8.4.1",
     "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
     "@stream-io/video-client": "^1.0.0",
-    "react": ">=18",
-    "stream-chat": "^9.0.0 || ^10.0.2",
-    "use-sync-external-store": "^1.5.0"
+    "react": ">=18"
   },
   "peerDependenciesMeta": {
     "@stream-io/video-client": {
       "optional": true
     },
     "react": {
-      "optional": true
-    },
-    "stream-chat": {
-      "optional": true
-    },
-    "use-sync-external-store": {
       "optional": true
     }
   }

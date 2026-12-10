@@ -31,7 +31,9 @@ view, for an app moving over; "none" means there is no public view of that name.
 | `MessageComposerPickerView`, `ChatOptionsList`  | `MessageComposerPickerViewOptions`, `ChatOption` | none                    | `ChatOptions`, `ChatOptionsList` |
 | `SelectedAttachmentsRow`                        | none                                        | none                         | `AttachmentPreview`       |
 | `SpeechToTextButton`, `useSpeechToText`         | `SpeechToTextButton`                        | none                         | `useSpeechToText`         |
-| `AIMarkdown`, `AIChart`                         | none                                        | none                         | `AIMarkdown`              |
+| `AIMarkdown`, `AIMarkdownCodeProvider`          | none                                        | none                         | `AIMarkdown`              |
+| `AIChart`, `chartCodeBlocks` (`/charts`)        | none                                        | none                         | `AIMarkdown`              |
+| `AICodeHighlighter` (`/code`)                   | none                                        | none                         | `AIMarkdown`              |
 | `AIMarkdownImageUrlProvider`                    | `aiMarkdownImageLoading`                    | none                         | none                      |
 | `AIUIHost`, `AIUIView` and the other `AIUI*`    | the same                                    | none                         | the same                  |
 | `VoiceView`, `VoiceViewFactory`                 | `VoiceView`, `VoiceViewFactory`             | `VoiceScreen`, `VoiceComponentFactory` | none                      |
@@ -40,29 +42,26 @@ view, for an app moving over; "none" means there is no public view of that name.
 
 ## Dependencies
 
-Four runtime dependencies, each for something the views draw that the browser has no API for:
+One runtime dependency, zero transitive packages:
 
-| Package                    | Range (locked) | Maintainer                   | Licence | Size, minified and gzipped | Why                                                                                   |
-| -------------------------- | -------------- | ---------------------------- | ------- | -------------------------- | ------------------------------------------------------------------------------------- |
-| `react-markdown`           | `^10.1.0` (10.1.0) | unified collective (remarkjs) | MIT | 56 kB with `remark-gfm`    | A reply is Markdown; it renders it to React elements without `dangerouslySetInnerHTML` |
-| `remark-gfm`               | `^4.0.1` (4.0.1)   | unified collective (remarkjs) | MIT | (in the line above)       | Tables, task lists and strikethrough, which models write and plain Markdown lacks      |
-| `react-syntax-highlighter` | `^16.1.0` (16.1.2) | react-syntax-highlighter org  | MIT | 16 kB, then each language | Highlights code blocks; loaded on the first code block, one language at a time         |
-| `chart.js`                 | `^4.5.1` (4.6.2)   | Chart.js org                  | MIT | 78 kB                     | Draws the charts a reply can hold (`AIChart`); loaded on the first chart               |
+| Package  | Range (locked)     | Maintainer | Licence | Size, minified and gzipped | Why                                                                                          |
+| -------- | ------------------ | ---------- | ------- | -------------------------- | -------------------------------------------------------------------------------------------- |
+| `marked` | `^18.4.0` (18.4.0) | markedjs   | MIT     | ~12 kB                     | Lexes GitHub-flavored Markdown (tables, task lists, strikethrough) to tokens rendered as React elements without `dangerouslySetInnerHTML` |
 
 Sizes are of what the package imports, bundled with React left out.
 
-Both lazy ones are split out of the main bundle, so a conversation with no code and no chart
-never downloads them. A link or an image a reply names opens only when it is `http`, `https` or,
+A link or an image a reply names opens only when it is `http`, `https` or,
 for an attachment, `blob` or an image, audio or video `data:` URL: that check is the package's
 own, with no sanitiser dependency. An image in a reply's Markdown loads only when `AIMarkdownImageUrlProvider` allows it (see the
 [README](README.md)).
 
-Peers: `react` and `react-dom` 18 or newer, `@stream-io/stream-agents`, `stream-chat` 9 or 10
-(the conversation is kept in a Stream Chat channel) and `use-sync-external-store` (which
-`@stream-io/stream-agents/react` reads stores with). Optional peers, each needed only by its
-entry: `@stream-io/video-client` for `/voice`; `@openuidev/react-lang`, `@openuidev/react-ui`
-and `zod` 4.2 or newer for `/openui`, with `zustand`, a peer of `@openuidev/react-ui`; `@a2ui/web_core` and
-`@a2ui/react` for `/a2ui`.
+Peers: `react` and `react-dom` 18 or newer and `@stream-io/stream-agents`. `@stream-io/stream-agents/chat` ships a
+built-in lightweight Stream Chat v2 client, so `stream-chat` is not required (an app that already
+holds a `stream-chat` 9 or 10 client can still pass it to `client.use({ chat })`). Optional peers,
+each needed only by its entry: `react-syntax-highlighter` (`^16.1.0`) for `/code`; `chart.js`
+(`^4.5.1`) for `/charts`; `@stream-io/video-client` for `/voice`; `@openuidev/react-lang`,
+`@openuidev/react-ui` and `zod` 4.2 or newer for `/openui`, with `zustand`, a peer of
+`@openuidev/react-ui`; `@a2ui/web_core` and `@a2ui/react` for `/a2ui`.
 
 ## Working on this package
 
