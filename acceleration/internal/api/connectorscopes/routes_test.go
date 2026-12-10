@@ -9,7 +9,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/stretchr/testify/suite"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/deps"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 )
@@ -49,6 +48,6 @@ func (s *RoutesSuite) TestADeploymentWithoutADatabaseRefusesBothOperations() {
 		r.Handler().ServeHTTP(recorder, request)
 
 		s.Equal(http.StatusBadRequest, recorder.Code, call.method)
-		s.Contains(recorder.Body.String(), apierr.ErrNoConnectors.Message, call.method)
+		s.Contains(recorder.Body.String(), "this deployment cannot store connectors", call.method)
 	}
 }
