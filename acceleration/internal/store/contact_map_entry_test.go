@@ -252,25 +252,33 @@ func (s *StoreSuite) TestAFirstSightingOfANumberKeepsTheConversationRecordedMean
 	s.Equal("agent:omni-first", held.ConversationID)
 }
 
-// A row read back and upserted for another agent becomes a new row with its own id.
+// A row read back and upserted for another agent becomes a new row with its own id, stamped
+// now and not with the age of the row it was read from.
 func (s *StoreSuite) TestARowReadBackForAnotherAgentIsRecordedAsANewRow() {
 	customerID, address := newID(), "+1347"+newID()[:7]
 	first := ContactMapEntry{CustomerID: customerID, ConfigID: newID(), Kind: "sms", Address: address,
 		UserID: "phone:" + address, ConversationID: "agent:one"}
 	s.Require().NoError(s.store.ContactMapEntries.Upsert(s.ctx, &first))
-	second := first
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE contact_map SET created_at = created_at - interval '2 days' WHERE id = ?", first.ID)
+	s.Require().NoError(err)
+	old, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, first.ConfigID, "sms", address)
+	s.Require().NoError(err)
+	second := old
 	second.ConfigID, second.ConversationID = newID(), "agent:two"
 
 	s.Require().NoError(s.store.ContactMapEntries.Upsert(s.ctx, &second))
 
 	s.NotEqual(first.ID, second.ID)
-	s.WithinDuration(time.Now(), first.CreatedAt, time.Minute, "a new row is stamped when it is made")
+	s.WithinDuration(time.Now(), second.CreatedAt, time.Minute, "a new row is stamped when it is made")
 	for _, want := range []ContactMapEntry{first, second} {
 		held, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, want.ConfigID, "sms", address)
 		s.Require().NoError(err)
 		s.Equal(want.ID, held.ID)
 		s.Equal(want.ConversationID, held.ConversationID)
 	}
+	held, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, second.ConfigID, "sms", address)
+	s.Require().NoError(err)
+	s.WithinDuration(time.Now(), held.CreatedAt, time.Minute, "the stored row is stamped when it is made")
 }
 
 // The same person writing to two agents is two conversations.
