@@ -231,7 +231,7 @@ final class MessageFeed {
             observer(messages, false)
             return
         }
-        let shown = channel.state.messages.filter { !$0.isDeleted }
+        let shown = channel.state.messages.filter { !$0.isDeleted && !$0.isShadowed }
         let live = liveUI.overlay(shown.map { (id: $0.id, custom: $0.custom) })
         messages = shown.map { AgentMessage($0, reasoning: channel.state.reasoning, customData: live[$0.id]) }
         observer(messages, !channel.state.hasLoadedAllPrevious)

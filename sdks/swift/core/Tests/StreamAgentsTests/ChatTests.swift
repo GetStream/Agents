@@ -78,6 +78,15 @@ import os
         #expect(failure.requestID == "req-1")
     }
 
+    /// A file's size is whatever its author wrote: one no Int64 holds reads as unknown rather than
+    /// crashing the app of everybody in the channel.
+    @Test func aFileSizeNoIntegerHoldsReadsAsUnknown() throws {
+        let file: RawJSON = ["type": "file", "asset_url": "https://example.com/a.pdf", "custom": ["file_size": 1e300]]
+        let message = try #require(ChannelMessage(Wire.message("m1", attachments: [file]).dictionaryValue ?? [:]))
+
+        #expect(AgentMessage.files(of: message).map(\.size) == [0])
+    }
+
     /// A channel query's answer as Stream sends it: its messages, oldest first, each read whole.
     @Test func aChannelQueryAnswerIsItsMessagesOldestFirst() throws {
         let page = try ChannelMessage.page(Data(ChatFixtures.query.utf8))
@@ -521,6 +530,25 @@ import os
         #expect(server.requests.map { $0.query["connection_id"] } == ["conn-1", "conn-2", "conn-2"])
     }
 
+    /// A channel nobody holds any more is let go while Stream fails it, rather than asking Stream
+    /// to watch it for as long as the socket stays open.
+    @Test func aChannelNobodyHoldsIsLetGoWhileStreamFailsIt() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        var channel: ChatChannel? = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        try await channel?.start()
+        server.answerQueries { _ in (500, #"{"StatusCode":500,"code":-1,"message":"something went wrong"}"#, 0) }
+        server.drop()
+        try await waitUntil { server.requests.count >= 3 }
+
+        weak let released = channel
+        channel = nil
+
+        try await waitUntil { released == nil }
+    }
+
     @Test func olderMessagesAreAskedForBeforeTheOldestHeld() async throws {
         let newest = (26...50).map { Wire.message("m\($0)") }
         let server = try ChatServer(page: newest)
@@ -548,7 +576,7 @@ import os
 @MainActor
 @Suite(.serialized) struct MessageFeedChatTests {
     /// What a session's feed shows comes off its channel: each message as the router wrote it,
-    /// a reply's thinking from its live updates, and none deleted. Another user set disconnects
+    /// a reply's thinking from its live updates, and none deleted or shadow banned. Another user set disconnects
     /// the connection it was read over.
     @Test func aSessionsFeedShowsItsChannelAndAnotherUserDisconnectsIt() async throws {
         let reply = Wire.message(
@@ -557,7 +585,7 @@ import os
             attachments: [["type": "ai_reasoning", "custom": ["id": "r1", "status": "streaming", "preview": "Look"]]])
         let server = try ChatServer(page: [
             Wire.message("question", text: "Where is my order?", author: "jlahey"), reply,
-            Wire.message("gone", deleted: true),
+            Wire.message("gone", deleted: true), Wire.message("muted", author: "banned", shadowed: true),
         ])
         let backend = try await Wire.backend(server)
         let session = AgentSession(
@@ -605,12 +633,12 @@ enum Wire {
     /// A message as Stream writes it, custom data and each attachment's under `custom`.
     static func message(
         _ id: String, text: String = "", author: String = "vision-agent", custom: [String: RawJSON] = [:],
-        attachments: [RawJSON] = [], parent: String? = nil, deleted: Bool = false
+        attachments: [RawJSON] = [], parent: String? = nil, deleted: Bool = false, shadowed: Bool = false
     ) -> RawJSON {
         var message: [String: RawJSON] = [
             "id": .string(id), "text": .string(text), "type": deleted ? "deleted" : "regular",
             "user": ["id": .string(author)], "attachments": .array(attachments), "custom": .dictionary(custom),
-            "cid": "messaging:c1", "created_at": 1_796_861_004_789_309_000, "shadowed": false,
+            "cid": "messaging:c1", "created_at": 1_796_861_004_789_309_000, "shadowed": .bool(shadowed),
         ]
         if let parent { message["parent_id"] = .string(parent) }
         if deleted { message["deleted_at"] = 1_796_861_010_916_609_000 }

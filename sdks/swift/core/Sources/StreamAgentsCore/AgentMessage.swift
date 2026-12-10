@@ -57,7 +57,8 @@ struct AgentMessage: Sendable {
         let files = message.attachments.filter { $0.type == "file" }.compactMap { file -> MessageAttachment? in
             let fields = file.payload
             guard let url = fields["asset_url"]?.stringValue.flatMap(URL.init) else { return nil }
-            let size = fields["file_size"]?.numberValue.map { Int64($0.rounded()) } ?? 0
+            // Its author wrote it: a size no Int64 holds is unknown, rather than a trap.
+            let size = fields["file_size"]?.numberValue.flatMap { Int64(exactly: $0.rounded()) } ?? 0
             return .file(url, name: fields["title"]?.stringValue, size: size, mimeType: fields["mime_type"]?.stringValue?.nonBlank)
         }
         return images + files

@@ -297,21 +297,25 @@ through `responses.create`, and the router writes both sides. `chat()` is intern
   `POST /api/v2/chat/channels/{type}/{id}/query` with `watch`, the newest 25 and the socket's
   `connection_id`. It subscribes before it asks, and reads the connection's events in one
   sequential pump after the answer is applied, so an event that came meanwhile is not undone
-  by an older snapshot. A watch is its socket's: each time the socket opens again the channel
+  by an older snapshot. The pump holds the channel only while it handles a signal, never while
+  it waits to ask Stream again, so a channel nobody holds goes even while Stream fails it. A watch is its socket's: each time the socket opens again the channel
   is watched again and its newest page read again. An older page is the same query with
   `id_lt` and no watch.
 - What the frames and answers mean is `ChannelState`, a value tested without a network:
   `message.new` (a thread reply that is not `show_in_channel` is left out), `message.updated`
   (also the reply's `reasoning` window, into `LiveReasoning`), `message.deleted` (a
   `hard_delete` removes it, otherwise it is kept marked deleted and `MessageFeed` leaves it out:
-  the router hard-deletes its placeholders), `channel.truncated`. A page read again keeps what
+  the router hard-deletes its placeholders), `channel.truncated`. A message Stream marks
+  `shadowed` (its author is shadow banned) is left out as one deleted is, as Stream Chat's own
+  client hides it. A page read again keeps what
   was loaded before its first message and replaces the rest; a full page with no message held
   starts over.
 - Stream's v2 API nests a message's custom data under `custom`, and each attachment's too;
   `ChannelMessage` flattens an attachment as Stream Chat's own client does (its fields with
   `custom` merged in, its own fields winning), which is what the router's steps and
   `AgentMessage`'s images and files read. Timestamps are integer nanoseconds; nothing here
-  reads them.
+  reads them. Any member of a channel writes its messages' fields, so a number read from one
+  never traps (`Int64(exactly:)`, not `Int64(_:)`).
 - Errors are Stream's body (`code` a number, `StatusCode`, `message`, `more_info`) as an
   `HTTPFailure`, `code` its number as a string.
 

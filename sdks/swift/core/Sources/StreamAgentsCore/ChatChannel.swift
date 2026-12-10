@@ -133,9 +133,13 @@ final class ChatChannel {
         }
         pump = Task { [weak self] in
             for await signal in signals {
-                // Weakly, so a channel nobody holds stops rather than keeping itself alive.
-                guard let self else { return }
-                await self.handle(signal)
+                // Weakly, and only while a signal is handled, so a channel nobody holds stops, even
+                // while it waits to ask Stream again.
+                guard let socket = self?.handle(signal) else { continue }
+                var retries = DefaultRetryStrategy()
+                while let wait = await self?.watch(again: socket, &retries) {
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                }
             }
         }
     }
@@ -154,36 +158,38 @@ final class ChatChannel {
         }
     }
 
-    private func handle(_ signal: ChatConnection.Signal) async {
+    /// Takes in what the connection says, answering the socket the channel is to be watched with
+    /// again, if it is: one that opened since, or the same one after the channel was truncated.
+    private func handle(_ signal: ChatConnection.Signal) -> String? {
         switch signal {
         case .connected(let id):
-            guard id != watched else { return }
-            await rewatch(id)
+            return id == watched ? nil : id
         case .event(let event):
-            guard event.cid == cid.rawValue else { return }
+            guard event.cid == cid.rawValue else { return nil }
             if event.type == "channel.truncated" {
                 state.clear()
                 changed()
-                await rewatch(watched)
-            } else if state.apply(event) {
+                return watched
+            }
+            if state.apply(event) {
                 changed()
             }
+            return nil
         }
     }
 
-    /// Watches the channel with the socket `id` and reads its newest messages, as `watch`, until
-    /// it is watched, the socket is gone, or Stream refuses it for good, waiting longer between
-    /// attempts each time one fails.
-    private func rewatch(_ id: String) async {
-        var retries = DefaultRetryStrategy()
-        while !Task.isCancelled, connection.connectionID == id {
-            do {
-                return try await watch(id)
-            } catch AgentsError.http(let failure) where failure.isRefusal {
-                return
-            } catch {
-                try? await Task.sleep(nanoseconds: UInt64(retries.getDelayAfterTheFailure() * 1_000_000_000))
-            }
+    /// Watches the channel with the socket `id` and reads its newest messages, as `watch`,
+    /// answering how long to wait before asking again when Stream failed it, or nil once it is
+    /// watched, the socket is gone, or Stream refused it for good.
+    private func watch(again id: String, _ retries: inout DefaultRetryStrategy) async -> TimeInterval? {
+        guard connection.connectionID == id else { return nil }
+        do {
+            try await watch(id)
+            return nil
+        } catch AgentsError.http(let failure) where failure.isRefusal {
+            return nil
+        } catch {
+            return connection.connectionID == id ? retries.getDelayAfterTheFailure() : nil
         }
     }
 
