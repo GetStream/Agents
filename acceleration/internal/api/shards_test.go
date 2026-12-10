@@ -64,7 +64,7 @@ func (s *CrossShardSessionSuite) TestARequestAboutASessionRunningInAnotherShardI
 		var answered ErrorResponse
 		s.Require().NoError(json.Unmarshal(payload, &answered), path)
 		s.Equal(codeShardUnavailable, answered.Error.Code, path)
-		s.Equal(errHomeShardDown.Message, answered.Error.Message, path)
+		s.Equal("this session runs in another region", answered.Error.Message, path)
 	}
 	s.Equal(http.StatusOK, s.serverClient.on(s.other).do(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil, nil),
 		"the session is not running in the other shard")
@@ -84,7 +84,7 @@ func (s *CrossShardSessionSuite) TestAnApprovalInAConversationRunningInAnotherSh
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered))
 	s.Equal(codeShardUnavailable, answered.Error.Code)
-	s.Equal("the region this conversation lives in could not be reached", answered.Error.Message)
+	s.Equal("this conversation runs in another region", answered.Error.Message)
 	s.Empty(carried)
 }
 
