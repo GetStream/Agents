@@ -160,7 +160,7 @@ func (s *WhatsAppChannelSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 			appOwned("whatsapp", "phone_number_id", s.digits(), "waba_id", value))
 
 		s.Equal(http.StatusBadRequest, status, value)
-		s.Contains(failure, `input "waba_id": "`+value+`" does not match`, value)
+		s.Contains(failure, `inputs.waba_id must match the pattern "[0-9]{1,32}"`, value)
 	}
 }
 

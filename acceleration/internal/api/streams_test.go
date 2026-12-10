@@ -395,7 +395,7 @@ func (s *StreamsSuite) TestACallerThatNeverAnswersTheCloseIsHungUpOn() {
 }
 
 func (s *StreamsSuite) TestARefusalTooLongForACloseFrameClosesWithItsCodeAndSaysItWholeInItsFrame() {
-	target := "nobody/" + strings.Repeat("é", 100)
+	target := "nobody/" + strings.Repeat("é", 90)
 	listening := s.start("/v1/stt/stream", frame{"target": target})
 
 	read, ended := s.ending(listening)

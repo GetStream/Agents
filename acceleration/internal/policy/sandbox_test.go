@@ -266,7 +266,7 @@ func (s *PolicySuite) TestOneSandboxMoreThanTheTierRunsAtOnceIsRefusedOnEveryRou
 	}
 	_, err := there.Take(s.ctx, false)
 	s.Require().ErrorIs(err, ErrSandboxLimit, "another router counts this one's")
-	s.Contains(err.Error(), "at a time")
+	s.Contains(err.Error(), "at the same time")
 
 	releases[0]()
 	releases[0]()

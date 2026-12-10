@@ -227,7 +227,7 @@ func (s *DocumentsSuite) TestAnotherPersonForkingAConversationWithAFileIsToldThe
 
 	status, body := s.data.createUser().call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{})
 
-	s.assertUnknownSession(status, body)
+	s.assertUnknownSessionID(status, body, opened.Id)
 }
 
 func (s *DocumentsSuite) TestAReopenedConversationReadsItsFileAgain() {

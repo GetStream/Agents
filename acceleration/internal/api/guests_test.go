@@ -914,7 +914,7 @@ func (s *GuestsSuite) TestAClaimHasToSayWhoIsClaimingWhom() {
 		ClaimGuestRequest{GuestId: s.recordGuest()})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "user id")
+	s.Contains(failure, "user_id must not be empty")
 }
 
 func (s *GuestsSuite) TestAnotherAppsGuestIsNotTheirsToClaim() {

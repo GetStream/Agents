@@ -148,7 +148,7 @@ func (s *SessionVerbsSuite) TestACallPinnedToABatchTranscriberIsRefusedWhenItSta
 		CreateSessionRequest{StartVoice: pointerTo(true), Stt: &pinned})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), `"message":"the model \"`+pinned+
+	s.Contains(string(body), `"message":"the stt model of the session cannot start: the model \"`+pinned+
 		`\" is a batch model for recordings: for a live call, use \"en-low-latency\""`)
 }
 
@@ -254,7 +254,7 @@ func (s *SessionVerbsSuite) TestAReasoningEffortTheModelDoesNotTakeIsRefused() {
 		CreateResponseRequest{Text: "Think hard about this", ReasoningEffort: pointerTo("max")})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "reasoning effort")
+	s.Contains(failure, `reasoning_effort "max" must not be set for a model that does not reason`)
 }
 
 func (s *SessionVerbsSuite) TestAResponseWithNothingToAnswerIsRefused() {

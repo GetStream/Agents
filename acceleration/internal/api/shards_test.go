@@ -93,13 +93,14 @@ func (s *CrossShardSessionSuite) TestAnApprovalInAConversationRunningInAnotherSh
 func (s *CrossShardSessionSuite) TestAnotherAppsSessionRunningInAnotherShardIsAnsweredAsNone() {
 	opened := s.serverClient.on(s.other).createSession(CreateSessionRequest{Incognito: pointerTo(true)})
 	s.useApp(s.data.createApp())
-	wantStatus, wantMessage := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+s.utils.uuid(), nil)
+	unknown := s.utils.uuid()
+	wantStatus, wantMessage := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+unknown, nil)
 
 	status, message := s.serverClient.failure(http.MethodGet, "/v1/agents/sessions/"+opened.Id, nil)
 
 	s.Require().Equal(http.StatusNotFound, wantStatus)
 	s.Equal(wantStatus, status, "the answer tells another app's session from none")
-	s.Equal(wantMessage, message)
+	s.Equal(strings.ReplaceAll(wantMessage, unknown, opened.Id), message)
 }
 
 // The same for a session id only another customer's session has, on a node of another shard.

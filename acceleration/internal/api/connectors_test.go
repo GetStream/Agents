@@ -277,7 +277,7 @@ func (s *ConnectorsSuite) TestAnAppNotMarkedInternalCannotConnectTheInternalConn
 
 		s.Equal(http.StatusBadRequest, status)
 		s.Equal(unknownStatus, status)
-		s.Contains(failure, "no such connector")
+		s.Contains(failure, `the connector with ID "`+internaltest.ID+`" does not exist`)
 		s.Equal(strings.ReplaceAll(unknown, unknownInternalID, internaltest.ID), failure, "the answer for an unknown id")
 		var stored ConnectionPage
 		s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections?limit=200", nil, &stored))
@@ -948,7 +948,7 @@ func (s *ConnectorsSuite) TestAnUnknownOrBuiltInConnectorIsNotFoundToDelete() {
 
 	s.Equal(http.StatusNotFound, unknown)
 	s.Equal(http.StatusNotFound, builtin)
-	s.Equal(missing, answered, "one answer for both")
+	s.Equal(strings.ReplaceAll(missing, "custom_nobody", "slack"), answered, "one answer for both")
 	s.Equal("Slack", s.get("slack").Name, "the built-in is untouched")
 }
 
@@ -1029,7 +1029,7 @@ func (s *ConnectorsSuite) TestADeleteOfAConnectorInUseReturnsEveryConnectionAndB
 
 	s.Equal(http.StatusConflict, status)
 	s.Equal("conflict", failure.Code)
-	s.Contains(failure.Message, " and 1 more and by agent config bindings")
+	s.Contains(failure.Message, ` and 1 more and by the bindings "crm" of the agent config "`+config.Name+`"`)
 	s.Require().NotNil(failure.Context)
 	s.Require().NotNil(failure.Context.Uses)
 	s.ElementsMatch(connections, failure.Context.Uses.Connections)

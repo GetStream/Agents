@@ -646,7 +646,7 @@ func (s *SyncSuite) TestASyncDeclaringAPageThatIsNotAFetchablePageIsRefusedInIts
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "mailto:sales@example.com is not a page that can be fetched")
+	s.Contains(failure, `the url "mailto:sales@example.com" must start with http:// or https://`)
 }
 
 func (s *SyncSuite) TestASyncDeclaringAPageWithAUrlLongerThan2048CharactersIsRefused() {

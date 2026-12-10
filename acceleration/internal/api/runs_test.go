@@ -188,7 +188,7 @@ func (s *RunsSuite) TestARunWhoseSessionTheConfigCannotOpenIsAnInvalidConfigSayi
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeInvalidConfig, failure.Code)
-	s.Contains(failure.Message, "at most 16 tags")
+	s.Contains(failure.Message, "the number of tags must be 16 or fewer")
 }
 
 func (s *RunsSuite) TestARunOnACustomModelThatFailsIsAnsweredByItsFallback() {

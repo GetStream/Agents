@@ -1094,7 +1094,7 @@ func (s *ConnectionToolsSuite) TestAToolListedAtAnotherSchemaThanItsPinValidates
 	s.Equal(validationNeedsReapproval, string(validation.Status))
 	s.Equal(codeToolSchemaChanged, validation.Code)
 	s.Equal([]string{"echo", "fail"}, validation.ChangedTools)
-	s.Contains(validation.Error, "echo, fail")
+	s.Contains(validation.Error, `"echo", "fail"`)
 	s.NotEmpty(validation.ToolsDigest, "the tools are listed all the same")
 	recorded := s.get(id).LastValidation
 	s.Require().NotNil(recorded)

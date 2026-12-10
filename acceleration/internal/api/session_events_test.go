@@ -12,7 +12,6 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 )
 
 // lookupOrder is the tool the caller runs itself, which the tooling model reaches for on
@@ -178,7 +177,7 @@ func (s *SessionEventsSuite) TestAPhotoOnRespondToAnAgentThatCannotSeeIsRefusedI
 		"type": "respond", "text": "What is this?", "images": []map[string]any{{"url": photo}},
 	}))
 
-	s.Equal(agent.ErrCannotSeeImages.Error(), s.await(watching, "error")["error"])
+	s.Equal("the agent cannot read images: add a vision skill or use an LLM that accepts images", s.await(watching, "error")["error"])
 }
 
 func (s *SessionEventsSuite) TestATurnLeftWaitingOnAToolIsHandedToTheNextSocketThatAsksForIt() {

@@ -834,7 +834,7 @@ func (s *ServerSuite) TestStatisticsRefuseAWindowFromTheZeroTime() {
 		status, message := s.serverClient.failure(http.MethodGet, path+windowQuery(time.Time{}, s.base), nil)
 
 		s.Equal(http.StatusBadRequest, status, path)
-		s.Regexp(`and from and to span [1-9][0-9]* days`, message, path)
+		s.Regexp(`the window is [1-9][0-9]* days long`, message, path)
 	}
 }
 

@@ -311,8 +311,7 @@ func (s *ConnectionsSuite) TestAnInputTheConnectorRequiresIsRefusedByName() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections", withScheme(appOwned(id), "test_key"))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"shop"`)
-	s.Contains(failure, "required")
+	s.Contains(failure, "inputs.shop must not be empty")
 }
 
 func (s *ConnectionsSuite) TestAnInputTheConnectorDoesNotDeclareIsRefusedByName() {
@@ -331,12 +330,12 @@ func (s *ConnectionsSuite) TestAnInputOutsideItsEnumOrPatternIsRefusedByName() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
 		withScheme(appOwned(id, "shop", "acme", "region", "mars"), "test_key"))
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"region"`)
+	s.Contains(failure, "inputs.region")
 
 	status, failure = s.serverClient.failure(http.MethodPost, "/v1/agents/connections",
 		withScheme(appOwned(id, "shop", "../admin"), "test_key"))
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `"shop"`)
+	s.Contains(failure, "inputs.shop")
 }
 
 func (s *ConnectionsSuite) TestAnOmittedInputTakesItsDefault() {

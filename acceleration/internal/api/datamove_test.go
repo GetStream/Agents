@@ -1553,7 +1553,7 @@ func (s *DataMoveSuite) TestAFollowerBackAfterTheRecordingExpiredIsToldToExportA
 	s.Require().NoError(json.Unmarshal(body, &refused))
 	s.Equal(http.StatusGone, status)
 	s.Equal("gone", refused.Error.Code)
-	s.Contains(refused.Error.Message, "export again")
+	s.Contains(refused.Error.Message, "export the data again")
 
 	again := s.export()
 	s.Contains(ndjson(again), missed.Id, "the write made while nothing was recorded is in the new export")

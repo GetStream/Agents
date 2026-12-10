@@ -1100,7 +1100,7 @@ func (s *AdmissionSuite) TestADocumentIsDeletedPastASpentLimit() {
 	s.refused(http.MethodPost, "/v1/search", SearchRequest{Query: "again"})
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/knowledge", s.knowledgeRequest(namespace, "pricing.md"))
 	s.Require().Equal(http.StatusPaymentRequired, status, string(payload))
-	s.Contains(string(payload), "is spent")
+	s.Contains(string(payload), "is reached")
 
 	s.Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/knowledge/documents/"+listed[0].Id, nil, nil))
 

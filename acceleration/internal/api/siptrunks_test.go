@@ -81,7 +81,7 @@ func (s *SIPTrunksSuite) TestATrunkWithoutAHostIsRefusedAtHost() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(map[string]string{"host": "host is required"}, failure.ExceptionFields)
+	s.Equal(map[string]string{"host": "host must not be empty"}, failure.ExceptionFields)
 }
 func (s *SIPTrunksSuite) TestABadNumberIsRefusedWithItsReason() {
 	created := s.createTrunk()

@@ -316,7 +316,7 @@ func (s *ResponsesAskedSuite) TestAPersonalConversationsVideoQuestionIsRefusedBe
 	status, body = s.client.call(http.MethodPost, path, CreateResponseRequest{RequestId: &command, Text: "What is this?",
 		Videos: &[]VideoSource{broken}})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), "video:", "a new command's video is sampled")
+	s.Contains(string(body), "the file is not a video that the router can read", "a new command's video is sampled")
 }
 
 // A video question the conversation would refuse to begin, because the answer before it is

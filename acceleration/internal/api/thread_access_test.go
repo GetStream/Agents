@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -324,6 +325,8 @@ func (s *SlackChannelSuite) TestADeviceNamingItsSessionAfterAThreadChannelIsAnsw
 	named := s.answerTo(s.client, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &s.config.Name, Id: &channel})
 	guessed := s.answerTo(s.client, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &s.config.Name, Id: &unknown})
 	folded := s.answerTo(s.client, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Agent: &s.config.Name, Id: &shouted})
+	guessed.error.Message = strings.ReplaceAll(guessed.error.Message, unknown, channel)
+	folded.error.Message = strings.ReplaceAll(folded.error.Message, shouted, channel)
 
 	s.Equal(http.StatusConflict, named.status)
 	s.Equal(named, guessed)
@@ -339,6 +342,7 @@ func (s *SlackChannelSuite) TestADevicesSocketNamingItsSessionAfterAThreadChanne
 
 	named := s.socketAnswer(map[string]any{"id": channel})
 	guessed := s.socketAnswer(map[string]any{"id": unknown})
+	guessed["error"] = strings.ReplaceAll(fmt.Sprint(guessed["error"]), unknown, channel)
 
 	s.Equal("error", named["type"], "the socket answered %v", named)
 	s.Equal(named, guessed)
@@ -445,7 +449,9 @@ func (s *SlackChannelSuite) unreadableLink(channel string) {
 // session has: not found, with the same error.
 func (s *SlackChannelSuite) answeredAsUnknown(method, path, held string, body any) {
 	thread := s.answerTo(s.client, method, strings.Replace(path, "%s", held, 1), body)
-	guessed := s.answerTo(s.client, method, strings.Replace(path, "%s", s.utils.uuid(), 1), body)
+	unknown := s.utils.uuid()
+	guessed := s.answerTo(s.client, method, strings.Replace(path, "%s", unknown, 1), body)
+	guessed.error.Message = strings.ReplaceAll(guessed.error.Message, unknown, held)
 
 	s.Equal(guessed, thread)
 	s.Equal(http.StatusNotFound, thread.status)

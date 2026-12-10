@@ -180,10 +180,12 @@ func (s *AuthorizationsSuite) TestAliceCannotStartAConsentForBobsConnection() {
 		"/v1/agents/connections", userOwned(s.connector(""), bob), &bobs))
 
 	status, answered := s.serverClient.actingFor(alice).call(http.MethodPost, "/v1/agents/connections/"+bobs.ID+"/authorizations", nil)
-	_, missing := s.serverClient.actingFor(alice).call(http.MethodPost, "/v1/agents/connections/"+s.utils.uuid()+"/authorizations", nil)
+	unknown := s.utils.uuid()
+	_, missing := s.serverClient.actingFor(alice).call(http.MethodPost, "/v1/agents/connections/"+unknown+"/authorizations", nil)
 
 	s.Equal(http.StatusNotFound, status)
-	s.Equal(withoutDuration(missing), withoutDuration(answered), "the same answer as a connection that does not exist")
+	s.Equal(strings.ReplaceAll(withoutDuration(missing), unknown, bobs.ID), withoutDuration(answered),
+		"the same answer as a connection that does not exist")
 	s.Equal(http.StatusCreated, s.serverClient.actingFor(bob).do(http.MethodPost,
 		"/v1/agents/connections/"+bobs.ID+"/authorizations", nil, nil), "Bob's backend still may")
 }
@@ -1046,7 +1048,7 @@ func (s *AuthorizationsSuite) TestAConnectionOnAGoogleRevisionThatListedTheOpera
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeNoOAuthClient, answered.Error.Code)
-	s.Contains(answered.Error.Message, "oauth2code: no OAuth client available for this connector (client.registration [customer])")
+	s.Contains(answered.Error.Message, `the connector with ID "`+connector+`" has no OAuth client: set your own OAuth client with PUT`)
 }
 
 // TestAGoogleConsentOnAnAppWithoutItsOwnClientIsNoOAuthClient: BigQuery as it ships, on an app
@@ -1063,8 +1065,7 @@ func (s *AuthorizationsSuite) TestAGoogleConsentOnAnAppWithoutItsOwnClientIsNoOA
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeNoOAuthClient, failure.Code)
-	s.Equal("https://getstream.io/agents/docs/api/errors/#no_oauth_client", failure.DocURL)
-	s.Contains(failure.Message, "(client.registration [customer])")
+	s.Contains(failure.Message, "has no OAuth client: set your own OAuth client")
 	s.Contains(failure.Message, "PUT /v1/agents/connectors/"+connector+"/oauth-client")
 	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
 }
@@ -1744,7 +1745,7 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientForAPublicClientAsksForN
 
 	_, failure := s.consentFailure(connector)
 
-	s.Contains(failure.Message, "giving its client_id; the client must list")
+	s.Contains(failure.Message, "/oauth-client (client_id), and add the redirect URI")
 	s.NotContains(failure.Message, "client_secret")
 }
 

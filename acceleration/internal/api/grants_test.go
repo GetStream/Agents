@@ -56,7 +56,7 @@ func (s *LimitsSuite) TestAOneTimeGrantForATeam() {
 	s.searchedUntil(finance, http.StatusOK)
 	failure := s.searchedUntil(finance, http.StatusPaymentRequired)
 	s.Equal(codeSpendLimitReached, failure.Code)
-	s.Contains(failure.Message, "team finance", "once it is used, the limit's refusal as before")
+	s.Contains(failure.Message, `team "finance"`, "once it is used, the limit's refusal as before")
 
 	var rows []store.Request
 	s.Require().Eventually(func() bool {

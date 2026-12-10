@@ -311,7 +311,7 @@ func (s *PolicySuite) TestAnOrganizationLimitIsSpentByAllOfItsApps() {
 
 	spend := s.spendRefused(s.enforcer, s.app, ErrBudgetSpent)
 
-	s.ErrorContains(spend, "the weekly limit of $1.00 on the organization is spent")
+	s.ErrorContains(spend, "the weekly limit of $1.00 on the organization is reached")
 }
 
 func (s *PolicySuite) TestAKeyLimitRefusesThatKeyAndNoOther() {
