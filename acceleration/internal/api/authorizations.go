@@ -580,8 +580,8 @@ func (c consents) askedScopes(ctx context.Context, connection store.ConnectorCon
 	}
 	asked := scopes.Asked(subset)
 	// A later revision of the connector can drop every scope the app chose, and a consent that
-	// asks for nothing gets a token for nothing.
-	if len(asked.List) == 0 {
+	// asks for nothing gets a token for nothing. A connector that lists no scope asks for none.
+	if subset != nil && len(asked.List) == 0 {
 		return core.ScopePolicy{}, scopeSubsetOutdated(fmt.Sprintf(
 			"the app's scopes for the connector %q name none of the scopes it lists now: set them again with %s",
 			quote.Value(connection.ConnectorID), scopesOperation(connection.ConnectorID)))
