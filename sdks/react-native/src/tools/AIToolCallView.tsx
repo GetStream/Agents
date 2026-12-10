@@ -26,7 +26,8 @@ export const AIToolCallView = ({ part }: AIToolCallViewProps) => {
   const strings = useAgentStrings();
   const { colors, messageParts } = useAgentTheme();
   const { Cancelled, Check, Failed, HandRaised, Key } = useAIIcons();
-  const detail = toolCallDetail(part, strings);
+  const detail =
+    part.authorization?.status === "declined" ? (part.detail ?? strings.toolCallDeclined) : toolCallDetail(part, strings);
   const elapsedMs = useToolCallElapsed(part);
 
   // A status this package doesn't know reads as still in progress.
