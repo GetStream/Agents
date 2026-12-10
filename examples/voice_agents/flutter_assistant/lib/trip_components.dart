@@ -138,6 +138,7 @@ class _PlaceCardState extends State<PlaceCard> {
   Widget build(BuildContext context) {
     final colors = context.streamColorScheme;
     final text = context.streamTextTheme;
+    final brand = BrandThemeData.of(context);
     final summary = _summary;
     return Semantics(
       button: true,
@@ -188,29 +189,28 @@ class _PlaceCardState extends State<PlaceCard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     spacing: 4,
                     children: [
-                      // The title stays the agent's and three summary lines are kept, so the
-                      // card does not change height when its summary arrives.
+                      // The title stays the agent's and three summary lines are kept while it
+                      // loads, so the card does not change height when its summary arrives. A
+                      // place with no summary gives the lines up, as it does the photo's place.
                       Text(
                         widget.title,
                         style: text.bodyEmphasis.copyWith(color: colors.textPrimary),
                       ),
                       if (widget.note case final note?)
-                        Text(
-                          note,
-                          style: text.captionDefault.copyWith(color: colors.accentPrimary),
+                        Text(note, style: text.captionDefault.copyWith(color: brand.accent)),
+                      if (_isLoading || summary?.extract != null)
+                        Stack(
+                          children: [
+                            Text('\n\n', style: text.captionDefault),
+                            if (summary?.extract case final extract?)
+                              Text(
+                                extract,
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: text.captionDefault.copyWith(color: colors.textSecondary),
+                              ),
+                          ],
                         ),
-                      Stack(
-                        children: [
-                          Text('\n\n', style: text.captionDefault),
-                          if (summary?.extract case final extract?)
-                            Text(
-                              extract,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: text.captionDefault.copyWith(color: colors.textSecondary),
-                            ),
-                        ],
-                      ),
                     ],
                   ),
                 ),
@@ -367,6 +367,7 @@ class _TripMapState extends State<TripMap> {
   @override
   Widget build(BuildContext context) {
     final colors = context.streamColorScheme;
+    final brand = BrandThemeData.of(context);
     final places = widget.places;
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
@@ -409,7 +410,7 @@ class _TripMapState extends State<TripMap> {
                             duration: const Duration(milliseconds: 350),
                             curve: Curves.elasticOut,
                             builder: (context, t, child) => Transform.scale(scale: t, child: child),
-                            child: Icon(Icons.location_on, size: 40, color: colors.accentPrimary),
+                            child: Icon(Icons.location_on, size: 40, color: brand.accent),
                           ),
                         ),
                       ),
