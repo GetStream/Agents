@@ -185,6 +185,9 @@ var dataTables = []dataTable{
 	// Only the customer's own definitions: the built-ins are under no customer, and every
 	// deployment seeds its own. They come before the connections that pin them.
 	{name: "connector_definitions", customer: "customer_id"},
+	// The scopes the app asks its users for. A row holds no secret, so it moves, and a moved app
+	// keeps asking for its subset.
+	{name: "connector_scope_subsets", customer: "customer_id"},
 	// The next consent where it moved to records its client again, and the next validate its
 	// result.
 	{name: "connector_connections", customer: "customer_id", vouched: []string{

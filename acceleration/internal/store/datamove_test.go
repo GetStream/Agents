@@ -3222,6 +3222,29 @@ func (s *DataMoveSuite) TestACustomConnectorDefinitionMovesAndABuiltInDoesNot() 
 	s.Equal(sent, definitions[0]["manifest"], "a manifest the API would store arrives as it was")
 }
 
+// A moved app keeps asking for its subset, and a later change or delete at the source follows.
+func (s *DataMoveSuite) TestAScopeSubsetMovesWithItsApp() {
+	s.capture("acme")
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme", ConnectorID: "slack", Scopes: []string{"chat:write"}}))
+
+	cursor := s.move("acme", "moved")
+	moved, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme", ConnectorID: "slack", Scopes: []string{"chat:write", "files:read"}}))
+	s.replay(s.destination, "acme", "moved", cursor)
+	changed, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Delete(s.ctx, "acme", "slack"))
+	s.replay(s.destination, "acme", "moved", cursor)
+	_, gone := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+
+	s.Equal([]string{"chat:write"}, moved.Scopes)
+	s.Equal([]string{"chat:write", "files:read"}, changed.Scopes)
+	s.ErrorIs(gone, ErrNoConnectorScopeSubset)
+}
+
 // TestAnImportedDefinitionNamingTheOperatorsClientIsRefused: the API refuses a custom connector
 // with registration operator, which would send the operator's client named by client.env to the
 // token endpoint the manifest names. An import refuses it too, and writes nothing.
