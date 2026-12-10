@@ -292,6 +292,7 @@ type Requests struct {
 // InsertMany writes rows that are not written yet, in one transaction in this shard's
 // database, and returns the usage ids it wrote. A row whose usage id is already there is
 // skipped, so writing a batch again after a failure whose commit did land writes nothing twice.
+// Each element of requests is sanitized in place (via Request.Sanitize) before insert.
 // A row InsertMany wrote has its ID set, and one with an agent a provider_request agent log
 // row, in the same transaction. With one database each row it wrote also counts toward the
 // grants it names in it (addGrantUses); with shards the grants are the caller's to count, apart.
@@ -413,10 +414,13 @@ type writtenRequest struct {
 const (
 	// maxRequestIDBytes matches usage.MaxIDLength so indexed identifier columns never hit
 	// Postgres btree limits (SQLSTATE 54000) or inflate a usage event past MaxBodyBytes.
-	maxRequestIDBytes        = 255
-	maxRequestTagValueBytes  = 256
-	maxRequestAttrKeyBytes   = 128
-	maxRequestAttrValueBytes = 1024
+	maxRequestIDBytes            = 255
+	maxRequestTagKeyBytes        = 64
+	maxRequestTagValueBytes      = 256
+	maxRequestAttrKeyBytes       = 128
+	maxRequestAttrValueBytes     = 1024
+	maxRequestUsageCategories    = 10
+	maxRequestUsageCategoryBytes = 64
 )
 
 // Sanitize strips NUL bytes (which Postgres rejects with SQLSTATE 22021/22P05 and the usage
@@ -441,20 +445,53 @@ func (r *Request) Sanitize() {
 	r.SKU = stripNUL(r.SKU)
 	r.PriceVersion = stripNUL(r.PriceVersion)
 
-	if len(r.UsageCategories) > 0 {
-		for i, cat := range r.UsageCategories {
-			if strings.ContainsRune(cat, 0) {
-				cleaned := slices.Clone(r.UsageCategories)
-				for j := i; j < len(cleaned); j++ {
-					cleaned[j] = stripNUL(cleaned[j])
-				}
-				r.UsageCategories = cleaned
+	r.UsageCategories = cleanUsageCategories(r.UsageCategories)
+	r.Tags = cleanRequestMap(r.Tags, 16, maxRequestTagKeyBytes, maxRequestTagValueBytes)
+	r.Attributes = cleanRequestMap(r.Attributes, 64, maxRequestAttrKeyBytes, maxRequestAttrValueBytes)
+}
+
+func validUsageCategory(category string) bool {
+	if category == "" || len(category) > maxRequestUsageCategoryBytes {
+		return false
+	}
+	for i := range len(category) {
+		c := category[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '.' || c == ':' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanUsageCategories(categories []string) []string {
+	if len(categories) == 0 {
+		return categories
+	}
+	dirty := len(categories) > maxRequestUsageCategories
+	if !dirty {
+		for _, cat := range categories {
+			if !validUsageCategory(cat) {
+				dirty = true
 				break
 			}
 		}
 	}
-	r.Tags = cleanRequestMap(r.Tags, 16, maxRequestIDBytes, maxRequestTagValueBytes)
-	r.Attributes = cleanRequestMap(r.Attributes, 64, maxRequestAttrKeyBytes, maxRequestAttrValueBytes)
+	if !dirty {
+		return categories
+	}
+	cleaned := make([]string, 0, min(len(categories), maxRequestUsageCategories))
+	for _, cat := range categories {
+		cat = stripNUL(cat)
+		if !validUsageCategory(cat) {
+			continue
+		}
+		cleaned = append(cleaned, cat)
+		if len(cleaned) == maxRequestUsageCategories {
+			break
+		}
+	}
+	return cleaned
 }
 
 func stripNUL(s string) string {
@@ -479,7 +516,7 @@ func cleanRequestMap(m map[string]string, maxEntries, maxKey, maxVal int) map[st
 	dirty := len(m) > maxEntries
 	if !dirty {
 		for k, v := range m {
-			if strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) || len(k) > maxKey || len(v) > maxVal {
+			if k == "" || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) || len(k) > maxKey || len(v) > maxVal {
 				dirty = true
 				break
 			}
@@ -493,12 +530,16 @@ func cleanRequestMap(m map[string]string, maxEntries, maxKey, maxVal int) map[st
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	if len(keys) > maxEntries {
-		keys = keys[:maxEntries]
-	}
-	cleaned := make(map[string]string, len(keys))
+	cleaned := make(map[string]string, min(len(keys), maxEntries))
 	for _, k := range keys {
-		cleaned[cleanRequestText(k, maxKey)] = cleanRequestText(m[k], maxVal)
+		ck := cleanRequestText(k, maxKey)
+		if ck == "" {
+			continue
+		}
+		cleaned[ck] = cleanRequestText(m[k], maxVal)
+		if len(cleaned) == maxEntries {
+			break
+		}
 	}
 	return cleaned
 }
