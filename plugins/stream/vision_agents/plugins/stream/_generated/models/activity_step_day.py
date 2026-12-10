@@ -16,9 +16,11 @@ T = TypeVar("T", bound="ActivityStepDay")
 class ActivityStepDay:
     """
     Attributes:
-        first_answered (datetime.date): The UTC day of the first answered request in the area of the step, as YYYY-MM-
-            DD. It can be before since.
-        step (ActivityStepDayStep): The step: a value of furthest_step except none and steady_use.
+        first_answered (datetime.date): The UTC day of the first answered request in the API area with the name of the
+            step, as YYYY-MM-DD. It can be before since.
+        step (ActivityStepDayStep): A step of the organization, one of the values of furthest_step. A step is a stage of
+            the use of Agents, and each step here is the area of the API with the same name. The values none and steady_use
+            do not appear here.
     """
 
     first_answered: datetime.date

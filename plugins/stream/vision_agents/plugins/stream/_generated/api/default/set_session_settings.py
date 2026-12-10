@@ -105,7 +105,9 @@ def sync_detailed(
      Deprecated: use updateSession. Changes the models and the voice of a running session from the next
     turn. The agent config does not change. If a new model does not route, the request fails and nothing
     changes. A session with episode cards cannot change to a speech-to-speech model (400
-    carded_session_to_native). A client device cannot call it.
+    carded_session_to_native). With the prefix "custom:" in voice, the router refuses a name that is not
+    one of your voices. Without the prefix, the router passes such a name to the voice library of the
+    provider. A client device cannot call it.
 
     Args:
         id (str): The ID of the session.
@@ -143,7 +145,9 @@ def sync(
      Deprecated: use updateSession. Changes the models and the voice of a running session from the next
     turn. The agent config does not change. If a new model does not route, the request fails and nothing
     changes. A session with episode cards cannot change to a speech-to-speech model (400
-    carded_session_to_native). A client device cannot call it.
+    carded_session_to_native). With the prefix "custom:" in voice, the router refuses a name that is not
+    one of your voices. Without the prefix, the router passes such a name to the voice library of the
+    provider. A client device cannot call it.
 
     Args:
         id (str): The ID of the session.
@@ -176,7 +180,9 @@ async def asyncio_detailed(
      Deprecated: use updateSession. Changes the models and the voice of a running session from the next
     turn. The agent config does not change. If a new model does not route, the request fails and nothing
     changes. A session with episode cards cannot change to a speech-to-speech model (400
-    carded_session_to_native). A client device cannot call it.
+    carded_session_to_native). With the prefix "custom:" in voice, the router refuses a name that is not
+    one of your voices. Without the prefix, the router passes such a name to the voice library of the
+    provider. A client device cannot call it.
 
     Args:
         id (str): The ID of the session.
@@ -212,7 +218,9 @@ async def asyncio(
      Deprecated: use updateSession. Changes the models and the voice of a running session from the next
     turn. The agent config does not change. If a new model does not route, the request fails and nothing
     changes. A session with episode cards cannot change to a speech-to-speech model (400
-    carded_session_to_native). A client device cannot call it.
+    carded_session_to_native). With the prefix "custom:" in voice, the router refuses a name that is not
+    one of your voices. Without the prefix, the router passes such a name to the voice library of the
+    provider. A client device cannot call it.
 
     Args:
         id (str): The ID of the session.

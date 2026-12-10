@@ -28,7 +28,7 @@ final readonly class ClassifyAnswer
         // The probabilities of the possible answers. For a choice question, the keys are the options. For a score que...
         /** @var array<string, mixed>|null */
         public ?array $probabilities = null,
-        // The probability that the answer to a noul question is yes, from 0 to 1.
+        // The probability, from 0 to 1, that the answer is yes. Only an answer of type noul (a yes or no question) ha...
         public ?float $yes = null,
     ) {
     }

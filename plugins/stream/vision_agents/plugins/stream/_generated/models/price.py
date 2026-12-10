@@ -37,7 +37,7 @@ class Price:
             change (str | Unset): The price change that set the price. For an entry in force, it is the price_version of
                 each usage row that it prices. It is absent for a model that the deployment runs itself and that no price change
                 prices.
-            description (str | Unset): In upcoming: the reason for the price change.
+            description (str | Unset): It is present only in upcoming. The reason for the price change.
             effective_at (datetime.datetime | Unset): The time when the price took effect or takes effect. It is absent if
                 no price change set it.
             rates (PriceRates | Unset): The charges to a customer, by meter.
@@ -46,7 +46,8 @@ class Price:
             tiers (list[PriceTier] | None | Unset): The charges to a customer for long prompts.
             when (PriceWhen | Unset): The item attributes of the entry, for example {"service_tier": "flex"}. If it is
                 absent, the entry is the default entry of the item.
-            withdrawn (bool | Unset): In upcoming: if true, the router stops pricing the item at effective_at.
+            withdrawn (bool | Unset): It is present only in upcoming. If true, the router stops pricing the item from
+                effective_at.
     """
 
     free: bool

@@ -29,9 +29,9 @@ class ConnectionLastValidation:
                 failed, the router could not list the tools, or the provider refused a consent (code connector_consent_refused):
                 error has the reason.
             code (str | Unset): The code of the validation, if it has one: connector_credential_rejected,
-                connector_scope_required or connector_tool_schema_changed. For a consent that the provider refused with an error
-                other than access_denied, it is connector_consent_refused. Otherwise, if the last response of the provider was
-                an HTTP error, it is the status, for example 400 or 503.
+                connector_scope_required or connector_tool_schema_changed. A consent that the provider refused with an error
+                other than access_denied has connector_consent_refused. Otherwise, if the last response of the provider was an
+                HTTP error, it is the status, for example 503.
             error (str | Unset): The reason for the status, for a person to read. The router removes the credential from the
                 text and cuts the text at 1 KiB. The router does not change other text from the provider.
     """

@@ -12,8 +12,7 @@ use GetStream\VisionAgents\Json;
  * The answer of a person to a tool call that waits for approval. For a call of a durable
  * command, the router records the answer, and the call still needs a tool_result. For a
  * connector call whose binding sets require_approval, the router sends the call only if
- * allowed is true. To decline the login of a connector call in the awaiting_authorization
- * state, set allowed to false with the tool_call_id of the call.
+ * allowed is true.
  */
 final readonly class ToolApprovalCommand
 {

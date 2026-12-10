@@ -21,10 +21,7 @@ class GuestUserRequest:
     Attributes:
         custom (GuestUserRequestCustom | Unset):
         id (str | Unset): The ID of a returning guest, to get a new token for the same guest. The router uses it only
-            for a caller that proves that it is the guest. Such a caller is the app backend, or a caller with the valid
-            token or the last refresh_secret of the guest. For any other caller, the router creates a new guest, because a
-            guest ID is not a secret: it is the author of the messages of the guest. By default, the router creates a new
-            guest.
+            for a caller that proves that it is the guest. By default, the router creates a new guest.
         name (str | Unset): The name of a new guest, for a transcript that a person reads later. The name of a returning
             guest does not change, unless the app backend sets a new name. Defaults to Guest.
         refresh_secret (str | Unset): The last refresh_secret of the guest. Set it with id after the token expires. The

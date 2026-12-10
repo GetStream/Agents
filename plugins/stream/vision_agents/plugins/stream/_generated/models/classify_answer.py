@@ -23,9 +23,9 @@ class ClassifyAnswer:
     answer has level, legend, probabilities and confidence.
 
         Attributes:
-            type_ (ClassifyQuestionType): The type of a question. With noul, the answer is the probability of yes. With
-                choice, the answer is one of the options. With score, the answer is a position on the levels. The position can
-                be between two levels.
+            type_ (ClassifyQuestionType): The type of a question. With noul, the question is a yes or no question, and the
+                answer is the probability of yes. With choice, the answer is one of the options. With score, the answer is a
+                position on the levels. The position can be between two levels.
             chosen (str | Unset): The most probable option of a choice question.
             confidence (float | Unset): How strongly the probabilities point to one answer.
             legend (ClassifyAnswerLegend | Unset): The levels of a score question, keyed by their index as a decimal string.
@@ -33,7 +33,8 @@ class ClassifyAnswer:
                 levels.
             probabilities (ClassifyAnswerProbabilities | Unset): The probabilities of the possible answers. For a choice
                 question, the keys are the options. For a score question, the keys are the level indexes. The sum is 1.
-            yes (float | Unset): The probability that the answer to a noul question is yes, from 0 to 1.
+            yes (float | Unset): The probability, from 0 to 1, that the answer is yes. Only an answer of type noul (a yes or
+                no question) has it.
     """
 
     type_: ClassifyQuestionType

@@ -26,9 +26,7 @@ class AgentResponseItem:
         ordinal (int): The position of the item in the response.
         response_id (str):
         payload (AgentResponseItemPayload | Unset): The data of the item that the text field cannot contain, for example
-            the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result. If a tool
-            output retention removed the output of a tool item, the payload has redacted: true and no arguments. The item
-            has no text. If the tool of a redacted item failed, the payload has error: redacted.
+            the arguments of a tool, the reason of a guardrail, or the ID that connects a tool call to its result.
         session_id (str | Unset):
         text (str | Unset):
         tool_name (str | Unset):

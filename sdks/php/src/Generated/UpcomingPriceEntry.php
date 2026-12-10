@@ -46,7 +46,7 @@ final readonly class UpcomingPriceEntry
         // The item attributes of the entry, for example {"service_tier": "flex"}. If it is absent, the entry is the d...
         /** @var array<string, string>|null */
         public ?array $when = null,
-        // If true, the router stops pricing the item under its when at effective_at.
+        // If true, the router stops pricing this item from effective_at. The item is the one with the same modality,...
         public ?bool $withdrawn = null,
     ) {
     }

@@ -43,10 +43,9 @@ class OrganizationActivity:
             one item for each leg: stt_latency, llm_ttft, tts_ttfb, then roundtrip. The router groups turns by the hour when
             they started, so the list includes all of the hour of since. The percentiles have an error of 5% or lower.
         sessions (ActivitySessions):
-        steps (list[ActivityStepDay] | None): All steps with an answered request of the apps of the organization,
-            including before since, in the order of furthest_step. Each step has the day of its first answered request. A
-            step that the organization did not reach is absent, for example voice_video for an organization that uses only
-            text.
+        steps (list[ActivityStepDay] | None): One item for each step that the organization reached, in the order of
+            furthest_step. A step is a stage of the use of Agents, and the organization reaches it with an answered request
+            in the API area of the same name. Each item has the day of the first such request, also from before since.
         first_seen (datetime.datetime | Unset): The time of the first request in any area, from since on. It is absent
             if there are no requests.
         last_seen (datetime.datetime | Unset): The time of the last request in any area. It is absent if there are no

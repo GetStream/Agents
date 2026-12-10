@@ -99,8 +99,12 @@ def sync_detailed(
 
      Creates a job that converts a whole text into one audio file. The response has the ID of the job.
     Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
-    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
-    result has the voice that the router used. A client device cannot call it.
+    router stores nothing. An inline request must have text of 16000 characters or fewer, and must not
+    have callback. Otherwise, the response is a 400. An inline request has a limit of 90 seconds. If an
+    inline synthesis fails, the response is a 202 with the status failed and the reason in error. If the
+    router refuses an inline request for a billing reason, the response is a 402 or a 403. If the model
+    can only stream, the response is a 400. The voice field of the result has the voice that the router
+    used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
@@ -133,8 +137,12 @@ def sync(
 
      Creates a job that converts a whole text into one audio file. The response has the ID of the job.
     Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
-    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
-    result has the voice that the router used. A client device cannot call it.
+    router stores nothing. An inline request must have text of 16000 characters or fewer, and must not
+    have callback. Otherwise, the response is a 400. An inline request has a limit of 90 seconds. If an
+    inline synthesis fails, the response is a 202 with the status failed and the reason in error. If the
+    router refuses an inline request for a billing reason, the response is a 402 or a 403. If the model
+    can only stream, the response is a 400. The voice field of the result has the voice that the router
+    used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
@@ -162,8 +170,12 @@ async def asyncio_detailed(
 
      Creates a job that converts a whole text into one audio file. The response has the ID of the job.
     Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
-    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
-    result has the voice that the router used. A client device cannot call it.
+    router stores nothing. An inline request must have text of 16000 characters or fewer, and must not
+    have callback. Otherwise, the response is a 400. An inline request has a limit of 90 seconds. If an
+    inline synthesis fails, the response is a 202 with the status failed and the reason in error. If the
+    router refuses an inline request for a billing reason, the response is a 402 or a 403. If the model
+    can only stream, the response is a 400. The voice field of the result has the voice that the router
+    used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):
@@ -194,8 +206,12 @@ async def asyncio(
 
      Creates a job that converts a whole text into one audio file. The response has the ID of the job.
     Get the result with getSpeech, or set callback. If inline is true, the response has the audio. The
-    router stores nothing. If the model can only stream, the response is a 400. The voice field of the
-    result has the voice that the router used. A client device cannot call it.
+    router stores nothing. An inline request must have text of 16000 characters or fewer, and must not
+    have callback. Otherwise, the response is a 400. An inline request has a limit of 90 seconds. If an
+    inline synthesis fails, the response is a 202 with the status failed and the reason in error. If the
+    router refuses an inline request for a billing reason, the response is a 402 or a 403. If the model
+    can only stream, the response is a 400. The voice field of the result has the voice that the router
+    used. A client device cannot call it.
 
     Args:
         body (SpeechRequest):

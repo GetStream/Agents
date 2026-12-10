@@ -17,7 +17,7 @@ final readonly class ConnectionValidation
     public function __construct(
         public string $connectionId,
         public ConnectionValidationStatus|string $status,
-        // The names of the tools with a schema at the provider that is not the pinned schema, sorted. Only with needs...
+        // The names of the pinned tools whose schema at the provider changed, sorted. It is present only with needs_r...
         /** @var list<string>|null */
         public ?array $changedTools = null,
         // The time when the router listed the tools. It is absent if the validate did not list the tools.

@@ -20,7 +20,7 @@ final readonly class UpdateScheduledTaskRequest
         public ?ScheduledTaskNext $next = null,
         // The new quiet hours. To remove the quiet hours, set start and end to empty strings.
         public ?ScheduledTaskQuietHours $quietHours = null,
-        // The new schedule. It replaces the whole schedule. If you do not set its timezone, the task keeps its timezo...
+        // The new schedule. It replaces the whole schedule. By default, the timezone of the task does not change. The...
         public ?ScheduledTaskSchedule $schedule = null,
         // A short name of the task for the user. It must not be empty or contain only spaces.
         public ?string $title = null,

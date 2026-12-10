@@ -108,7 +108,9 @@ def sync_detailed(
     models apply from the next turn. If a new model does not route, the request fails and nothing
     changes. If the session has episode cards and you set a speech-to-speech model, the response is a
     400 carded_session_to_native. If you set title or description, the router does not make a title for
-    the conversation. A client device can call it.
+    the conversation. With the prefix "custom:" in voice, the router refuses a name that is not one of
+    your voices. Without the prefix, the router passes such a name to the voice library of the provider.
+    A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -149,7 +151,9 @@ def sync(
     models apply from the next turn. If a new model does not route, the request fails and nothing
     changes. If the session has episode cards and you set a speech-to-speech model, the response is a
     400 carded_session_to_native. If you set title or description, the router does not make a title for
-    the conversation. A client device can call it.
+    the conversation. With the prefix "custom:" in voice, the router refuses a name that is not one of
+    your voices. Without the prefix, the router passes such a name to the voice library of the provider.
+    A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -185,7 +189,9 @@ async def asyncio_detailed(
     models apply from the next turn. If a new model does not route, the request fails and nothing
     changes. If the session has episode cards and you set a speech-to-speech model, the response is a
     400 carded_session_to_native. If you set title or description, the router does not make a title for
-    the conversation. A client device can call it.
+    the conversation. With the prefix "custom:" in voice, the router refuses a name that is not one of
+    your voices. Without the prefix, the router passes such a name to the voice library of the provider.
+    A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -224,7 +230,9 @@ async def asyncio(
     models apply from the next turn. If a new model does not route, the request fails and nothing
     changes. If the session has episode cards and you set a speech-to-speech model, the response is a
     400 carded_session_to_native. If you set title or description, the router does not make a title for
-    the conversation. A client device can call it.
+    the conversation. With the prefix "custom:" in voice, the router refuses a name that is not one of
+    your voices. Without the prefix, the router passes such a name to the voice library of the provider.
+    A client device can call it.
 
     Args:
         id (str): The ID of the session.

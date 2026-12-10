@@ -16,16 +16,8 @@ T = TypeVar("T", bound="ConnectorEventDestination")
 @_attrs_define
 class ConnectorEventDestination:
     """A URL of your app that gets the raw provider events of a connector, for example the Slack events block_actions or
-    reaction_added. The router sends each event as a POST with the body, the Content-Type and the signature and
-    timestamp headers of the provider. The router also signs each event with the secret of the destination, in the
-    Standard Webhooks format (webhook-id, webhook-timestamp, webhook-signature). After a 2xx response, the router does
-    not send the event again. After a 5xx, a 429 or no response, the router sends the event again after 5 s, 5 min, 30
-    min and 2 h. After other responses, the router does not send the event again. The signature headers of the provider
-    are present only while the check of the provider accepts them: for Slack, until X-Slack-Request-Timestamp is 5
-    minutes old. A later send, for example a retry after 5 min, has only the Content-Type header of the provider: verify
-    it with webhook-signature. The webhook-id is the same for all sends of one provider event. The router makes it from
-    the event ID of the provider. For Slack, it is event_id, or trigger_id for an interaction. If the event has no ID,
-    the router makes it from the body.
+    reaction_added. The router sends each event as a POST, and signs it with the secret of the destination in the
+    Standard Webhooks format.
 
         Attributes:
             connector_id (str):
@@ -35,10 +27,7 @@ class ConnectorEventDestination:
                 or a message that no agent of the app answers. Use it if your own code runs next to the agent of the router.
                 With all, the destination gets all verified deliveries, including messages and grant events. It gets no URL
                 handshake of the provider. Use it if your app runs its own agent. With each value, an agent of the app answers
-                its messages. A Slack reply that does not mention the bot, in a thread that the agent is not in yet, is
-                unhandled when it arrives. If the mention that starts the thread arrives in the next 10 minutes, for example a
-                Slack retry of the mention, the agent also answers the reply. The router does not take back the forward. The
-                router sends no event to report that the agent answered the reply.
+                its messages.
             id (str):
             updated_at (datetime.datetime): When the secret was last rotated. Before the first rotation, it is the creation
                 time.

@@ -159,13 +159,13 @@ def sync_detailed(
     is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call
     went as it did. The router also stores them: for a call that ended, get them from
     `/v1/agents/calls/{id}/events`.
-    Each `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values of
-    the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool`
-    or `command`. A failed model has the code `model_failed`. A failed database or network has the code
-    `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt
-    injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the
-    `responded` of the turn has empty text: the text that the router streamed before the decision is not
-    the answer.
+    Each `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. Most `error` frames also
+    have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. A
+    failed database or network has the code `unavailable`. Any other failure of the router has the code
+    `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code
+    `prompt_injection`, and the `responded` of the turn has empty text: the text that the router
+    streamed before the decision is not the answer.
     The router sends `connector_unavailable` when the session opens without an optional connector
     binding. It has `name` (the alias of the binding), `connector_id` and `reason`. Available reasons:
     "no_selection", "shared_session", "caller_unverified", "connection_unavailable",
@@ -439,13 +439,13 @@ def sync(
     is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call
     went as it did. The router also stores them: for a call that ended, get them from
     `/v1/agents/calls/{id}/events`.
-    Each `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values of
-    the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool`
-    or `command`. A failed model has the code `model_failed`. A failed database or network has the code
-    `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt
-    injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the
-    `responded` of the turn has empty text: the text that the router streamed before the decision is not
-    the answer.
+    Each `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. Most `error` frames also
+    have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. A
+    failed database or network has the code `unavailable`. Any other failure of the router has the code
+    `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code
+    `prompt_injection`, and the `responded` of the turn has empty text: the text that the router
+    streamed before the decision is not the answer.
     The router sends `connector_unavailable` when the session opens without an optional connector
     binding. It has `name` (the alias of the binding), `connector_id` and `reason`. Available reasons:
     "no_selection", "shared_session", "caller_unverified", "connection_unavailable",
@@ -714,13 +714,13 @@ async def asyncio_detailed(
     is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call
     went as it did. The router also stores them: for a call that ended, get them from
     `/v1/agents/calls/{id}/events`.
-    Each `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values of
-    the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool`
-    or `command`. A failed model has the code `model_failed`. A failed database or network has the code
-    `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt
-    injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the
-    `responded` of the turn has empty text: the text that the router streamed before the decision is not
-    the answer.
+    Each `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. Most `error` frames also
+    have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. A
+    failed database or network has the code `unavailable`. Any other failure of the router has the code
+    `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code
+    `prompt_injection`, and the `responded` of the turn has empty text: the text that the router
+    streamed before the decision is not the answer.
     The router sends `connector_unavailable` when the session opens without an optional connector
     binding. It has `name` (the alias of the binding), `connector_id` and `reason`. Available reasons:
     "no_selection", "shared_session", "caller_unverified", "connection_unavailable",
@@ -992,13 +992,13 @@ async def asyncio(
     is one decision of the conversation, with the fields of a CallEvent. The decisions show why the call
     went as it did. The router also stores them: for a call that ended, get them from
     `/v1/agents/calls/{id}/events`.
-    Each `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values of
-    the HTTP response to the same failure. Most `error` frames also have `context`, for example `tool`
-    or `command`. A failed model has the code `model_failed`. A failed database or network has the code
-    `unavailable`. Any other failure of the router has the code `internal_error`. If the prompt
-    injection screen refuses a turn, the `error` frame has the code `prompt_injection`, and the
-    `responded` of the turn has empty text: the text that the router streamed before the decision is not
-    the answer.
+    Each `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. Most `error` frames also
+    have `context`, for example `tool` or `command`. A failed model has the code `model_failed`. A
+    failed database or network has the code `unavailable`. Any other failure of the router has the code
+    `internal_error`. If the prompt injection screen refuses a turn, the `error` frame has the code
+    `prompt_injection`, and the `responded` of the turn has empty text: the text that the router
+    streamed before the decision is not the answer.
     The router sends `connector_unavailable` when the session opens without an optional connector
     binding. It has `name` (the alias of the binding), `connector_id` and `reason`. Available reasons:
     "no_selection", "shared_session", "caller_unverified", "connection_unavailable",

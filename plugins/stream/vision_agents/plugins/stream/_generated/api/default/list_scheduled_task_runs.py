@@ -107,7 +107,11 @@ def sync_detailed(
     """List the runs of a scheduled task
 
      Lists the runs of the scheduled task: the occurrences that came due and the manual runs. The newest
-    run is first. A client device can call it.
+    run is first. After a run with the error already_called, the router does not call the user again for
+    that occurrence, and the run does not count as a failure. After tier_limit_reached, the router tries
+    again unless the limit is for a country. After not_in_team, the router does not try again. After a
+    money code, the router tries again only if it could not check the balance or the spend of the
+    organization. A client device can call it.
 
     Args:
         id (str): The ID of the scheduled task.
@@ -146,7 +150,11 @@ def sync(
     """List the runs of a scheduled task
 
      Lists the runs of the scheduled task: the occurrences that came due and the manual runs. The newest
-    run is first. A client device can call it.
+    run is first. After a run with the error already_called, the router does not call the user again for
+    that occurrence, and the run does not count as a failure. After tier_limit_reached, the router tries
+    again unless the limit is for a country. After not_in_team, the router does not try again. After a
+    money code, the router tries again only if it could not check the balance or the spend of the
+    organization. A client device can call it.
 
     Args:
         id (str): The ID of the scheduled task.
@@ -180,7 +188,11 @@ async def asyncio_detailed(
     """List the runs of a scheduled task
 
      Lists the runs of the scheduled task: the occurrences that came due and the manual runs. The newest
-    run is first. A client device can call it.
+    run is first. After a run with the error already_called, the router does not call the user again for
+    that occurrence, and the run does not count as a failure. After tier_limit_reached, the router tries
+    again unless the limit is for a country. After not_in_team, the router does not try again. After a
+    money code, the router tries again only if it could not check the balance or the spend of the
+    organization. A client device can call it.
 
     Args:
         id (str): The ID of the scheduled task.
@@ -217,7 +229,11 @@ async def asyncio(
     """List the runs of a scheduled task
 
      Lists the runs of the scheduled task: the occurrences that came due and the manual runs. The newest
-    run is first. A client device can call it.
+    run is first. After a run with the error already_called, the router does not call the user again for
+    that occurrence, and the run does not count as a failure. After tier_limit_reached, the router tries
+    again unless the limit is for a country. After not_in_team, the router does not try again. After a
+    money code, the router tries again only if it could not check the balance or the spend of the
+    organization. A client device can call it.
 
     Args:
         id (str): The ID of the scheduled task.

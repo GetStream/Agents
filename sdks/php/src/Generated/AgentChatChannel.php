@@ -11,7 +11,7 @@ use GetStream\VisionAgents\Json;
 final readonly class AgentChatChannel
 {
     public function __construct(
-        // The name of the channel type. It is the part of the channel cid before the colon.
+        // The name of the channel type: the part of the channel cid before the colon. The agent does not answer in a...
         public string $type,
         public ChatChannelAnswer|string|null $answer = null,
     ) {

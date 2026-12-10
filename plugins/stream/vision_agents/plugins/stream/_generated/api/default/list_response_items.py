@@ -113,7 +113,9 @@ def sync_detailed(
      Lists the items of all responses of the session, in order, for example the questions, thoughts, tool
     calls, tool results and answers. Set response_id to get the items of one response. The list has no
     deltas: to see a turn while it runs, use the events socket. For an incognito session, the list is
-    empty. A client device can call it.
+    empty. If a tool output retention removed the output of a tool item, the item has no text. Its
+    payload has redacted: true and no arguments. If the tool of that item failed, the payload has error:
+    redacted. A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -158,7 +160,9 @@ def sync(
      Lists the items of all responses of the session, in order, for example the questions, thoughts, tool
     calls, tool results and answers. Set response_id to get the items of one response. The list has no
     deltas: to see a turn while it runs, use the events socket. For an incognito session, the list is
-    empty. A client device can call it.
+    empty. If a tool output retention removed the output of a tool item, the item has no text. Its
+    payload has redacted: true and no arguments. If the tool of that item failed, the payload has error:
+    redacted. A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -198,7 +202,9 @@ async def asyncio_detailed(
      Lists the items of all responses of the session, in order, for example the questions, thoughts, tool
     calls, tool results and answers. Set response_id to get the items of one response. The list has no
     deltas: to see a turn while it runs, use the events socket. For an incognito session, the list is
-    empty. A client device can call it.
+    empty. If a tool output retention removed the output of a tool item, the item has no text. Its
+    payload has redacted: true and no arguments. If the tool of that item failed, the payload has error:
+    redacted. A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -241,7 +247,9 @@ async def asyncio(
      Lists the items of all responses of the session, in order, for example the questions, thoughts, tool
     calls, tool results and answers. Set response_id to get the items of one response. The list has no
     deltas: to see a turn while it runs, use the events socket. For an incognito session, the list is
-    empty. A client device can call it.
+    empty. If a tool output retention removed the output of a tool item, the item has no text. Its
+    payload has redacted: true and no arguments. If the tool of that item failed, the payload has error:
+    redacted. A client device can call it.
 
     Args:
         id (str): The ID of the session.

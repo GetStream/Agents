@@ -28,10 +28,9 @@ class OrganizationProgress:
         steps (list[ActivityStepDay]): The steps where the apps of the organization had an answered request, in the
             order of furthest_step. Each step has the first day of such a request. The router reads them from all stored
             days, not from the range only. If you set app_id, the router still reads the rows of all apps.
-        funded (bool | Unset): If true, the organization got credit that is not trial credit. If the organization spends
-            the credit, the value does not change. It is false for an organization with only trial credit, with no credit or
-            with no account. The value is for the time of the request, not for to. It is absent on all organizations of the
-            page if the deployment has no usage service or the service did not answer.
+        funded (bool | Unset): If true, the organization got credit that is not trial credit, also if it spent that
+            credit. It is false for an organization with only trial credit, with no credit or with no account. The value is
+            for the time of the request, not for to.
     """
 
     furthest_step: ActivityStep

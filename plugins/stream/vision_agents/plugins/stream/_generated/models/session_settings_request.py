@@ -29,10 +29,9 @@ class SessionSettingsRequest:
             tts (str | Unset):
             verbosity (SessionSettingsRequestVerbosity | Unset):
             voice (str | Unset): The voice of the agent: the voice ID of a provider, or the ID or name of one of your own
-                voices. Add the prefix "custom:" to use only your own voices. With the prefix, the router refuses a name that is
-                not one of your voices. Without the prefix, the router passes a name that is not one of your voices to the voice
-                library of the provider. A speech-to-speech session uses the voice name of the vendor, for example marin at
-                OpenAI. With an empty string, the session uses the default voice of the provider.
+                voices. Add the prefix "custom:" to use only your own voices. A speech-to-speech session uses the voice name of
+                the vendor, for example marin at OpenAI. With an empty string, the session uses the default voice of the
+                provider.
     """
 
     llm: str | Unset = UNSET

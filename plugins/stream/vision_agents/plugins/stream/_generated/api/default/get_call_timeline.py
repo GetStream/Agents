@@ -99,8 +99,17 @@ def sync_detailed(
 
      Returns each turn of the call with what was said and its latencies: the time to the start of the
     answer, the speech time of the agent, and whether the caller talked over the answer. The router
-    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
-    call it.
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A floor check made while
+    the agent talked is in the turn of the reply that the agent said. A floor check made with the floor
+    free is in the turn that it selects. If it selects none, it is in the first turn that started after
+    it. The router drops the ruling of a floor check about words that changed, and its acted is false.
+    While the agent talks, the router also drops a ruling on only the echo of the agent or a quiet
+    sound. Then acted is false, and the agent continues to talk. The options of a floor check are absent
+    if the server of the model does not send the probabilities. A model request that ends with cancelled
+    is not a failure of the provider, and its tokens are billed. A superseded flow decision and the
+    slower attempt of a hedged request also end with cancelled. If the first attempt of a hedged request
+    sent no output before the other attempt answered, it ends with timeout. A client device cannot call
+    it.
 
     Args:
         id (str): The ID of the call.
@@ -133,8 +142,17 @@ def sync(
 
      Returns each turn of the call with what was said and its latencies: the time to the start of the
     answer, the speech time of the agent, and whether the caller talked over the answer. The router
-    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
-    call it.
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A floor check made while
+    the agent talked is in the turn of the reply that the agent said. A floor check made with the floor
+    free is in the turn that it selects. If it selects none, it is in the first turn that started after
+    it. The router drops the ruling of a floor check about words that changed, and its acted is false.
+    While the agent talks, the router also drops a ruling on only the echo of the agent or a quiet
+    sound. Then acted is false, and the agent continues to talk. The options of a floor check are absent
+    if the server of the model does not send the probabilities. A model request that ends with cancelled
+    is not a failure of the provider, and its tokens are billed. A superseded flow decision and the
+    slower attempt of a hedged request also end with cancelled. If the first attempt of a hedged request
+    sent no output before the other attempt answered, it ends with timeout. A client device cannot call
+    it.
 
     Args:
         id (str): The ID of the call.
@@ -162,8 +180,17 @@ async def asyncio_detailed(
 
      Returns each turn of the call with what was said and its latencies: the time to the start of the
     answer, the speech time of the agent, and whether the caller talked over the answer. The router
-    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
-    call it.
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A floor check made while
+    the agent talked is in the turn of the reply that the agent said. A floor check made with the floor
+    free is in the turn that it selects. If it selects none, it is in the first turn that started after
+    it. The router drops the ruling of a floor check about words that changed, and its acted is false.
+    While the agent talks, the router also drops a ruling on only the echo of the agent or a quiet
+    sound. Then acted is false, and the agent continues to talk. The options of a floor check are absent
+    if the server of the model does not send the probabilities. A model request that ends with cancelled
+    is not a failure of the provider, and its tokens are billed. A superseded flow decision and the
+    slower attempt of a hedged request also end with cancelled. If the first attempt of a hedged request
+    sent no output before the other attempt answered, it ends with timeout. A client device cannot call
+    it.
 
     Args:
         id (str): The ID of the call.
@@ -194,8 +221,17 @@ async def asyncio(
 
      Returns each turn of the call with what was said and its latencies: the time to the start of the
     answer, the speech time of the agent, and whether the caller talked over the answer. The router
-    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A client device cannot
-    call it.
+    stores the turns for one hour. GET /v1/turns/stats has their percentiles. A floor check made while
+    the agent talked is in the turn of the reply that the agent said. A floor check made with the floor
+    free is in the turn that it selects. If it selects none, it is in the first turn that started after
+    it. The router drops the ruling of a floor check about words that changed, and its acted is false.
+    While the agent talks, the router also drops a ruling on only the echo of the agent or a quiet
+    sound. Then acted is false, and the agent continues to talk. The options of a floor check are absent
+    if the server of the model does not send the probabilities. A model request that ends with cancelled
+    is not a failure of the provider, and its tokens are billed. A superseded flow decision and the
+    slower attempt of a hedged request also end with cancelled. If the first attempt of a hedged request
+    sent no output before the other attempt answered, it ends with timeout. A client device cannot call
+    it.
 
     Args:
         id (str): The ID of the call.

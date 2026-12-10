@@ -34,12 +34,10 @@ class TtsOptions:
                 mp3_44100_128, or ulaw_8000 for a phone call. Example: pcm_16000.
             languages (list[str] | Unset):
             overwrites (TtsOptionsOverwrites | Unset): Settings for one provider that have no field here, keyed by the name
-                of the provider, for example {"elevenlabs": {"voice_id": "21m00Tcm4TlvDq8ikWAM"}}. In a router config, each key
-                must be a text-to-speech provider of this deployment. If you do not set voice, the router uses the voice_id in
-                the settings of a provider to select the voice at that provider. If you do not set voice and the settings of
-                some providers have a voice_id, the router tries only those providers. If a model refuses its settings, the
-                router tries only the other models of the same provider. Example: {'elevenlabs': {'voice_id':
-                '21m00Tcm4TlvDq8ikWAM'}}.
+                of the provider. In a router config, each key must be a text-to-speech provider of this deployment. If you do
+                not set voice and some providers have a voice_id here, the router tries only those providers, with that voice.
+                If a model refuses its settings, the router tries only the other models of the same provider. Example:
+                {'elevenlabs': {'voice_id': '21m00Tcm4TlvDq8ikWAM'}}.
             pronunciations (TtsOptionsPronunciations | Unset): Pronunciations of words, keyed by the word. If you set it,
                 the router selects only a model that supports pronunciations.
             providers (list[str] | Unset): Models to try, in order. Each item is a provider name, a provider/model name or a

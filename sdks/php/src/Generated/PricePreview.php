@@ -13,7 +13,7 @@ final readonly class PricePreview
     public function __construct(
         // If true, createPriceChange returns a 409 confirmation_required until you set confirm to true.
         public bool $confirmationRequired,
-        // The time when the change would take effect.
+        // The time when the change takes effect if you create it.
         public \DateTimeImmutable $effectiveAt,
         /** @var list<PricePreviewItem> */
         public array $items,

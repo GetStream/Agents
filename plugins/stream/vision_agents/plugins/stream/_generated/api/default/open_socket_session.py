@@ -82,8 +82,8 @@ def sync_detailed(
     `cleared` when it discards speech that it sent before, because the person interrupted the agent.
     Tool calls and all other events go over the events socket of the session (`watchSession`).
     If the router refuses the start, it sends an `error` frame and closes the socket with 1008. The
-    frame has `error` (the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the
-    `code` and `type` of the `createSession` response for the same refusal.
+    frame has `error` (the message), `code`, `error_type` and an empty `doc_url` (deprecated). `code`
+    and `error_type` are the `code` and `type` of the `createSession` response for the same refusal.
     If the caller used all of the daily quota, the router refuses the upgrade with a 429 and `Retry-
     After`. A speech-to-speech session ends when the caller uses all of the daily quota. If the user
     cannot open a voice session, for example a guest, the router refuses the upgrade with a 403 and the
@@ -127,8 +127,8 @@ def sync(
     `cleared` when it discards speech that it sent before, because the person interrupted the agent.
     Tool calls and all other events go over the events socket of the session (`watchSession`).
     If the router refuses the start, it sends an `error` frame and closes the socket with 1008. The
-    frame has `error` (the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the
-    `code` and `type` of the `createSession` response for the same refusal.
+    frame has `error` (the message), `code`, `error_type` and an empty `doc_url` (deprecated). `code`
+    and `error_type` are the `code` and `type` of the `createSession` response for the same refusal.
     If the caller used all of the daily quota, the router refuses the upgrade with a 429 and `Retry-
     After`. A speech-to-speech session ends when the caller uses all of the daily quota. If the user
     cannot open a voice session, for example a guest, the router refuses the upgrade with a 403 and the
@@ -168,8 +168,8 @@ async def asyncio_detailed(
     `cleared` when it discards speech that it sent before, because the person interrupted the agent.
     Tool calls and all other events go over the events socket of the session (`watchSession`).
     If the router refuses the start, it sends an `error` frame and closes the socket with 1008. The
-    frame has `error` (the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the
-    `code` and `type` of the `createSession` response for the same refusal.
+    frame has `error` (the message), `code`, `error_type` and an empty `doc_url` (deprecated). `code`
+    and `error_type` are the `code` and `type` of the `createSession` response for the same refusal.
     If the caller used all of the daily quota, the router refuses the upgrade with a 429 and `Retry-
     After`. A speech-to-speech session ends when the caller uses all of the daily quota. If the user
     cannot open a voice session, for example a guest, the router refuses the upgrade with a 403 and the
@@ -211,8 +211,8 @@ async def asyncio(
     `cleared` when it discards speech that it sent before, because the person interrupted the agent.
     Tool calls and all other events go over the events socket of the session (`watchSession`).
     If the router refuses the start, it sends an `error` frame and closes the socket with 1008. The
-    frame has `error` (the message), `code`, `error_type` and `doc_url`. `code` and `error_type` are the
-    `code` and `type` of the `createSession` response for the same refusal.
+    frame has `error` (the message), `code`, `error_type` and an empty `doc_url` (deprecated). `code`
+    and `error_type` are the `code` and `type` of the `createSession` response for the same refusal.
     If the caller used all of the daily quota, the router refuses the upgrade with a 429 and `Retry-
     After`. A speech-to-speech session ends when the caller uses all of the daily quota. If the user
     cannot open a voice session, for example a guest, the router refuses the upgrade with a 403 and the

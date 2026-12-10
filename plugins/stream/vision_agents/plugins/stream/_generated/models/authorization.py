@@ -27,9 +27,7 @@ class Authorization:
         kind (AuthorizationKind): The kind of consent. With consent, the connection is pending. With reconnect, the
             connection was connected before. If it has a provider account, the consent must return the same account.
         launch_url (str): The URL of the launch page of the router. Open it in a popup from a page with the origin of
-            return_url, or of the dashboard if you did not set return_url. The page gets handoff_token from that origin
-            only, and then sends the browser to the provider. For a return_url with the scheme of a native app, open
-            launch_url#handoff_token=<handoff_token> in the web authentication sheet of the app.
+            return_url, or of the dashboard if you did not set return_url. The page then sends the browser to the provider.
     """
 
     expires_at: datetime.datetime

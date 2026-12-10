@@ -15,9 +15,10 @@ T = TypeVar("T", bound="ProviderKeyRequest")
 class ProviderKeyRequest:
     """
     Attributes:
-        api_key (str): The key from the vendor. The router stores it encrypted and never returns it.
-        provider (str): The vendor of the key: a language model vendor whose models take a key of the customer on this
-            deployment (openai, anthropic, gemini, xai, deepseek if routed), turbopuffer or daytona. Example: anthropic.
+        api_key (str): The key from the provider. The router stores it encrypted and never returns it.
+        provider (str): The provider of the key, for example anthropic. Available providers are the language model
+            providers that take a customer key on this deployment (openai, anthropic, gemini, xai, and deepseek if routed),
+            turbopuffer and daytona. Example: anthropic.
         region (str | Unset): The region of the work for this key. The router tries only the instances in this region
             with the key. Defaults to us. Example: eu.
     """

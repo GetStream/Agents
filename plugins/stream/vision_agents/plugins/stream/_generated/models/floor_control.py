@@ -17,14 +17,14 @@ class FloorControl:
     change. Any other value replaces the whole stored value.
 
         Attributes:
-            max_wait_ms (int | Unset): The maximum wait of a caller for the answer after the caller stops, in milliseconds.
-                The router selects the point of the model with the fewest cut-ins whose measured p90 wait is within this value.
-                It must be at least the lowest p90 wait of the points. You cannot set it with the model flow-controller. By
-                default, the server uses its default point. Example: 800.
-            model (str | Unset): The model that controls the floor. It hears the audio of the caller, finds the end of a
-                turn and handles speech over the agent. With flow-controller, the flow controller controls the floor, even if
-                the router default is a model. If you set max_wait_ms, you must set model. If the router has no chorus-asr
-                server, the router refuses stream/chorus-asr with a 400 not_configured. Example: stream/chorus-asr.
+            max_wait_ms (int | Unset): The longest time in milliseconds that a caller waits for the answer after they stop
+                speaking. The router selects the setting with the fewest interruptions of the caller whose measured p90 wait is
+                within this value. It must be at least the lowest p90 wait of the settings. You cannot set it with flow-
+                controller. By default, the model uses its default setting. Example: 800.
+            model (str | Unset): The model that decides when the agent speaks (the floor). It hears the caller, finds the
+                end of each turn and handles speech over the agent. With flow-controller, the flow controller does this, even if
+                the router default is a model. If you set max_wait_ms, you must set model. If this deployment has no server for
+                stream/chorus-asr, the router refuses that model with a 400 not_configured. Example: stream/chorus-asr.
     """
 
     max_wait_ms: int | Unset = UNSET

@@ -24,14 +24,12 @@ class RespondRequest:
         audio (AudioSource | Unset):
         client_id (str | Unset): The install that sent the command. The router writes it as client_id on the message of
             the person. The router sends the client tool calls of this answer to this install.
-        request_id (str | Unset): A unique ID for each question. The router answers a retry with the same ID one time.
-            The SDKs make it. You must set it in a text conversation that is personal and persistent. A session with no
-            Stream Chat conversation ignores it. With it, the router uploads the photos and the voice note to the message of
-            the person. A retry with the same ID and content does not start the model again.
-        images (list[ImageSource] | Unset): Photos for the question, as on createResponse. In a Stream Chat session,
-            with a request_id or with no text, the router shows them on the message of the person. In that case, they must
-            be data URIs and the list must have 8 items or fewer. The model sees them only with this question. The request
-            fails if the agent has no vision skill and no LLM that accepts images.
+        request_id (str | Unset): A unique ID for each question. The SDKs make it. A retry with the same ID and content
+            starts no new turn. You must set it in a text conversation that is personal and persistent. A session with no
+            Stream Chat conversation ignores it.
+        images (list[ImageSource] | Unset): Photos for the question, as on createResponse. The model sees them only with
+            this question. In a Stream Chat session, with a request_id or with no text, the router shows them on the message
+            of the person.
     """
 
     text: str

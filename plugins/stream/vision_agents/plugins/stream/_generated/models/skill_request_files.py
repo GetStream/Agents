@@ -11,10 +11,10 @@ T = TypeVar("T", bound="SkillRequestFiles")
 
 @_attrs_define
 class SkillRequestFiles:
-    """The other files of the skill, as text by path relative to the skill folder, for example reference/forms.md or
-    scripts/fill.py. The subagent reads a file only when it needs it. A file that does not end in .md, .mdx or .txt is a
-    script that runs in the sandbox. If the skill has a script, its agent config must have a sandbox. Each path must be
-    in the skill folder. It must have 64 files or fewer, with 1 MiB or less in total.
+    """The other files of the skill: the text of each file by its relative path, for example scripts/fill.py. Each path
+    must be in the skill folder. The subagent reads a file only when it needs it. A file that does not end in .md, .mdx
+    or .txt is a script for the sandbox. A skill with a script needs an agent config with a sandbox. The map must have
+    64 files or fewer, of 1 MiB or smaller in total.
 
     """
 

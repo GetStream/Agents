@@ -37,7 +37,8 @@ class PriceChangeEntry:
         tiers (list[PriceTier] | None | Unset): The cost of the vendor for long prompts, for reference.
         when (PriceChangeEntryWhen | Unset): The item attributes of the entry, for example {"service_tier": "flex"}. If
             it is absent, the entry is the default entry of the item.
-        withdrawn (bool | Unset): If true, the price change stopped pricing the item under its when.
+        withdrawn (bool | Unset): If true, the price change stopped pricing this item. The item is the one with the same
+            modality, provider, model, region, byok and when.
     """
 
     modality: str

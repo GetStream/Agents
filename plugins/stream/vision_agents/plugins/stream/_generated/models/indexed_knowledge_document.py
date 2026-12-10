@@ -25,17 +25,17 @@ class IndexedKnowledgeDocument:
         namespace (str):
         pages (int): The number of pages in the uploaded file. It is 0 for text and for a file with no pages, for
             example a spreadsheet.
-        passages (int): The number of passages from the last split. When you upload a file again, the agent can find the
-            old passages until the router reads the new file. For a pending or failed document, the number can include the
-            passages of the previous version, so that a delete removes all of them. If newer text or a newer file replaced
-            the document during a read, the number can be higher until the next write.
+        passages (int): The number of passages from the last split. While the router reads a new upload of the file, the
+            agent can still find the old passages. For a pending or failed document, it can include the passages of the
+            previous version. A delete removes all of them. If newer text or a newer file replaced the document during a
+            read, it can be too high until the next write.
         source (str): The source of the document. The router uses it to identify the passages of the document. Example:
             pricing.md.
         state (KnowledgeDocumentState): The state of a knowledge document. With pending, the router waits to read the
-            uploaded file, reads it, or writes the passages of added text. If added text stays pending, the write stopped:
-            add the text again. With indexed, the agent can find the passages of the document. With failed, error has the
-            reason. The agent can still find the stored passages. To fix a failed document, add or upload it again, or
-            delete it.
+            uploaded file, reads it, or writes the passages of added text. If added text does not leave pending, the write
+            stopped: add the text again. With indexed, the agent can find the passages of the document. With failed, error
+            has the reason. The agent can still find the stored passages. To fix a failed document, add or upload it again,
+            or delete it.
         updated_at (datetime.datetime): The time of the last write.
         error (str | Unset): The reason why the document failed. It is for the person who added the document. The router
             could not read the file, write all passages or finish a delete. Some passages can also come from a deleted
@@ -43,10 +43,10 @@ class IndexedKnowledgeDocument:
         text (str | Unset): The text of the document in Markdown, from the last request that added it or the last read
             of its file. Each page of a file starts with a <!-- page N --> comment. Only getKnowledgeDocument returns it. It
             is absent for old documents.
-        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
-            error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable.
-            unavailable means that the router could not read the document. The router reads it again. The field is absent
-            when error is absent. An older document can have error and no error_code.
+        error_code (str | Unset): The code of the error, so that a caller can select an action. It is a code of the
+            error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. With
+            unavailable, the router could not read the document and reads it again. It is absent when error is absent. An
+            older document can have error and no error_code.
     """
 
     bytes_: int

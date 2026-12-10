@@ -18,9 +18,8 @@ class PlacedCall:
         status (str): The status of the call from the vendor, for example "queued".
         vendor_call_id (str):
         session_id (str | Unset): The ID of the session for the call. The router routes the answered call into the
-            Stream call agent:<session_id>. Start the session with this ID and start_voice. If you do not, the person hears
-            nothing. If only the person is in the call a short time after the answer (10 seconds by default), the router
-            ends the call.
+            Stream call agent:<session_id>. Start the session with this ID and start_voice, or the person hears nothing. If
+            the agent has not joined the call 10 seconds after the answer (the default), the router ends the call.
         vendor (str | Unset): The vendor that places the call.
     """
 

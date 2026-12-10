@@ -17,10 +17,9 @@ T = TypeVar("T", bound="Limit")
 
 @_attrs_define
 class Limit:
-    """A spend limit: the maximum spend of one subject in each window of its interval. If a subject has no room under one
-    of its limits and has no live grant, the router refuses its billable work. The response is a 402
-    spend_limit_reached. For an end user, the response is a 429 user_limit_reached with Retry-After. The limits of all
-    subjects that contain a subject also apply to it.
+    """A spend limit: the maximum spend of one subject in each window of its interval. The limits of all subjects that
+    contain a subject also apply to it. If a subject has no room under a limit and no live grant, the router refuses its
+    billable work with a 402 spend_limit_reached. For an end user, it is a 429 user_limit_reached with Retry-After.
 
         Attributes:
             created_at (datetime.datetime):

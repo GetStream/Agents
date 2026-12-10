@@ -15,7 +15,7 @@ final readonly class CommandReceipt
         // If true, a command with this request_id already exists, and the router started no new turn.
         public bool $duplicate,
         public string $requestId,
-        // The state of the response when the router answered the request. The router does not run an interrupted comm...
+        // The state of the response when the router answered the request: thinking, provider_reasoning, tools, writin...
         public string $state,
         public string $userMessageId,
     ) {

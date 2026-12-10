@@ -24,14 +24,11 @@ class PlaceCallRequest:
         from_ (str): One of your phone numbers. The person sees this number.
         to (str):
         custom (PlaceCallRequestCustom | Unset): Custom data for the Stream call. The agent in the call can read it. It
-            must not have the key phone_number. If the call of the session already has other custom data, the response is a
-            400 and the phone does not ring. If the call of the session has no custom data, for example a call that an agent
-            made, the call gets this custom data. If the call fails after the router sets the custom data, the data stays on
-            the Stream call. Then use the same custom data or a new session.
+            must not have the key phone_number. If the call of the session has no custom data, for example a call that an
+            agent made, the call gets this custom data.
         detect_voicemail (bool | Unset): If true, the vendor of the number reports whether an answering machine answers
-            the call. A vendor that cannot detect machines ignores it. If the vendor gives no result 40 seconds after the
-            answer, and the person said nothing to the agent, the router handles the call as a machine. The agent then does
-            the action in the phone.voicemail field of the session.
+            the call. For a machine, the agent does the action in the phone.voicemail field of the session. A vendor that
+            cannot detect machines ignores it.
         headers (PlaceCallRequestHeaders | Unset): Custom SIP headers for the call to the person. If the vendor cannot
             send SIP headers, the response is a 400.
         initial_digits (str | Unset): Digits to press after the person answers, for example "ww1234#" to get to an
@@ -42,8 +39,7 @@ class PlaceCallRequest:
             a ring time, the response is a 400.
         session_id (str | Unset): The ID of the session for the call. The router routes the answered call into the
             Stream call agent:<session_id>. Start the session with this ID and start_voice. It must have only letters,
-            digits, _ and -, and 64 characters or fewer. By default, the router makes a new ID. If only the person is in the
-            call a short time after the answer (10 seconds by default), the router ends the call.
+            digits, _ and -, and 64 characters or fewer. By default, the router makes a new ID.
         tags (PlaceCallRequestTags | Unset):
     """
 

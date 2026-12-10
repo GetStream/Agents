@@ -20,12 +20,12 @@ final readonly class ClassifyQuestion
         // The levels of a score question, in order. Describe a concrete situation in each level. A score question mus...
         /** @var list<string>|null */
         public ?array $levels = null,
-        // The meaning of no for a noul question. Set it if the instructions do not state the meaning.
+        // The meaning of no, for a question of type noul. Set it if the instructions do not state the meaning.
         public ?string $no = null,
         // The options of a choice question, keyed by name. Each value is a description of the option, or an empty str...
         /** @var array<string, string>|null */
         public ?array $options = null,
-        // The meaning of yes for a noul question. Set it if the instructions do not state the meaning.
+        // The meaning of yes, for a question of type noul. Set it if the instructions do not state the meaning.
         public ?string $yes = null,
     ) {
     }

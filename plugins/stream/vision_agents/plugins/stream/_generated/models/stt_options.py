@@ -44,8 +44,8 @@ class SttOptions:
                 selects only a model that supports these tags.
             format_ (bool | Unset): If true, the provider adds punctuation and capital letters, and formats numbers and
                 dates.
-            interim (bool | Unset): Partial transcripts before each final transcript. If true, the router selects only a
-                model that supports partial transcripts. It applies only to a live transcription.
+            interim (bool | Unset): If true, the transcriber sends partial transcripts before each final transcript. The
+                router selects only a model that supports them. It applies only to a live transcription.
             keyterms (list[str] | Unset): Words that the transcriber can get wrong, for example product or company names.
                 The list must have 100 items or fewer.
             languages (list[str] | Unset): The languages of the speech, as ISO codes. The router selects only a model that

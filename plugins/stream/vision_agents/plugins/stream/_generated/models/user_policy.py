@@ -30,15 +30,14 @@ class UserPolicy:
         resets_at (datetime.datetime): The time when the count starts again: the next UTC midnight.
         tokens (int): The number of tokens today that count toward a quota from a policy, counted as for messages.
         user_id (str):
-        quota (Quota | Unset): The maximum use of one end user in a UTC day. For each value, the router uses the first
-            level that has a value: the user policy (/v1/policies/users/{user_id}), then the app policy, then the
-            organization policy, then the default of the router. For a quota in a policy, the router counts all use of the
-            user: the requests of their devices and of the app backend for the user. For a quota in a policy, the router
-            counts only by user. For the default of the router, the router counts only the requests of devices. It also
-            counts by the IP address of the device, and an IPv6 address by its /64. In a session that the app backend
-            opened, a turn counts toward the quota of the user who sent it, on the UTC day of the turn. A request above the
-            quota gets a 429 rate_limited with Retry-After. The message contains the quota that applies. A counted request
-            has the headers X-Quota-Limit, X-Quota-Remaining and X-Quota-Reset.
+        quota (Quota | Unset): The maximum use of one end user in a UTC day. For each value, the first level with a
+            value applies: the user policy (/v1/policies/users/{user_id}), the app policy, the organization policy, then the
+            default of the router. A quota in a policy counts only by user, and counts all use of the user: from their
+            devices and from the app backend for the user. The default of the router counts only the requests of devices. It
+            also counts by device IP address, and an IPv6 address by its /64. In a session that the app backend opened, a
+            turn counts toward the quota of its sender, on the UTC day of the turn. A request over the quota gets a 429
+            rate_limited with Retry-After, and its message gives the quota. A counted request has the headers X-Quota-Limit,
+            X-Quota-Remaining and X-Quota-Reset.
     """
 
     effective: EffectiveQuota

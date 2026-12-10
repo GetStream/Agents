@@ -108,8 +108,13 @@ def sync_detailed(
     """Update a scheduled task
 
      Changes the fields of the scheduled task that you set. If you do not set a field, its stored value
-    does not change. If the task changes during the request, the response is a 409. A client device can
-    call it.
+    does not change. From a client device, the first occurrence of schedule must also be at or after the
+    next occurrence that is still to come. If the next occurrence is due now and the stored schedule has
+    no occurrence after it, a client device gets a 400 interval_too_short. This rule does not apply to a
+    paused task whose due occurrence did not run. From a client device, next must be at or after the
+    next occurrence that is still to come. If the task has no such occurrence, the response is a 400
+    interval_too_short. If the task changes during the request, the response is a 409. A client device
+    can call it.
 
     Args:
         id (str): The ID of the scheduled task.
@@ -144,8 +149,13 @@ def sync(
     """Update a scheduled task
 
      Changes the fields of the scheduled task that you set. If you do not set a field, its stored value
-    does not change. If the task changes during the request, the response is a 409. A client device can
-    call it.
+    does not change. From a client device, the first occurrence of schedule must also be at or after the
+    next occurrence that is still to come. If the next occurrence is due now and the stored schedule has
+    no occurrence after it, a client device gets a 400 interval_too_short. This rule does not apply to a
+    paused task whose due occurrence did not run. From a client device, next must be at or after the
+    next occurrence that is still to come. If the task has no such occurrence, the response is a 400
+    interval_too_short. If the task changes during the request, the response is a 409. A client device
+    can call it.
 
     Args:
         id (str): The ID of the scheduled task.
@@ -175,8 +185,13 @@ async def asyncio_detailed(
     """Update a scheduled task
 
      Changes the fields of the scheduled task that you set. If you do not set a field, its stored value
-    does not change. If the task changes during the request, the response is a 409. A client device can
-    call it.
+    does not change. From a client device, the first occurrence of schedule must also be at or after the
+    next occurrence that is still to come. If the next occurrence is due now and the stored schedule has
+    no occurrence after it, a client device gets a 400 interval_too_short. This rule does not apply to a
+    paused task whose due occurrence did not run. From a client device, next must be at or after the
+    next occurrence that is still to come. If the task has no such occurrence, the response is a 400
+    interval_too_short. If the task changes during the request, the response is a 409. A client device
+    can call it.
 
     Args:
         id (str): The ID of the scheduled task.
@@ -209,8 +224,13 @@ async def asyncio(
     """Update a scheduled task
 
      Changes the fields of the scheduled task that you set. If you do not set a field, its stored value
-    does not change. If the task changes during the request, the response is a 409. A client device can
-    call it.
+    does not change. From a client device, the first occurrence of schedule must also be at or after the
+    next occurrence that is still to come. If the next occurrence is due now and the stored schedule has
+    no occurrence after it, a client device gets a 400 interval_too_short. This rule does not apply to a
+    paused task whose due occurrence did not run. From a client device, next must be at or after the
+    next occurrence that is still to come. If the task has no such occurrence, the response is a 400
+    interval_too_short. If the task changes during the request, the response is a 409. A client device
+    can call it.
 
     Args:
         id (str): The ID of the scheduled task.

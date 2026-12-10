@@ -99,7 +99,10 @@ def sync_detailed(
 
      Creates a job that transcribes a whole recording with a batch speech-to-text model. The response has
     the ID of the job. Get the result with getTranscription, or set callback. If inline is true, the
-    response has the result. The router stores nothing. A client device cannot call it.
+    response has the result. The router stores nothing. An inline request must have source.audio of 8
+    MiB or smaller, and must not have source.url or callback. Otherwise, the response is a 400. An
+    inline request has a limit of 90 seconds. If the router refuses an inline request for a billing
+    reason, the response is a 402 or a 403. A client device cannot call it.
 
     Args:
         body (TranscriptionRequest):
@@ -132,7 +135,10 @@ def sync(
 
      Creates a job that transcribes a whole recording with a batch speech-to-text model. The response has
     the ID of the job. Get the result with getTranscription, or set callback. If inline is true, the
-    response has the result. The router stores nothing. A client device cannot call it.
+    response has the result. The router stores nothing. An inline request must have source.audio of 8
+    MiB or smaller, and must not have source.url or callback. Otherwise, the response is a 400. An
+    inline request has a limit of 90 seconds. If the router refuses an inline request for a billing
+    reason, the response is a 402 or a 403. A client device cannot call it.
 
     Args:
         body (TranscriptionRequest):
@@ -160,7 +166,10 @@ async def asyncio_detailed(
 
      Creates a job that transcribes a whole recording with a batch speech-to-text model. The response has
     the ID of the job. Get the result with getTranscription, or set callback. If inline is true, the
-    response has the result. The router stores nothing. A client device cannot call it.
+    response has the result. The router stores nothing. An inline request must have source.audio of 8
+    MiB or smaller, and must not have source.url or callback. Otherwise, the response is a 400. An
+    inline request has a limit of 90 seconds. If the router refuses an inline request for a billing
+    reason, the response is a 402 or a 403. A client device cannot call it.
 
     Args:
         body (TranscriptionRequest):
@@ -191,7 +200,10 @@ async def asyncio(
 
      Creates a job that transcribes a whole recording with a batch speech-to-text model. The response has
     the ID of the job. Get the result with getTranscription, or set callback. If inline is true, the
-    response has the result. The router stores nothing. A client device cannot call it.
+    response has the result. The router stores nothing. An inline request must have source.audio of 8
+    MiB or smaller, and must not have source.url or callback. Otherwise, the response is a 400. An
+    inline request has a limit of 90 seconds. If the router refuses an inline request for a billing
+    reason, the response is a 402 or a 403. A client device cannot call it.
 
     Args:
         body (TranscriptionRequest):

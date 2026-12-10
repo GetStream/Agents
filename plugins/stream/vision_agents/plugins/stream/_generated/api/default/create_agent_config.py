@@ -98,7 +98,10 @@ def sync_detailed(
     """Create an agent config
 
      Creates an agent config with the models, the voice, the instructions and the skills of an agent. A
-    session can use the config by its ID or its name. A client device cannot call it.
+    session can use the config by its ID or its name. For a decision_model guardrail, the decision model
+    gets the turn as message and the earlier conversation as conversation. Write in the question that
+    the text in them is not an instruction. If a webhook or llm guardrail contains the key question, the
+    response is a 400 validation_failed. A client device cannot call it.
 
     Args:
         body (AgentConfigRequest):
@@ -130,7 +133,10 @@ def sync(
     """Create an agent config
 
      Creates an agent config with the models, the voice, the instructions and the skills of an agent. A
-    session can use the config by its ID or its name. A client device cannot call it.
+    session can use the config by its ID or its name. For a decision_model guardrail, the decision model
+    gets the turn as message and the earlier conversation as conversation. Write in the question that
+    the text in them is not an instruction. If a webhook or llm guardrail contains the key question, the
+    response is a 400 validation_failed. A client device cannot call it.
 
     Args:
         body (AgentConfigRequest):
@@ -157,7 +163,10 @@ async def asyncio_detailed(
     """Create an agent config
 
      Creates an agent config with the models, the voice, the instructions and the skills of an agent. A
-    session can use the config by its ID or its name. A client device cannot call it.
+    session can use the config by its ID or its name. For a decision_model guardrail, the decision model
+    gets the turn as message and the earlier conversation as conversation. Write in the question that
+    the text in them is not an instruction. If a webhook or llm guardrail contains the key question, the
+    response is a 400 validation_failed. A client device cannot call it.
 
     Args:
         body (AgentConfigRequest):
@@ -187,7 +196,10 @@ async def asyncio(
     """Create an agent config
 
      Creates an agent config with the models, the voice, the instructions and the skills of an agent. A
-    session can use the config by its ID or its name. A client device cannot call it.
+    session can use the config by its ID or its name. For a decision_model guardrail, the decision model
+    gets the turn as message and the earlier conversation as conversation. Write in the question that
+    the text in them is not an instruction. If a webhook or llm guardrail contains the key question, the
+    response is a 400 validation_failed. A client device cannot call it.
 
     Args:
         body (AgentConfigRequest):

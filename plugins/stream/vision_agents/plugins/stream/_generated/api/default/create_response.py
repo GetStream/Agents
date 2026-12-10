@@ -108,11 +108,17 @@ def sync_detailed(
     """Create a response
 
      Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
-    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
-    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
-    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
-    then hides the later messages, and the router stores them as a branch. If the conversation has the
-    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. In a
+    session in Stream Chat, images must be data URIs if you set request_id or if text is empty. The list
+    of images must then have 8 items or fewer. If you set audio, the router transcribes the voice note
+    before the turn starts. A file in files must have 100 pages or fewer. All files of a conversation
+    must have 120,000 characters of text or fewer. For an LLM with a small context window, the limit is
+    lower. A speech-to-speech session, a session in a thread and a session that a dispatch worker opened
+    cannot read files: the response is a 400 invalid_request. If a client device sets files and does not
+    have the turn.files permission, the response is a 403. If you set replaces, the operation
+    regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat then hides
+    the later messages, and the router stores them as a branch. If the conversation has the maximum
+    number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -147,11 +153,17 @@ def sync(
     """Create a response
 
      Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
-    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
-    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
-    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
-    then hides the later messages, and the router stores them as a branch. If the conversation has the
-    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. In a
+    session in Stream Chat, images must be data URIs if you set request_id or if text is empty. The list
+    of images must then have 8 items or fewer. If you set audio, the router transcribes the voice note
+    before the turn starts. A file in files must have 100 pages or fewer. All files of a conversation
+    must have 120,000 characters of text or fewer. For an LLM with a small context window, the limit is
+    lower. A speech-to-speech session, a session in a thread and a session that a dispatch worker opened
+    cannot read files: the response is a 400 invalid_request. If a client device sets files and does not
+    have the turn.files permission, the response is a 403. If you set replaces, the operation
+    regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat then hides
+    the later messages, and the router stores them as a branch. If the conversation has the maximum
+    number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -181,11 +193,17 @@ async def asyncio_detailed(
     """Create a response
 
      Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
-    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
-    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
-    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
-    then hides the later messages, and the router stores them as a branch. If the conversation has the
-    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. In a
+    session in Stream Chat, images must be data URIs if you set request_id or if text is empty. The list
+    of images must then have 8 items or fewer. If you set audio, the router transcribes the voice note
+    before the turn starts. A file in files must have 100 pages or fewer. All files of a conversation
+    must have 120,000 characters of text or fewer. For an LLM with a small context window, the limit is
+    lower. A speech-to-speech session, a session in a thread and a session that a dispatch worker opened
+    cannot read files: the response is a 400 invalid_request. If a client device sets files and does not
+    have the turn.files permission, the response is a 403. If you set replaces, the operation
+    regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat then hides
+    the later messages, and the router stores them as a branch. If the conversation has the maximum
+    number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
         id (str): The ID of the session.
@@ -218,11 +236,17 @@ async def asyncio(
     """Create a response
 
      Sends a question to the agent and starts a turn. The response returns when the turn starts. Use its
-    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. If you
-    set audio, the router transcribes the voice note before the turn starts. If you set replaces, the
-    operation regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat
-    then hides the later messages, and the router stores them as a branch. If the conversation has the
-    maximum number of branches, the response is a 409 branch_limit_reached. A client device can call it.
+    ID to get the items of the turn. The ID is empty if the request is a retry of a request_id. In a
+    session in Stream Chat, images must be data URIs if you set request_id or if text is empty. The list
+    of images must then have 8 items or fewer. If you set audio, the router transcribes the voice note
+    before the turn starts. A file in files must have 100 pages or fewer. All files of a conversation
+    must have 120,000 characters of text or fewer. For an LLM with a small context window, the limit is
+    lower. A speech-to-speech session, a session in a thread and a session that a dispatch worker opened
+    cannot read files: the response is a 400 invalid_request. If a client device sets files and does not
+    have the turn.files permission, the response is a 403. If you set replaces, the operation
+    regenerates or edits an earlier response of a conversation in Stream Chat. Stream Chat then hides
+    the later messages, and the router stores them as a branch. If the conversation has the maximum
+    number of branches, the response is a 409 branch_limit_reached. A client device can call it.
 
     Args:
         id (str): The ID of the session.

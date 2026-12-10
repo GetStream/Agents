@@ -17,8 +17,7 @@ T = TypeVar("T", bound="PriceEntryInputRates")
 class PriceEntryInputRates:
     """The cost of the vendor, by meter, for reference: input_tokens, cached_input_tokens, cache_write_input_tokens,
     output_tokens, characters, audio_ms, images, requests, message_segments, call_seconds and the other meters of
-    pricing. It is required if the entry is not free or withdrawn. Each meter must be a known meter, and each rate must
-    be $1000 a unit or lower.
+    pricing. It is required if the entry is not free or withdrawn.
 
     """
 

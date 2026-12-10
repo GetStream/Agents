@@ -43,11 +43,7 @@ class CreateSessionRequest:
             values of the config. You cannot set both config_id and agent.
         connector_bindings (list[SessionConnectorBinding] | Unset): The connections for the session connector bindings
             of the agent config. Each connection must be a connection of the verified caller to the connector of the
-            binding. For a server-side caller, it must be a connection of the user in the user_id claim of the token. You
-            cannot set a connection for a binding that has a fixed connection. By default, a binding uses the only
-            connection of the caller to its connector. If the caller has no connection or more than one, the session fails
-            for a required binding. For an optional binding, the session leaves the binding out and sends a
-            connector_unavailable event (no_selection).
+            binding. By default, a binding uses the only connection of the caller to its connector.
         context_truncated (bool | Unset): If true, the model context does not contain the older history.
         custom (CreateSessionRequestCustom | Unset): Your own data about the session. The router stores it and does not
             read it. You can query sessions by it.
@@ -65,10 +61,8 @@ class CreateSessionRequest:
         incognito (bool | Unset): If true, the router records nothing about the session: no session record, turns,
             transcript or Stream Chat channel. You cannot fork the session. You cannot get it after it ends. Default: False.
         instructions (str | Unset): Instructions for the agent in this session only. They replace the instructions of
-            the agent config. The router stores them only for the running session. These sessions use the instructions of
-            the config: a fork that sets config_id, a fork of a session that does not run now, and a text session that
-            continues in another router process. Only a server-side caller can set them. By default, the agent uses the
-            instructions of the config.
+            the agent config. By default, the agent uses the instructions of the config. Only a server-side caller can set
+            them.
         keyterms (list[str] | Unset): Words of your business that the transcriber can get wrong. The list must have 100
             items or fewer. A provider with no vocabulary support ignores them.
         languages (list[str] | Unset): Language hints for all modalities.
@@ -91,10 +85,9 @@ class CreateSessionRequest:
             the cost tag "project", unless tags or the agent config set that tag.
         resume_history (ResumeHistory | Unset): How the router gives a conversation back to the model when a session
             continues it.
-        return_url (str | Unset): The page of your app that the browser returns to after a login or a consent. The chat
-            requires this login or consent. The browser gets connection_id and status in the query. The URL must follow the
-            rules of return_url of createAuthorization. The session stores it, also for a continued session and a fork. By
-            default, the browser goes back to the dashboard.
+        return_url (str | Unset): The page of your app that the browser returns to after a login or a consent that the
+            chat requires. The browser gets connection_id and status in the query. By default, the browser goes back to the
+            dashboard. The URL must follow the rules of return_url of createAuthorization.
         search (str | Unset): The model for web search, or none for no search tool. Only a server-side caller can set
             it. By default, the session uses the search of the agent config, or search-fast if there is no config.
         start_voice (bool | Unset): If true, voice starts when the session opens, as with startSessionVoice. The
@@ -125,10 +118,8 @@ class CreateSessionRequest:
             set it. By default, the router uses the user name of the agent config, or Vision Agent.
         video (SessionVideo | Unset):
         voice (str | Unset): The voice of the agent: the voice ID of a provider, or the ID or name of one of your own
-            voices. Add the prefix custom: to use only your own voices. With the prefix, the router refuses a name that is
-            not one of your voices. Without the prefix, the router passes a name that is not one of your voices to the voice
-            library of the provider. A speech-to-speech session uses the voice name of the vendor, for example marin at
-            OpenAI. Only a server-side caller can set it.
+            voices. Add the prefix "custom:" to use only your own voices. A speech-to-speech session uses the voice name of
+            the vendor, for example marin at OpenAI. Only a server-side caller can set it.
         team (str | Unset): The team that the router counts the usage of the session under. The spend limits of the team
             apply. It must have only letters, digits, _, . and -. If the token has a team, the value must be that team. Only
             a server-side caller can set it. By default, the session uses the team of the token, or the team tag of the

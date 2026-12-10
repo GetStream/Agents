@@ -25,9 +25,10 @@ class TimelineEntry:
         started_at (datetime.datetime):
         turn_id (str):
         audio_out_ms (float | Unset): The speech time of the agent.
-        cadence_ms (float | Unset): The time from the last transcript revision to a stable turn for the flow controller.
-        decision_ms (float | Unset): The time from the stable turn to the main model request, with the flow decision and
-            the queue.
+        cadence_ms (float | Unset): The time from the last change of the transcript to the complete turn that goes to
+            the flow controller, the model that decides whether the agent answers the turn.
+        decision_ms (float | Unset): The time from the complete turn to the request to the main model, with the decision
+            of the flow controller and the wait in the queue.
         first_audible_frame_ms (float | None | Unset): The time from the last transcript revision to the first frame of
             the reply that is not silence on the outgoing track. At that time, the caller can first hear the reply.
             Different from roundtrip_ms, it does not include the wait for a long first chunk to go into the queue. It is
@@ -58,9 +59,7 @@ class TimelineEntry:
         tts_ttfb_ms (float | None | Unset): The time from the first sentence sent to the TTS provider to the first
             audio.
         floor_checks (list[FloorCheck] | Unset): The chorus-asr floor-control checks of this turn: the latest 40, with
-            the oldest check first. A check made while the agent talked is in the turn of the reply that the agent said. A
-            check made with the floor free is in the turn that it selects. If it selects none, it is in the first turn that
-            started after it. It is absent for an agent without chorus-asr floor control.
+            the oldest check first. It is absent for an agent without chorus-asr floor control.
         guardrail (GuardrailCheck | Unset):
     """
 

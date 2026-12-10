@@ -19,7 +19,7 @@ final readonly class GuestUser
         // The time when the token expires. After it, a returning guest must get a new token.
         public ?\DateTimeImmutable $expiresAt = null,
         public ?string $name = null,
-        // The secret that the guest sends with their ID to get a new token after this token expires. Store it with th...
+        // The secret that the guest sends with its ID to get a new token after this token expires. Store it with the...
         public ?string $refreshSecret = null,
     ) {
     }

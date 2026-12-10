@@ -36,10 +36,9 @@ class UpdateSessionRequest:
         tts (str | Unset):
         verbosity (UpdateSessionRequestVerbosity | Unset):
         voice (str | Unset): The voice of the agent: the voice ID of a provider, or the ID or name of one of your own
-            voices. Add the prefix "custom:" to use only your own voices. With the prefix, the router refuses a name that is
-            not one of your voices. Without the prefix, the router passes a name that is not one of your voices to the voice
-            library of the provider. A speech-to-speech session uses the voice name of the vendor, for example marin at
-            OpenAI. With an empty string, the session uses the default voice of the provider.
+            voices. Add the prefix "custom:" to use only your own voices. A speech-to-speech session uses the voice name of
+            the vendor, for example marin at OpenAI. With an empty string, the session uses the default voice of the
+            provider.
         pinned (bool | Unset): The pin state of the session: true pins it, and false unpins it. A second pin does not
             change the time of the first pin. A pin does not change the place of the session in a last_message_at sort. An
             incognito session cannot be pinned.

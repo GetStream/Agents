@@ -19,19 +19,11 @@ class AgentUserRequest:
     Attributes:
         phone (None | str): The phone number of the user in E.164, with the plus. After the link, the SMS, WhatsApp
             messages and iMessages from this number share one omni-channel with the app chat of the user, for each agent of
-            the app. The app chat and the number each have access to the episode cards of the other. A call from the number
-            has access only to the episode cards of the number. The app chat has no access to the cards of the calls. By
-            default, the user has no access to the earlier cards of the number, including if the agent turns on
-            episode_cards later. A session on the SMS, WhatsApp or iMessage thread of the number gets none of the earlier
-            messages of the thread. To change this, set include_phone_history or phone_history_since. With null, the router
-            unlinks the number of the user. That number then has no access to the cards of the user. A new number replaces
-            the old number. The old number then has no access to the cards of the user. If another user of the app has the
-            number, the response is a 409 phone_taken. Example: +15551234567.
+            the app. Set null to unlink the number of the user. A new number replaces the old number. Example: +15551234567.
         include_phone_history (bool | Unset): The part of the past of the number before this request that the user
-            reads. With true, the user reads all of it. With false, the user reads none of it, from this request on. If you
-            set neither this field nor phone_history_since, the user reads the past of a new number from the link on. For
-            the current number of the user, the stored value applies. You cannot set both include_phone_history true and
-            phone_history_since. With false and phone_history_since, phone_history_since applies.
+            reads. With true, the user reads all of it. With false, the user reads none of it, from this request on. By
+            default, the user reads the past of a new number from the link on. For the current number of the user, the
+            stored value applies.
         phone_history_since (datetime.datetime | Unset): The time from which the user reads the past of the number, in
             RFC 3339, for example 2026-11-02T00:00:00Z. The user reads no conversation that started before it. It must not
             be in the future.

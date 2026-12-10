@@ -16,13 +16,8 @@ class AuthorizationRequest:
     """
     Attributes:
         return_url (str | Unset): The page of your app where the browser goes when the consent ends. The router adds
-            connection_id and status to its query, and replaces a connection_id or status that the query has. The router
-            encodes the query again with sorted keys: ?a=1&a=2&b becomes ?a=1&a=2&b=&connection_id=...&status=.... The
-            launch page accepts the handoff only from a page with the origin of this URL. By default, the browser goes to
-            the dashboard. It must be an absolute https URL of 2048 bytes or fewer. An http URL is allowed only for
-            localhost, 127.0.0.0/8 or [::1]. The host must be ASCII, with punycode (xn--) for other characters, and must not
-            be an IPv4-mapped IPv6 address. The URL must not have a user name, a password or a fragment, and its query must
-            be key=value pairs. For a native app, use its private-use scheme in reverse domain form, for example
+            connection_id and status to its query. By default, the browser goes to the dashboard. It must be an absolute
+            https URL. For a native app, use its private-use scheme in reverse domain form, for example
             com.example.app:/connected.
         email (str | Unset): The email address of the end user. For a connection that a user owns, if the connector sets
             owner_email, the account that the user signs in with must have this email address.

@@ -37,7 +37,7 @@ final readonly class PriceChangeEntry
         // The item attributes of the entry, for example {"service_tier": "flex"}. If it is absent, the entry is the d...
         /** @var array<string, string>|null */
         public ?array $when = null,
-        // If true, the price change stopped pricing the item under its when.
+        // If true, the price change stopped pricing this item. The item is the one with the same modality, provider,...
         public ?bool $withdrawn = null,
     ) {
     }

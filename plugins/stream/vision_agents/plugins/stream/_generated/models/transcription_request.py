@@ -28,8 +28,7 @@ class TranscriptionRequest:
             options replaces the option of the router config.
         inline (bool | Unset): If true, the router transcribes the audio during the request and returns the result in
             the response. The router stores no job and no audio. You cannot get the job later by its ID. Set the audio in
-            source.audio. It must be 8 MiB or smaller. You cannot set source.url or callback. The request has a limit of 90
-            seconds. If the router refuses the request for a billing reason, the response is a 402 or a 403. Default: False.
+            source.audio. Default: False.
         options (SttOptions | Unset): Options for a speech-to-text model, for a live transcription or a recording. If
             you set an option that only some models support, the router selects only a model that supports it.
         tags (TranscriptionRequestTags | Unset): Cost labels of the job.

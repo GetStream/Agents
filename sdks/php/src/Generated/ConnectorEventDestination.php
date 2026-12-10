@@ -10,18 +10,8 @@ use GetStream\VisionAgents\Json;
 
 /**
  * A URL of your app that gets the raw provider events of a connector, for example the Slack
- * events block_actions or reaction_added. The router sends each event as a POST with the body,
- * the Content-Type and the signature and timestamp headers of the provider. The router also
- * signs each event with the secret of the destination, in the Standard Webhooks format
- * (webhook-id, webhook-timestamp, webhook-signature). After a 2xx response, the router does
- * not send the event again. After a 5xx, a 429 or no response, the router sends the event
- * again after 5 s, 5 min, 30 min and 2 h. After other responses, the router does not send the
- * event again. The signature headers of the provider are present only while the check of the
- * provider accepts them: for Slack, until X-Slack-Request-Timestamp is 5 minutes old. A later
- * send, for example a retry after 5 min, has only the Content-Type header of the provider:
- * verify it with webhook-signature. The webhook-id is the same for all sends of one provider
- * event. The router makes it from the event ID of the provider. For Slack, it is event_id, or
- * trigger_id for an interaction. If the event has no ID, the router makes it from the body.
+ * events block_actions or reaction_added. The router sends each event as a POST, and signs it
+ * with the secret of the destination in the Standard Webhooks format.
  */
 final readonly class ConnectorEventDestination
 {

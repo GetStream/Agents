@@ -52,9 +52,8 @@ class Campaign:
             "spend_limit_reached", "user_limit_reached", "spend_check_unavailable". With stream_app_disconnected or
             stream_app_moved, the Stream app was disconnected or moved. With config_missing, the agent config was deleted.
             With session_refused, the agent config makes sessions that cannot start. With voicemail_needs_exact_words, the
-            step leaves a voicemail message and the agent config changed to speech-to-speech. When you resume the campaign,
-            the router calls the contact of the refused call again. It is absent if the campaign is not paused or if you
-            paused it.
+            step leaves a voicemail message, and the agent config changed to speech-to-speech. It is absent if the campaign
+            is not paused or if you paused it.
         start_at (datetime.datetime | Unset): The time when the campaign starts to call, as set at launch.
         started_at (datetime.datetime | Unset): The time when the campaign first went to the state running.
         stopped_at (datetime.datetime | Unset):

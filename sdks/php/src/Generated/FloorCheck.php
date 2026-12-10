@@ -16,15 +16,15 @@ final readonly class FloorCheck
         // The time of the check.
         public \DateTimeImmutable $at,
         public FloorCheckKind|string $kind,
-        // The round-trip time to the chorus-asr server.
+        // The round-trip time to the server of the stream/chorus-asr model.
         public float $latencyMs,
         public FloorRuling $ruling,
-        // The probability of each answer, in the order that the model got them. At a pause, the answers are respond,...
+        // The probability of each answer, in the order that the model got them. At a pause, the first answers are res...
         /** @var list<FloorOption>|null */
         public ?array $options = null,
         // The time from the start of the pause of the caller to the check. It is absent for a check while the caller...
         public ?float $pausedMs = null,
-        // The end-of-turn point or preset of the check. It is absent for a check over the agent.
+        // The setting of the model that decides the end of the turn at this check, for example preset:<name> for a pr...
         public ?string $point = null,
     ) {
     }

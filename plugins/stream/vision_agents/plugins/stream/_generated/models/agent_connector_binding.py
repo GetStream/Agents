@@ -37,18 +37,17 @@ class AgentConnectorBinding:
                 to. Each event opens a text conversation of the config. Only a fixed binding can have events.
             policy (ConnectorBindingPolicy | Unset): How the tool calls of a binding behave during speech and interruptions.
             require_approval (list[str] | Unset): The names or glob patterns of the tools of the binding that a person must
-                approve for each call, for example create_issue or delete_*. The user of the session approves the call with
-                tool_approval on the session socket. In a channel of a chat_channels type, the writer of the message that the
-                reply answers approves. A session with nobody to ask, for example an incognito session or a session for an MCP
-                event, refuses the call at once. If the person declines or does not answer in 10 minutes, the router does not
-                send the call. Each entry must match a tool of the binding. If sandbox is true, the list must be empty.
+                approve for each call, for example create_issue or delete_*. The session user approves with tool_approval on the
+                session socket. In a channel of a chat_channels type, the writer of the message that the reply answers approves.
+                If nobody can approve, for example in an incognito session or a session for an MCP event, the router refuses the
+                call at once. If the person declines or does not answer in 10 minutes, the router does not send the call. Each
+                entry must match a tool of the binding. If sandbox is true, the list must be empty.
             required (bool | Unset): If true, a session fails if it cannot open the connector. Default: False.
             sandbox (bool | Unset): If true, code in the sandbox of the session can call the API of the connector with the
-                connection of the binding. The sandbox block of the connector contains an environment variable and hosts. The
-                sandbox gets this variable with a placeholder. The sandbox replaces the placeholder with the credential only in
-                a request to one of these hosts. If true, the agent config must set sandbox, the connector must have a sandbox
-                block, and require_approval must be empty. The connectors of two sandbox bindings must not use the same
-                environment variable.
+                connection of the binding. The sandbox gets the environment variable of the sandbox block of the connector with
+                a placeholder. It puts in the credential only in a request to a host of that block. The agent config must set
+                sandbox, the connector must have a sandbox block, and require_approval must be empty. Two sandbox bindings must
+                not have connectors with the same environment variable.
             timeout_ms (int | Unset): The maximum duration of one tool call, in milliseconds. By default, the session sets
                 the limit.
             tool_patterns (list[str] | Unset): The names or glob patterns of the tools that the binding allows, for example
@@ -62,10 +61,10 @@ class AgentConnectorBinding:
             output_retention (str | Unset): How long the sessions of the agent store the arguments, results and error texts
                 of the tools of this binding. It has the same values as output_retention of a tool group. By default, the router
                 stores them as long as the session. Example: 30d.
-            templates (list[WhatsAppTemplate] | Unset): The approved WhatsApp message templates the agent may send through
-                this binding. The agent sends utility templates only: it cannot send a listed template of another category, such
-                as marketing. Use it only on a binding of the whatsapp connector that names one connection, and only when that
-                connection has a waba_id: the config is refused otherwise. Omitted, the agent sends no template.
+            templates (list[WhatsAppTemplate] | Unset): The approved WhatsApp message templates that the agent can send
+                through this binding. The agent sends only utility templates, not marketing or other categories. The binding
+                must be a fixed binding of the whatsapp connector, and its connection must have a waba_id. By default, the agent
+                sends no template.
     """
 
     connection: AgentConnectorSelection

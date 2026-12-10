@@ -8,10 +8,10 @@ namespace GetStream\VisionAgents\Generated;
 
 /**
  * The state of a knowledge document. With pending, the router waits to read the uploaded file,
- * reads it, or writes the passages of added text. If added text stays pending, the write
- * stopped: add the text again. With indexed, the agent can find the passages of the document.
- * With failed, error has the reason. The agent can still find the stored passages. To fix a
- * failed document, add or upload it again, or delete it.
+ * reads it, or writes the passages of added text. If added text does not leave pending, the
+ * write stopped: add the text again. With indexed, the agent can find the passages of the
+ * document. With failed, error has the reason. The agent can still find the stored passages.
+ * To fix a failed document, add or upload it again, or delete it.
  */
 enum KnowledgeDocumentState: string
 {

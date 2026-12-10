@@ -114,6 +114,23 @@ def sync_detailed(
     have 3 event destinations or fewer. The response contains the signing secret of the destination. No
     other response contains it.
 
+    The router sends each event as a POST with the body, the Content-Type and the signature and
+    timestamp headers of the provider. It adds the Standard Webhooks headers webhook-id, webhook-
+    timestamp and webhook-signature. After a 2xx response, the router does not send the event again.
+    After a 5xx, a 429 or no response, the router sends the event again after 5 s, 5 min, 30 min and 2
+    h. After other responses, the router does not send the event again. The signature headers of the
+    provider are present only while the check of the provider accepts them: for Slack, until X-Slack-
+    Request-Timestamp is 5 minutes old. A later send, for example a retry after 5 min, has only the
+    Content-Type header of the provider: verify it with webhook-signature. The webhook-id is the same
+    for all sends of one provider event. The router makes it from the event ID of the provider. For
+    Slack, it is event_id, or trigger_id for an interaction. If the event has no ID, the router makes it
+    from the body.
+
+    A Slack reply that does not mention the bot, in a thread that the agent is not in yet, is unhandled
+    when it arrives. If the mention that starts the thread arrives in the next 10 minutes, for example a
+    Slack retry of the mention, the agent also answers the reply. The router does not take back the
+    forward. The router sends no event to report that the agent answered the reply.
+
     With the connector ID `stream`, the destination gets the events of the router. These events need no
     provider app. The router sends `account.balance_low` when the balance of the organization is at or
     below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower.
@@ -165,6 +182,23 @@ def sync(
     have 3 event destinations or fewer. The response contains the signing secret of the destination. No
     other response contains it.
 
+    The router sends each event as a POST with the body, the Content-Type and the signature and
+    timestamp headers of the provider. It adds the Standard Webhooks headers webhook-id, webhook-
+    timestamp and webhook-signature. After a 2xx response, the router does not send the event again.
+    After a 5xx, a 429 or no response, the router sends the event again after 5 s, 5 min, 30 min and 2
+    h. After other responses, the router does not send the event again. The signature headers of the
+    provider are present only while the check of the provider accepts them: for Slack, until X-Slack-
+    Request-Timestamp is 5 minutes old. A later send, for example a retry after 5 min, has only the
+    Content-Type header of the provider: verify it with webhook-signature. The webhook-id is the same
+    for all sends of one provider event. The router makes it from the event ID of the provider. For
+    Slack, it is event_id, or trigger_id for an interaction. If the event has no ID, the router makes it
+    from the body.
+
+    A Slack reply that does not mention the bot, in a thread that the agent is not in yet, is unhandled
+    when it arrives. If the mention that starts the thread arrives in the next 10 minutes, for example a
+    Slack retry of the mention, the agent also answers the reply. The router does not take back the
+    forward. The router sends no event to report that the agent answered the reply.
+
     With the connector ID `stream`, the destination gets the events of the router. These events need no
     provider app. The router sends `account.balance_low` when the balance of the organization is at or
     below its warning threshold. It sends `account.balance_exhausted` when the balance is 0 or lower.
@@ -210,6 +244,23 @@ async def asyncio_detailed(
     forwards only the events of a provider app of your app, for example your Slack app. A connector can
     have 3 event destinations or fewer. The response contains the signing secret of the destination. No
     other response contains it.
+
+    The router sends each event as a POST with the body, the Content-Type and the signature and
+    timestamp headers of the provider. It adds the Standard Webhooks headers webhook-id, webhook-
+    timestamp and webhook-signature. After a 2xx response, the router does not send the event again.
+    After a 5xx, a 429 or no response, the router sends the event again after 5 s, 5 min, 30 min and 2
+    h. After other responses, the router does not send the event again. The signature headers of the
+    provider are present only while the check of the provider accepts them: for Slack, until X-Slack-
+    Request-Timestamp is 5 minutes old. A later send, for example a retry after 5 min, has only the
+    Content-Type header of the provider: verify it with webhook-signature. The webhook-id is the same
+    for all sends of one provider event. The router makes it from the event ID of the provider. For
+    Slack, it is event_id, or trigger_id for an interaction. If the event has no ID, the router makes it
+    from the body.
+
+    A Slack reply that does not mention the bot, in a thread that the agent is not in yet, is unhandled
+    when it arrives. If the mention that starts the thread arrives in the next 10 minutes, for example a
+    Slack retry of the mention, the agent also answers the reply. The router does not take back the
+    forward. The router sends no event to report that the agent answered the reply.
 
     With the connector ID `stream`, the destination gets the events of the router. These events need no
     provider app. The router sends `account.balance_low` when the balance of the organization is at or
@@ -259,6 +310,23 @@ async def asyncio(
     forwards only the events of a provider app of your app, for example your Slack app. A connector can
     have 3 event destinations or fewer. The response contains the signing secret of the destination. No
     other response contains it.
+
+    The router sends each event as a POST with the body, the Content-Type and the signature and
+    timestamp headers of the provider. It adds the Standard Webhooks headers webhook-id, webhook-
+    timestamp and webhook-signature. After a 2xx response, the router does not send the event again.
+    After a 5xx, a 429 or no response, the router sends the event again after 5 s, 5 min, 30 min and 2
+    h. After other responses, the router does not send the event again. The signature headers of the
+    provider are present only while the check of the provider accepts them: for Slack, until X-Slack-
+    Request-Timestamp is 5 minutes old. A later send, for example a retry after 5 min, has only the
+    Content-Type header of the provider: verify it with webhook-signature. The webhook-id is the same
+    for all sends of one provider event. The router makes it from the event ID of the provider. For
+    Slack, it is event_id, or trigger_id for an interaction. If the event has no ID, the router makes it
+    from the body.
+
+    A Slack reply that does not mention the bot, in a thread that the agent is not in yet, is unhandled
+    when it arrives. If the mention that starts the thread arrives in the next 10 minutes, for example a
+    Slack retry of the mention, the agent also answers the reply. The router does not take back the
+    forward. The router sends no event to report that the agent answered the reply.
 
     With the connector ID `stream`, the destination gets the events of the router. These events need no
     provider app. The router sends `account.balance_low` when the balance of the organization is at or

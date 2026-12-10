@@ -26,14 +26,12 @@ class ScheduledTaskRun:
             "already_called", "outside_window", "thread_gone", "connection_removed", "tier_limit_reached", "not_in_team",
             and the money codes "account_suspended", "insufficient_credits", "system_limit_reached", "spend_limit_reached",
             "user_limit_reached", "spend_check_unavailable". With already_called, the router called the user for this
-            occurrence on an earlier attempt and does not call again. This run does not count as a failure. With
-            outside_window, the person of a WhatsApp thread last wrote more than 24 hours ago, and the router had no
-            template to send. With thread_gone, the message thread of the task does not exist or is not the thread of the
-            user. With connection_removed, the line of the thread was removed. With tier_limit_reached, the tier limits of
-            the organization do not allow the call or the text. The router tries again unless the limit is for a country.
-            With not_in_team, the user who made the task is not in the team of the agent config. The router does not try
-            again. After a money code, the router tries again only if it could not check the balance or the spend of the
-            organization. The code of a missed run is "task_paused" if the time of the run came while the task was paused.
+            occurrence on an earlier attempt. With outside_window, the person of a WhatsApp thread last wrote more than 24
+            hours ago, and the router had no template to send. With thread_gone, the message thread of the task does not
+            exist or is not the thread of the user. With connection_removed, the line of the thread was removed. With
+            tier_limit_reached, the tier limits of the organization do not allow the call or the text. With not_in_team, the
+            user who made the task is not in the team of the agent config. The code of a missed run is "task_paused" if the
+            time of the run came while the task was paused.
         finished_at (datetime.datetime | None):
         id (str):
         scheduled_for (str): When the occurrence was due, in RFC 3339 with the offset of the timezone of the task. For a

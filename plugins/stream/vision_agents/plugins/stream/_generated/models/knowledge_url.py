@@ -30,16 +30,15 @@ class KnowledgeUrl:
         error (str | Unset): Why the last read failed. It is absent after a successful read.
         last_indexed_at (datetime.datetime | None | Unset): The time of the last successful read. It is absent if no
             read was successful.
-        refresh_hours (int | Unset): The interval of automatic reads of the page, in hours. It is absent if the page has
-            no automatic reads.
+        refresh_hours (int | Unset): The interval of automatic reads of the page, in hours. After a read that fails with
+            unavailable, the router tries again. After the last try, it reads the page at the next automatic read. It is
+            absent if the page has no automatic reads.
         title (str | Unset): The title of the page: the title from the request, or else the title of the page from the
             last read.
-        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
-            error envelope, for example document_unreadable, insufficient_credits, invalid_request or unavailable.
-            invalid_request means that the router cannot reach the URL of the page. unavailable means that the router could
-            not read the page. The router tries again. After the last try, the router reads the page again at the next
-            refresh. When refresh_hours is 0, it does not read the page again. The field is absent when error is absent. An
-            older page can have error and no error_code.
+        error_code (str | Unset): The code of the error, so that a caller can select an action. It is a code of the
+            error envelope, for example document_unreadable or insufficient_credits. With invalid_request, the router cannot
+            reach the URL of the page. With unavailable, the router could not read the page. It is absent when error is
+            absent. An older page can have error and no error_code.
     """
 
     created_at: datetime.datetime

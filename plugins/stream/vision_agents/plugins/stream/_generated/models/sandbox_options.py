@@ -16,9 +16,9 @@ class SandboxOptions:
 
     Attributes:
         allowed_domains (list[str] | Unset): The domains that code in the sandbox can connect to, for example
-            api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. The hosts of a
-            connector binding with sandbox true are also allowed. You cannot set both allowed_domains and
-            network_allow_list. A domain must not be an IP address. A domain must not contain a comma, a space or a slash.
+            api.example.com. If you set it, the sandbox blocks all other domains, even if network is true. It also allows
+            the hosts of a connector binding with sandbox true. You cannot set both allowed_domains and network_allow_list.
+            A domain must not be an IP address or contain a comma, a space or a slash.
         cpu (int | Unset): The number of CPUs of the sandbox. The value 0 means the default of the provider.
         disk_gb (int | Unset): The disk size of the sandbox, in GiB. The value 0 means the default of the provider.
         image (str | Unset): The container image of the sandbox, for example python:3.13-slim-bookworm. It must have

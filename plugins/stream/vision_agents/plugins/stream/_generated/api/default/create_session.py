@@ -104,7 +104,28 @@ def sync_detailed(
 
      Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
     the call. The router sends each call of a tool that you declare in the request to the events socket.
-    The caller answers each call. A client device can call it.
+    The caller answers each call.
+    If the Stream call in call does not exist, the agent creates it when it joins. If that call is in a
+    different Stream app from the session, the response is a 400 invalid_request. If the Stream app of
+    the session is shared with other customers, the session cannot set call: the response is a 403
+    forbidden.
+    For a server-side caller, each connection in connector_bindings must be a connection of the user in
+    the user_id claim of the token. You cannot set a connection for a binding that has a fixed
+    connection. If the caller has no connection or more than one for a required binding, the session
+    fails. For an optional binding, the session leaves the binding out and sends a connector_unavailable
+    event (no_selection).
+    The router stores instructions only for the running session. A fork that sets config_id and a fork
+    of a session that does not run now use the instructions of the agent config. So does a text session
+    that continues in another router process.
+    If the session starts with a floor_control model, it uses that model again when it opens again.
+    Otherwise, it uses the floor_control of the agent config at that time.
+    The session stores return_url, also for a continued session and a fork.
+    With the prefix "custom:" in voice, the router refuses a name that is not one of your voices.
+    Without the prefix, the router passes such a name to the voice library of the provider.
+    For phone.voicemail: if the vendor gives no verdict and nobody speaks to the agent for 40 seconds
+    after the answer, the call counts as a machine. The agent ends a call to a fax. A speech-to-speech
+    session must not set the action leave_message.
+    A client device can call it.
 
     Args:
         body (CreateSessionRequest):
@@ -137,7 +158,28 @@ def sync(
 
      Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
     the call. The router sends each call of a tool that you declare in the request to the events socket.
-    The caller answers each call. A client device can call it.
+    The caller answers each call.
+    If the Stream call in call does not exist, the agent creates it when it joins. If that call is in a
+    different Stream app from the session, the response is a 400 invalid_request. If the Stream app of
+    the session is shared with other customers, the session cannot set call: the response is a 403
+    forbidden.
+    For a server-side caller, each connection in connector_bindings must be a connection of the user in
+    the user_id claim of the token. You cannot set a connection for a binding that has a fixed
+    connection. If the caller has no connection or more than one for a required binding, the session
+    fails. For an optional binding, the session leaves the binding out and sends a connector_unavailable
+    event (no_selection).
+    The router stores instructions only for the running session. A fork that sets config_id and a fork
+    of a session that does not run now use the instructions of the agent config. So does a text session
+    that continues in another router process.
+    If the session starts with a floor_control model, it uses that model again when it opens again.
+    Otherwise, it uses the floor_control of the agent config at that time.
+    The session stores return_url, also for a continued session and a fork.
+    With the prefix "custom:" in voice, the router refuses a name that is not one of your voices.
+    Without the prefix, the router passes such a name to the voice library of the provider.
+    For phone.voicemail: if the vendor gives no verdict and nobody speaks to the agent for 40 seconds
+    after the answer, the call counts as a machine. The agent ends a call to a fax. A speech-to-speech
+    session must not set the action leave_message.
+    A client device can call it.
 
     Args:
         body (CreateSessionRequest):
@@ -165,7 +207,28 @@ async def asyncio_detailed(
 
      Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
     the call. The router sends each call of a tool that you declare in the request to the events socket.
-    The caller answers each call. A client device can call it.
+    The caller answers each call.
+    If the Stream call in call does not exist, the agent creates it when it joins. If that call is in a
+    different Stream app from the session, the response is a 400 invalid_request. If the Stream app of
+    the session is shared with other customers, the session cannot set call: the response is a 403
+    forbidden.
+    For a server-side caller, each connection in connector_bindings must be a connection of the user in
+    the user_id claim of the token. You cannot set a connection for a binding that has a fixed
+    connection. If the caller has no connection or more than one for a required binding, the session
+    fails. For an optional binding, the session leaves the binding out and sends a connector_unavailable
+    event (no_selection).
+    The router stores instructions only for the running session. A fork that sets config_id and a fork
+    of a session that does not run now use the instructions of the agent config. So does a text session
+    that continues in another router process.
+    If the session starts with a floor_control model, it uses that model again when it opens again.
+    Otherwise, it uses the floor_control of the agent config at that time.
+    The session stores return_url, also for a continued session and a fork.
+    With the prefix "custom:" in voice, the router refuses a name that is not one of your voices.
+    Without the prefix, the router passes such a name to the voice library of the provider.
+    For phone.voicemail: if the vendor gives no verdict and nobody speaks to the agent for 40 seconds
+    after the answer, the call counts as a machine. The agent ends a call to a fax. A speech-to-speech
+    session must not set the action leave_message.
+    A client device can call it.
 
     Args:
         body (CreateSessionRequest):
@@ -196,7 +259,28 @@ async def asyncio(
 
      Creates a session of an agent. If start_voice is true, the operation returns when the agent is on
     the call. The router sends each call of a tool that you declare in the request to the events socket.
-    The caller answers each call. A client device can call it.
+    The caller answers each call.
+    If the Stream call in call does not exist, the agent creates it when it joins. If that call is in a
+    different Stream app from the session, the response is a 400 invalid_request. If the Stream app of
+    the session is shared with other customers, the session cannot set call: the response is a 403
+    forbidden.
+    For a server-side caller, each connection in connector_bindings must be a connection of the user in
+    the user_id claim of the token. You cannot set a connection for a binding that has a fixed
+    connection. If the caller has no connection or more than one for a required binding, the session
+    fails. For an optional binding, the session leaves the binding out and sends a connector_unavailable
+    event (no_selection).
+    The router stores instructions only for the running session. A fork that sets config_id and a fork
+    of a session that does not run now use the instructions of the agent config. So does a text session
+    that continues in another router process.
+    If the session starts with a floor_control model, it uses that model again when it opens again.
+    Otherwise, it uses the floor_control of the agent config at that time.
+    The session stores return_url, also for a continued session and a fork.
+    With the prefix "custom:" in voice, the router refuses a name that is not one of your voices.
+    Without the prefix, the router passes such a name to the voice library of the provider.
+    For phone.voicemail: if the vendor gives no verdict and nobody speaks to the agent for 40 seconds
+    after the answer, the call counts as a machine. The agent ends a call to a fax. A speech-to-speech
+    session must not set the action leave_message.
+    A client device can call it.
 
     Args:
         body (CreateSessionRequest):

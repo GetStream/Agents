@@ -15,9 +15,9 @@ final readonly class TimelineEntry
         public string $turnId,
         // The speech time of the agent.
         public ?float $audioOutMs = null,
-        // The time from the last transcript revision to a stable turn for the flow controller.
+        // The time from the last change of the transcript to the complete turn that goes to the flow controller, the...
         public ?float $cadenceMs = null,
-        // The time from the stable turn to the main model request, with the flow decision and the queue.
+        // The time from the complete turn to the request to the main model, with the decision of the flow controller...
         public ?float $decisionMs = null,
         // The time from the last transcript revision to the first frame of the reply that is not silence on the outgo...
         public ?float $firstAudibleFrameMs = null,
@@ -50,7 +50,7 @@ final readonly class TimelineEntry
         public ?float $ttsToAudioMs = null,
         // The time from the first sentence sent to the TTS provider to the first audio.
         public ?float $ttsTtfbMs = null,
-        // The chorus-asr floor-control checks of this turn: the latest 40, with the oldest check first. A check made...
+        // The chorus-asr floor-control checks of this turn: the latest 40, with the oldest check first. It is absent...
         /** @var list<FloorCheck>|null */
         public ?array $floorChecks = null,
         // The guardrail check of this turn. It is absent if no check ran: for an agent with no guardrail, or for a re...

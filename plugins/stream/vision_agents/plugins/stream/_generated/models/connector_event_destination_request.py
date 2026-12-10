@@ -20,10 +20,7 @@ class ConnectorEventDestinationRequest:
             or a message that no agent of the app answers. Use it if your own code runs next to the agent of the router.
             With all, the destination gets all verified deliveries, including messages and grant events. It gets no URL
             handshake of the provider. Use it if your app runs its own agent. With each value, an agent of the app answers
-            its messages. A Slack reply that does not mention the bot, in a thread that the agent is not in yet, is
-            unhandled when it arrives. If the mention that starts the thread arrives in the next 10 minutes, for example a
-            Slack retry of the mention, the agent also answers the reply. The router does not take back the forward. The
-            router sends no event to report that the agent answered the reply.
+            its messages.
         url (str): The URL of the destination. It must be a public https URL with no userinfo, query or fragment. Its
             host must not be or resolve to a private, loopback or link-local address.
     """

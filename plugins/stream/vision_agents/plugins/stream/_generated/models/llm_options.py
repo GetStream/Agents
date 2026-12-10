@@ -29,10 +29,9 @@ class LlmOptions:
         metadata (LlmOptionsMetadata | Unset): Key-value pairs for the provider. Only some providers get them.
         prompt_cache_key (str | Unset): The key of the prompt cache. Requests with the same key and the same prompt
             prefix can use the cache of the provider. Only some providers use it.
-        providers (list[str] | Unset): Models to try, in order. Each item is a provider name, a provider/model name or a
-            shortcut. If the list is not empty, the router ignores target. If a model fails, the router tries the next one.
-            The list must have 16 items or fewer. In a router config, each item must exist in this deployment, unless the
-            item is custom/<name> for one of your own models.
+        providers (list[str] | Unset): Models to try in order, if a model fails: provider names, provider/model names or
+            shortcuts. If the list is not empty, the router ignores target. The list must have 16 items or fewer. In a
+            router config, each item must exist in this deployment, except custom/<name> for one of your own models.
         reasoning_effort (LlmOptionsReasoningEffort | Unset): The reasoning effort of the model before it answers. The
             model must support reasoning and this value.
         store (bool | Unset): Deprecated: the router ignores it.

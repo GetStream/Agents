@@ -109,8 +109,11 @@ def sync_detailed(
     scopes that the tools need: all tools, or the tools in the body. If scopes are missing, the status
     is needs_scopes. The router also compares the pinned tools with the list. If a tool has a different
     schema, the status is needs_reapproval, and sessions do not use the tool. If both occur, the status
-    is needs_scopes. A validate does not pin tools again: use POST .../tools/approve. If the caller
-    cannot read the connection, the response is a 404. A client device cannot call it.
+    is needs_scopes. A pinned tool that the provider does not list now is not in changed_tools. If the
+    instructions of the MCP server changed, sessions do not add them to the prompt of the agent. A
+    validate does not pin tools again: use POST .../tools/approve. After the approval, or after an OAuth
+    connection connects again, sessions use the changed tools and instructions. If the caller cannot
+    read the connection, the response is a 404. A client device cannot call it.
 
     Args:
         id (str): The ID of the connection.
@@ -151,8 +154,11 @@ def sync(
     scopes that the tools need: all tools, or the tools in the body. If scopes are missing, the status
     is needs_scopes. The router also compares the pinned tools with the list. If a tool has a different
     schema, the status is needs_reapproval, and sessions do not use the tool. If both occur, the status
-    is needs_scopes. A validate does not pin tools again: use POST .../tools/approve. If the caller
-    cannot read the connection, the response is a 404. A client device cannot call it.
+    is needs_scopes. A pinned tool that the provider does not list now is not in changed_tools. If the
+    instructions of the MCP server changed, sessions do not add them to the prompt of the agent. A
+    validate does not pin tools again: use POST .../tools/approve. After the approval, or after an OAuth
+    connection connects again, sessions use the changed tools and instructions. If the caller cannot
+    read the connection, the response is a 404. A client device cannot call it.
 
     Args:
         id (str): The ID of the connection.
@@ -188,8 +194,11 @@ async def asyncio_detailed(
     scopes that the tools need: all tools, or the tools in the body. If scopes are missing, the status
     is needs_scopes. The router also compares the pinned tools with the list. If a tool has a different
     schema, the status is needs_reapproval, and sessions do not use the tool. If both occur, the status
-    is needs_scopes. A validate does not pin tools again: use POST .../tools/approve. If the caller
-    cannot read the connection, the response is a 404. A client device cannot call it.
+    is needs_scopes. A pinned tool that the provider does not list now is not in changed_tools. If the
+    instructions of the MCP server changed, sessions do not add them to the prompt of the agent. A
+    validate does not pin tools again: use POST .../tools/approve. After the approval, or after an OAuth
+    connection connects again, sessions use the changed tools and instructions. If the caller cannot
+    read the connection, the response is a 404. A client device cannot call it.
 
     Args:
         id (str): The ID of the connection.
@@ -228,8 +237,11 @@ async def asyncio(
     scopes that the tools need: all tools, or the tools in the body. If scopes are missing, the status
     is needs_scopes. The router also compares the pinned tools with the list. If a tool has a different
     schema, the status is needs_reapproval, and sessions do not use the tool. If both occur, the status
-    is needs_scopes. A validate does not pin tools again: use POST .../tools/approve. If the caller
-    cannot read the connection, the response is a 404. A client device cannot call it.
+    is needs_scopes. A pinned tool that the provider does not list now is not in changed_tools. If the
+    instructions of the MCP server changed, sessions do not add them to the prompt of the agent. A
+    validate does not pin tools again: use POST .../tools/approve. After the approval, or after an OAuth
+    connection connects again, sessions use the changed tools and instructions. If the caller cannot
+    read the connection, the response is a 404. A client device cannot call it.
 
     Args:
         id (str): The ID of the connection.

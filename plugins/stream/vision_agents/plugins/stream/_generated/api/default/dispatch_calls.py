@@ -93,8 +93,9 @@ def sync_detailed(
     the process of the customer.
     The first frame from the router is `ready`, with the `worker_id`. For each piece of work, the router
     sends a `call` or a `message` frame with a `work_id`. When the work ends, the worker sends `done`
-    with that `work_id`. If the work failed, `done` also has `error`. If the worker set active, after it
-    sends `done`, the router frees capacity for the next piece of work.
+    with that `work_id`. If the work failed, `done` also has `error`. If the worker sets active, even to
+    0, it must send `done` for each piece of work. The router then limits the work of the worker to its
+    capacity. It frees capacity for the next piece of work after each `done`.
     The router gives each piece of work to the worker that uses the smallest part of its capacity. The
     worker can send `load` with `active_agents`, `cpu_percent`, `memory_percent` and `latency_ms`. If
     the last load report of a worker is from the last 45 seconds and shows a CPU or memory use of 90
@@ -147,8 +148,9 @@ def sync(
     the process of the customer.
     The first frame from the router is `ready`, with the `worker_id`. For each piece of work, the router
     sends a `call` or a `message` frame with a `work_id`. When the work ends, the worker sends `done`
-    with that `work_id`. If the work failed, `done` also has `error`. If the worker set active, after it
-    sends `done`, the router frees capacity for the next piece of work.
+    with that `work_id`. If the work failed, `done` also has `error`. If the worker sets active, even to
+    0, it must send `done` for each piece of work. The router then limits the work of the worker to its
+    capacity. It frees capacity for the next piece of work after each `done`.
     The router gives each piece of work to the worker that uses the smallest part of its capacity. The
     worker can send `load` with `active_agents`, `cpu_percent`, `memory_percent` and `latency_ms`. If
     the last load report of a worker is from the last 45 seconds and shows a CPU or memory use of 90
@@ -196,8 +198,9 @@ async def asyncio_detailed(
     the process of the customer.
     The first frame from the router is `ready`, with the `worker_id`. For each piece of work, the router
     sends a `call` or a `message` frame with a `work_id`. When the work ends, the worker sends `done`
-    with that `work_id`. If the work failed, `done` also has `error`. If the worker set active, after it
-    sends `done`, the router frees capacity for the next piece of work.
+    with that `work_id`. If the work failed, `done` also has `error`. If the worker sets active, even to
+    0, it must send `done` for each piece of work. The router then limits the work of the worker to its
+    capacity. It frees capacity for the next piece of work after each `done`.
     The router gives each piece of work to the worker that uses the smallest part of its capacity. The
     worker can send `load` with `active_agents`, `cpu_percent`, `memory_percent` and `latency_ms`. If
     the last load report of a worker is from the last 45 seconds and shows a CPU or memory use of 90
@@ -248,8 +251,9 @@ async def asyncio(
     the process of the customer.
     The first frame from the router is `ready`, with the `worker_id`. For each piece of work, the router
     sends a `call` or a `message` frame with a `work_id`. When the work ends, the worker sends `done`
-    with that `work_id`. If the work failed, `done` also has `error`. If the worker set active, after it
-    sends `done`, the router frees capacity for the next piece of work.
+    with that `work_id`. If the work failed, `done` also has `error`. If the worker sets active, even to
+    0, it must send `done` for each piece of work. The router then limits the work of the worker to its
+    capacity. It frees capacity for the next piece of work after each `done`.
     The router gives each piece of work to the worker that uses the smallest part of its capacity. The
     worker can send `load` with `active_agents`, `cpu_percent`, `memory_percent` and `latency_ms`. If
     the last load report of a worker is from the last 45 seconds and shows a CPU or memory use of 90

@@ -28,11 +28,9 @@ class ConnectionValidation:
                 pinned tool, and sessions do not use the tool until you approve it again: changed_tools has the tools. With
                 failed, the router could not list the tools, or the provider refused a consent (code connector_consent_refused):
                 error has the reason.
-            changed_tools (list[str] | None | Unset): The names of the tools with a schema at the provider that is not the
-                pinned schema, sorted. Only with needs_reapproval. Sessions do not use these tools until you approve them again
-                with POST .../tools/approve, or until an OAuth connection connects again. A pinned tool that the provider does
-                not list now is not in the list. The name (instructions) means that the MCP server of a custom connector changed
-                its instructions. Sessions do not add these instructions to the prompt of the agent until you approve them.
+            changed_tools (list[str] | None | Unset): The names of the pinned tools whose schema at the provider changed,
+                sorted. It is present only with needs_reapproval. The name (instructions) means that the MCP server of a custom
+                connector changed its instructions.
             checked_at (datetime.datetime | Unset): The time when the router listed the tools. It is absent if the validate
                 did not list the tools.
             code (str | Unset): The code for a status other than connected. With needs_scopes, the code is

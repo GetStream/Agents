@@ -27,14 +27,10 @@ class GuestUser:
         expires_at (datetime.datetime | Unset): The time when the token expires. After it, a returning guest must get a
             new token.
         name (str | Unset):
-        refresh_secret (str | Unset): The secret that the guest sends with their ID to get a new token after this token
-            expires. Store it with the token. It works once, and each response to it has the next secret, so store it each
-            time. It expires 30 days after the router gives it. If a used secret comes again within 30 seconds of its use,
-            the router creates a new guest and the secret of the guest stays valid. If a used secret comes again later, the
-            router removes all secrets of the guest. Then only the app backend can give the guest a new secret. It is absent
-            if the deployment does not record guests. It is absent after a refresh with the guest's own token while the
-            guest has a secret: that secret stays valid. It is also absent after a refresh with the guest's own token when
-            the router removed all secrets of the guest.
+        refresh_secret (str | Unset): The secret that the guest sends with its ID to get a new token after this token
+            expires. Store it with the token. It works once, and the response to it has the next secret, so store the new
+            one each time. It expires 30 days after the router gives it. It is absent if the deployment does not record
+            guests.
     """
 
     id: str

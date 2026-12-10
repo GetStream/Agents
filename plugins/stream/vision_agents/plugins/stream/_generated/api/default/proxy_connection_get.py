@@ -124,7 +124,9 @@ def sync_detailed(
     By default, the router allows 60 direct calls a minute from one app to one connector. A deployment
     can change this limit. A call above the limit gets a 429 with Retry-After, and the router does not
     send it. The path must not have a dot segment (also escaped), an escaped slash (%2F) or a backslash
-    (also escaped as %5C). The body must be 1 MiB or smaller.
+    (also escaped as %5C). A generated client escapes a slash in path to %2F, so it can call only a path
+    with one segment, for example chat.postMessage. For a longer path, use the SDK of the provider or an
+    HTTP client. The body must be 1 MiB or smaller.
 
     To use the SDK of the provider, set this URL as its base URL. Set a server-side JWT as its bearer
     token. Add the public API key of the app as the api_key query parameter. The backend of the app can
@@ -181,7 +183,9 @@ def sync(
     By default, the router allows 60 direct calls a minute from one app to one connector. A deployment
     can change this limit. A call above the limit gets a 429 with Retry-After, and the router does not
     send it. The path must not have a dot segment (also escaped), an escaped slash (%2F) or a backslash
-    (also escaped as %5C). The body must be 1 MiB or smaller.
+    (also escaped as %5C). A generated client escapes a slash in path to %2F, so it can call only a path
+    with one segment, for example chat.postMessage. For a longer path, use the SDK of the provider or an
+    HTTP client. The body must be 1 MiB or smaller.
 
     To use the SDK of the provider, set this URL as its base URL. Set a server-side JWT as its bearer
     token. Add the public API key of the app as the api_key query parameter. The backend of the app can
@@ -233,7 +237,9 @@ async def asyncio_detailed(
     By default, the router allows 60 direct calls a minute from one app to one connector. A deployment
     can change this limit. A call above the limit gets a 429 with Retry-After, and the router does not
     send it. The path must not have a dot segment (also escaped), an escaped slash (%2F) or a backslash
-    (also escaped as %5C). The body must be 1 MiB or smaller.
+    (also escaped as %5C). A generated client escapes a slash in path to %2F, so it can call only a path
+    with one segment, for example chat.postMessage. For a longer path, use the SDK of the provider or an
+    HTTP client. The body must be 1 MiB or smaller.
 
     To use the SDK of the provider, set this URL as its base URL. Set a server-side JWT as its bearer
     token. Add the public API key of the app as the api_key query parameter. The backend of the app can
@@ -288,7 +294,9 @@ async def asyncio(
     By default, the router allows 60 direct calls a minute from one app to one connector. A deployment
     can change this limit. A call above the limit gets a 429 with Retry-After, and the router does not
     send it. The path must not have a dot segment (also escaped), an escaped slash (%2F) or a backslash
-    (also escaped as %5C). The body must be 1 MiB or smaller.
+    (also escaped as %5C). A generated client escapes a slash in path to %2F, so it can call only a path
+    with one segment, for example chat.postMessage. For a longer path, use the SDK of the provider or an
+    HTTP client. The body must be 1 MiB or smaller.
 
     To use the SDK of the provider, set this URL as its base URL. Set a server-side JWT as its bearer
     token. Add the public API key of the app as the api_key query parameter. The backend of the app can

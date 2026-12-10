@@ -41,21 +41,18 @@ class PriceEntryInput:
         rates (PriceEntryInputRates | Unset): The cost of the vendor, by meter, for reference: input_tokens,
             cached_input_tokens, cache_write_input_tokens, output_tokens, characters, audio_ms, images, requests,
             message_segments, call_seconds and the other meters of pricing. It is required if the entry is not free or
-            withdrawn. Each meter must be a known meter, and each rate must be $1000 a unit or lower.
+            withdrawn.
         sku (str | Unset): The SKU of the item. By default, the item has the SKU that it has now, or a new item gets a
             SKU from its modality, provider, model, when, region and byok. A new item can use the SKU of another item, for
-            example when the vendor renamed a model. It can do this only if the same change withdraws that item or that item
-            is not in force. Otherwise, the response is a 400 sku_in_use. An item in force cannot get another SKU: the
-            response is a 400 sku_changed.
+            example when the vendor renamed a model.
         tiers (list[PriceTier] | None | Unset): The cost of the vendor for long prompts. Each tier must have a rate for
             each meter of the entry.
         version (str | Unset): Do not set it: the response is a 400 invalid_price. The version of an entry is the price
             change that writes it.
         when (PriceEntryInputWhen | Unset): The item attributes of the entry, for example {"service_tier": "flex"}. If
             it is absent, the entry is the default entry of the item.
-        withdrawn (bool | Unset): If true, the router stops pricing the item under its when from effective_at. The
-            entries of the item under other when values do not change. A withdrawal must not have rates, prices, free or a
-            SKU.
+        withdrawn (bool | Unset): If true, the router stops pricing the item from effective_at. The entries of the same
+            item with other when attributes do not change. A withdrawal must not have rates, prices, free or a SKU.
     """
 
     modality: str

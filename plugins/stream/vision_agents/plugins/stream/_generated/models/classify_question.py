@@ -22,16 +22,18 @@ class ClassifyQuestion:
 
     Attributes:
         instructions (str): The question that the model gets. Example: Is the customer asking for a refund?.
-        type_ (ClassifyQuestionType): The type of a question. With noul, the answer is the probability of yes. With
-            choice, the answer is one of the options. With score, the answer is a position on the levels. The position can
-            be between two levels.
+        type_ (ClassifyQuestionType): The type of a question. With noul, the question is a yes or no question, and the
+            answer is the probability of yes. With choice, the answer is one of the options. With score, the answer is a
+            position on the levels. The position can be between two levels.
         levels (list[str] | Unset): The levels of a score question, in order. Describe a concrete situation in each
             level. A score question must have 2 or more levels.
-        no (str | Unset): The meaning of no for a noul question. Set it if the instructions do not state the meaning.
+        no (str | Unset): The meaning of no, for a question of type noul. Set it if the instructions do not state the
+            meaning.
         options (ClassifyQuestionOptions | Unset): The options of a choice question, keyed by name. Each value is a
             description of the option, or an empty string if the name is clear. A choice question must have 2 or more
             options. If the options do not cover all inputs, add an option for "none of these".
-        yes (str | Unset): The meaning of yes for a noul question. Set it if the instructions do not state the meaning.
+        yes (str | Unset): The meaning of yes, for a question of type noul. Set it if the instructions do not state the
+            meaning.
     """
 
     instructions: str

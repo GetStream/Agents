@@ -30,58 +30,53 @@ class Policy:
                 allowed. With an empty list, no model is allowed. The router refuses a request if all of its models are outside
                 the list. A failover never uses such a model. Example: ['deepseek/DeepSeek-V4-Flash-0731'].
             balance_warning_micros (int | Unset): The balance warning threshold of the organization, in millionths of a
-                dollar. At or below it, each response to a backend has the header X-Stream-Balance-Warning: low, and the stream
+                dollar. At or below it, each response to a backend has the header X-Stream-Balance-Warning: low. The stream
                 event destinations of the organization get one account.balance_low event. It overrides the threshold of the tier
-                and the threshold that Stream set for the organization. By default, one of those thresholds applies. You can set
-                it only in the organization policy. Example: 20000000.
+                and the threshold that Stream set for the organization. By default, one of those applies. You can set it only in
+                the organization policy. Example: 20000000.
             budget (PolicyBudget | Unset): Deprecated: use /v1/spend/limits. If you set it, the response is a 400
                 budget_moved.
             data_policy (PolicyDataPolicy | Unset): The data rules of an organization or an app for its requests. They apply
-                to each routed request in addition to the rules of the request. The router routes a request only to a model
-                whose declared data handling meets both. Otherwise, it refuses the request. The region comes from the region of
-                the agent or from the data_policy.region of a direct call. These rules do not set the region. The object must
-                not have region or other unknown fields.
+                to each routed request with the rules of the request. The router routes a request only to a model whose declared
+                data handling meets both, and refuses it otherwise. These rules do not set the region: it comes from the agent
+                or from data_policy.region of a direct call. The object must not have region or other unknown fields.
             prompt_injection (bool | Unset): If true, the router checks the input of each LLM response for prompt injection:
-                the user turn and the tool results. The check runs while the model answers, so it does not add to the time to
-                first token. If the input is a prompt injection, the response fails with prompt_injection before the router acts
-                on its tool calls. The check cannot process images, so a response with an image in its newest input also fails
-                with prompt_injection. Images include photos, camera and video frames, and screenshots from tools. Do not turn
-                it on for an agent that must see images. The router also checks each passage from a knowledge lookup before the
-                model reads it, and removes a passage that is a prompt injection from the result.
-            quota (Quota | Unset): The maximum use of one end user in a UTC day. For each value, the router uses the first
-                level that has a value: the user policy (/v1/policies/users/{user_id}), then the app policy, then the
-                organization policy, then the default of the router. For a quota in a policy, the router counts all use of the
-                user: the requests of their devices and of the app backend for the user. For a quota in a policy, the router
-                counts only by user. For the default of the router, the router counts only the requests of devices. It also
-                counts by the IP address of the device, and an IPv6 address by its /64. In a session that the app backend
-                opened, a turn counts toward the quota of the user who sent it, on the UTC day of the turn. A request above the
-                quota gets a 429 rate_limited with Retry-After. The message contains the quota that applies. A counted request
-                has the headers X-Quota-Limit, X-Quota-Remaining and X-Quota-Reset.
+                the user turn and the tool results. The check runs while the model answers and adds no time to the first token.
+                If it finds an injection, the response fails with prompt_injection before the router acts on its tool calls. The
+                router also removes each knowledge passage that is an injection before the model reads it. The check cannot read
+                images, so a response with an image in its newest input fails with prompt_injection. Images include photos,
+                camera and video frames, and tool screenshots. Do not turn it on for an agent that must see images.
+            quota (Quota | Unset): The maximum use of one end user in a UTC day. For each value, the first level with a
+                value applies: the user policy (/v1/policies/users/{user_id}), the app policy, the organization policy, then the
+                default of the router. A quota in a policy counts only by user, and counts all use of the user: from their
+                devices and from the app backend for the user. The default of the router counts only the requests of devices. It
+                also counts by device IP address, and an IPv6 address by its /64. In a session that the app backend opened, a
+                turn counts toward the quota of its sender, on the UTC day of the turn. A request over the quota gets a 429
+                rate_limited with Retry-After, and its message gives the quota. A counted request has the headers X-Quota-Limit,
+                X-Quota-Remaining and X-Quota-Reset.
             require_own_stream_app (bool | Unset): If true, the router never writes the data of the app to the Stream app of
-                the router in app mode, including when the app has no registered Stream app of its own. The app can only read
-                the data that it wrote there before. If the organization policy or the app policy sets it to true, it applies to
-                the app. In the organization policy, only the operator of the router can change it. If you do not set it in an
-                update of the organization policy, the stored value does not change.
+                the router in app mode, also when the app has no registered Stream app of its own. The app can only read the
+                data that it wrote there before. A true value in the organization policy or the app policy applies to the app.
+                In the organization policy, only the operator of the router can change it. If you do not set it in an update of
+                the organization policy, the stored value does not change.
             resume_history (ResumeHistory | Unset): How the router gives a conversation back to the model when a session
                 continues it.
             tags (PolicyTags | Unset): Labels that the router records on each usage row. They override the labels of the
                 request with the same keys. The tags of the request and these tags together must have 16 tags or fewer. Example:
                 {'application': 'support'}.
-            tool_output_retention (str | Unset): How long a session stores the tool data of its recorded turns: the
-                arguments and the result of a tool, the query of a search and the text of a tool error. With none, the session
-                stores no tool data. With a duration such as 12h or 30d, from 1h to 3650d, the session stores the data for this
-                time after the call, then removes it within minutes. The item stays with its tool name, time, call ID and
-                failure state, so the order of the items and the tool usage do not change. By default, or with an empty string,
-                the session stores the data for its full life. The shortest value of the organization policy, the app policy and
-                the output_retention of the tool group or connector binding of the tool applies. It applies to tool calls that
-                the router records after the change. When you delete a session, the router deletes all its data at once.
-                Example: 30d.
+            tool_output_retention (str | Unset): How long a session stores the tool data of its recorded turns: the tool
+                arguments and result, the search query and the tool error text. With none, the session stores no tool data. With
+                a duration from 1h to 3650d, such as 12h or 30d, the router removes the data within minutes after that time from
+                the call. The item still has its tool name, time, call ID and failure state, so the item order and the tool
+                usage do not change. By default, or with an empty string, the session stores the data for its full life. The
+                shortest value of the organization policy, the app policy and the output_retention of the tool group or
+                connector binding applies. A change applies to the tool calls that the router records after it. When you delete
+                a session, the router deletes all its data at once. Example: 30d.
             prompt_injection_fail_closed (bool | Unset): If true, the router refuses a response when the prompt injection
-                check cannot finish, for example because the decision model is not available or too slow. The response then
-                fails with prompt_injection_unchecked. This is a 503, and you can send the request again. The router does not
-                act on its tool calls. If the deployment has no decision model, the router refuses all checked responses. It
-                applies only when prompt_injection is on. If the organization policy or the app policy sets it to true, it
-                applies to the app.
+                check cannot finish, for example because the decision model is not available or too slow. The response fails
+                with prompt_injection_unchecked, a 503, and the router does not act on its tool calls. You can send the request
+                again. On a deployment with no decision model, the router refuses all checked responses. It applies only when
+                prompt_injection is on. A true value in the organization policy or the app policy applies to the app.
     """
 
     allowed_models: list[str] | Unset = UNSET

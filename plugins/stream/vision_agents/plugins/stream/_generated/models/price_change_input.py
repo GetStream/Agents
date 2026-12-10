@@ -20,8 +20,8 @@ class PriceChangeInput:
     """
     Attributes:
         name (str): The name of the price change. The router adds the UTC time of the change before it.
-        reason (str): The change, with the old and the new values, in one sentence or more. The router removes the
-            spaces at the start and the end. It must not be blank.
+        reason (str): What the change is, with the old and the new values. The router removes the spaces at the start
+            and the end. It must not be blank.
         source (str): The page of the vendor and the date when you read it, or the decision of the operator. The router
             removes the spaces at the start and the end. It must not be blank.
         confirm (bool | Unset): Set it to true if the preview returns confirmation_required.

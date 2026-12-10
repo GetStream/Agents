@@ -16,8 +16,10 @@ T = TypeVar("T", bound="AgentChatChannel")
 class AgentChatChannel:
     """
     Attributes:
-        type_ (str): The name of the channel type. It is the part of the channel cid before the colon. Example:
-            callouts.
+        type_ (str): The name of the channel type: the part of the channel cid before the colon. The agent does not
+            answer in a type whose grants let a user, a channel member, a guest or an anonymous user create, change, delete
+            or join a channel. The same is true for grants that let a user, a guest or an anonymous user read a channel that
+            they are not a member of. Example: callouts.
         answer (ChatChannelAnswer | Unset): The messages that the agent answers in a channel of the type. With always,
             the agent answers all messages. With mentioned, the agent answers only a message that mentions it:
             mentioned_users contains the config ID, or the text contains @ followed by the config ID or the config name. The

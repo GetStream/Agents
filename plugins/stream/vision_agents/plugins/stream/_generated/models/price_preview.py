@@ -23,7 +23,7 @@ class PricePreview:
     Attributes:
         confirmation_required (bool): If true, createPriceChange returns a 409 confirmation_required until you set
             confirm to true.
-        effective_at (datetime.datetime): The time when the change would take effect.
+        effective_at (datetime.datetime): The time when the change takes effect if you create it.
         items (list[PricePreviewItem]):
         needs_confirmation (list[PriceItem] | None | Unset): The items that need confirmation.
     """

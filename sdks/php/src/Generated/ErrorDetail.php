@@ -13,12 +13,12 @@ final readonly class ErrorDetail
     public function __construct(
         // The code of the failure, for a program. Each type has a default code: invalid_request, unauthenticated, for...
         public string $code,
-        // The URL of the documentation of the code.
+        // Deprecated: always empty.
         public string $docUrl,
         // The description of the failure, for a person. The text can change. A program must use code.
         public string $message,
         public ErrorType|string $type,
-        // The fields of the request that caused the failure. It can be present with any code. Each key is the path of...
+        // The fields of the request that caused the failure, with any code. Each key is the path of a field in the re...
         /** @var array<string, string>|null */
         public ?array $exceptionFields = null,
         // More data about the failure. Only some codes have it. The description of each field gives its code.

@@ -44,7 +44,7 @@ final readonly class Connector
         public ?array $toolSources = null,
         public ?string $category = null,
         public ?string $description = null,
-        // The provider app of the customer for this channel. The provider app signs the events of the channel. Set it...
+        // The provider app of the customer that signs the events of this channel. Set its ID and secret as provider_a...
         public ?ConnectorProviderAppFields $providerApp = null,
         // The redirect URI to register in the OAuth client at the provider. After a consent, the provider sends the b...
         public ?string $redirectUri = null,
@@ -59,7 +59,7 @@ final readonly class Connector
         public ?array $identity = null,
         // If true, the first consent of a user must sign in with the email that you gave for that user. It is present...
         public ?bool $ownerEmail = null,
-        // The connections that pause together after the provider answers 429. With app, all connections of the app pa...
+        // The connections that pause together after the provider answers 429. It is present only for a custom connector.
         public ConnectorRateLimitScope|string|null $rateLimitPer = null,
         // The lifetime of a refresh token, in seconds. It is present only for a custom connector.
         public ?int $refreshTtlSeconds = null,
@@ -67,7 +67,7 @@ final readonly class Connector
         public ?bool $revokeOnDelete = null,
         // If true, the tools of the connector read private data. It is present only for a custom connector.
         public ?bool $sensitive = null,
-        // The bindings of the app's agent configs that name this connector, by config name and then alias, at most 10...
+        // The bindings of the agent configs of the app that name this connector, sorted by config name and then alias...
         /** @var list<ConnectorBindingUse>|null */
         public ?array $boundBy = null,
     ) {

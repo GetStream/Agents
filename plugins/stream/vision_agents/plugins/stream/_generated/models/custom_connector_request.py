@@ -36,13 +36,10 @@ class CustomConnectorRequest:
         scopes (list[str] | None | Unset): The scopes that a consent requests.
         http (CustomHTTPAPI | Unset): An HTTP API that a custom connector calls, and its tools for agents.
         sync_hash (str | Unset): The fingerprint of the file that the CLI syncs the connector from. The router stores it
-            on the revision. If the latest revision has the same definition, the router stores no new revision and sets this
-            value on the latest revision. If the definition changed and the value is the same as the sync_hash of the latest
-            revision, the new revision has no sync hash. By default, the revision has no sync hash.
-        check_changes (bool | Unset): If true, the router refuses the request with a 409 unsynced_changes if the latest
-            revision has no sync_hash and a different definition. A revision has no sync_hash if a write that is not a sync
-            stored it, for example in the dashboard. The router does not refuse the same definition. By default, the router
-            stores the next revision. A sync that must overwrite a change made outside it needs this behavior.
+            on the revision. By default, the revision has no sync hash.
+        check_changes (bool | Unset): If true, the router refuses a changed definition if the latest revision has no
+            sync_hash. A revision has no sync_hash if a write that is not a sync stored it, for example in the dashboard. By
+            default, the router stores the next revision.
         identity (list[str] | None | Unset): The claims of the id_token that make the account ID, in order, for example
             sub. The router refuses a reconnect that signs in to another account. It needs oauth2_code in schemes and openid
             in scopes.
@@ -67,9 +64,8 @@ class CustomConnectorRequest:
             provider (RFC 8414) when it deletes a connection. It does the same when it deletes the user of the connection,
             the OAuth client of the app or the connector. It needs oauth2_code in schemes.
         sensitive (bool | Unset): If true, the tools of the connector read private data. An agent config that binds the
-            connector cannot also grant a tool that can send data out, unless a person approves each call of that tool. The
-            router does not change an agent config that you saved before you set it, but that agent config opens no session
-            while it breaks this rule. By default, the connector is not sensitive.
+            connector cannot also grant a tool that can send data out, unless a person approves each call of that tool. By
+            default, the connector is not sensitive.
     """
 
     id: str

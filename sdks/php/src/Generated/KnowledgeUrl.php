@@ -25,11 +25,11 @@ final readonly class KnowledgeUrl
         public ?string $error = null,
         // The time of the last successful read. It is absent if no read was successful.
         public ?\DateTimeImmutable $lastIndexedAt = null,
-        // The interval of automatic reads of the page, in hours. It is absent if the page has no automatic reads.
+        // The interval of automatic reads of the page, in hours. After a read that fails with unavailable, the router...
         public ?int $refreshHours = null,
         // The title of the page: the title from the request, or else the title of the page from the last read.
         public ?string $title = null,
-        // The code of the error. A caller can use it to select an action. It is a code of the error envelope, for exa...
+        // The code of the error, so that a caller can select an action. It is a code of the error envelope, for examp...
         public ?string $errorCode = null,
     ) {
     }

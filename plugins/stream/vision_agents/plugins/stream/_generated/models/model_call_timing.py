@@ -22,13 +22,11 @@ class ModelCallTiming:
         success (bool):
         duration_ms (float | Unset): The time from the request to the complete response or to the failure.
         error_code (str | Unset): The reason that the request did not complete. It is absent if success is true. With
-            cancelled, the router stopped the request before its end, for example for a superseded flow decision, a barge-in
-            or the slower attempt of a hedged request. A cancelled request is not a failure of the provider, and its tokens
-            are billed. With timeout, the request did not complete in its time limit. For example, the first attempt of a
-            hedged request sent no output before the other attempt answered. With key_refused, the vendor refused the key of
-            the app (BYOK), and the router then used its own instance of the model. With refused, the prompt injection
-            screen refused the response. It is not a failure of the provider. All other codes, timeout included, are
-            failures and count against the health of the provider, unless the request used the key of the app.
+            cancelled, the router stopped the request before its end, for example after a barge-in. With timeout, the
+            request did not complete in its time limit. With key_refused, the vendor refused the key of the app (BYOK), and
+            the router then used its own instance of the model. With refused, the prompt injection screen refused the
+            response. The codes cancelled, refused and key_refused do not count against the health of the provider. A
+            failure on a key of the app does not count either. Every other code counts against the health of the provider.
         error_message (str | Unset): The text of the failure. It is absent if success is true. For a provider that
             answered with an error, it is the start of the response body. The router removes bearer tokens, API keys,
             authorization headers and URL credentials, and cuts a long text. It is absent for a failure with no text and for

@@ -18,9 +18,8 @@ class FileSource:
 
         Attributes:
             url (str): The file, as a public HTTP(S) URL or a base64 data URI, for example data:application/pdf;base64,....
-                The file must be a PDF or a Word document (DOCX or DOC). The router detects the format from the bytes. A file at
-                a URL must be 20 MiB or smaller. A file in a data URI must be 8 MiB or smaller. The URL must not resolve to a
-                private or loopback address.
+                It must be a PDF or a Word document (DOCX or DOC). The router detects the format from the bytes. The limit is 20
+                MiB at a URL and 8 MiB in a data URI. The URL must not resolve to a private or loopback address.
             name (str | Unset): The name of the file. The router shows it on the message of the person and gives it to the
                 model. By default, the router uses the last part of the URL path, or "document" for a data URI.
     """

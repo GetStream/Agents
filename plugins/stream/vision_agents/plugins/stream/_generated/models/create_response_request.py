@@ -34,11 +34,9 @@ class CreateResponseRequest:
             It must be an effort that the LLM of the session accepts, for example "none", "minimal", "low", "medium", "high"
             or "max". By default, the session value applies. If a client device does not have the turn.settings permission,
             the response is a 403.
-        request_id (str | Unset): The ID of the request. The SDKs make an ID for each question. A retry then starts only
-            one turn. It is required for a conversation of an end user in Stream Chat. A session that is not stored in
-            Stream Chat ignores it. In a session in Stream Chat, images must be data URIs if you set request_id or if text
-            is empty. The list must then have 8 items or fewer. A retry with the same request_id and content starts no new
-            turn. The id of its response is empty.
+        request_id (str | Unset): A unique ID for each question. The SDKs make it. A retry with the same ID and content
+            starts no new turn. You must set it in a conversation of an end user in Stream Chat. A session that is not
+            stored in Stream Chat ignores it.
         ui_action (CreateResponseRequestUiAction | Unset): The action of the person in the generated UI of an earlier
             reply, for example a tap or a form submit. It is an object with the reply (message_id), the format of the UI
             (format), the action (name) and its data (payload). It must be 8 KB or smaller as JSON. The message of the
@@ -48,10 +46,7 @@ class CreateResponseRequest:
             session.video permission, the response is a 403.
         files (list[FileSource] | Unset): A file for the agent to read: a PDF or a Word document. The router reads the
             text of the file before the turn starts. The agent can use the file in this turn and in later turns of the
-            conversation. The file must have 100 pages or fewer. All files of a conversation must have 120,000 characters of
-            text or fewer. For an LLM with a small context window, the limit is lower. You cannot set both files and audio.
-            A speech-to-speech session, a session in a thread, and a session that a dispatch worker opened cannot read
-            files. If a client device does not have the turn.files permission, the response is a 403.
+            conversation. You cannot set both files and audio.
         replaces (str | Unset): The ID of an earlier response to regenerate or edit, in a conversation in Stream Chat.
             With an empty text, the agent answers the question of that response again. With text, the text replaces the
             question. If you set replaces, you must set request_id. You cannot set replaces with images, audio, videos,

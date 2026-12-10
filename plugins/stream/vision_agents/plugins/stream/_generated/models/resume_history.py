@@ -17,12 +17,12 @@ class ResumeHistory:
 
     Attributes:
         include_tools (bool | Unset): If true, the model gets each reply with its recorded tool calls and results, so
-            the agent does not run its tools again. Above max_characters, the router replaces the oldest results with
-            [result trimmed] before it removes turns, and the first message stays. A reply with no recorded calls comes back
-            as text. Results come back as recorded: credentials are redacted, and a result above 8 KB is cut to its first
-            2048 characters. If you set it to false, it overrides true from a broader level. By default, it is true for a
-            session with tools on a thread channel, for example SMS, WhatsApp, iMessage or Slack. For other sessions, it is
-            false by default.
+            the agent does not run its tools again. A reply with no recorded calls comes back as text. Results come back as
+            recorded: credentials are redacted, and a result above 8 KB is cut to its first 2048 characters. Above
+            max_characters, the router replaces the oldest results with [result trimmed] before it removes turns. It does
+            not remove the first message. By default, it is true for a session with tools on a thread channel, for example
+            SMS, WhatsApp, iMessage or Slack, and false for other sessions. A false value overrides true from a broader
+            level.
         max_characters (int | Unset): The maximum number of characters that the model gets, tool calls and results
             included, at about four characters for each token. The router sends and bills all of them with the first reply
             after the resume. A model with a cache caches them after that. Set it well below the context window of the

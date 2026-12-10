@@ -16,8 +16,8 @@ class CommandReceipt:
         assistant_message_id (str):
         duplicate (bool): If true, a command with this request_id already exists, and the router started no new turn.
         request_id (str):
-        state (str): The state of the response when the router answered the request. The router does not run an
-            interrupted command again.
+        state (str): The state of the response when the router answered the request: thinking, provider_reasoning,
+            tools, writing, completed, failed or interrupted. The router does not run an interrupted command again.
         user_message_id (str):
     """
 

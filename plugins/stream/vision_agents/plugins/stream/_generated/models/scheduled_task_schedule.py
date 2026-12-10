@@ -24,10 +24,10 @@ class ScheduledTaskSchedule:
             A day is a calendar day: "P1D" is the same time tomorrow. It must be 366 days or shorter. A response does not
             include it. Example: PT20M.
         repeat (str | Unset): The repeat rule, in a subset of RRULE, such as "FREQ=WEEKLY;BYDAY=MO,WE,FR". Without it,
-            the task runs once. It must not contain DTSTART or UNTIL. FREQ must be "DAILY", "WEEKLY", "MONTHLY" or "YEARLY".
-            With FREQ "WEEKLY", BYDAY can have days without an ordinal. With FREQ "MONTHLY", BYDAY can have one day with an
-            ordinal from 1 to 5, -1 or -2, or BYMONTHDAY can have days from 1 to 31, -1 or -2. With FREQ "YEARLY", INTERVAL
-            must be 1. Example: FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR.
+            the task runs once. FREQ must be "DAILY", "WEEKLY", "MONTHLY" or "YEARLY". It must not contain DTSTART or UNTIL.
+            With "WEEKLY", BYDAY can have days without an ordinal. With "MONTHLY", BYDAY can have one day with an ordinal (1
+            to 5, -1 or -2), or BYMONTHDAY can have days (1 to 31, -1 or -2). With "YEARLY", INTERVAL must be 1. Example:
+            FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR.
         timezone (str | Unset): An IANA timezone, such as "Europe/Amsterdam". On create, the default is the stored
             timezone of the user, then the default_timezone of the agent config. On update, the default is the timezone of
             the task. Example: Europe/Amsterdam.

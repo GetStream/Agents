@@ -12,9 +12,7 @@ T = TypeVar("T", bound="AgentResponseItemPayload")
 @_attrs_define
 class AgentResponseItemPayload:
     """The data of the item that the text field cannot contain, for example the arguments of a tool, the reason of a
-    guardrail, or the ID that connects a tool call to its result. If a tool output retention removed the output of a
-    tool item, the payload has redacted: true and no arguments. The item has no text. If the tool of a redacted item
-    failed, the payload has error: redacted.
+    guardrail, or the ID that connects a tool call to its result.
 
     """
 

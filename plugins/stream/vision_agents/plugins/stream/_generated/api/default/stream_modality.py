@@ -158,15 +158,16 @@ def sync_detailed(
     of the reply that the listener heard, in milliseconds. If the model cannot do the action of a frame,
     the router sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client
     does not answer for 90 seconds, the router ends the session.
-    Every `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values
-    of the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For
-    tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A
-    failed database or network has the code `unavailable` (`unavailable`). Any other failure of the
-    router has the code `internal_error` (`internal`). A response that the prompt injection screen
-    refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal
-    about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`,
-    `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to
-    every model. The other codes apply only to a model that costs money.
+    Every `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. An error of a model also has
+    `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code
+    `model_failed` (`unavailable`). A failed database or network has the code `unavailable`
+    (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A
+    response that the prompt injection screen refused has the code `prompt_injection`, and its
+    `complete` frame has the status `failed`. A refusal about money has a code such as
+    `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or
+    `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other
+    codes apply only to a model that costs money.
     After the router reads the config and the tags of the start frame, the last frame is `closed`. Then
     the router closes the socket with 1000. After a failure, the close code is 1008 if the router
     refused the routing request, for example an unknown target, or if the refusal is about money. For
@@ -303,15 +304,16 @@ def sync(
     of the reply that the listener heard, in milliseconds. If the model cannot do the action of a frame,
     the router sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client
     does not answer for 90 seconds, the router ends the session.
-    Every `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values
-    of the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For
-    tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A
-    failed database or network has the code `unavailable` (`unavailable`). Any other failure of the
-    router has the code `internal_error` (`internal`). A response that the prompt injection screen
-    refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal
-    about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`,
-    `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to
-    every model. The other codes apply only to a model that costs money.
+    Every `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. An error of a model also has
+    `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code
+    `model_failed` (`unavailable`). A failed database or network has the code `unavailable`
+    (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A
+    response that the prompt injection screen refused has the code `prompt_injection`, and its
+    `complete` frame has the status `failed`. A refusal about money has a code such as
+    `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or
+    `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other
+    codes apply only to a model that costs money.
     After the router reads the config and the tags of the start frame, the last frame is `closed`. Then
     the router closes the socket with 1000. After a failure, the close code is 1008 if the router
     refused the routing request, for example an unknown target, or if the refusal is about money. For
@@ -443,15 +445,16 @@ async def asyncio_detailed(
     of the reply that the listener heard, in milliseconds. If the model cannot do the action of a frame,
     the router sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client
     does not answer for 90 seconds, the router ends the session.
-    Every `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values
-    of the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For
-    tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A
-    failed database or network has the code `unavailable` (`unavailable`). Any other failure of the
-    router has the code `internal_error` (`internal`). A response that the prompt injection screen
-    refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal
-    about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`,
-    `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to
-    every model. The other codes apply only to a model that costs money.
+    Every `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. An error of a model also has
+    `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code
+    `model_failed` (`unavailable`). A failed database or network has the code `unavailable`
+    (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A
+    response that the prompt injection screen refused has the code `prompt_injection`, and its
+    `complete` frame has the status `failed`. A refusal about money has a code such as
+    `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or
+    `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other
+    codes apply only to a model that costs money.
     After the router reads the config and the tags of the start frame, the last frame is `closed`. Then
     the router closes the socket with 1000. After a failure, the close code is 1008 if the router
     refused the routing request, for example an unknown target, or if the refusal is about money. For
@@ -586,15 +589,16 @@ async def asyncio(
     of the reply that the listener heard, in milliseconds. If the model cannot do the action of a frame,
     the router sends an `error` frame. The router sends a WebSocket ping every 45 seconds. If the client
     does not answer for 90 seconds, the router ends the session.
-    Every `error` frame has `error` (the message), `code`, `error_type` and `doc_url`, with the values
-    of the HTTP response to the same failure. An error of a model also has `context` and `fatal`. For
-    tts, llm and sts, it also has `id`. A failed model has the code `model_failed` (`unavailable`). A
-    failed database or network has the code `unavailable` (`unavailable`). Any other failure of the
-    router has the code `internal_error` (`internal`). A response that the prompt injection screen
-    refused has the code `prompt_injection`, and its `complete` frame has the status `failed`. A refusal
-    about money has a code such as `account_suspended` (`permission`), or `insufficient_credits`,
-    `system_limit_reached` or `spend_limit_reached` (`payment_required`). `account_suspended` applies to
-    every model. The other codes apply only to a model that costs money.
+    Every `error` frame has `error` (the message), `code`, `error_type` and an empty `doc_url`
+    (deprecated), with the values of the HTTP response to the same failure. An error of a model also has
+    `context` and `fatal`. For tts, llm and sts, it also has `id`. A failed model has the code
+    `model_failed` (`unavailable`). A failed database or network has the code `unavailable`
+    (`unavailable`). Any other failure of the router has the code `internal_error` (`internal`). A
+    response that the prompt injection screen refused has the code `prompt_injection`, and its
+    `complete` frame has the status `failed`. A refusal about money has a code such as
+    `account_suspended` (`permission`), or `insufficient_credits`, `system_limit_reached` or
+    `spend_limit_reached` (`payment_required`). `account_suspended` applies to every model. The other
+    codes apply only to a model that costs money.
     After the router reads the config and the tags of the start frame, the last frame is `closed`. Then
     the router closes the socket with 1000. After a failure, the close code is 1008 if the router
     refused the routing request, for example an unknown target, or if the refusal is about money. For

@@ -26,10 +26,8 @@ class SpeechRequest:
         config_id (str | Unset): The ID of a stored router config to take the options from. An option that you set in
             options replaces the option of the router config.
         inline (bool | Unset): If true, the router synthesizes the text during the request and returns the audio, base64
-            encoded, in the response. The router stores no job and no audio. You cannot get the job later by its ID. The
-            text must have 16000 characters or fewer. You cannot set callback. The request has a limit of 90 seconds. If the
-            synthesis fails, the response is a 202 with the status failed and the reason in error. If the router refuses the
-            request for a billing reason, the response is a 402 or a 403. Default: False.
+            encoded, in the response. The router stores no job and no audio. You cannot get the job later by its ID.
+            Default: False.
         options (TtsOptions | Unset): Options for a text-to-speech voice. If you set an option that only some models
             support, the router selects only a model that supports it.
         tags (SpeechRequestTags | Unset):

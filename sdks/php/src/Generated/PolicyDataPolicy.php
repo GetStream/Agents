@@ -10,10 +10,10 @@ use GetStream\VisionAgents\Json;
 
 /**
  * The data rules of an organization or an app for its requests. They apply to each routed
- * request in addition to the rules of the request. The router routes a request only to a model
- * whose declared data handling meets both. Otherwise, it refuses the request. The region comes
- * from the region of the agent or from the data_policy.region of a direct call. These rules do
- * not set the region. The object must not have region or other unknown fields.
+ * request with the rules of the request. The router routes a request only to a model whose
+ * declared data handling meets both, and refuses it otherwise. These rules do not set the
+ * region: it comes from the agent or from data_policy.region of a direct call. The object must
+ * not have region or other unknown fields.
  */
 final readonly class PolicyDataPolicy
 {

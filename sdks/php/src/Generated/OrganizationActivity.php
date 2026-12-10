@@ -30,7 +30,7 @@ final readonly class OrganizationActivity
         public array $latency,
         // The sessions that the apps of the organization opened from since on, from the shards in shards.
         public ActivitySessions $sessions,
-        // All steps with an answered request of the apps of the organization, including before since, in the order of...
+        // One item for each step that the organization reached, in the order of furthest_step. A step is a stage of t...
         /** @var list<ActivityStepDay> */
         public array $steps,
         // The time of the first request in any area, from since on. It is absent if there are no requests.

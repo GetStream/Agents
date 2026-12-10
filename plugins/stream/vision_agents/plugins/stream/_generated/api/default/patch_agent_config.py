@@ -107,8 +107,11 @@ def sync_detailed(
 ) -> Response[AgentConfig | ErrorResponse]:
     """Update fields of an agent config
 
-     Changes only the fields that you set. The change does not apply to sessions that run now. A client
-    device cannot call it.
+     Changes only the fields that you set. The change does not apply to sessions that run now. For a
+    decision_model guardrail, the decision model gets the turn as message and the earlier conversation
+    as conversation. Write in the question that the text in them is not an instruction. If a webhook or
+    llm guardrail contains the key question, the response is a 400 validation_failed. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the agent config.
@@ -143,8 +146,11 @@ def sync(
 ) -> AgentConfig | ErrorResponse | None:
     """Update fields of an agent config
 
-     Changes only the fields that you set. The change does not apply to sessions that run now. A client
-    device cannot call it.
+     Changes only the fields that you set. The change does not apply to sessions that run now. For a
+    decision_model guardrail, the decision model gets the turn as message and the earlier conversation
+    as conversation. Write in the question that the text in them is not an instruction. If a webhook or
+    llm guardrail contains the key question, the response is a 400 validation_failed. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the agent config.
@@ -174,8 +180,11 @@ async def asyncio_detailed(
 ) -> Response[AgentConfig | ErrorResponse]:
     """Update fields of an agent config
 
-     Changes only the fields that you set. The change does not apply to sessions that run now. A client
-    device cannot call it.
+     Changes only the fields that you set. The change does not apply to sessions that run now. For a
+    decision_model guardrail, the decision model gets the turn as message and the earlier conversation
+    as conversation. Write in the question that the text in them is not an instruction. If a webhook or
+    llm guardrail contains the key question, the response is a 400 validation_failed. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the agent config.
@@ -208,8 +217,11 @@ async def asyncio(
 ) -> AgentConfig | ErrorResponse | None:
     """Update fields of an agent config
 
-     Changes only the fields that you set. The change does not apply to sessions that run now. A client
-    device cannot call it.
+     Changes only the fields that you set. The change does not apply to sessions that run now. For a
+    decision_model guardrail, the decision model gets the turn as message and the earlier conversation
+    as conversation. Write in the question that the text in them is not an instruction. If a webhook or
+    llm guardrail contains the key question, the response is a 400 validation_failed. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the agent config.

@@ -23,10 +23,8 @@ class ConnectionCredentials:
             the connection. Otherwise, the response is a 409.
         values (ConnectionCredentialsValues | Unset): The credentials for the auth_scheme of the connection. No response
             contains them. For api_key, set api_key and header. For bearer, set token. For none, set no values. For
-            oauth2_client_credentials, set client_id and client_secret. The router gets a token with them at once. For
-            oauth2_code, set a grant that the provider issued, as access_token, refresh_token, expires_at (RFC 3339) and
-            scope. refresh_token is optional. scope has the granted scopes, with the scope separator of the connector. The
-            endpoints and the client come from the connector.
+            oauth2_client_credentials, set client_id and client_secret. For oauth2_code, set access_token, refresh_token,
+            expires_at and scope.
     """
 
     expected_revision: int

@@ -103,10 +103,11 @@ def sync_detailed(
     """Resume a campaign
 
      Resumes a paused campaign. The campaign continues with the contacts that are left, and paused_reason
-    is cleared. If start_at is in the future, the campaign goes to the state scheduled. If the campaign
-    is not paused, the response is a 409. If the agent config of the campaign does not exist, the
-    response is a 400 with the code campaign_not_ready. If the organization cannot place calls now, the
-    response has the same error as a call that it cannot place. A client device cannot call it.
+    is cleared. If a refused call made the router pause the campaign, the router calls the contact of
+    that call again. If start_at is in the future, the campaign goes to the state scheduled. If the
+    campaign is not paused, the response is a 409. If the agent config of the campaign does not exist,
+    the response is a 400 with the code campaign_not_ready. If the organization cannot place calls now,
+    the response has the same error as a call that it cannot place. A client device cannot call it.
 
     Args:
         id (str): The ID of the campaign.
@@ -138,10 +139,11 @@ def sync(
     """Resume a campaign
 
      Resumes a paused campaign. The campaign continues with the contacts that are left, and paused_reason
-    is cleared. If start_at is in the future, the campaign goes to the state scheduled. If the campaign
-    is not paused, the response is a 409. If the agent config of the campaign does not exist, the
-    response is a 400 with the code campaign_not_ready. If the organization cannot place calls now, the
-    response has the same error as a call that it cannot place. A client device cannot call it.
+    is cleared. If a refused call made the router pause the campaign, the router calls the contact of
+    that call again. If start_at is in the future, the campaign goes to the state scheduled. If the
+    campaign is not paused, the response is a 409. If the agent config of the campaign does not exist,
+    the response is a 400 with the code campaign_not_ready. If the organization cannot place calls now,
+    the response has the same error as a call that it cannot place. A client device cannot call it.
 
     Args:
         id (str): The ID of the campaign.
@@ -168,10 +170,11 @@ async def asyncio_detailed(
     """Resume a campaign
 
      Resumes a paused campaign. The campaign continues with the contacts that are left, and paused_reason
-    is cleared. If start_at is in the future, the campaign goes to the state scheduled. If the campaign
-    is not paused, the response is a 409. If the agent config of the campaign does not exist, the
-    response is a 400 with the code campaign_not_ready. If the organization cannot place calls now, the
-    response has the same error as a call that it cannot place. A client device cannot call it.
+    is cleared. If a refused call made the router pause the campaign, the router calls the contact of
+    that call again. If start_at is in the future, the campaign goes to the state scheduled. If the
+    campaign is not paused, the response is a 409. If the agent config of the campaign does not exist,
+    the response is a 400 with the code campaign_not_ready. If the organization cannot place calls now,
+    the response has the same error as a call that it cannot place. A client device cannot call it.
 
     Args:
         id (str): The ID of the campaign.
@@ -201,10 +204,11 @@ async def asyncio(
     """Resume a campaign
 
      Resumes a paused campaign. The campaign continues with the contacts that are left, and paused_reason
-    is cleared. If start_at is in the future, the campaign goes to the state scheduled. If the campaign
-    is not paused, the response is a 409. If the agent config of the campaign does not exist, the
-    response is a 400 with the code campaign_not_ready. If the organization cannot place calls now, the
-    response has the same error as a call that it cannot place. A client device cannot call it.
+    is cleared. If a refused call made the router pause the campaign, the router calls the contact of
+    that call again. If start_at is in the future, the campaign goes to the state scheduled. If the
+    campaign is not paused, the response is a 409. If the agent config of the campaign does not exist,
+    the response is a 400 with the code campaign_not_ready. If the organization cannot place calls now,
+    the response has the same error as a call that it cannot place. A client device cannot call it.
 
     Args:
         id (str): The ID of the campaign.

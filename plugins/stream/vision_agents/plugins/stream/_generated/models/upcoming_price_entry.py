@@ -47,7 +47,8 @@ class UpcomingPriceEntry:
             price_version.
         when (UpcomingPriceEntryWhen | Unset): The item attributes of the entry, for example {"service_tier": "flex"}.
             If it is absent, the entry is the default entry of the item.
-        withdrawn (bool | Unset): If true, the router stops pricing the item under its when at effective_at.
+        withdrawn (bool | Unset): If true, the router stops pricing this item from effective_at. The item is the one
+            with the same modality, provider, model, region, byok and when.
     """
 
     modality: str

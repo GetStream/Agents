@@ -21,8 +21,8 @@ class SpendBucket:
         request_count (int):
         value (str): The value of the group_by grouping for the row, for example a modality or a label value. The empty
             string is the spend with no value for the grouping. Example: support.
-        other (bool | Unset): If true, the row is the sum of all values that do not have their own series. Its value is
-            "other". A label value "other" that has its own series has other not set.
+        other (bool | Unset): If true, the row adds up all values that have no series of their own, and its value is
+            "other". It is not set for a real value that is named "other".
     """
 
     bucket: datetime.datetime

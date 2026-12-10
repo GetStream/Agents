@@ -99,6 +99,16 @@ def sync_detailed(
     revision at once. A connection uses the other fields when it connects again. You cannot change a
     built-in connector with this operation.
 
+    If the latest revision has the same definition and another sync_hash, the router sets the new
+    sync_hash on it. If the definition changed and sync_hash is the same as the sync_hash of the latest
+    revision, the new revision has no sync hash. If check_changes is true, the latest revision has no
+    sync_hash, and the definition changed, the response is a 409 unsynced_changes. The router does not
+    refuse the same definition. A sync that must overwrite a change made outside a sync must not set
+    check_changes.
+
+    If you set sensitive on a connector, the router does not change the agent configs that you saved
+    before. An agent config that breaks the rule of sensitive opens no session.
+
     If the MCP endpoint is new, in a first revision or a changed one, the router tries it first. The
     router opens an MCP session with it, with no credential. If the server does not answer as an MCP
     server, the response is a 400, and the router stores nothing. The router accepts a server that
@@ -145,6 +155,16 @@ def sync(
     revision at once. A connection uses the other fields when it connects again. You cannot change a
     built-in connector with this operation.
 
+    If the latest revision has the same definition and another sync_hash, the router sets the new
+    sync_hash on it. If the definition changed and sync_hash is the same as the sync_hash of the latest
+    revision, the new revision has no sync hash. If check_changes is true, the latest revision has no
+    sync_hash, and the definition changed, the response is a 409 unsynced_changes. The router does not
+    refuse the same definition. A sync that must overwrite a change made outside a sync must not set
+    check_changes.
+
+    If you set sensitive on a connector, the router does not change the agent configs that you saved
+    before. An agent config that breaks the rule of sensitive opens no session.
+
     If the MCP endpoint is new, in a first revision or a changed one, the router tries it first. The
     router opens an MCP session with it, with no credential. If the server does not answer as an MCP
     server, the response is a 400, and the router stores nothing. The router accepts a server that
@@ -185,6 +205,16 @@ async def asyncio_detailed(
     read_only_tools of the new revision at once. The catalog uses category and description of the new
     revision at once. A connection uses the other fields when it connects again. You cannot change a
     built-in connector with this operation.
+
+    If the latest revision has the same definition and another sync_hash, the router sets the new
+    sync_hash on it. If the definition changed and sync_hash is the same as the sync_hash of the latest
+    revision, the new revision has no sync hash. If check_changes is true, the latest revision has no
+    sync_hash, and the definition changed, the response is a 409 unsynced_changes. The router does not
+    refuse the same definition. A sync that must overwrite a change made outside a sync must not set
+    check_changes.
+
+    If you set sensitive on a connector, the router does not change the agent configs that you saved
+    before. An agent config that breaks the rule of sensitive opens no session.
 
     If the MCP endpoint is new, in a first revision or a changed one, the router tries it first. The
     router opens an MCP session with it, with no credential. If the server does not answer as an MCP
@@ -229,6 +259,16 @@ async def asyncio(
     read_only_tools of the new revision at once. The catalog uses category and description of the new
     revision at once. A connection uses the other fields when it connects again. You cannot change a
     built-in connector with this operation.
+
+    If the latest revision has the same definition and another sync_hash, the router sets the new
+    sync_hash on it. If the definition changed and sync_hash is the same as the sync_hash of the latest
+    revision, the new revision has no sync hash. If check_changes is true, the latest revision has no
+    sync_hash, and the definition changed, the response is a 409 unsynced_changes. The router does not
+    refuse the same definition. A sync that must overwrite a change made outside a sync must not set
+    check_changes.
+
+    If you set sensitive on a connector, the router does not change the agent configs that you saved
+    before. An agent config that breaks the rule of sensitive opens no session.
 
     If the MCP endpoint is new, in a first revision or a changed one, the router tries it first. The
     router opens an MCP session with it, with no credential. If the server does not answer as an MCP

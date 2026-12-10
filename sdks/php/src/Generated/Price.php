@@ -31,7 +31,7 @@ final readonly class Price
         public ?bool $byok = null,
         // The price change that set the price. For an entry in force, it is the price_version of each usage row that...
         public ?string $change = null,
-        // In upcoming: the reason for the price change.
+        // It is present only in upcoming. The reason for the price change.
         public ?string $description = null,
         // The time when the price took effect or takes effect. It is absent if no price change set it.
         public ?\DateTimeImmutable $effectiveAt = null,
@@ -46,7 +46,7 @@ final readonly class Price
         // The item attributes of the entry, for example {"service_tier": "flex"}. If it is absent, the entry is the d...
         /** @var array<string, string>|null */
         public ?array $when = null,
-        // In upcoming: if true, the router stops pricing the item at effective_at.
+        // It is present only in upcoming. If true, the router stops pricing the item from effective_at.
         public ?bool $withdrawn = null,
     ) {
     }

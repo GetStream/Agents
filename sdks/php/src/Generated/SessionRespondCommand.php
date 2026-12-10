@@ -15,7 +15,7 @@ final readonly class SessionRespondCommand
         public string $type,
         /** @var list<ImageSource>|null */
         public ?array $images = null,
-        // A unique ID for each question. If you send a question again with the same ID, the router does not answer it...
+        // A unique ID for each question. The SDKs make it. A retry with the same ID and content starts no new turn. Y...
         public ?string $requestId = null,
     ) {
     }

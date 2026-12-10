@@ -41,8 +41,8 @@ class Call:
         review_notes (str | Unset):
         review_score (int | Unset): The review score of the call, from 1 to 5. A model gives it to the last call of a
             session, after the session ends.
-        skills (list[str] | Unset): The names of the skills that the agent could use on this call. If the agent config
-            has no skills, these are the built-in skills.
+        skills (list[str] | Unset): The names of the skills that the agent can use on this call. If the agent config has
+            no skills, these are the built-in skills.
         sts (str | Unset): The speech-to-speech model of a native call, as a provider/model or a shortcut. It is absent
             for a call that uses stt, llm and tts.
         sts_used (str | Unset): The provider and model of the speech-to-speech model, after routing selects one. After a
