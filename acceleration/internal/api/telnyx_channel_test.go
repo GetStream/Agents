@@ -138,9 +138,9 @@ const (
 	lowestKeyConnection = "0000000000000000000000008b4bfaf1"
 )
 
-// A number whose connection has the lowest int32 as its lock key is connected like any other.
-// Postgres read that key's minus sign outside its cast and refused 2147483648 as out of range, so
-// the credentials PUT answered 500 for that connection every time.
+// A number whose connection has the lowest int32 as its lock key is connected like any other. The
+// lock statement used to write that key as -2147483648::integer. Postgres refuses that as out of
+// range, so the credentials PUT answered 500 for that connection every time.
 func (s *TelnyxChannelSuite) TestANumberWhoseLockKeyIsTheLowestInt32IsConnected() {
 	ctx := context.Background()
 	organization := store.Organization{Name: "organization-" + s.utils.uuid()}
