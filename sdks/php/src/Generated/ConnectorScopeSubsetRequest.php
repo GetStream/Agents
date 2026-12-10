@@ -14,7 +14,7 @@ use GetStream\VisionAgents\Json;
 final readonly class ConnectorScopeSubsetRequest
 {
     public function __construct(
-        // The scopes a consent asks for. Each one must be in the scopes of the connector, for example chat:write for...
+        // The scopes to ask each user for when they connect. Each one must be a scope of the connector, for example c...
         /** @var list<string> */
         public array $scopes,
     ) {

@@ -78,10 +78,11 @@ class Connector:
                 by config name and then alias, at most 100. A forced delete leaves them in place, naming a connector that no
                 longer exists, so read them before one. Only on a get of one connector, never in the list. Absent when no config
                 binds it.
-            scope_subset (list[str] | Unset): The scopes the app asks its users for, set with PUT
-                /v1/agents/connectors/{id}/scopes. Only on a get of one connector. Absent when the app asks for all of scopes.
-            scopes_narrowable (bool | Unset): If true, the app may ask its users for only some of scopes, with PUT
-                /v1/agents/connectors/{id}/scopes.
+            scope_subset (list[str] | Unset): The scopes the app asks its users for. Set them with PUT
+                /v1/agents/connectors/{id}/scopes. Returned only when you get one connector, and missing when the app asks for
+                all of the connector's scopes.
+            scopes_narrowable (bool | Unset): If true, the app can ask its users for only some of the connector's scopes.
+                Set them with PUT /v1/agents/connectors/{id}/scopes.
     """
 
     channel: bool

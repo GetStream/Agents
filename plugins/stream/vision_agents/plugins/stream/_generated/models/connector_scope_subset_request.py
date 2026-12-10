@@ -14,8 +14,8 @@ class ConnectorScopeSubsetRequest:
     """The scopes an app asks its users for at a connector, fewer than the connector lists.
 
     Attributes:
-        scopes (list[str]): The scopes a consent asks for. Each one must be in the scopes of the connector, for example
-            chat:write for slack.
+        scopes (list[str]): The scopes to ask each user for when they connect. Each one must be a scope of the
+            connector, for example chat:write for slack.
     """
 
     scopes: list[str]

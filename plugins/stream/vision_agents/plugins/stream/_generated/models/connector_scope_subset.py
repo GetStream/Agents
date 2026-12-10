@@ -14,7 +14,7 @@ class ConnectorScopeSubset:
     """The scopes an app asks its users for at a connector.
 
     Attributes:
-        scopes (list[str]): The scopes a consent asks for, in the order the connector lists them.
+        scopes (list[str]): The scopes each user is asked for when they connect, in the order the connector lists them.
     """
 
     scopes: list[str]

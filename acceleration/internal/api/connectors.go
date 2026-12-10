@@ -71,8 +71,8 @@ type Connector struct {
 	RefreshTTLSeconds int                     `json:"refresh_ttl_seconds,omitempty" doc:"How long a refresh token lives, in seconds. Shown only on a custom connector."`
 	RateLimitPer      ConnectorRateLimitScope `json:"rate_limit_per,omitempty" doc:"The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector."`
 
-	ScopesNarrowable bool     `json:"scopes_narrowable,omitempty" readOnly:"true" doc:"If true, the app may ask its users for only some of scopes, with PUT /v1/agents/connectors/{id}/scopes."`
-	ScopeSubset      []string `json:"scope_subset,omitempty" readOnly:"true" nullable:"false" doc:"The scopes the app asks its users for, set with PUT /v1/agents/connectors/{id}/scopes. Only on a get of one connector. Absent when the app asks for all of scopes."`
+	ScopesNarrowable bool     `json:"scopes_narrowable,omitempty" readOnly:"true" doc:"If true, the app can ask its users for only some of the connector's scopes. Set them with PUT /v1/agents/connectors/{id}/scopes."`
+	ScopeSubset      []string `json:"scope_subset,omitempty" readOnly:"true" nullable:"false" doc:"The scopes the app asks its users for. Set them with PUT /v1/agents/connectors/{id}/scopes. Returned only when you get one connector, and missing when the app asks for all of the connector's scopes."`
 }
 
 // ConnectorBindingUse is one binding of an agent config that names a connector.

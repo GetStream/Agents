@@ -44,7 +44,9 @@ class ErrorDetail:
             the same number does not fix this), sandbox_minutes_reached (a 403: a sandboxed app used all its call minutes
             for the day, so the router refused a call or a transfer. The minutes are available again the next day),
             no_oauth_client (a 400: a consent found no OAuth client for the connector. The message names each way that the
-            app can give the connector a client), invalid_config (a 400: an agent config that a run names does not start a
+            app can give the connector a client), scope_subset_outdated (a 409: the scopes that the app asks its users for
+            at a connector do not cover what the request needs. The message names the scopes. Set them again with PUT
+            /v1/agents/connectors/{id}/scopes), invalid_config (a 400: an agent config that a run names does not start a
             session), tool_not_configured (a 400: a session under an agent config got a function that no tool group of the
             config names. The message names the function), insufficient_credits (a 402: the credit of the organization is
             spent. The router refuses work that costs money until the organization adds credit. The router still serves a

@@ -14,7 +14,7 @@ use GetStream\VisionAgents\Json;
 final readonly class ConnectorScopeSubset
 {
     public function __construct(
-        // The scopes a consent asks for, in the order the connector lists them.
+        // The scopes each user is asked for when they connect, in the order the connector lists them.
         /** @var list<string> */
         public array $scopes,
     ) {

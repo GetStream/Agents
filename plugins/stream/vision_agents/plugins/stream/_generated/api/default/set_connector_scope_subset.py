@@ -110,7 +110,7 @@ def sync_detailed(
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
     Args:
-        id (str): The connector, such as slack.
+        id (str): The ID of the connector, such as slack.
         body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
             fewer than the connector lists.
 
@@ -150,7 +150,7 @@ def sync(
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
     Args:
-        id (str): The connector, such as slack.
+        id (str): The ID of the connector, such as slack.
         body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
             fewer than the connector lists.
 
@@ -185,7 +185,7 @@ async def asyncio_detailed(
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
     Args:
-        id (str): The connector, such as slack.
+        id (str): The ID of the connector, such as slack.
         body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
             fewer than the connector lists.
 
@@ -223,7 +223,7 @@ async def asyncio(
     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
 
     Args:
-        id (str): The connector, such as slack.
+        id (str): The ID of the connector, such as slack.
         body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
             fewer than the connector lists.
 
