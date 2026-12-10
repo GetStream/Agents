@@ -1,8 +1,6 @@
-module github.com/GetStream/Agents/sdks/go
+module github.com/GetStream/agents-go
 
 go 1.24.0
-
-retract v0.5.0 // stream.Version reports 0.3.0; use v0.5.1
 
 require (
 	github.com/GetStream/getstream-go/v5 v5.2.0

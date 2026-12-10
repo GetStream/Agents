@@ -2,7 +2,7 @@
 
 ## Breaking Changes
 
-- Go SDK: the module path is `github.com/GetStream/Agents/sdks/go`, from v0.7.0. Change each import and `go get github.com/GetStream/Agents/sdks/go@latest`. The old path `github.com/GetStream/Vision-Agents/sdks/go` is deprecated and stays at v0.6.1 (AI-4950).
+- Go SDK: the module path is `github.com/GetStream/agents-go`, from v0.8.0 (mirrored from `sdks/go` in this repository). Change each import and `go get github.com/GetStream/agents-go@latest`. The old paths `github.com/GetStream/Vision-Agents/sdks/go` (v0.6.1) and `github.com/GetStream/Agents/sdks/go` (v0.7.0) are deprecated (AI-4950).
 
 - Python SDK: a release publishes only `vision-agents` and `stream-agents` to PyPI. The `vision-agents-plugins-*` packages are no longer published and stay at 0.6.9 there, so `vision-agents[openai]` and the other provider extras install their 0.6.9 plugins.
 - Python SDK: the Stream Agents package is `stream-agents` on PyPI, imported as `stream_agents` (`uv add stream-agents`, then `import stream_agents as stream` or `from stream_agents import Client`). It was `vision-agents-plugins-stream`, imported as `vision_agents.plugins.stream`, and was never released under that name. `vision-agents[stream]` still installs it. The tools logger `vision_agents.plugins.stream.tools` is now `stream_agents.tools`.
@@ -48,7 +48,7 @@
 
 ### Go SDK: installs on Go 1.24 without downloading a toolchain
 
-The Go SDK's `go` directive is `go 1.24.0` (it was `go 1.25.0`). Its `go.mod` no longer carries the code generator's dependencies, and `golang.org/x/net` and `golang.org/x/text` are lowered to the newest releases that support Go 1.24 (v0.50.0 and v0.34.0, from v0.58.0 and v0.41.0). The SDK builds only `x/net/proxy` and `x/text`'s `language` and `message` from them, and what those import, and a program on a newer Go can `go get golang.org/x/net@latest golang.org/x/text@latest`. A program on Go 1.24 that runs `go get github.com/GetStream/Agents/sdks/go` no longer downloads a newer Go first. The README shows `client.Client.CreateUserToken` under its quickstart (AI-4967).
+The Go SDK's `go` directive is `go 1.24.0` (it was `go 1.25.0`). Its `go.mod` no longer carries the code generator's dependencies, and `golang.org/x/net` and `golang.org/x/text` are lowered to the newest releases that support Go 1.24 (v0.50.0 and v0.34.0, from v0.58.0 and v0.41.0). The SDK builds only `x/net/proxy` and `x/text`'s `language` and `message` from them, and what those import, and a program on a newer Go can `go get golang.org/x/net@latest golang.org/x/text@latest`. A program on Go 1.24 that runs `go get github.com/GetStream/agents-go` no longer downloads a newer Go first. The README shows `client.Client.CreateUserToken` under its quickstart (AI-4967).
 
 ### React Native: a voice call with the agent
 
