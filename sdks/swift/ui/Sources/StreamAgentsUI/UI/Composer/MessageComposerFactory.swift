@@ -49,8 +49,11 @@ public protocol MessageComposerFactory {
     associatedtype LeadingComposerViewType: View
     /// Returns the view rendered to the left of the input field.
     ///
-    /// The default implementation renders ``AddAttachmentsButton``.
-    /// - Parameter options: The tap handler that opens the attachment picker.
+    /// The default implementation renders ``AddAttachmentsButton``, whose menu offers the camera,
+    /// the photo library and the chat options. Return `AddAttachmentsButton(onTap: options.onTap)`
+    /// to open the attachment sheet instead.
+    /// - Parameter options: What the button can open: the attachment sheet, the camera, the photo
+    ///   library, and the chat options.
     func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> LeadingComposerViewType
 
     /// The view type returned by ``makeTrailingComposerView(options:)``.
@@ -86,7 +89,8 @@ public protocol MessageComposerFactory {
 
     /// The view type returned by ``makeComposerPickerView(options:)``.
     associatedtype ComposerPickerViewType: View
-    /// Returns the view presented in the attachment picker sheet.
+    /// Returns the view presented in the attachment picker sheet, which
+    /// ``MessageComposerLeadingViewOptions/onTap`` and ``MessageComposerState/sheetShown`` open.
     ///
     /// The default implementation renders the built-in `MessageComposerPickerView` which
     /// shows recent photos, a camera option, and the chat-option chips.
@@ -97,9 +101,7 @@ public protocol MessageComposerFactory {
 @available(iOS 15.0, macOS 12.0, *)
 public extension MessageComposerFactory {
     func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
-        AddAttachmentsButton {
-            options.onTap()
-        }
+        AddAttachmentsButton(options: options)
     }
 
     func makeTrailingComposerView(options: MessageComposerTrailingViewOptions) -> some View {
@@ -160,7 +162,7 @@ public final class DefaultMessageComposerFactory: MessageComposerFactory {
     @ViewBuilder
     public func makeLeadingComposerView(options: MessageComposerLeadingViewOptions) -> some View {
         if enableAttachments {
-            AddAttachmentsButton(onTap: options.onTap)
+            AddAttachmentsButton(options: options)
         }
     }
 

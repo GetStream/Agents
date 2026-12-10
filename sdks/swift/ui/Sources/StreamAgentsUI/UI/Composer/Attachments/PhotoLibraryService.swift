@@ -37,6 +37,9 @@ final class PhotoLibraryService: ObservableObject {
     }
 
     func asset(for identifier: String) -> PHAsset? {
+        // A fetch would ask the person for access to their library, which the system photo
+        // picker doesn't need.
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) != .notDetermined else { return nil }
         let fetchResult = PHAsset.fetchAssets(withLocalIdentifiers: [identifier], options: nil)
         return fetchResult.firstObject
     }

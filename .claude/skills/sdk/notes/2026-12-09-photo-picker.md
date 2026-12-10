@@ -1,0 +1,5 @@
+The composer's attach button opens a menu rather than a sheet of recent photos: Camera, only where the device has one, Photos, which opens the system photo picker (the full library, up to ten photos, numbered in the order they're picked, with its own Cancel and Add), then the chat options, such as Think harder, each with its icon and description. The picked photos land in the composer in the order they were picked, with nothing covering them. Picking from the system picker asks for no library permission: the composer only reads a photo's own file when the person already granted access, and otherwise copies what the picker hands over. There is no Files item, since a message carries only images and one audio clip. The old sheet stays for apps that open it, and the ring of an unselected photo in it has a dark edge, so it shows on a light photo.
+
+Swift does this in `AddAttachmentsButton` (the menu, `init(options:)`), `MessageComposerLeadingViewOptions` (`onCamera`, `onPhotos`, `chatOptions`) and `PhotoLibraryPicker` (StreamAgentsUI).
+
+Other SDKs need to update their composer the same way: Kotlin, Dart, React and React Native.

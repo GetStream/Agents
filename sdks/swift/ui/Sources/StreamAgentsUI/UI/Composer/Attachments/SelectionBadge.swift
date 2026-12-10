@@ -20,6 +20,10 @@ struct SelectionBadge: View {
             } else {
                 Circle()
                     .stroke(Color(colors.attachmentBadgeForeground), lineWidth: layout.iconStrokeEmphasis)
+                    // A dark edge on each side of the ring keeps it visible on a light photo.
+                    .background(
+                        Circle().stroke(Color(colors.attachmentBadgeBackground), lineWidth: 2 * layout.iconStrokeEmphasis)
+                    )
                     .frame(width: layout.iconSizeSm, height: layout.iconSizeSm)
             }
         }

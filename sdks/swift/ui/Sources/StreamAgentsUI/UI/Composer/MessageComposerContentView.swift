@@ -4,6 +4,7 @@
 
 import StreamCore
 import SwiftUI
+import UIKit
 
 // What a MessageComposer shows, following the composer state it is given.
 @available(iOS 15.0, macOS 12.0, *)
@@ -14,15 +15,23 @@ struct MessageComposerContentView<Factory: MessageComposerFactory>: View {
     let onMessageSend: (MessageData) -> Void
     let onStopGenerating: (() -> Void)?
 
+    @State private var cameraShown = false
+    @State private var photosShown = false
+
     @Injected(\.aiAppearance.colors) private var colors
     @Injected(\.aiAppearance.tokens.layout) private var layout
 
     var body: some View {
         HStack(alignment: .bottom, spacing: layout.spacingXs) {
             viewFactory.makeLeadingComposerView(
-                options: .init(onTap: {
-                    composerState.sheetShown = true
-                })
+                options: .init(
+                    onTap: {
+                        composerState.sheetShown = true
+                    },
+                    onCamera: UIImagePickerController.isSourceTypeAvailable(.camera) ? { cameraShown = true } : nil,
+                    onPhotos: openPhotos,
+                    chatOptions: composerState.chatOptions
+                )
             )
             // A smaller view sits level with the field's last line.
             .frame(minHeight: layout.buttonVisualHeightLg)
@@ -51,6 +60,12 @@ struct MessageComposerContentView<Factory: MessageComposerFactory>: View {
                 picker
             }
         }
+        .fullScreenCover(isPresented: $cameraShown) {
+            CameraPicker(isPresented: $cameraShown) { result in
+                composerState.appendAttachment(result)
+            }
+        }
+        .photoLibraryPicker(isPresented: $photosShown, composerState: composerState)
         .onDisappear {
             // Ends dictation, which silences other audio while it is active, or cancels it while
             // it still waits for a permission or the audio session, so it doesn't start off screen.
@@ -64,5 +79,13 @@ struct MessageComposerContentView<Factory: MessageComposerFactory>: View {
         // A stack would split its height evenly between the messages and the composer. Sized
         // first, the field grows to five lines, and gives lines back only on a short screen.
         .layoutPriority(1)
+    }
+
+    // Before iOS 16 there is no system photo picker, and the attachment sheet is the way to photos.
+    private var openPhotos: (() -> Void)? {
+        if #available(iOS 16, *) {
+            return { photosShown = true }
+        }
+        return nil
     }
 }
