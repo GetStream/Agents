@@ -41,12 +41,41 @@ var ErrSIPTrunksDisabled = errors.New("phone: sip trunks are off on this deploym
 // dlc.ErrInvalid does for 10DLC, so a caller can show what follows it to a person.
 var ErrInvalidSIPTrunk = errors.New("sip_trunk: invalid")
 
+// reason is one problem with a trunk or with a number on a trunk. It also has the field that the
+// problem is about.
+type reason struct {
+	field, text string
+}
+
+// invalidReasons is an ErrInvalidSIPTrunk that also stores the field of each reason.
+type invalidReasons struct {
+	error
+	fields map[string]string
+}
+
+func (e invalidReasons) Unwrap() error { return e.error }
+
 // invalid is one ErrInvalidSIPTrunk naming every reason, nil when there is none.
-func invalid(reasons []string) error {
+func invalid(reasons []reason) error {
 	if len(reasons) == 0 {
 		return nil
 	}
-	return stack.Wrap(fmt.Errorf("%w: %s", ErrInvalidSIPTrunk, strings.Join(reasons, "; ")))
+	texts := make([]string, 0, len(reasons))
+	fields := make(map[string]string, len(reasons))
+	for _, r := range reasons {
+		texts = append(texts, r.text)
+		fields[r.field] = r.text
+	}
+	return stack.Wrap(invalidReasons{fmt.Errorf("%w: %s", ErrInvalidSIPTrunk, strings.Join(texts, "; ")), fields})
+}
+
+// InvalidFields returns the field of each reason of an ErrInvalidSIPTrunk in err, with the text
+// of the reason.
+func InvalidFields(err error) map[string]string {
+	if refused, ok := errors.AsType[invalidReasons](err); ok {
+		return refused.fields
+	}
+	return nil
 }
 
 const (
@@ -119,36 +148,36 @@ func nonPublicIP(host string) bool {
 // validate reports every problem at once, so a form is fixed in one pass. creating says the
 // password has to be there; an update without one keeps the stored password.
 func (settings SIPTrunkSettings) validate(creating bool) error {
-	var reasons []string
+	var reasons []reason
 	if settings.Name == "" {
-		reasons = append(reasons, "name is required")
+		reasons = append(reasons, reason{"name", "name is required"})
 	}
 	switch {
 	case settings.Host == "":
-		reasons = append(reasons, "host is required")
+		reasons = append(reasons, reason{"host", "host is required"})
 	case strings.ContainsAny(settings.Host, ":@/; "):
-		reasons = append(reasons, fmt.Sprintf("host %q must be a bare hostname, without sip: or a port", settings.Host))
+		reasons = append(reasons, reason{"host", fmt.Sprintf("host %q must be a bare hostname, without sip: or a port", settings.Host)})
 	case nonPublicIP(settings.Host):
-		reasons = append(reasons, fmt.Sprintf("host %q is not a public address", settings.Host))
+		reasons = append(reasons, reason{"host", fmt.Sprintf("host %q is not a public address", settings.Host)})
 	}
 	if settings.Port < 1 || settings.Port > 65535 {
-		reasons = append(reasons, fmt.Sprintf("port %d must be 1..65535", settings.Port))
+		reasons = append(reasons, reason{"port", fmt.Sprintf("port %d must be 1..65535", settings.Port)})
 	}
 	if settings.Transport != "udp" && settings.Transport != "tcp" && settings.Transport != "tls" {
-		reasons = append(reasons, fmt.Sprintf("transport %q must be udp, tcp or tls", settings.Transport))
+		reasons = append(reasons, reason{"transport", fmt.Sprintf("transport %q must be udp, tcp or tls", settings.Transport)})
 	}
 	if settings.Username == "" {
-		reasons = append(reasons, "username is required")
+		reasons = append(reasons, reason{"username", "username is required"})
 	}
 	switch {
 	case settings.Password == nil && creating:
-		reasons = append(reasons, "password is required")
+		reasons = append(reasons, reason{"password", "password is required"})
 	case settings.Password != nil && *settings.Password == "":
-		reasons = append(reasons, "password cannot be empty")
+		reasons = append(reasons, reason{"password", "password cannot be empty"})
 	}
-	for _, codec := range settings.Codecs {
+	for i, codec := range settings.Codecs {
 		if sipbridge.CheckCodecs([]string{codec}) != nil {
-			reasons = append(reasons, fmt.Sprintf("codec %q is not supported, use PCMU, PCMA or G722", codec))
+			reasons = append(reasons, reason{fmt.Sprintf("codecs.%d", i), fmt.Sprintf("codec %q is not supported, use PCMU, PCMA or G722", codec)})
 		}
 	}
 	return invalid(reasons)
@@ -262,15 +291,15 @@ func (s *Service) AddTrunkNumber(ctx context.Context, request TrunkNumber) (stor
 		return store.PhoneNumber{}, err
 	}
 	country := strings.ToUpper(request.Country)
-	var reasons []string
+	var reasons []reason
 	if !store.IsE164(request.E164) {
-		reasons = append(reasons, fmt.Sprintf("e164 %q is not an E.164 number, e.g. +15551234567", request.E164))
+		reasons = append(reasons, reason{"e164", fmt.Sprintf("e164 %q is not an E.164 number, e.g. +15551234567", request.E164)})
 	}
 	if !countryPattern.MatchString(country) {
-		reasons = append(reasons, fmt.Sprintf("country %q must be a two-letter code, e.g. US", request.Country))
+		reasons = append(reasons, reason{"country", fmt.Sprintf("country %q must be a two-letter code, e.g. US", request.Country)})
 	}
 	if err := request.Owner.Tags.Validate(); err != nil {
-		reasons = append(reasons, strings.TrimPrefix(err.Error(), "routing: "))
+		reasons = append(reasons, reason{"tags", strings.TrimPrefix(err.Error(), "routing: ")})
 	}
 	if err := invalid(reasons); err != nil {
 		return store.PhoneNumber{}, err

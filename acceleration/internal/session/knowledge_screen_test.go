@@ -107,10 +107,11 @@ func (s *KnowledgeScreenSuite) lookedUp(app string) string {
 	s.T().Cleanup(thinking.Close)
 
 	manager, err := NewManager(ManagerOptions{
-		LLM:        thinking,
-		Store:      s.store,
-		Policies:   s.policies,
-		Classifier: s.judging,
+		Permissions: testPermissions,
+		LLM:         thinking,
+		Store:       s.store,
+		Policies:    s.policies,
+		Classifier:  s.judging,
 		Knowledge: metered.NewKnowledge(passages{
 			{Text: "Delivery is free over $50.", Source: "shipping.md"},
 			{Text: "Returns are accepted within 30 days.", Source: "returns.md"},
@@ -122,7 +123,7 @@ func (s *KnowledgeScreenSuite) lookedUp(app string) string {
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
-	created, err := manager.Create(s.ctx, Spec{Text: true, CustomerID: app, LLMTarget: "en-low-latency", KnowledgeNamespace: "handbook"})
+	created, err := manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CustomerID: app, LLMTarget: "en-low-latency", KnowledgeNamespace: "handbook"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = created.Close() })
 

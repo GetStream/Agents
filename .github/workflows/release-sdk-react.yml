@@ -1,8 +1,8 @@
 name: Release React SDK
 
-# Run by hand. semantic-release reads the `sdk-react` commits since the last `sdk-react-v*` tag,
-# publishes @stream-io/stream-agents-react to npm and tags the release. See
-# sdks/react/release.config.mjs, which takes the JS SDK's rules.
+# Run by hand. semantic-release reads the commits since the last `sdk-react-v*` tag that changed
+# what sdks/react ships or are scoped `sdk-react`, publishes @stream-io/stream-agents-react to npm
+# and tags the release. See sdks/react/release.config.mjs, which takes the JS SDK's rules.
 on:
   workflow_dispatch:
     inputs:

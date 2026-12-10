@@ -84,6 +84,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/ocrrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/siptrunk"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone/vendors"
@@ -315,6 +316,10 @@ type RouterSuite struct {
 	// limitsMode is the suite's ROUTER_LIMITS_MODE, for a suite to set before it starts the
 	// harness. Empty is enforce.
 	limitsMode config.LimitsMode
+	// permissionsMode is the suite's ROUTER_PERMISSIONS_MODE, for a suite to set before it starts
+	// the harness. Empty is enforce, as the spec has tests run.
+	permissionsMode config.PermissionsMode
+	permissions     *permission.Checker
 	// privateModels lets the suite's custom models sit on a private address, as a self-hosted
 	// router's models.private_endpoints does; a suite sets it before it starts the harness.
 	privateModels bool
@@ -330,9 +335,9 @@ type RouterSuite struct {
 	deploymentKnown bool
 	// database gives the suite a database of its own, named after it, in place of the one
 	// the suites share, for a suite whose tests act on rows other tests made: a
-	// scheduled-task worker claims every task due in its database, whoever made it, and the
-	// channel bridge's inbound worker every queued message. A suite sets it before SetupSuite
-	// runs.
+	// scheduled-task worker claims every task due in its database, whoever made it, the
+	// channel bridge's inbound worker every queued message, and the guest memory move sweep
+	// every move due. A suite sets it before SetupSuite runs.
 	database string
 	server   *httptest.Server
 	// router is the suite's router itself, for what cmd/router calls on it besides serving.
@@ -368,6 +373,10 @@ type RouterSuite struct {
 	// shards are the shards every node of the suite knows (Options.Shards), for a suite to set
 	// before it starts the harness.
 	shards []string
+	// reachesWorkers gives the suite's node a view of the workers on every node over the work
+	// bus, as cmd/router builds one wherever there is Redis, for a suite whose sessions on other
+	// nodes use a worker connected here.
+	reachesWorkers bool
 
 	// unauthenticatedClient sends no credentials. The rest hold the app's key:
 	// anonymousClient goes by a name nothing proves, guestClient and client are signed-in
@@ -559,6 +568,9 @@ type RouterSuite struct {
 	// them unset, as a deployment that never set them has.
 	publicURL    string
 	dashboardURL string
+	// callbackURL is the router's ROUTER_REGION_PUBLIC_URL, for a suite about telephony vendors'
+	// webhooks to set before it starts the harness. Empty leaves it unset.
+	callbackURL string
 
 	// imageHTTP is what runs fetch their images with, for a suite whose images are served on
 	// loopback. Nil reaches only public hosts.
@@ -587,7 +599,10 @@ type RouterSuite struct {
 	sttInstances []routing.ProviderConfig
 	// speechToSpeech gives the sessions the suite's speech-to-speech stub, for a suite to set
 	// before it starts the harness. Off, a session naming one is refused.
-	speechToSpeech   bool
+	speechToSpeech bool
+	// sessionSearch gives the sessions the suite's search router, so a session offers the search
+	// tool, for a suite to set before it starts the harness. Off, no session offers it.
+	sessionSearch    bool
 	llmFactories     func(*llmrouter.Registry)
 	knowledgeRegions map[string]knowledge.Backend
 	sandboxTargets   map[string]string
@@ -826,10 +841,15 @@ func (s *RouterSuite) SetupSuite() {
 	// Every text, call and number asks the same admission as a model, as in cmd/router.
 	s.gate = dlc.NewGate(pgStore, liveClient.Redis(), s.sandbox, logger).Charging(policies).Limiting(s.limitsMode)
 	s.phoneRecorder = s.telephonyRecorder(logger)
+	s.permissions = permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions := s.sessionManager(streams, directory, session.Connectors{Registry: s.connectors, Transports: transports,
 		Consents: ConnectorConsents(pgStore, s.connectors, s.sealer, dataKeys, s.publicURL), ApprovalWait: s.approvalWait}, policies, logger)
 	s.inbound = s.channels(sessions, logger)
 	s.dispatch = dispatch.NewPool()
+	var everyWorker *node.Workers
+	if s.reachesWorkers {
+		everyWorker = s.deploymentWorkers(s.dispatch, directory, s.workBus(logger))
+	}
 	s.streams = streams
 	s.modalities = map[routing.Modality]routing.Inspector{
 		routing.LLM:           streams.LLM,
@@ -929,6 +949,7 @@ func (s *RouterSuite) SetupSuite() {
 		Live:            liveClient,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		Permissions:     s.permissions,
 		ShardRouting:    s.shardRouting,
 		Shards:          s.shards,
 		Phone:           s.telephony(logger),
@@ -945,6 +966,7 @@ func (s *RouterSuite) SetupSuite() {
 		Voices:          s.voiceService(policies),
 		VoiceLibrary:    s.library,
 		Dispatch:        s.dispatch,
+		Workers:         everyWorker,
 		Policies:        policies,
 		Documents:       s.documentReader(),
 		Connectors:      s.connectors,
@@ -952,6 +974,7 @@ func (s *RouterSuite) SetupSuite() {
 		ConnectorSecrets:   connectorSecrets,
 		ConnectorDataKeys:  dataKeys,
 		PublicURL:          s.publicURL,
+		CallbackURL:        s.callbackURL,
 		DashboardURL:       s.dashboardURL,
 		Quota:              s.limiter,
 		DataRetention:      time.Hour,
@@ -1193,18 +1216,31 @@ func (s *RouterSuite) failQueriesAfter(value string, skip, n int64) {
 	s.T().Cleanup(func() { s.failing.value.Store(nil) })
 }
 
+// hangUpOnQuery has the caller hang up, by calling hangUp, when the first query that contains
+// value runs, until the test ends. hangUp cancels the context the caller's request was made with.
+func (s *RouterSuite) hangUpOnQuery(value string, hangUp context.CancelFunc) {
+	s.failing.hangUp.Store(&hangUp)
+	s.T().Cleanup(func() { s.failing.hangUp.Store(nil) })
+	s.failFirstQueries(value, 1)
+}
+
 // failingQueries makes each query that contains a value fail, while it has failures left. The
 // query stops before Postgres gets it, with the same error as when the database does not answer
-// in time.
+// in time, or, with hangUp set, as when the caller hangs up.
 type failingQueries struct {
-	value atomic.Pointer[string]
-	skip  atomic.Int64
-	left  atomic.Int64
+	value  atomic.Pointer[string]
+	skip   atomic.Int64
+	left   atomic.Int64
+	hangUp atomic.Pointer[context.CancelFunc]
 }
 
 func (f *failingQueries) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
 	value := f.value.Load()
 	if value == nil || !strings.Contains(event.Query, *value) || f.skip.Add(-1) >= 0 || f.left.Add(-1) < 0 {
+		return ctx
+	}
+	if hangUp := f.hangUp.Load(); hangUp != nil {
+		(*hangUp)()
 		return ctx
 	}
 	expired, cancel := context.WithDeadline(ctx, time.Time{})
@@ -1781,8 +1817,13 @@ func (s *RouterSuite) sessionManager(
 	if s.speechToSpeech {
 		speechToSpeech = streams.STS
 	}
+	var finding *searchrouter.Router
+	if s.sessionSearch {
+		finding = streams.Search
+	}
 	sessions, err := session.NewManager(session.ManagerOptions{
 		STS:           speechToSpeech,
+		Search:        finding,
 		Phone:         telephony,
 		Sandboxes:     sandboxes,
 		LLM:           streams.LLM,
@@ -1812,6 +1853,7 @@ func (s *RouterSuite) sessionManager(
 			s.speechMu.Unlock()
 			return edge, nil
 		},
+		Permissions: s.permissions,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
@@ -2173,6 +2215,7 @@ func (s *RouterSuite) otherRouterSealedBy(workers *dispatch.Pool, keyring *auth.
 func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sealer, logger *slog.Logger, adjust ...func(*Options)) (*httptest.Server, *Server, *session.Manager) {
 	other := s.unstartedNode()
 	directory := s.nodeDirectory(other, s.otherShard, logger)
+	permissions := permission.NewChecker(config.Permissions{Mode: cmp.Or(s.permissionsMode, config.PermissionsEnforce)}, logger)
 	sessions, err := session.NewManager(session.ManagerOptions{
 		LLM:           s.streams.LLM,
 		STT:           s.streams.STT,
@@ -2189,6 +2232,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Edge: func(context.Context, session.Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return &silentEdge{inbound: make(chan agent.InboundAudio, 4)}, nil
 		},
+		Permissions: permissions,
 	})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = sessions.Shutdown() })
@@ -2211,6 +2255,7 @@ func (s *RouterSuite) otherNodeHolding(workers *dispatch.Pool, keyring *auth.Sea
 		Live:            s.live,
 		Auth:            s.authenticator(),
 		AuthMode:        s.authMode(),
+		Permissions:     permissions,
 		Stream:          s.stream,
 		HookSecret:      suiteStreamSecret,
 		ChatInboundKeys: s.chatInboundKeys,
@@ -2830,6 +2875,14 @@ func (c *testClient) failure(method, path string, body any) (int, string) {
 	return status, answered.Error.Message
 }
 
+// failureDetail is the status and the error envelope of a request that fails.
+func (c *testClient) failureDetail(method, path string, body any) (int, ErrorDetail) {
+	status, payload := c.call(method, path, body)
+	var answered ErrorResponse
+	c.suite.Require().NoError(json.Unmarshal(payload, &answered), "the error envelope: %s", payload)
+	return status, answered.Error
+}
+
 // watch opens a socket, with the client's credentials in the query string as well as in
 // the headers: a browser cannot set headers on one and an SDK can, and a backend has to,
 // since nothing in a query string may say a caller is one.
@@ -2843,6 +2896,36 @@ func (c *testClient) watch(path string) (*websocket.Conn, int) {
 	}
 	c.suite.T().Cleanup(func() { _ = connection.Close() })
 	return connection, response.StatusCode
+}
+
+// onTheGuestLine says whether the client's token kind, guest or anonymous, gets the guest permissions. They lack
+// session.voice, session.incognito, session.tools and session.memory. A minted guest's token is of kind authenticated,
+// so it does not count here.
+func (c *testClient) onTheGuestLine() bool {
+	return c.kind == guest || c.kind == anonymous
+}
+
+// enforced says whether the suite's router refuses a device what the permission map does not
+// give it. Production runs shadow by default, where a guest or an anonymous caller still reaches
+// it, so a shadow suite reruns the tests whose guest or anonymous checks enforce hides.
+func (s *RouterSuite) enforced() bool {
+	return cmp.Or(s.permissionsMode, config.PermissionsEnforce) == config.PermissionsEnforce
+}
+
+// runsOnly skips the test named test unless it is one of tests: a shadow suite reruns only the
+// tests of the suite it embeds whose answers the permission mode changes.
+func runsOnly(t *testing.T, test string, tests ...string) {
+	if !slices.Contains(tests, test) {
+		t.Skip("does not depend on the permission mode, run by the suite this one embeds")
+	}
+}
+
+// assertRefusedTheVoiceSocket checks that the session socket refuses device, which has no
+// session.voice, before the upgrade.
+func (s *RouterSuite) assertRefusedTheVoiceSocket(device *testClient) {
+	status, message := device.refusal("/v1/agents/socket")
+	s.Equal(http.StatusForbidden, status, string(device.kind))
+	s.Contains(message, `"session.voice"`, string(device.kind))
 }
 
 // refusal is what the router said when it refused to open a socket, for a test asserting
@@ -2942,6 +3025,15 @@ func (c *testClient) createSession(request CreateSessionRequest) Session {
 	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
 	c.suite.Require().NoError(json.Unmarshal(payload, &created))
 	return created
+}
+
+// forkSession forks session id, which the router must accept.
+func (c *testClient) forkSession(id string, request ForkSessionRequest) Session {
+	var forked Session
+	status, payload := c.call(http.MethodPost, "/v1/agents/sessions/"+id+"/fork", request)
+	c.suite.Require().Equal(http.StatusCreated, status, string(payload))
+	c.suite.Require().NoError(json.Unmarshal(payload, &forked))
+	return forked
 }
 
 // getSession reads one back.

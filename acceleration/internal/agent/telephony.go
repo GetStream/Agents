@@ -234,6 +234,9 @@ type ToolReport struct {
 	// Client is set when the caller's own code ran the tool and failed it. What it said of the
 	// failure is the caller's, and can carry its users' data, so the line leaves it out.
 	Client bool
+	// Refused is set when the router answered the call itself and never sent it to the tool.
+	// The line then logs the call as refused.
+	Refused bool
 }
 
 type toolReportKey struct{}
@@ -650,6 +653,13 @@ func (a *Agent) prepareTool(requested harness.ToolRequested) (context.Context, c
 	if requester := a.requesterLocked(); requester != (Requester{}) {
 		parent = WithRequester(parent, requester)
 	}
+	sender := a.sender
+	if a.native() {
+		sender = a.nativeSender
+	}
+	if !sender.IsZero() {
+		parent = WithSender(parent, sender)
+	}
 	// A call is the scheduled task's when its reply is known to be (scheduledReply), or when
 	// the last thing is a scheduled turn and the call's reply is not known to be the one that
 	// answered the caller (answerReply).
@@ -820,7 +830,7 @@ func (a *Agent) executeTool(ctx context.Context, cancel context.CancelFunc, requ
 	if !left && !a.native() && ctx.Err() == nil && follows {
 		a.toolReply = true
 	}
-	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran, hold != nil && hold.answered)
+	outcome := toolOutcome(ctx.Err() != nil, err != nil, !ran || report.Refused, hold != nil && hold.answered)
 	a.mu.Unlock()
 	took := time.Since(began)
 	toolCallSeconds.WithLabelValues(outcome).Observe(took.Seconds())

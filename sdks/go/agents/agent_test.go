@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/acceleration"
+	"github.com/GetStream/agents-go/stream"
+	"github.com/GetStream/agents-go/tools"
 )
 
 // backend is a stand-in for the acceleration router's configuration paths: enough of them
@@ -41,6 +41,8 @@ type backend struct {
 	refuseSkillEdits string
 	// ignoresUI stores a sync without its ui_instructions, as a router older than them does.
 	ignoresUI bool
+	// ignoresRoutingPolicy stores a sync without its routing_policy, as a router older than it does.
+	ignoresRoutingPolicy bool
 	// connections answers GET /v1/agents/connections. Nil answers an empty page.
 	connections       func(*http.Request) acceleration.ConnectionPage
 	connectionQueries []string
@@ -205,6 +207,9 @@ func newBackend(t *testing.T) *backend {
 		}
 		if !router.ignoresUI {
 			stored.UiInstructions = request.UiInstructions
+		}
+		if !router.ignoresRoutingPolicy {
+			stored.RoutingPolicy = request.RoutingPolicy
 		}
 		if request.Knowledge != nil || request.KnowledgeUrls != nil {
 			stored.KnowledgeNamespace = &request.Name
@@ -1268,13 +1273,94 @@ func TestSyncSendsTheToolGroups(t *testing.T) {
 		t.Fatalf("tools went as %+v", sent)
 	}
 	booking, refunds := (*sent)[0], (*sent)[1]
-	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil {
+	if booking.Name != "booking" || booking.Loading != nil || booking.OutputRetention != nil || booking.Definitions != nil {
 		t.Errorf("a group that says nothing more went as %+v", booking)
 	}
 	if refunds.Loading == nil || *refunds.Loading != acceleration.ToolLoadingDeferred ||
 		refunds.OutputRetention == nil || *refunds.OutputRetention != "30d" ||
 		!slices.Equal(refunds.Tools, []string{"refund_booking", "void_ticket"}) {
 		t.Errorf("refunds went as %+v", refunds)
+	}
+}
+
+func TestSyncSendsAToolGroupsDefinitionsWithTheirSchemaAsWritten(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", `tools:
+  - name: device
+    tools: [get_location, list_events]
+    definitions:
+      - name: get_location
+        description: Where the person is, as a city.
+        display_title: Checking your location
+        parameters:
+          type: object
+          properties:
+            purpose:
+              type: string
+              description: Why the location is needed.
+            accuracy: {type: integer, minimum: 1}
+          required: [purpose]
+          additionalProperties: false
+        approval:
+          title: Share your location?
+          message: Only your city is shared.
+          reason_argument: purpose
+          allow_title: Share
+          decline_title: Not now
+      - {name: list_events, description: The person's events for a day.}
+`)
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent, err := json.Marshal((*router.syncs[0].Tools)[0].Definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"approval":{"allow_title":"Share","decline_title":"Not now",` +
+		`"message":"Only your city is shared.","reason_argument":"purpose","title":"Share your location?"},` +
+		`"description":"Where the person is, as a city.","display_title":"Checking your location",` +
+		`"name":"get_location","parameters":{"additionalProperties":false,"properties":{` +
+		`"accuracy":{"minimum":1,"type":"integer"},` +
+		`"purpose":{"description":"Why the location is needed.","type":"string"}},` +
+		`"required":["purpose"],"type":"object"}},` +
+		`{"description":"The person's events for a day.","name":"list_events"}]`
+	if string(sent) != want {
+		t.Errorf("the definitions went as\n%s\nnot\n%s", sent, want)
+	}
+}
+
+func TestSyncSendsAnEmptyParametersObjectAsOne(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", `tools:
+  - name: device
+    tools: [get_location, list_events]
+    definitions:
+      - {name: get_location, description: Where the person is., parameters: {}}
+      - {name: list_events, description: The person's events.}
+`)
+	router := newBackend(t)
+	agent := agentOn(t, router, Options{Dir: root})
+
+	if _, err := agent.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	sent, err := json.Marshal((*router.syncs[0].Tools)[0].Definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[{"description":"Where the person is.","name":"get_location","parameters":{}},` +
+		`{"description":"The person's events.","name":"list_events"}]`
+	if string(sent) != want {
+		t.Errorf("the definitions went as\n%s\nnot\n%s", sent, want)
 	}
 }
 
@@ -1651,6 +1737,58 @@ func TestAgentYAMLWithoutARegionSendsNone(t *testing.T) {
 	defer router.mu.Unlock()
 	if region := router.syncs[0].Region; region != nil {
 		t.Errorf("a declaration without a region sent %v", *region)
+	}
+}
+
+func TestAgentYAMLNamesTheRoutingPolicyOfTheAgentsWork(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "jean")
+	write(t, root, "agent.yaml", "name: jean\nrouting_policy: us_only\n")
+
+	router := newBackend(t)
+	if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if policy := router.syncs[0].RoutingPolicy; policy == nil || *policy != acceleration.RoutingPolicyUSOnly {
+		t.Errorf("the routing policy was sent as %v", policy)
+	}
+}
+
+// A router older than routing_policy takes the sync and drops it, so the agent would follow its
+// app's policy while agent.yaml says otherwise. The sync fails, and the stamp is not written, so
+// the next sync is sent again.
+func TestASyncWhoseRoutingPolicyTheRouterDidNotKeepFails(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "jean")
+	write(t, root, "agent.yaml", "name: jean\nrouting_policy: eu_only\n")
+	router := newBackend(t)
+	router.ignoresRoutingPolicy = true
+
+	_, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "routing_policy eu_only") {
+		t.Fatalf("a sync whose routing_policy was dropped answered %v", err)
+	}
+	if stamp := ReadStamp(root); stamp != "" {
+		t.Errorf("the stamp %q was written for a sync that failed", stamp)
+	}
+}
+
+// A declaration that says nothing about the routing policy sends none, which leaves the stored
+// one, and a new agent follows the app's.
+func TestAgentYAMLWithoutARoutingPolicySendsNone(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "jean")
+	write(t, root, "agent.yaml", "name: jean\n")
+
+	router := newBackend(t)
+	if _, err := agentOn(t, router, Options{Dir: root}).Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	router.mu.Lock()
+	defer router.mu.Unlock()
+	if policy := router.syncs[0].RoutingPolicy; policy != nil {
+		t.Errorf("a declaration without a routing policy sent %v", *policy)
 	}
 }
 
@@ -2184,7 +2322,7 @@ func TestSyncSendsALeftOutEntryExactlyAtTheCaps(t *testing.T) {
 
 	router.mu.Lock()
 	defer router.mu.Unlock()
-	want := []acceleration.LeftOutConnector{{Name: alias, ConnectorId: connector, Connection: label}}
+	want := []acceleration.LeftOutConnector{{Name: alias, ConnectorId: connector, Connection: &label}}
 	if got := router.syncs[0].LeftOutConnectors; got == nil || !reflect.DeepEqual(*got, want) {
 		t.Errorf("left_out_connectors went as %+v", got)
 	}

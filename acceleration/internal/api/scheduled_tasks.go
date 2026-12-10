@@ -25,7 +25,7 @@ import (
 )
 
 // errNoScheduledTasks is what the task paths say on a deployment without a database.
-var errNoScheduledTasks = notConfigured("scheduled tasks are not available: no database configured")
+var errNoScheduledTasks = notConfigured("scheduled_tasks", "scheduled tasks are not available: no database configured")
 
 // errUnknownScheduledTask is what a caller is told about a task that is not theirs, or not
 // there: the same answer for both, so a guessed id reveals nothing.

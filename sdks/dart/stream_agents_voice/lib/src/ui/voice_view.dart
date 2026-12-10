@@ -13,6 +13,7 @@ import 'package:stream_agents_voice/src/state/state.dart';
 import 'voice_camera_preview.dart';
 import 'voice_captions.dart';
 import 'voice_tool_approval_card.dart';
+import 'voice_tool_calls.dart';
 import 'voice_builder.dart';
 import 'voice_theme.dart';
 import 'voice_visualizations.dart';
@@ -30,8 +31,9 @@ enum VoiceVisual {
 ///
 /// Displays an optional top bar, local camera preview, an animated audio-reactive voice visualizer
 /// ([VoiceIndicator] in [VoiceVisual.glow] or [VoiceVisual.wave]) with live status label,
-/// closed captions ([VoiceCaptions]), optional live generative UI card ([uiBuilder]), pending
-/// tool approval cards ([VoiceToolApprovalCard]), permission and error banners with retry, and a
+/// closed captions ([VoiceCaptions]), optional live generative UI card ([uiBuilder]), the tool
+/// calls of the agent's answer ([VoiceToolCalls], or [toolCallsBuilder]), pending tool approval
+/// cards ([VoiceToolApprovalCard]), permission and error banners with retry, and a
 /// voice call control bar ([VoiceControls]).
 ///
 /// Each slot subscribes narrowly to the [VoiceController] listenables it renders, so high-rate
@@ -55,6 +57,7 @@ class VoiceView extends StatefulWidget {
     this.uiBuilder,
     this.controlsBuilder,
     this.cameraPreviewBuilder,
+    this.toolCallsBuilder,
     this.approvalBuilder,
     this.errorBuilder,
     this.onClose,
@@ -105,6 +108,11 @@ class VoiceView extends StatefulWidget {
 
   /// Optional replacement for the default [VoiceCameraPreview].
   final Widget Function(BuildContext context, VoiceSnapshot snapshot)? cameraPreviewBuilder;
+
+  /// Optional replacement for the default [VoiceToolCalls]: the tools the agent calls for its
+  /// latest answer on the call ([VoiceController.toolCalls]), as the chat's rows show them. Shown
+  /// only while there is one.
+  final Widget Function(BuildContext context, List<AIToolCallPart> toolCalls)? toolCallsBuilder;
 
   /// Optional replacement for the default [ToolApprovalCard].
   final Widget Function(
@@ -277,6 +285,14 @@ class _VoiceViewState extends State<VoiceView> {
                   );
                 },
               ),
+            ValueListenableBuilder<List<AIToolCallPart>>(
+              valueListenable: voice.toolCalls,
+              builder: (context, toolCalls, _) {
+                if (toolCalls.isEmpty) return const SizedBox.shrink();
+                return widget.toolCallsBuilder?.call(context, toolCalls) ??
+                    VoiceToolCalls(toolCalls: toolCalls);
+              },
+            ),
             if (widget.showApprovalBanner)
               if (widget.approvalBuilder case final buildApproval?)
                 ListenableBuilder(

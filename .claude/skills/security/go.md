@@ -147,9 +147,15 @@ link-local and metadata addresses (`169.254.169.254`) at dial time, so a DNS reb
 redirect cannot get round a check made earlier. Flag `http.Get`, `http.DefaultClient` or a
 fresh `http.Client` on a caller's URL.
 
-A refused URL gets one answer, whatever egress found. A different answer for a name that does
-not resolve and one that resolves to a private address lets a caller probe the router's
-resolver, so never quote the egress error (`createEventDestination`, AI-3575).
+A refused URL gets one answer per stage, never the egress error itself. A URL refused for its
+shape (scheme, userinfo, query, fragment, port) gets one answer. A URL whose host has no public
+address gets another, which may name the host the caller sent: egress returns
+`egress.ErrNoPublicAddress` for a private IP, a name that does not resolve and a name that
+resolves to a private address alike, and the answer must never tell those apart. A different
+answer for a name that does not resolve and one that resolves to a private address lets a caller
+probe the router's resolver (`createEventDestination`, AI-3575; `core.CheckPublicURL`).
+`TestAHostWithNoPublicAddressIsErrNoPublicAddress` (`internal/egress`) holds the three to the
+one sentinel.
 
 ### 7. Secrets stay secret
 
@@ -176,6 +182,9 @@ resolver, so never quote the egress error (`createEventDestination`, AI-3575).
   setting name (such as an environment variable name), no setting value, no part of the
   router's config, no component, and no rule that the deployment uses because of such a
   setting.
+  One exception: a `wrong_region` refusal names this region's public URL
+  (`ROUTER_REGION_PUBLIC_URL`) in its message and in the `Stream-Region-URL` header, because the
+  caller must send the request there. It names no other setting, region or shard.
 - When the caller can correct the error in data that it sent or wrote, the text tells only
   what to change: the field, and why the router does not accept its value. All other bullets
   of this rule still apply: the text contains no data that the caller did not send or write,

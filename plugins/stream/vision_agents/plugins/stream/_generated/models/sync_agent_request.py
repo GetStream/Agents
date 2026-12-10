@@ -1,16 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.agent_mode import AgentMode
 from ..models.agent_role import AgentRole
 from ..models.harness import Harness
 from ..models.prompt_cache_ttl import PromptCacheTtl
+from ..models.routing_policy import RoutingPolicy
 from ..models.sandbox import Sandbox
 from ..types import UNSET, Unset
 
@@ -94,10 +94,10 @@ class SyncAgentRequest:
                 empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one
                 lookup covers both.
             left_out_connectors (list[LeftOutConnector] | Unset): The connectors agent.yaml names that the client left out
-                of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the
-                config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a
-                sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync
-                that sends neither leaves them alone. At most 64, as connectors.
+                of connectors, because the app has no connector by the id they name or no connection by the id or label they
+                name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty
+                list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with
+                none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
             llm (str | Unset):
             mcp_servers (list[SyncAgentRequestMcpServersItem] | Unset): No longer read: a server named by URL is now a
                 custom connector, so create one for its URL and name it under connectors. A non-empty list is refused (400); an
@@ -173,6 +173,9 @@ class SyncAgentRequest:
                 uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the
                 knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files
                 under the same source. Left out, the uploaded files of the knowledge base are left alone.
+            routing_policy (RoutingPolicy | Unset): Where work runs: closest and us_east use the region the request reached,
+                while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it.
+                Empty means the app's policy on an agent config, and closest on the app.
     """
 
     hash_: str
@@ -220,6 +223,7 @@ class SyncAgentRequest:
     ui_instructions: str | Unset = UNSET
     prompt_cache_ttl: PromptCacheTtl | Unset = UNSET
     knowledge_files: list[KnowledgeFileDigest] | Unset = UNSET
+    routing_policy: RoutingPolicy | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -418,6 +422,10 @@ class SyncAgentRequest:
                 knowledge_files_item = knowledge_files_item_data.to_dict()
                 knowledge_files.append(knowledge_files_item)
 
+        routing_policy: str | Unset = UNSET
+        if not isinstance(self.routing_policy, Unset):
+            routing_policy = self.routing_policy.value
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -512,6 +520,8 @@ class SyncAgentRequest:
             field_dict["prompt_cache_ttl"] = prompt_cache_ttl
         if knowledge_files is not UNSET:
             field_dict["knowledge_files"] = knowledge_files
+        if routing_policy is not UNSET:
+            field_dict["routing_policy"] = routing_policy
 
         return field_dict
 
@@ -832,6 +842,13 @@ class SyncAgentRequest:
 
                 knowledge_files.append(knowledge_files_item)
 
+        _routing_policy = d.pop("routing_policy", UNSET)
+        routing_policy: RoutingPolicy | Unset
+        if isinstance(_routing_policy, Unset):
+            routing_policy = UNSET
+        else:
+            routing_policy = RoutingPolicy._decode(_routing_policy)
+
         sync_agent_request = cls(
             hash_=hash_,
             name=name,
@@ -878,6 +895,7 @@ class SyncAgentRequest:
             ui_instructions=ui_instructions,
             prompt_cache_ttl=prompt_cache_ttl,
             knowledge_files=knowledge_files,
+            routing_policy=routing_policy,
         )
 
         sync_agent_request.additional_properties = d

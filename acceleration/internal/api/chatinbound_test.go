@@ -247,6 +247,7 @@ func (s *ChatInboundRefusalSuite) TestADeploymentThatDoesNotKnowItsAppYetAsksFor
 // A router with no Stream app of its own serves no app's messages.
 func (s *ChatInboundRefusalSuite) TestARouterWithNoStreamAppServesNone() {
 	server, err := NewServer(Options{
+		Permissions:     testPermissions,
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		AuthMode:        auth.Custom,
 		Auth:            s.authenticator(),
@@ -399,18 +400,28 @@ func (s *ChatInboundRefusalSuite) loggedWith(parts ...string) string {
 	return lineWith(s.logged, parts...)
 }
 
-func lineWith(logged *lockedLog, parts ...string) string {
-	var found string
+// linesWith are the logged lines that hold every one of parts.
+func linesWith(logged *lockedLog, parts ...string) []string {
+	var found []string
 	for line := range strings.Lines(logged.String()) {
 		holds := true
 		for _, part := range parts {
 			holds = holds && strings.Contains(line, part)
 		}
 		if holds {
-			found = line
+			found = append(found, line)
 		}
 	}
 	return found
+}
+
+// lineWith is the last of linesWith, empty when there is none.
+func lineWith(logged *lockedLog, parts ...string) string {
+	found := linesWith(logged, parts...)
+	if len(found) == 0 {
+		return ""
+	}
+	return found[len(found)-1]
 }
 
 // serve is a router in deployment mode whose own app is app, zero for one it has yet to
@@ -423,6 +434,7 @@ func (s *ChatInboundRefusalSuite) serve(app int64, keys ...ed25519.PrivateKey) *
 	}
 	deployment := streamapp.NewDeployment(streamapp.DeploymentOptions{APIKey: "the-apps-key", Secret: "hook-secret", App: app})
 	server, err := NewServer(Options{
+		Permissions:     testPermissions,
 		Routers:         map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		AuthMode:        auth.Custom,
 		Auth:            s.authenticator(),

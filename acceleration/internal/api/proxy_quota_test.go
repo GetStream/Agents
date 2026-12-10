@@ -115,6 +115,7 @@ func (s *ProxyQuotaSuite) router(trusted []netip.Prefix) *httptest.Server {
 	proxyAuth, err := auth.New(auth.Options{Mode: auth.Proxy, SigningKeys: keys})
 	s.Require().NoError(err)
 	server, err := NewServer(Options{
+		Permissions:    testPermissions,
 		Routers:        map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
 		Auth:           proxyAuth,
 		AuthMode:       auth.Proxy,

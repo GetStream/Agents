@@ -580,8 +580,9 @@ func (s *ChatInboundSuite) routerOnAClosedStore() string {
 	s.Require().NoError(err)
 	s.Require().NoError(closed.Close())
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, errors.New("nobody signs in here")
 		}),
@@ -613,8 +614,9 @@ func (s *ChatInboundSuite) routerIn(deployment *streamapp.Deployment, keys []ed2
 
 func (s *ChatInboundSuite) routerOver(stream *streamapp.Clients, keys []ed25519.PublicKey) string {
 	server, err := NewServer(Options{
-		Routers:  map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
-		AuthMode: auth.Custom,
+		Permissions: testPermissions,
+		Routers:     map[routing.Modality]routing.Inspector{routing.LLM: idleInspector{}},
+		AuthMode:    auth.Custom,
 		Auth: auth.Func(func(context.Context, *http.Request) (auth.Principal, error) {
 			return auth.Principal{}, errors.New("nobody signs in here")
 		}),

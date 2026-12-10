@@ -114,7 +114,8 @@ func (s *SessionSuite) floorManager(client *audiofloor.Client, routerDefault str
 	s.Require().NoError(err)
 	s.T().Cleanup(speaker.Close)
 	manager, err := NewManager(ManagerOptions{
-		LLM: s.manager.options.LLM, STT: transcriber, TTS: speaker, Edge: s.manager.options.Edge,
+		Permissions: testPermissions,
+		LLM:         s.manager.options.LLM, STT: transcriber, TTS: speaker, Edge: s.manager.options.Edge,
 		AudioFloor: client, FloorControlDefault: routerDefault, Logger: slog.New(slog.DiscardHandler),
 	})
 	s.Require().NoError(err)
@@ -142,7 +143,8 @@ type floorCall struct {
 // floorSession opens a voice session told instructions, choosing floor control.
 func (s *SessionSuite) floorSession(manager *Manager, instructions string, chosen store.FloorControl) *floorCall {
 	edges := len(s.edges)
-	created, err := manager.Create(s.ctx, Spec{
+	created, err := manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CallID: "call-" + instructions, CustomerID: "acme", Instructions: instructions, FloorControl: chosen,
 		LLMTarget: "en-low-latency", STTTarget: "en-low-latency", TTSTarget: "en-low-latency",
 	})
@@ -271,7 +273,8 @@ func (s *SessionSuite) TestTheRoutersDefaultAsksNothingWithoutAServer() {
 
 	var said bytes.Buffer
 	warned, err := NewManager(ManagerOptions{
-		LLM: s.manager.options.LLM, Edge: s.manager.options.Edge,
+		Permissions: testPermissions,
+		LLM:         s.manager.options.LLM, Edge: s.manager.options.Edge,
 		FloorControlDefault: store.FloorControlChorusASR, Logger: slog.New(slog.NewTextHandler(&said, nil)),
 	})
 	s.Require().NoError(err)
@@ -281,7 +284,8 @@ func (s *SessionSuite) TestTheRoutersDefaultAsksNothingWithoutAServer() {
 
 	said.Reset()
 	quiet, err := NewManager(ManagerOptions{
-		LLM: s.manager.options.LLM, Edge: s.manager.options.Edge,
+		Permissions: testPermissions,
+		LLM:         s.manager.options.LLM, Edge: s.manager.options.Edge,
 		FloorControlDefault: store.FloorControlChorusASR, AudioFloor: audiofloor.New("http://floor:8080", audiofloor.Opus, nil),
 		Logger: slog.New(slog.NewTextHandler(&said, nil)),
 	})

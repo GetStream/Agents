@@ -421,7 +421,7 @@ func (s *SocketCloseLogSuite) TestAVoiceSocketForAConversationHeldOpenIsARefusal
 	defer func() { _ = watching.Close() }()
 	before := len(s.logged.String())
 	id := rand.Text()
-	connection := s.serverClient.actingFor(s.data.createUser()).withRequestID(id).opens("/v1/agents/socket")
+	connection := s.serverClient.actingFor(alice).withRequestID(id).opens("/v1/agents/socket")
 
 	s.Require().NoError(connection.WriteJSON(map[string]any{
 		"type": "start", "session": map[string]any{"conversation_id": *opened.ConversationId, "agent_id": opened.AgentId},

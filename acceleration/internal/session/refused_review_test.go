@@ -53,9 +53,10 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	logs := &lockedBuffer{}
 	// One model answers the call and reviews it, behind the screen that refuses injected.
 	manager, err := NewManager(ManagerOptions{
-		LLM:    screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
-		Store:  s.store,
-		Logger: slog.New(slog.NewTextHandler(logs, nil)),
+		Permissions: testPermissions,
+		LLM:         screenedBy(&s.Suite, stubConfig(), &llmtest.Thinker{Answer: reviewAnswer}),
+		Store:       s.store,
+		Logger:      slog.New(slog.NewTextHandler(logs, nil)),
 		Edge: func(context.Context, Spec, streamapp.Bound, *slog.Logger) (agent.Edge, error) {
 			return newQuietEdge(), nil
 		},
@@ -63,7 +64,7 @@ func (s *RefusedReviewSuite) TestACallWithARefusedTurnIsReviewedWhenItStops() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { manager.Shutdown() })
 	customer := "refused-" + uuid.NewString()
-	created, err := manager.Create(s.ctx, Spec{Text: true, CustomerID: customer, LLMTarget: "en-low-latency"})
+	created, err := manager.Create(s.ctx, Spec{Origin: OriginBackend, Text: true, CustomerID: customer, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 
 	_, err = created.Respond(s.ctx, "Where is order 3825?", nil, options.LLM{})

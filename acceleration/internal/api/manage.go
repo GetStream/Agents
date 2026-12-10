@@ -173,7 +173,7 @@ type managedOrganizationResponse struct {
 
 func (s *Server) upsertOrganization(ctx context.Context, request *upsertOrganizationRequest) (*managedOrganizationResponse, error) {
 	if s.store == nil {
-		return nil, notConfigured("organizations are not available: this deployment has no database")
+		return nil, notConfigured("organizations", "organizations are not available: this deployment has no database")
 	}
 	id := strings.TrimSpace(request.OrganizationID)
 	name := strings.TrimSpace(request.Body.Name)
@@ -252,7 +252,7 @@ type managedAppResponse struct {
 
 func (s *Server) upsertApp(ctx context.Context, request *upsertAppRequest) (*managedAppResponse, error) {
 	if s.store == nil {
-		return nil, notConfigured("apps are not available: this deployment has no database")
+		return nil, notConfigured("apps", "apps are not available: this deployment has no database")
 	}
 	id := strings.TrimSpace(request.AppID)
 	orgID := strings.TrimSpace(request.Body.OrganizationID)

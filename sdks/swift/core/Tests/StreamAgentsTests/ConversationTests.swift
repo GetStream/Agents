@@ -430,6 +430,72 @@ private func event(_ json: String) throws -> AgentEvent {
         #expect(conversation.state == .idle)
     }
 
+    /// On a call the router says every reply's work is still to come while the agent speaks it,
+    /// and a call that ends sends nothing more for it: voice stopping ends it, or the conversation
+    /// carried on in writing would show the agent still answering.
+    @Test func voiceStoppingEndsASpokenReplyStillOwed() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}"#))
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"what time is it"}"#))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"It is five.","time_to_first_token_ms":0}"#
+            ))
+        #expect(conversation.state == .responding)
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+
+        #expect(!conversation.isOnCall)
+        #expect(conversation.state == .idle)
+        #expect(conversation.turns.last?.isDone == true)
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#))
+        #expect(conversation.turns.map(\.isDone) == [true, false], "nothing was owed to end")
+    }
+
+    /// Each text agent's `joined` says off the call too: one joining while no call runs ends no
+    /// reply still owed its work.
+    @Test func aTextAgentJoiningOffACallLeavesAReplyStillOwed() throws {
+        var conversation = Conversation()
+        conversation.apply(try event(#"{"type":"responding","turn_id":"t1","prompt":"book a table"}"#))
+        conversation.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"Booking it.","time_to_first_token_ms":0}"#
+            ))
+        #expect(conversation.state == .responding)
+
+        conversation.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+
+        #expect(conversation.state == .responding)
+        #expect(conversation.turns.last?.isDone == false)
+    }
+
+    /// A call of a reply still running is the router's to settle, call or no call: voice stopping
+    /// leaves it owed, and voice starting ends nothing either.
+    @Test func voiceStartingOrStoppingLeavesAReplyWhoseCallIsRunningOwed() throws {
+        var running = Conversation()
+        running.apply(try event(#"{"type":"joined","at":"2026-09-02T17:00:00Z","on_call":true}"#))
+        running.apply(try event(#"{"type":"responding","turn_id":"t1"}"#))
+        running.apply(try event(Self.call("c1", "search", "in_progress")))
+        running.apply(
+            try event(
+                #"{"pending_work":true,"type":"responded","turn_id":"t1","text":"One moment.","time_to_first_token_ms":0}"#
+            ))
+
+        var on = running
+        on.apply(try event(#"{"type":"joined","at":"2026-09-02T17:01:00Z","on_call":true}"#))
+        #expect(on.state == .responding)
+        #expect(on.turns.last?.isDone == false)
+
+        var off = running
+        off.apply(try event(#"{"type":"joined","at":"2026-09-02T17:05:00Z","on_call":false}"#))
+        #expect(off.state == .responding)
+        #expect(off.turns.last?.isDone == false)
+
+        off.apply(try event(Self.call("c1", "search", "success", finished: true)))
+        off.apply(try event(#"{"type":"responding","turn_id":"t2","prompt":""}"#))
+        #expect(off.turns.map(\.isDone) == [true, false], "the turn after carries it on")
+    }
+
     /// The session a request's answer brings back was read when the request arrived, so a
     /// `joined` read since it was sent says more lately whether the agent is on the call. An
     /// answer to a request sent after that `joined` says so itself.

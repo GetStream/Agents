@@ -216,7 +216,7 @@ func (s *Server) registerAuthorizations(route *apirouting.Router) {
 			"account_mismatch) added to its query. A native app whose return_url is its own " +
 			"scheme opens launch_url#handoff_token=<handoff_token> in its web authentication sheet " +
 			"instead, and the callback hands the sheet back to the app. The body is optional. A reconnect that comes back with another provider account keeps " +
-			"the old grant. A connector that checks its owner's email, such as nessy, ends a user-owned " +
+			"the old grant. A connector that checks its owner's email ends a user-owned " +
 			"connection's first consent as account_mismatch, storing nothing, unless the provider account's " +
 			"email matches the `email` sent in the authorization request (or recorded for that user). The consent runs on the connector's latest revision, and the " +
 			"connection reads that revision once the consent connects it. Who may start it is who " +
@@ -236,7 +236,7 @@ func (s *Server) createAuthorization(ctx context.Context, request *createAuthori
 		return nil, err
 	}
 	if s.connectorSecrets == nil || s.credentials == nil {
-		return nil, notConfigured("consents cannot be started: connectors are not enabled on this deployment").
+		return nil, notConfigured("connectors", "consents cannot be started: connectors are not enabled on this deployment").
 			Because("connectors are not enabled on this deployment")
 	}
 	var returnURL, ownerEmail string
@@ -423,7 +423,7 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	// otherwise be found out only after the user approved it.
 	public := strings.TrimRight(c.publicURL, "/")
 	if public == "" {
-		return Authorization{}, notConfigured("this deployment is not set up to start consents").Because("the deployment has no public URL for consents")
+		return Authorization{}, notConfigured("consents", "this deployment is not set up to start consents").Because("the deployment has no public URL for consents")
 	}
 	scheme, found := c.registry.Schemes[connection.AuthScheme]
 	if !found {
@@ -1189,14 +1189,14 @@ func loggedClientRefusal(err error) apierr.LoggedReason {
 func missingOAuthClient(err error, manifest core.ResolvedManifest, connectorID, redirectURI string, providerApp bool) (APIError, bool) {
 	var ways []string
 	if slices.Contains(manifest.Client.Registration, core.ClientCustomer) {
-		// What checkOAuthClient asks of a client for this connector: a signing secret and
-		// the app it signs for only where the channel is verified with the app's own secret.
+		// A signing secret and the app it signs for are asked of a client only when the channel
+		// reads the app's own events.
 		takes := "its client_id and client_secret"
 		if manifest.Client.AuthMethod == core.AuthNone {
 			// A public client has no secret, and PUT oauth-client refuses one (checkOAuthClient).
 			takes = "its client_id"
 		}
-		if manifest.Channel != nil && manifest.Channel.Verifier.Secret == core.SecretProviderApp {
+		if manifest.ReadsProviderAppEvents() {
 			takes += ", and the app's provider_app_id and signing_secret, which its events are verified with"
 		}
 		ways = append(ways, fmt.Sprintf("put the app's own OAuth client with PUT /v1/agents/connectors/%s/oauth-client, "+

@@ -204,6 +204,36 @@ func (s *CampaignContactsSuite) TestAVariableOverAThousandCharactersIsRefused() 
 	s.Equal([]RefusedContact{{Index: 0, ToNumber: "+14155550111", Reason: RefusedReasonInvalidVariable}}, added.Refused)
 }
 
+func (s *CampaignContactsSuite) TestAContactChangedToAnUnparsableNumberIsRefusedAtToNumber() {
+	created := s.draft(nil)
+	s.add(created.Id, map[string]any{"contacts": []map[string]any{{"to_number": "+14155550141"}}})
+	contact := s.list(created.Id, "").Items[0]
+
+	status, failure := s.serverClient.failureDetail(http.MethodPatch, s.contactPath(created.Id, contact.Id),
+		map[string]any{"to_number": "abc"})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"to_number": failure.Message}, failure.ExceptionFields)
+}
+
+func (s *CampaignContactsSuite) TestAContactChangedToTheNumberOfAnotherIsRefusedAtToNumber() {
+	created := s.draft(nil)
+	s.add(created.Id, map[string]any{"contacts": []map[string]any{{"to_number": "+14155550142"}, {"to_number": "+14155550143"}}})
+	var second Contact
+	for _, contact := range s.list(created.Id, "").Items {
+		if contact.ToNumber == "+14155550143" {
+			second = contact
+		}
+	}
+
+	status, failure := s.serverClient.failureDetail(http.MethodPatch, s.contactPath(created.Id, second.Id),
+		map[string]any{"to_number": "+14155550142"})
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal(codeContactDuplicate, failure.Code)
+	s.Equal(map[string]string{"to_number": failure.Message}, failure.ExceptionFields)
+}
+
 func (s *CampaignContactsSuite) TestATimeZoneNobodyHasIsRefused() {
 	// Local is the router's own zone, which says nothing about where the person is.
 	created := s.draft(nil)

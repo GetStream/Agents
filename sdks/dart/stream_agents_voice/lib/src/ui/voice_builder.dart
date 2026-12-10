@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
 import 'package:stream_agents_voice/src/rtc/rtc.dart';
@@ -22,6 +23,7 @@ final class VoiceSnapshot {
     required this.pendingApproval,
     required this.approvalState,
     required this.failure,
+    this.toolCalls = const [],
   });
 
   /// Captures the current state of [controller].
@@ -39,6 +41,7 @@ final class VoiceSnapshot {
     pendingApproval: controller.pendingApproval.value,
     approvalState: controller.approvalState.value,
     failure: controller.failure.value,
+    toolCalls: controller.toolCalls.value,
   );
 
   /// Combined voice presence (visualizer state, status label, speaker, active skills).
@@ -80,6 +83,9 @@ final class VoiceSnapshot {
   /// Unified voice failure, or `null` when healthy.
   final AgentsException? failure;
 
+  /// The tool calls of the agent's answer on the call ([VoiceController.toolCalls]).
+  final List<AIToolCallPart> toolCalls;
+
   /// Convenience getter for [VoicePresence.agentState].
   VoiceAgentState get agentState => presence.agentState;
 
@@ -118,7 +124,8 @@ final class VoiceSnapshot {
           other.liveUITurn == liveUITurn &&
           other.pendingApproval == pendingApproval &&
           other.approvalState == approvalState &&
-          other.failure == failure;
+          other.failure == failure &&
+          listEquals(other.toolCalls, toolCalls);
 
   @override
   int get hashCode => Object.hash(
@@ -135,6 +142,7 @@ final class VoiceSnapshot {
     pendingApproval,
     approvalState,
     failure,
+    Object.hashAll(toolCalls),
   );
 }
 

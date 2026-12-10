@@ -96,12 +96,11 @@ func (s *RoutingSuite) TestABYOKInstanceIsPricedAtItsBYOKEntry() {
 	s.Zero(own.BaseCostMicros)
 }
 
-// TestAnEUInstanceWithNoEUEntryIsUnpriced: vendor.json is all us, and an instance in the eu is
-// never priced at a us price.
+// TestAnEUInstanceWithNoEUEntryIsUnpriced: an instance in the eu is never priced at a us price.
 func (s *RoutingSuite) TestAnEUInstanceWithNoEUEntryIsUnpriced() {
 	_, list := s.defaultPrices()
 
-	quote := quoted(list, LLM, ProviderConfig{Provider: "anthropic", Model: "claude-haiku-5-5", Region: pricing.RegionEU},
+	quote := quoted(list, LLM, ProviderConfig{Provider: "cerebras", Model: "gpt-oss-120b", Region: pricing.RegionEU},
 		Usage{InputTokens: 1_000_000})
 
 	s.True(quote.Unpriced)
@@ -194,18 +193,22 @@ func (s *RoutingSuite) TestTheSelfHostedModelsAreMarkedLocal() {
 	}
 }
 
-// TestRouterYamlRunsEveryProviderInTheUS: it names no region, and parsing gives each provider
-// the default one, so a parsed config never leaves a region empty.
-func (s *RoutingSuite) TestRouterYamlRunsEveryProviderInTheUS() {
+// TestRouterYamlDeclaresKnownRegions: parsing gives any provider without a region the default
+// one (us), and regional instances name a known region such as eu.
+func (s *RoutingSuite) TestRouterYamlDeclaresKnownRegions() {
 	config, err := DefaultConfig()
 	s.Require().NoError(err)
 
+	regions := map[string]int{}
 	for modality, section := range config {
 		for _, provider := range section.Providers {
-			s.Equal(pricing.RegionUS, provider.Region, "%s %s", modality, provider.Name())
+			s.Contains([]string{pricing.RegionUS, pricing.RegionEU}, provider.Region, "%s %s", modality, provider.Name())
 			s.False(provider.BYOK, "%s %s", modality, provider.Name())
+			regions[provider.Region]++
 		}
 	}
+	s.Positive(regions[pricing.RegionUS], "router.yaml has US instances")
+	s.Positive(regions[pricing.RegionEU], "router.yaml has EU instances")
 }
 
 func (s *RoutingSuite) TestAConfigKeepsTheRegionItNames() {

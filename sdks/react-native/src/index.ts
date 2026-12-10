@@ -4,6 +4,11 @@
 // Reads the device's network from `@react-native-community/netinfo` when the app has it, so a
 // conversation shows the device offline: React Native has no browser to say so.
 import "./internal/network";
+import { registerCameraFrames } from "./native/cameraFrames";
+
+// The agent can look through the call's camera wherever this package is loaded, with nothing for
+// the app to set up.
+registerCameraFrames();
 
 export { AgentSessionView, type AgentSessionViewProps } from "./session/AgentSessionView";
 export {

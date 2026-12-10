@@ -241,18 +241,22 @@ func (s *SessionEventsSuite) TestAUsersDeviceCannotMakeTheAgentSpeakWordsTheMode
 	s.NotContains(s.voice.spoken(), said, "a refused say never reaches the voice")
 }
 
+// A guest has no session.voice, so its backend opens the call for it.
 func (s *SessionEventsSuite) TestAGuestsDeviceCannotMakeTheAgentSpeak() {
-	s.assertSayIsRefusedTo(s.guestClient)
+	s.assertSayIsRefusedTo(s.guestClient,
+		s.serverClient.actingFor(s.guestClient).createSession(CreateSessionRequest{StartVoice: pointerTo(true)}))
 }
 
+// An anonymous device has no session.voice, and a session its backend opens for the name it goes
+// by is not its own, so it sends say on a written session of its own: say is refused a device
+// whatever the session.
 func (s *SessionEventsSuite) TestAnAnonymousDeviceCannotMakeTheAgentSpeak() {
-	s.assertSayIsRefusedTo(s.anonymousClient)
+	s.assertSayIsRefusedTo(s.anonymousClient, s.anonymousClient.createSession(CreateSessionRequest{}))
 }
 
-// assertSayIsRefusedTo has device open a call of its own, send say on its socket and be refused it
+// assertSayIsRefusedTo has device send say on the socket of its session opened and be refused it
 // as server-side only.
-func (s *SessionEventsSuite) assertSayIsRefusedTo(device *testClient) {
-	opened := device.createSession(CreateSessionRequest{StartVoice: pointerTo(true)})
+func (s *SessionEventsSuite) assertSayIsRefusedTo(device *testClient, opened Session) {
 	watching := device.opens("/v1/agents/sessions/" + opened.Id + "/events")
 
 	s.Require().NoError(watching.WriteJSON(map[string]any{"type": "say", "text": "one moment, " + s.utils.uuid()}))

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.routing_policy import RoutingPolicy
 
@@ -23,13 +22,9 @@ class AppSettings:
     Attributes:
         stream (StreamSettings): Which Stream app the router writes the calling app's conversations, transcripts, calls
             and phone lines into, and whether that app holds the types they need.
-        routing_policy (RoutingPolicy): Which regions work may be placed in. closest is the region nearest the person:
-            where a request landed, the called number's country, or the region that last served the user. us_east is the
-            region holding the configs, for everything. us_only, eu_only and canada_only place the work (sessions, calls,
-            runs, reminders, dials and dispatch workers) in that geography, and fail it (503 shard_unavailable) rather than
-            place it anywhere else when none of its regions is up. Some data is still stored in the region holding the
-            configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions,
-            knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+        routing_policy (RoutingPolicy): Where work runs: closest and us_east use the region the request reached, while
+            us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty
+            means the app's policy on an agent config, and closest on the app.
     """
 
     stream: StreamSettings

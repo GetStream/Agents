@@ -54,6 +54,8 @@ type messageEvent struct {
 		User      struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
+			// Role is the user's role in Chat: guest for a guest that Chat made (POST /guest).
+			Role string `json:"role"`
 		} `json:"user"`
 		// Source is the one field of what the writer put on the message that matters here:
 		// chatlog.SourceField, which the agent writes on everything it stores. A hook carries
@@ -196,7 +198,7 @@ func (s *Server) receiveMessageEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notConfigured("message events are not configured"))
+		writeError(w, notConfigured("message_events", "message events are not configured"))
 		return
 	}
 

@@ -17,8 +17,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/acceleration"
+	"github.com/GetStream/agents-go/tools"
 )
 
 // events is how many frames may be waiting to be read before the reader is holding up the
@@ -499,7 +499,7 @@ func (p *Pipeline) socketFor(backend Backend, credentials http.Header, id string
 	if len(asked) > 0 {
 		path += "?" + asked.Encode()
 	}
-	return NewSocket(backend.SocketURL(path), credentials, backend.HTTPClient, p.logger)
+	return backend.socket(path, credentials, p.logger)
 }
 
 // ready waits for a running Leave to finish, then returns the client to join with.

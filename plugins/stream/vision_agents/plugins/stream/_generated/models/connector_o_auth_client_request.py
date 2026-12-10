@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
-from typing_extensions import Self
 
 from ..models.connector_o_auth_client_auth_method import ConnectorOAuthClientAuthMethod
 from ..types import UNSET, Unset
@@ -28,9 +27,9 @@ class ConnectorOAuthClientRequest:
             (A012ABCD0A0). The app's events then reach POST /v1/connectors/events/{id}/{provider_app_id}. An app serves one
             customer: another customer's record naming it is a 409.
         signing_secret (str | Unset): The secret the provider signs the app's events with, such as a Slack app's signing
-            secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret
-            (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it
-            removes it, as it does client_secret.
+            secret. Needs provider_app_id. Only a connector that receives events from the app's own provider app takes it,
+            such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it,
+            as it does client_secret.
     """
 
     auth_method: ConnectorOAuthClientAuthMethod | Unset = UNSET

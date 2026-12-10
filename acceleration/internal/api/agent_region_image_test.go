@@ -35,7 +35,7 @@ func TestOnlyAnImageTargetNothingAnswersToIsRefused(t *testing.T) {
 	complaint, ok, err := unknown.regionComplaint(t.Context(), config, nil)
 	require.NoError(t, err)
 	require.False(t, ok)
-	require.Contains(t, complaint, "image: image-fast")
+	require.Contains(t, complaint.Message, "image: image-fast")
 
 	unreachable := &Server{routers: map[routing.Modality]routing.Inspector{
 		routing.Image: answeringImages{err: errors.New("routing: health snapshot unavailable")},

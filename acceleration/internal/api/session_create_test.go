@@ -57,6 +57,16 @@ func (s *SessionCreateSuite) TestACallsErrorIsListedBeforeTheOtherFieldErrors() 
 	s.Less(strings.Index(string(payload), "body.call"), strings.Index(string(payload), "body.return_url"), string(payload))
 }
 
+func (s *SessionCreateSuite) TestAFieldThatValidateRefusesIsInExceptionFields() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sessions", map[string]any{
+		"phone": map[string]any{"number": "+15551234567", "voicemail": map[string]any{"action": "leave_message"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("validation_failed", failure.Code)
+	s.Equal(map[string]string{"phone.voicemail.message": "is required to leave a message"}, failure.ExceptionFields)
+}
+
 // A router that only routes models would answer with its own failure, since it has no session manager to ask.
 func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
 	modelsOnly, _, _ := s.otherNodeHolding(nil, s.sealer, slog.New(slog.DiscardHandler), func(o *Options) { o.Sessions = nil })
@@ -68,7 +78,7 @@ func (s *SessionCreateSuite) TestARouterThatRunsNoSessionsSaysSo() {
 		var answer ErrorResponse
 		s.Require().NoError(json.Unmarshal(body, &answer))
 		s.Equal(ErrorDetail{Message: "this deployment does not run sessions", Type: "invalid_request", Code: "not_configured",
-			DocURL: "https://getstream.io/agents/docs/api/errors/#not_configured"}, answer.Error)
+			DocURL: "https://getstream.io/agents/docs/api/errors/#not_configured", Context: &ErrorContext{Feature: "sessions"}}, answer.Error)
 	}
 }
 
@@ -272,7 +282,7 @@ func (s *SessionCreateSuite) TestAUserFirstKnownByTheirTimezoneIsOfTheKindTheirC
 			Kind:   row.kind,
 		}
 
-		s.router.rememberTimezone(context.Background(), id, session.Spec{Timezone: "Asia/Tokyo"})
+		s.router.rememberTimezone(context.Background(), id, session.Spec{Origin: session.OriginBackend, Timezone: "Asia/Tokyo"})
 
 		var known string
 		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
@@ -949,13 +959,16 @@ func (s *SessionCreateSuite) TestADeviceMayNotSendMemoryUserId() {
 }
 
 // A device's memory is its own: the router takes the user from its token.
+// A guest has no session.memory, so only a signed-in user's device remembers.
 func (s *SessionCreateSuite) TestADeviceRemembersUnderTheUserOfItsToken() {
-	for _, device := range []*testClient{s.data.createUser(), s.data.createGuest()} {
-		request := textSession(nil)
-		request.Memory = &SessionMemory{Enabled: true}
+	request := textSession(nil)
+	request.Memory = &SessionMemory{Enabled: true}
+	device := s.data.createUser()
 
-		s.Equal(device.userID, s.memoryUserOf(device.createSession(request).Id), "%s", device.kind)
-	}
+	s.Equal(device.userID, s.memoryUserOf(device.createSession(request).Id))
+	status, failure := s.data.createGuest().failure(http.MethodPost, "/v1/agents/sessions", request)
+	s.Equal(http.StatusForbidden, status)
+	s.Contains(failure, `"session.memory"`)
 }
 
 // A user id Stream keeps for itself is refused as memory.user_id, so a device going by one gets a session that

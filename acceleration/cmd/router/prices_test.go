@@ -171,20 +171,29 @@ func (s *PriceFileSuite) requireSameRates(want, got map[pricing.Meter]pricing.Ra
 
 func abs(micros int64) int64 { return max(micros, -micros) }
 
-// TestTheVendorFileChecks: every entry is in the us, and the BYOK ones are the twins reading the
-// file makes.
+// TestTheVendorFileChecks: every entry is accounted for per region, with its BYOK twins.
 func (s *PriceFileSuite) TestTheVendorFileChecks() {
 	var out bytes.Buffer
-	var byok int
+	var us, usBYOK, eu, euBYOK int
 	for _, entry := range prices.Vendor().Entries {
-		if entry.BYOK {
-			byok++
+		switch entry.Region {
+		case pricing.RegionEU:
+			eu++
+			if entry.BYOK {
+				euBYOK++
+			}
+		case pricing.RegionUS:
+			us++
+			if entry.BYOK {
+				usBYOK++
+			}
 		}
 	}
 
 	s.Require().NoError(runPricesCheck(nil, &out))
 
-	s.Equal(fmt.Sprintf("vendor.json: %d entries, us %d (%d byok)\n", len(prices.Vendor().Entries), len(prices.Vendor().Entries), byok),
+	s.Equal(fmt.Sprintf("vendor.json: %d entries, eu %d (%d byok), us %d (%d byok)\n",
+		len(prices.Vendor().Entries), eu, euBYOK, us, usBYOK),
 		out.String())
 }
 

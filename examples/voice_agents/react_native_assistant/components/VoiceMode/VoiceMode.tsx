@@ -2,13 +2,17 @@
 import '@stream-io/video-react-native-sdk';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, PermissionsAndroid, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Line } from 'react-native-svg';
+import Svg, { Line, Path, Rect } from 'react-native-svg';
 
+import { type MediaStream as NativeMediaStream, RTCView } from '@stream-io/react-native-webrtc';
+import { useStateStore } from '@stream-io/stream-agents/react';
 import { VoiceState, type VoiceStateValue } from '@stream-io/stream-agents/video';
 import { useAgentTheme } from '@stream-io/stream-agents-react-native';
 import {
+  VoiceControls,
+  type VoiceControlsProps,
   VoiceIndicator,
   type VoiceIndicatorProps,
   VoiceView,
@@ -28,6 +32,9 @@ const callShown = ({ isActive, isCallJoined, phase }: VoiceStateValue) => ({
   isCallJoined,
   phase,
 });
+
+/** The call and whether its camera is on, for the camera button and its preview. */
+const cameraOf = ({ call, isCameraEnabled }: VoiceStateValue) => ({ call, isCameraEnabled });
 
 /**
  * Talking to the agent, full screen, over the conversation that was open.
@@ -49,10 +56,11 @@ const VoiceModeScreen = ({
   const [voice] = useState(() => VoiceState.forSession(conversation.state));
   const views = useMemo<Partial<VoiceViewFactory>>(
     () => ({
-      Indicator: (props: VoiceIndicatorProps) => <Stage conversation={conversation} {...props} />,
+      Controls: (props: VoiceControlsProps) => <Controls voice={voice} {...props} />,
+      Indicator: (props: VoiceIndicatorProps) => <Stage conversation={conversation} voice={voice} {...props} />,
       TopBar: () => <BackToChat onPress={onClose} />,
     }),
-    [conversation, onClose],
+    [conversation, onClose, voice],
   );
 
   useEffect(() => {
@@ -82,20 +90,89 @@ const VoiceModeScreen = ({
 };
 
 /**
- * The glow, and under it what the agent shows while it talks: the glow makes room for it, as on
- * iOS and Android.
+ * What the camera shows, the glow, and under it what the agent shows while it talks: the glow
+ * makes room for both, as on iOS and Android.
  */
-const Stage = ({ conversation, ...props }: VoiceIndicatorProps & { conversation: Conversation }) => {
+const Stage = ({
+  conversation,
+  voice,
+  ...props
+}: VoiceIndicatorProps & { conversation: Conversation; voice: VoiceState }) => {
   const live = useLiveUITurn(conversation);
+  const { call, isCameraEnabled } = useStateStore(voice.state, cameraOf);
   return (
     <View style={styles.stage}>
-      <View style={live ? styles.smallGlow : styles.glow}>
+      {call && isCameraEnabled ? <CameraPreview call={call} /> : null}
+      <View style={live || isCameraEnabled ? styles.smallGlow : styles.glow}>
         <VoiceIndicator {...props} />
       </View>
       {live ? <VoiceLiveUI session={live.session} turn={live.turn} /> : null}
     </View>
   );
 };
+
+/**
+ * What the camera shows, which is what the agent sees when it looks: this phone's own video on
+ * the call. The camera button turns it on, and the call's session answers the agent's requests
+ * to look with what it showed.
+ */
+const CameraPreview = ({ call }: { call: NonNullable<VoiceStateValue['call']> }) => {
+  const [url, setUrl] = useState<string>();
+  useEffect(() => {
+    const subscription = call.camera.state.mediaStream$.subscribe((stream) =>
+      setUrl(stream ? (stream as unknown as NativeMediaStream).toURL() : undefined),
+    );
+    return () => subscription.unsubscribe();
+  }, [call]);
+  return (
+    <View accessibilityLabel='What the agent sees' style={styles.preview}>
+      {url ? <RTCView objectFit='cover' streamURL={url} style={styles.previewVideo} /> : null}
+    </View>
+  );
+};
+
+/** Turns the camera on or off, asking for the camera permission first on Android. */
+const setCamera = async (voice: VoiceState, enabled: boolean) => {
+  if (enabled && Platform.OS === 'android') {
+    const answer = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.CAMERA);
+    if (answer !== PermissionsAndroid.RESULTS.GRANTED) return;
+  }
+  voice.setCameraEnabled(enabled);
+};
+
+/** The call's buttons, with the camera before them once on the call. */
+const Controls = ({ voice, ...props }: VoiceControlsProps & { voice: VoiceState }) => {
+  const { isCameraEnabled } = useStateStore(voice.state, cameraOf);
+  if (!props.isActive) return <VoiceControls {...props} />;
+  return (
+    <View style={styles.controls}>
+      <Pressable
+        accessibilityLabel={isCameraEnabled ? 'Stop showing the agent' : 'Show the agent the camera'}
+        accessibilityRole='button'
+        accessibilityState={{ disabled: !props.canMute, selected: isCameraEnabled }}
+        disabled={!props.canMute}
+        onPress={() => void setCamera(voice, !isCameraEnabled)}
+        style={({ pressed }) => [
+          styles.cameraButton,
+          isCameraEnabled && styles.cameraButtonOn,
+          !props.canMute ? styles.disabled : pressed && styles.pressed,
+        ]}
+      >
+        <CameraIcon color={isCameraEnabled ? '#ffffff' : '#000000'} off={!isCameraEnabled} />
+      </Pressable>
+      <VoiceControls {...props} style={styles.controlsRow} />
+    </View>
+  );
+};
+
+/** A video camera, struck through while it is off. */
+const CameraIcon = ({ color, off }: { color: string; off: boolean }) => (
+  <Svg height={24} viewBox='0 0 24 24' width={24}>
+    <Rect fill='none' height={12} rx={2.5} stroke={color} strokeWidth={2} width={13} x={2} y={6} />
+    <Path d='M15 10.5 21 7v10l-6-3.5z' fill='none' stroke={color} strokeLinejoin='round' strokeWidth={2} />
+    {off ? <Line stroke={color} strokeLinecap='round' strokeWidth={2} x1={3} x2={21} y1={3} y2={21} /> : null}
+  </Svg>
+);
 
 /** The way back to the chat, over the call, which hangs up. */
 const BackToChat = ({ onPress }: { onPress: () => void }) => (
@@ -180,6 +257,15 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
+  cameraButton: {
+    alignItems: 'center',
+    backgroundColor: '#f2f2f2',
+    borderRadius: 28,
+    height: 56,
+    justifyContent: 'center',
+    width: 56,
+  },
+  cameraButtonOn: { backgroundColor: '#000000' },
   close: {
     alignItems: 'center',
     backgroundColor: '#f2f2f2',
@@ -189,8 +275,20 @@ const styles = StyleSheet.create({
     width: 44,
   },
   closeText: { color: '#000000', fontSize: 18, fontWeight: '600' },
+  controls: { alignItems: 'center', flexDirection: 'row', gap: 12, justifyContent: 'center' },
+  controlsRow: { flexGrow: 0 },
+  disabled: { opacity: 0.5 },
   glow: { alignItems: 'center', alignSelf: 'stretch' },
   pressed: { opacity: 0.7 },
+  preview: {
+    alignSelf: 'stretch',
+    backgroundColor: '#ececec',
+    borderRadius: 20,
+    height: 260,
+    marginHorizontal: 16,
+    overflow: 'hidden',
+  },
+  previewVideo: { flex: 1 },
   screen: { backgroundColor: '#ffffff', flex: 1 },
   smallGlow: { alignItems: 'center', width: 220 },
   stage: { alignItems: 'center', alignSelf: 'stretch', gap: 8 },

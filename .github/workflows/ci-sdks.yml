@@ -82,8 +82,10 @@ jobs:
     if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     # For the Go SDK, the only Go here: it is installed on its own, with no go.work, by Go as
-    # old as its go directive, so it is checked that way too. GOTOOLCHAIN=local keeps 1.25
-    # from switching to a newer toolchain, which would prove nothing about 1.25.
+    # old as its go directive, so it is checked that way too. GOTOOLCHAIN=local keeps 1.24
+    # from switching to a newer toolchain, which would prove nothing about 1.24: a dependency
+    # raised to one that needs a newer Go fails `go mod tidy -diff` here instead of making
+    # every consumer on 1.24 download a toolchain.
     env:
       GOWORK: 'off'
       GOTOOLCHAIN: local
@@ -101,11 +103,11 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SHA: ${{ github.sha }}
 
-      - name: 'Go SDK: set up Go 1.25.0'
+      - name: 'Go SDK: set up the Go its go directive names'
         if: ${{ !cancelled() }}
         uses: actions/setup-go@v5
         with:
-          go-version: '1.25.0'
+          go-version-file: sdks/go/go.mod
           cache-dependency-path: sdks/go/go.sum
 
       - name: 'Go SDK: check formatting'
@@ -144,10 +146,11 @@ jobs:
           cache-dependency-path: yarn.lock
 
       # Only the SDK, its React and React Native views, the examples built on them and what they
-      # need: the other example apps in the workspace are not installed.
+      # need: the other example apps in the workspace are not installed. The workspace root is, for
+      # the release tooling the release plugin's tests run.
       - name: 'JS: install'
         if: ${{ !cancelled() }}
-        run: yarn workspaces focus @stream-io/stream-agents @stream-io/stream-agents-react @stream-io/stream-agents-react-native react-assistant react-native-assistant
+        run: yarn workspaces focus @stream-io/stream-agents-root @stream-io/stream-agents @stream-io/stream-agents-react @stream-io/stream-agents-react-native react-assistant react-native-assistant
 
       # The generated types are committed so that installing the package needs no code
       # generation, which only holds while they are the ones the spec describes.
@@ -160,6 +163,12 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: sdks/js
         run: yarn test
+
+      # Which commits release the JS SDK and its views (release-commits.mjs), on real git history.
+      - name: 'JS: test the release plugin'
+        if: ${{ !cancelled() }}
+        working-directory: sdks/js
+        run: node --test release-commits.test.mjs
 
       - name: 'JS: build'
         if: ${{ !cancelled() }}

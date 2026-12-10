@@ -195,6 +195,7 @@ from .connector_audit_page import ConnectorAuditPage
 from .connector_binding_event import ConnectorBindingEvent
 from .connector_binding_event_arguments import ConnectorBindingEventArguments
 from .connector_binding_policy import ConnectorBindingPolicy
+from .connector_binding_use import ConnectorBindingUse
 from .connector_client import ConnectorClient
 from .connector_client_alg import ConnectorClientAlg
 from .connector_client_auth_method import ConnectorClientAuthMethod
@@ -213,12 +214,16 @@ from .connector_page import ConnectorPage
 from .connector_provider_app import ConnectorProviderApp
 from .connector_provider_app_fields import ConnectorProviderAppFields
 from .connector_provider_app_request import ConnectorProviderAppRequest
+from .connector_rate_limit_scope import ConnectorRateLimitScope
 from .connector_sandbox import ConnectorSandbox
 from .connector_setup import ConnectorSetup
 from .connector_setup_step import ConnectorSetupStep
 from .connector_source import ConnectorSource
 from .connector_source_kind import ConnectorSourceKind
 from .connector_tool_grant import ConnectorToolGrant
+from .connector_use_binding import ConnectorUseBinding
+from .connector_use_connection import ConnectorUseConnection
+from .connector_uses import ConnectorUses
 from .contact import Contact
 from .contact_attempt import ContactAttempt
 from .contact_counts import ContactCounts
@@ -283,7 +288,9 @@ from .endpointing import Endpointing
 from .episode_cards_mode import EpisodeCardsMode
 from .equals_or_in_type_1 import EqualsOrInType1
 from .equals_type_1 import EqualsType1
+from .error_context import ErrorContext
 from .error_detail import ErrorDetail
+from .error_detail_exception_fields import ErrorDetailExceptionFields
 from .error_response import ErrorResponse
 from .error_type import ErrorType
 from .file_source import FileSource
@@ -345,6 +352,7 @@ from .knowledge_url_request import KnowledgeUrlRequest
 from .knowledge_url_state import KnowledgeUrlState
 from .launch_campaign_request import LaunchCampaignRequest
 from .left_out_connector import LeftOutConnector
+from .left_out_reason import LeftOutReason
 from .library_voice import LibraryVoice
 from .library_voices import LibraryVoices
 from .limit import Limit
@@ -630,6 +638,8 @@ from .tool_call_frame_type import ToolCallFrameType
 from .tool_call_state import ToolCallState
 from .tool_call_state_custom import ToolCallStateCustom
 from .tool_call_status import ToolCallStatus
+from .tool_definition import ToolDefinition
+from .tool_definition_parameters import ToolDefinitionParameters
 from .tool_group import ToolGroup
 from .tool_loading import ToolLoading
 from .tool_result_command import ToolResultCommand
@@ -892,6 +902,7 @@ __all__ = (
     "ConnectorBindingEvent",
     "ConnectorBindingEventArguments",
     "ConnectorBindingPolicy",
+    "ConnectorBindingUse",
     "ConnectorClient",
     "ConnectorClientAlg",
     "ConnectorClientAuthMethod",
@@ -910,12 +921,16 @@ __all__ = (
     "ConnectorProviderApp",
     "ConnectorProviderAppFields",
     "ConnectorProviderAppRequest",
+    "ConnectorRateLimitScope",
     "ConnectorSandbox",
     "ConnectorSetup",
     "ConnectorSetupStep",
     "ConnectorSource",
     "ConnectorSourceKind",
     "ConnectorToolGrant",
+    "ConnectorUseBinding",
+    "ConnectorUseConnection",
+    "ConnectorUses",
     "Contact",
     "ContactAttempt",
     "ContactCounts",
@@ -980,7 +995,9 @@ __all__ = (
     "EpisodeCardsMode",
     "EqualsOrInType1",
     "EqualsType1",
+    "ErrorContext",
     "ErrorDetail",
+    "ErrorDetailExceptionFields",
     "ErrorResponse",
     "ErrorType",
     "FileSource",
@@ -1040,6 +1057,7 @@ __all__ = (
     "KnowledgeUrlState",
     "LaunchCampaignRequest",
     "LeftOutConnector",
+    "LeftOutReason",
     "LibraryVoice",
     "LibraryVoices",
     "Limit",
@@ -1325,6 +1343,8 @@ __all__ = (
     "ToolCallState",
     "ToolCallStateCustom",
     "ToolCallStatus",
+    "ToolDefinition",
+    "ToolDefinitionParameters",
     "ToolGroup",
     "ToolLoading",
     "ToolResultCommand",

@@ -116,7 +116,7 @@ func validationError(err error) error {
 		return nil
 	}
 	if errs, ok := errors.AsType[field.Errors](err); ok {
-		return apierr.ValidationFailed(errs.Error())
+		return apierr.ValidationFailed(errs.Error()).WithExceptionFields(fieldErrorsOf(errs))
 	}
 	return err
 }
@@ -132,6 +132,15 @@ func validationRefusal(problems []error) APIError {
 	}
 	failure, _ := huma.NewError(http.StatusUnprocessableEntity, "validation failed", problems...).(APIError)
 	return failure
+}
+
+// bodyFieldRefusal is the 400 validation_failed for one field of the request body. A handler uses
+// it when the rule needs stored state, which a Validate method cannot read. With a nil value, the
+// message names the field and no value.
+func bodyFieldRefusal(field, message string, value any) APIError {
+	var prefix huma.PathBuffer
+	prefix.Push("body")
+	return validationRefusal([]error{invalid(&prefix, field, message, value)})
 }
 
 // invalid is a Huma-shaped field refusal for legacy Resolve methods still in package api.

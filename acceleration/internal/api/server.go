@@ -69,6 +69,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
@@ -239,6 +240,10 @@ type Options struct {
 	PrivateModelEndpoints bool
 	// PublicURL is where this process is reachable, which connector OAuth callbacks need.
 	PublicURL string
+	// CallbackURL is the public address of this region's routers only, which telephony vendors call
+	// back on, with no trailing slash. Empty means PublicURL, and then no request is refused with
+	// wrong_region.
+	CallbackURL string
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string
@@ -247,6 +252,8 @@ type Options struct {
 	// where the tenant is a header rather than something anybody proved. Empty means
 	// noauth, matching Auth being absent.
 	AuthMode auth.Mode
+	// Permissions decides what an end user's device may call (ROUTER_PERMISSIONS_MODE).
+	Permissions *permission.Checker
 	// DataRetention is how long a customer moving away has to finish, which is how long
 	// their changes are recorded for.
 	DataRetention time.Duration
@@ -383,6 +390,9 @@ type Server struct {
 	library            *voices.Catalogue
 	dispatch           *dispatch.Pool
 	secrets            *auth.Sealer
+	// callbackURL is options.CallbackURL, empty when this region has no URL of its own.
+	// refusedAtForeignEdge sends a caller here too.
+	callbackURL string
 	// dataKeys seals new provider keys, custom model keys and channel line credentials under the
 	// app's data key when its sealing is on. It is options.ConnectorDataKeys, and nil when no KMS key wraps data keys.
 	dataKeys         *appkeys.Keys
@@ -396,12 +406,14 @@ type Server struct {
 	manageAuth       auth.ManageAuthenticator
 	authenticator    auth.Authenticator
 	authMode         auth.Mode
+	permissions      *permission.Checker
 	dataRetention    time.Duration
 	exportWritesWait time.Duration
 	exportLineWait   time.Duration
 	importLineWait   time.Duration
 	forwardTimeout   time.Duration
 	exportWait       time.Duration
+	forcedDeleteWait time.Duration
 	askTimeout       time.Duration
 	// healthcheckEvery is how often a session socket that asked for healthchecks is sent one.
 	// Field so a test need not wait out the real interval.
@@ -422,6 +434,17 @@ type Server struct {
 	// forkRecallLogs throttles the line a reopened fork whose parent's turns cannot be read
 	// logs, to once a minute per app.
 	forkRecallLogs quota.Throttle
+	// shardLogs throttles the lines that work meant for another shard logs, done here or refused,
+	// to once a minute per shard and work, and the line of a policy that could not be read to once a
+	// minute per app. Placement by a number's country or a user's last shard names another shard for
+	// every such call or message, and no router reaches its nodes.
+	shardLogs quota.Throttle
+	// restoreLogs throttles the line a backend's session logs when its config cannot be read to
+	// give back what a device's check took out, to once a minute per app.
+	restoreLogs quota.Throttle
+	// chatWriterLogs throttles the two warnings that chatWriterKind logs when it cannot read a writer's kind,
+	// to once a minute per app and read. Every message of a channel asks again while the store or Chat is down.
+	chatWriterLogs quota.Throttle
 	// connectorSecrets seals consent attempts; credentials stores what a consent got. Both
 	// are nil when connectors are off.
 	connectorSecrets *auth.Sealer
@@ -550,6 +573,10 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 	for _, option := range with {
 		option(&options)
 	}
+	// A missing checker stops the router at start. Without this check the router would fail on a device's first request.
+	if options.Permissions == nil {
+		return nil, errors.New("api: a permission checker is required")
+	}
 	if len(options.Routers) == 0 {
 		return nil, errors.New("api: at least one router is required")
 	}
@@ -647,15 +674,18 @@ func NewServer(options Options, with ...Option) (*Server, error) {
 		privateModels:      options.PrivateModelEndpoints,
 		corsOrigins:        options.CORSOrigins,
 		publicURL:          options.PublicURL,
+		callbackURL:        options.CallbackURL,
 		dashboardURL:       options.DashboardURL,
 		authenticator:      authenticator,
 		authMode:           authMode,
+		permissions:        options.Permissions,
 		dataRetention:      retention,
 		exportWritesWait:   exportWritesWait,
 		exportLineWait:     exportLineWait,
 		importLineWait:     importLineWait,
 		forwardTimeout:     forwardTimeout,
 		exportWait:         exportWait,
+		forcedDeleteWait:   forcedDeleteWait,
 		askTimeout:         askTimeout,
 		healthcheckEvery:   healthcheckEvery,
 		exports:            make(chan struct{}, maxExports),
@@ -1322,7 +1352,8 @@ func (s *Server) appAuthMiddleware() *apiauth.AppAuth {
 		RefuseUnauthenticated: func(w http.ResponseWriter, _ *http.Request) {
 			writeError(w, errMissingCustomer)
 		},
-		RefuseClientSide: s.refuseClientSide,
+		RefuseClientSide:        s.refuseClientSide,
+		RefuseWithoutPermission: s.refuseWithoutPermission,
 	}
 }
 
@@ -1336,6 +1367,46 @@ func (s *Server) refuseClientSide(w http.ResponseWriter, r *http.Request) bool {
 		"method", r.Method, "path", loggedPath(s.mux, r))
 	writeError(w, errServerSideOnly)
 	return true
+}
+
+// refuseWithoutPermission refuses a device that lacks a permission the operation needs and returns
+// true. In shadow mode it only logs and counts the refusal.
+func (s *Server) refuseWithoutPermission(w http.ResponseWriter, r *http.Request, operation string) bool {
+	refusal, refused := s.requestRefusal(r.Context(), operation)
+	if refused {
+		writeError(w, refusal)
+	}
+	return refused
+}
+
+// requestRefusal is permissionRefusal for the device that sent the request of ctx. A backend is
+// refused nothing.
+func (s *Server) requestRefusal(ctx context.Context, operation string) (APIError, bool) {
+	customer, known := CustomerFrom(ctx)
+	if !known || ServerSideFrom(ctx) {
+		return APIError{}, false
+	}
+	return s.permissionRefusal(ctx, permission.For(KindFrom(ctx), CallerFrom(ctx)), operation, customer)
+}
+
+// permissionRefusal is the refusal of a device of appID with set that lacks a permission
+// operation needs. In shadow mode it only logs and counts the refusal, and refuses nothing.
+func (s *Server) permissionRefusal(ctx context.Context, set permission.Set, operation, appID string) (APIError, bool) {
+	check := s.permissions.Operation(ctx, set, operation, appID)
+	if !check.Refuse {
+		return APIError{}, false
+	}
+	if !check.Listed {
+		return errNoPermissionsListed, true
+	}
+	return permissionDenied((&permission.DeniedError{Kind: set.CallerKind(), Missing: check.Missing}).Error()), true
+}
+
+// errNoPermissionsListed is the refusal for an operation that permission.Operations does not list.
+// A route served by hand is not in the spec, so the operations test cannot check that it names a listed operation.
+var errNoPermissionsListed = APIError{
+	Type: ErrorTypePermission, Code: codePermissionDenied,
+	Message: "this operation is not open to end-user devices. Call it from your server.",
 }
 
 var errServerSideOnly = APIError{
@@ -1418,6 +1489,10 @@ func (s *Server) wrapAppHTTP(allowAnonymous bool, next http.Handler) http.Handle
 			ctx = streamapp.WithRequestKey(ctx, s.vouchedKey(principal))
 			ctx = WithLoggedApp(ctx, principal.AppID, principal.APIKey)
 			ctx = context.WithValue(ctx, actorContextKey{}, extractActor(r, principal.ServerSide))
+			ctx = context.WithValue(ctx, ownerContextKey{}, owner{
+				organization: store.Organization{ID: principal.OrganizationID, Name: principal.OrganizationName},
+				app:          store.App{ID: principal.AppID, OrganizationID: principal.OrganizationID, Name: principal.AppName},
+			})
 			ctx = routing.WithAttribution(ctx, toAttribution(principal))
 			r = r.WithContext(ctx)
 			s.policies.Join(ctx, principal.AppID, principal.OrganizationID)
@@ -1474,7 +1549,12 @@ func (s *Server) guestUser(ctx context.Context, customerID, userID string, kind 
 	if kind != auth.KindAuthenticated {
 		return kind == auth.KindGuest, nil
 	}
-	if s.store == nil || !strings.HasPrefix(userID, guestPrefix) {
+	if s.store == nil {
+		// Without a store no row says which ids this router minted, so an id shaped like a minted one counts as a guest.
+		// If it did not, that guest would get every permission of a signed-in user.
+		return mintedGuestID.MatchString(userID), nil
+	}
+	if !strings.HasPrefix(userID, guestPrefix) {
 		return false, nil
 	}
 	return s.store.Users.Minted(ctx, customerID, userID)
@@ -1610,7 +1690,7 @@ const corsMethods = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
 
 // corsExposedHeaders are the response headers a page's script may read.
 const corsExposedHeaders = "Server-Timing, " + RequestIDHeader + ", " + quotaLimitHeader + ", " +
-	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader
+	quotaRemainingHeader + ", " + quotaResetHeader + ", Retry-After, " + shardHeader + ", " + regionURLHeader
 
 // withCORS lets a browser at the API from the origins originAllowed accepts.
 //
@@ -1645,6 +1725,22 @@ func CustomerFrom(ctx context.Context) (string, bool) { return reqctx.CustomerFr
 
 // OrganizationFrom returns the organization the request's customer belongs to.
 func OrganizationFrom(ctx context.Context) string { return reqctx.OrganizationFrom(ctx) }
+
+// ownerContextKey holds the organization and the app a request was made for.
+type ownerContextKey struct{}
+
+// owner is the organization and the app a request was made for.
+type owner struct {
+	organization store.Organization
+	app          store.App
+}
+
+// ownerFrom returns the organization and the app the request was made for. Their names are
+// empty outside proxy mode or when the proxy named none.
+func ownerFrom(ctx context.Context) owner {
+	held, _ := ctx.Value(ownerContextKey{}).(owner)
+	return held
+}
 
 // ServerSideFrom reports whether the request came from a process the customer runs rather
 // than from an end user's device.
@@ -2480,7 +2576,7 @@ func perMillion(rate pricing.Rate) float64 {
 var errMissingCustomer = apierr.ErrMissingCustomer
 
 func unknownModality(modality Modality) APIError {
-	return notConfigured("this deployment does not route " + string(modality))
+	return notConfigured(string(modality), "this deployment does not route "+string(modality))
 }
 
 // registerServer declares the operations served in server.go.

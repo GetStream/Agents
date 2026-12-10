@@ -25,7 +25,7 @@ One word, one meaning. The full table is in `acceleration/internal/connectors/co
 | binding | What one agent config may use from one connector: which connection and which tools | `connectors[]` on the agent config |
 | `fixed` | The binding always uses one app connection | the support bot reads one GitHub org |
 | `session` | The binding uses the connection of the session's verified end user | each user files Linear issues as themselves |
-| provider app | The app the customer has at the provider, for a connector that receives messages | a Slack app with its signing secret |
+| provider app | The app the customer has at the provider, which signs the events it sends to the router | a Slack app with its signing secret |
 
 ```
 connector (linear)
@@ -116,6 +116,39 @@ A `linear` connection stays as it is; it does not move to `linear_app`. A connec
 the revision it was made on, so a `github` connection made before revision 4 takes direct calls
 only after its next consent or token save.
 
+### Your own Slack app for `slack`
+
+By default a `slack` consent goes through Stream's Slack app, so Slack shows Stream's name
+and icon. An app can use its own Slack app instead (revision 8). Slack lets an internal app
+use its MCP server: «Only Marketplace apps and internal apps can use the Slack MCP server»
+([Slack MCP server](https://docs.slack.dev/ai/slack-mcp-server/)).
+
+1. **Create the Slack app** in your workspace at https://api.slack.com/apps. In **OAuth &
+   Permissions**, add the router's redirect URI (`redirect_uri` of
+   `GET /v1/agents/connectors/slack`) to **Redirect URLs**, and add every scope in
+   `scopes.list` of `providers/slack.yaml` under **User Token Scopes**: the consent asks for
+   all of them. Turn on token rotation there too: the connector refreshes user tokens, and
+   its consent was tested live with rotation on.
+2. **Give the router the app.** `PUT /v1/agents/connectors/slack/oauth-client` with
+   `client_id`, `client_secret`, `provider_app_id` (the App ID on **Basic Information**) and
+   `signing_secret` (the Signing Secret there). Do this before the next step: Slack checks
+   the Request URL at once, and the router needs the signing secret to answer.
+3. **Turn on events.** In **Event Subscriptions**, set the Request URL to
+   `<ROUTER_PUBLIC_URL>/v1/connectors/events/slack/<slack app id>`, and subscribe to
+   `tokens_revoked` and `app_uninstalled`. When a person revokes the app, or a workspace
+   uninstalls it, the router then asks that person to log in again.
+4. **Connect.** New `slack` connections now sign in through your app.
+
+An app without its own client keeps Stream's app, and Stream's events still arrive at
+`/v1/agents/connectors/events/slack`. Stream's own deployment needs `SLACK_MCP_CLIENT_ID`,
+`SLACK_MCP_CLIENT_SECRET` and `SLACK_MCP_SIGNING_SECRET` for that.
+
+Each Slack app's events end only the logins that app made. An event at
+`/v1/agents/connectors/events/slack` ends logins made through Stream's app. An event at
+`/v1/connectors/events/slack/<slack app id>` ends that app's logins in your app alone. So a
+connection made through Stream's app keeps working after you put your own app. It moves to
+your app the next time its person logs in.
+
 ## 3. Give an agent the tools
 
 Dashboard: open the agent › **Tools** › **Connectors** › **Add connector**.
@@ -169,7 +202,7 @@ nothing reaches the provider before they answer with `tool_approval` (`tool_call
 that opened the session, as they reach it (`session.Owner.Reaches`): a guest token with a signed-in
 user's id is not them. Declined, or not answered in ten
 minutes, the call is not sent and the model is told. A session with nobody to ask (incognito, a
-run, a shared chat, an MCP event's) refuses the call at once. In a channel of a type
+run, a shared chat, an MCP event's) refuses the call at once. A caller that may not answer approvals (a guest or an anonymous device) gets no binding with `require_approval`: in enforce the session drops it when it opens, and in shadow it is only counted. In enforce, a call that still needs approval is answered at once, and the model is told that this user may not allow it. That happens when the binding gained `require_approval` after the session opened, or when a guest sends a turn into a session its backend opened. In a channel of a type
 `chat_channels` names, the call asks the writer of the message the reply answers, who answers
 with their own user token through `POST /v1/agents/conversations/{cid}/tool_approvals` while a
 member of the channel. The hook names the writer by id alone, so any verified token of that id
@@ -183,7 +216,7 @@ the call, and an answer after that is a 404 (`answerHosted`, `api/threadhooks.go
 no round to say why, so the reply ends with a line that the approval expired, that the step
 waiting did not run (an earlier call of the reply may have), and that the person can ask again, and the step says "Not allowed in time" (`ExpireApprovals`, `conversation/parts.go`, AI-3302). An entry must match a tool the
 binding grants, and `sandbox: true` is refused beside it (`session/connector_approval.go`).
-Beside a sensitive connector (Nessy), a binding's write tool needs `require_approval`: the
+Beside a sensitive connector, a binding's write tool needs `require_approval`: the
 config is refused unless each tool it grants only reads (`read_only_tools`, or an http tool's
 `read_only` at the digest the grant pins: one granted by name or at another revision's digest
 does not) or is held, and a `tool_patterns` binding needs an entry such as `*` that matches each pattern as written

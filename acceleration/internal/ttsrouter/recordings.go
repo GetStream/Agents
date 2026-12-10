@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -41,6 +42,8 @@ func DefaultRecorderRegistry() *Recorders {
 		}
 
 		recorder, err := elevenlabs.NewRecorder(elevenlabs.RecorderOptions{
+			APIKey:  spec.APIKey,
+			BaseURL: spec.BaseURL,
 			VoiceID: voiceOr(settings.VoiceID, spec.Voice),
 			Model:   spec.Model,
 			Style:   settings.VoiceSettings.Style,
@@ -53,7 +56,7 @@ func DefaultRecorderRegistry() *Recorders {
 			return nil, elevenlabsRefusal(spec.Model, err)
 		}
 		return recorder, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	// Built from what the live Cartesia voice reads: the voice the router hands over (an
 	// overwrite's voice_id among them), the model and the first language.
@@ -200,7 +203,9 @@ func (r *Recordings) recorders(batchOnly bool) []string {
 	var names []string
 	for _, provider := range r.Config().Providers {
 		if (!batchOnly || !provider.Realtime) && r.Records(provider.Provider) {
-			names = append(names, provider.Name())
+			if name := provider.Name(); !slices.Contains(names, name) {
+				names = append(names, name)
+			}
 		}
 	}
 	return names

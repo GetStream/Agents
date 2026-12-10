@@ -27,6 +27,7 @@ const (
 	ValidationFailed         = "validation_failed"
 	MissingOrganization      = "missing_organization"
 	ServerSideOnly           = "server_side_only"
+	PermissionDenied         = "permission_denied"
 	NotConfigured            = "not_configured"
 	ContactDuplicate         = "contact_duplicate"
 	CampaignLocked           = "campaign_locked"
@@ -38,6 +39,9 @@ const (
 	UnsyncedChanges          = "unsynced_changes"
 	PhoneNumberNeedsAddress  = "phone_number_needs_address"
 	PhoneVendorFailed        = "phone_vendor_failed"
+	CallNotConfirmed         = "call_not_confirmed"
+	CallRefused              = "call_refused"
+	SandboxMinutesReached    = "sandbox_minutes_reached"
 	PhoneNumberSettling      = "phone_number_settling"
 	TelephonySuspended       = "telephony_suspended"
 	VerificationRequired     = "verification_required"
@@ -88,7 +92,7 @@ const (
 	SystemLimitReached  = "system_limit_reached"
 	SpendLimitReached   = "spend_limit_reached"
 	UserLimitReached    = "user_limit_reached"
-	// Work the organization's tier limits refuse, with the limit in ErrorDetail.Limit.
+	// Work the organization's tier limits refuse, with the limit in ErrorContext.Limit.
 	TierLimitReached = "tier_limit_reached"
 	// SpendCheckUnavailable is for billable work that this router refuses because it cannot
 	// share the spend of the organization with the other routers (internal/api/refusal).
@@ -99,6 +103,9 @@ const (
 	// PhoneNumberHeldElsewhere is for a number that another app holds. This app cannot add the
 	// number to its SIP trunk or call from it (internal/api/phone.go).
 	PhoneNumberHeldElsewhere = "phone_number_held_elsewhere"
+	// WrongRegion is for a request of an app kept in one geography that came through a gateway
+	// outside it (internal/api/shardhandover.go).
+	WrongRegion = "wrong_region"
 	// The codes the limits operations answer beside the shared ones.
 	LimitAboveParent = "limit_above_parent"
 	LimitExists      = "limit_exists"

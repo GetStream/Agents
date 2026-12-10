@@ -88,7 +88,7 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notConfigured("call events are not configured"))
+		writeError(w, notConfigured("call_events", "call events are not configured"))
 		return
 	}
 
@@ -404,6 +404,7 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 	spec.Tags = tags
 	// Before Create: the manager picks the Stream app the agent joins in from this pin.
 	s.pinHook(origin, number.CustomerID, event.CallCid)
+	spec.Origin = session.OriginRouter
 	created, err := sessions.Create(ctx, spec)
 	if errors.Is(err, session.ErrSessionExists) {
 		// Delivered again: deployment mode acts on every delivery. Refusing would hang up

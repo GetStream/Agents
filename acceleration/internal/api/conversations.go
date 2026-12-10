@@ -10,6 +10,7 @@ import (
 
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
@@ -27,6 +28,9 @@ func (s *Server) getConversationMessages(ctx context.Context, req *getConversati
 		return nil, invalidRequest(err.Error())
 	}
 	page, err := service.HistoryForCaller(conversation.WithCallerKind(ctx, KindFrom(ctx)), owner, req.AgentId, req.Cid, value(req.Before.ptr()), CallerFrom(ctx).UserID)
+	if errors.Is(err, conversation.ErrNotYours) {
+		return nil, notFound("no such conversation")
+	}
 	if refused, ok := errors.AsType[conversation.RefusedRead](err); ok {
 		return nil, invalidRequest(refused.Error())
 	}
@@ -137,7 +141,7 @@ func (s *Server) registerConversations(route *apirouting.Router) {
 		Responses: map[string]*huma.Response{
 			"200": {Description: "Conversation messages, oldest first, with an older-page cursor"},
 		},
-		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
 	}, s.getConversationMessages))
 	route.Get("/agents/conversations/{cid}/commands/{request_id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getConversationCommand",
@@ -153,7 +157,7 @@ func (s *Server) registerConversations(route *apirouting.Router) {
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound},
 	}, s.getConversationCommand))
 	route.Post("/agents/conversations/{cid}/tool_approvals", apirouting.LegacyHumaController(huma.Operation{
-		OperationID: "answerConversationToolApproval",
+		OperationID: permission.AnswerConversationToolApproval,
 		Summary:     "Answer a call waiting for a person's approval",
 		Description: "Allows or declines a connector call whose binding sets `require_approval`. The router " +
 			"keeps the call in the `awaiting_approval` state on its `ai_tool_call` step. The step is in the " +

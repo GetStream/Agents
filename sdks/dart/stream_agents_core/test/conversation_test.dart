@@ -169,21 +169,33 @@ void main() {
       const report = '{"type":"error","context":"tts","code":"x","error":"the voice is unknown"}';
       expect(const Conversation().apply(frame(report)), const Conversation().apply(frame(report)));
 
-      // Failure is cleared by a new question or moving to a new turn, not a stale delta.
+      // Failure is cleared by a new question or a reply beginning, not a line heard or a delta.
       final failed = Conversation(failure: ReportedException(message: 'the voice is unknown'));
       expect(failed.said('try again').failure, isNull);
       expect(failed.apply(frame('{"type":"responding","turn_id":"t2"}')).failure, isNull);
       expect(
-        failed.apply(frame('{"type":"heard","participant":{},"text":"try again"}')).failure,
-        isNull,
-      );
-      expect(
         failed.said('try again').apply(frame('{"type":"heard","text":"try again"}')).failure,
         isNull,
       );
+      for (final json in [
+        '{"type":"response_delta","turn_id":"t1","text":"."}',
+        '{"type":"heard","participant":{},"text":"try again"}',
+        '{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Card([])\\n"}',
+      ]) {
+        expect(
+          failed.apply(frame(json)).failure,
+          ReportedException(message: 'the voice is unknown'),
+          reason: json,
+        );
+      }
+      // A failure reported after the question was asked outlives the question being heard back.
       expect(
-        failed.apply(frame('{"type":"response_delta","turn_id":"t1","text":"."}')).failure,
-        ReportedException(message: 'the voice is unknown'),
+        const Conversation()
+            .said('try again')
+            .apply(frame('{"type":"error","context":"tts","error":"the voice is unknown"}'))
+            .apply(frame('{"type":"heard","text":"try again"}'))
+            .failure,
+        ReportedException(context: 'tts', message: 'the voice is unknown'),
       );
     });
 
@@ -1319,6 +1331,117 @@ void main() {
         final complete = writing.apply(frame('{"type":"resumed","cursor":"c1","complete":true}'));
         expect(complete, writing);
       });
+    });
+
+    test('keeps a reply with work still to come open until carried on, stopped or failed', () {
+      const owed = [
+        '{"type":"responding","turn_id":"t1"}',
+        '{"pending_work":true,"type":"responded","turn_id":"t1","text":"Let me look."}',
+      ];
+      String call(String id, String status, [String phase = 'started']) =>
+          '{"type":"tool_call.$phase","tool_call_id":"$id","tool":"weather","turn_id":"t1",'
+          '"status":"$status"}';
+
+      expect(_after(owed).state, ConversationState.responding);
+      expect(_after([...owed, '{"type":"responding","turn_id":"t2"}']).turns.map((t) => t.isDone), [
+        true,
+        false,
+      ]);
+      final stopped = _after([
+        ...owed,
+        call('c1', 'in_progress'),
+        call('c1', 'cancelled', 'finished'),
+      ]);
+      expect((stopped.turns.single.isDone, stopped.state), (true, ConversationState.idle));
+      final failed = _after([...owed, '{"type":"error","context":"llm","error":"no answer"}']);
+      expect(failed.turns.single.isDone, isTrue);
+
+      // Open while another call runs, or when the person declined one: the model answers that.
+      expect(
+        _after([
+          ...owed,
+          call('c1', 'in_progress'),
+          call('c2', 'in_progress'),
+          call('c1', 'cancelled', 'finished'),
+        ]).state,
+        ConversationState.responding,
+      );
+      expect(
+        _after([
+          ...owed,
+          call('c1', 'waiting'),
+          '{"type":"tool_call.finished","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+              '"status":"cancelled","rejected_at":"2026-12-04T10:00:00Z"}',
+        ]).state,
+        ConversationState.responding,
+      );
+
+      // The skill it waited on settling with nothing to tell ends it.
+      expect(
+        _after([
+          '{"type":"responding","turn_id":"t1"}',
+          '{"type":"delegated","task_id":"k1","skill":"think","turn_id":"t1"}',
+          '{"pending_work":true,"type":"responded","turn_id":"t1","text":"On it."}',
+          '{"type":"task_cancelled","task_id":"k1","skill":"think","reason":"superseded"}',
+        ]).state,
+        ConversationState.idle,
+      );
+    });
+
+    test('a responding for a turn an early frame began adds no second turn and keeps its UI', () {
+      final early = _after([
+        '{"type":"tool_call.started","tool_call_id":"c1","tool":"weather","turn_id":"t1",'
+            '"status":"in_progress"}',
+        '{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"root = Car"}',
+        '{"type":"responding","turn_id":"t1"}',
+        r'{"type":"ui_delta","turn_id":"t1","format":"openui","delta":"d([])\n"}',
+      ]);
+      expect(early.turns.map((turn) => turn.id), ['t1']);
+      expect(early.turns.single.ui?.content, 'root = Card([])');
+    });
+
+    test('a model failure ends the open reply; a failure of another part ends nothing', () {
+      const writing = [
+        '{"type":"responding","turn_id":"t1"}',
+        '{"type":"response_delta","turn_id":"t1","text":"Hel"}',
+      ];
+      const llm = '{"type":"error","context":"llm","error":"no answer"}';
+      final failed = _after([...writing, llm]);
+      expect((failed.turns.single.isDone, failed.state), (true, ConversationState.idle));
+      expect(_after([...writing, '{"type":"hearing"}', llm]).state, ConversationState.listening);
+      for (final json in [
+        '{"type":"error","context":"stt","error":"deaf"}',
+        '{"type":"error","error":"unreadable frame"}',
+      ]) {
+        expect(_after([...writing, json]).turns.single.isDone, isFalse, reason: json);
+      }
+    });
+
+    test('isOnCall follows joined, and voice stopping ends the replies the call owed', () {
+      const on = '{"type":"joined","at":"2026-12-04T10:00:00Z","on_call":true}';
+      const off = '{"type":"joined","at":"2026-12-04T10:05:00Z","on_call":false}';
+      expect((_after([on]).isOnCall, _after([on, off]).isOnCall), (true, false));
+      expect(const Conversation().onCall(true), isNot(const Conversation()));
+
+      const spoken = [
+        '{"type":"responding","turn_id":"t1"}',
+        '{"pending_work":true,"type":"responded","turn_id":"t1","text":"It is five."}',
+      ];
+      final stopped = _after([on, ...spoken, off]);
+      expect((stopped.state, stopped.turns.single.isDone), (ConversationState.idle, true));
+      // Nothing ends with no call before the joined (a text agent's says off too), or while a call
+      // of the reply still runs.
+      expect(_after([...spoken, off]).turns.single.isDone, isFalse);
+      expect(
+        _after([
+          on,
+          spoken.first,
+          callFrame('started', 'c1', 'search', 'in_progress'),
+          spoken.last,
+          off,
+        ]).turns.single.isDone,
+        isFalse,
+      );
     });
   });
 

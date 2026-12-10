@@ -9,8 +9,8 @@ import (
 	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/audio"
 	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/streamrtc"
 	"github.com/GetStream/Vision-Agents/performance_benchmark/internal/rtc/transport"
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
+	"github.com/GetStream/agents-go/agents"
+	"github.com/GetStream/agents-go/stream"
 )
 
 const (

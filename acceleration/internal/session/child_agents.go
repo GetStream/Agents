@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -131,6 +132,12 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 	case len(config.Agents) > 0:
 		return nil, fmt.Errorf("the agent %q behind %s calls agents of its own", child.Config, call.Name)
 	}
+	if geography, err := r.policyGeography(ctx); err != nil {
+		return nil, err
+	} else if geography != "" && cmp.Or(config.Region, pricing.DefaultRegion) != geography {
+		return nil, fmt.Errorf("the agent %q behind %s runs its models outside %s, where the parent's routing policy keeps work",
+			child.Config, call.Name, geography)
+	}
 	if message, ok, err := r.sensitiveComplaint(ctx, config); err != nil {
 		return nil, err
 	} else if !ok {
@@ -144,7 +151,9 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 
 	spec := FromConfig(config)
 	spec.CustomerID = r.spec.CustomerID
-	spec.Caller, spec.CallerKind = r.spec.Caller, r.spec.CallerKind
+	// The child's session gets the same permission check as its parent's. Without it, a device could
+	// use a feature through the child that it may not use itself.
+	spec.Caller, spec.CallerKind, spec.Origin, spec.personKind = r.spec.Caller, r.spec.CallerKind, r.spec.Origin, r.spec.personKind
 	// What the parent's conversation is, as the router opened it, goes on to the child: a child of a
 	// thread everyone writes in, or of a conversation open to its members, is as shared as its
 	// parent, so it attaches no one person's connection. Dispatched and HandedOutBy only mark the
@@ -174,6 +183,17 @@ func (r *childRunner) Run(ctx context.Context, call llm.ToolCall) ([]llm.Content
 		return nil, fmt.Errorf("%s gave no answer", call.Name)
 	}
 	return llm.TextParts(run.FinalText), nil
+}
+
+// policyGeography is the geography the parent's routing policy keeps its work in, empty for none.
+// A parent config deleted since the session opened follows its app's policy.
+func (r *childRunner) policyGeography(ctx context.Context) (string, error) {
+	apps := r.manager.options.Store.Apps
+	policy, err := apps.RoutingPolicy(ctx, r.spec.CustomerID, r.spec.ConfigID)
+	if errors.Is(err, store.ErrNoAgentConfig) {
+		policy, err = apps.RoutingPolicy(ctx, r.spec.CustomerID, "")
+	}
+	return policy.Residency(), err
 }
 
 // sensitiveComplaint is sensitive.GraphComplaint over the parent as it runs, called and every

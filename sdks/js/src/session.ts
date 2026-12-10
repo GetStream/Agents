@@ -1835,7 +1835,7 @@ export class Session {
       // Answered by the session rather than offered as a tool, and only by a device whose
       // camera is on and that the router asked: a video worker may be the one answering it.
       if (this.cameraFrames && message["run"] !== false) {
-        this.show(this.cameraFrames, message);
+        void this.show(this.cameraFrames, message);
       }
       return undefined;
     }
@@ -2307,7 +2307,7 @@ export class Session {
    * as the answer rather than as a failure, as the router's own video workers say it, so the
    * agent can ask the person to show it again.
    */
-  private show(frames: CameraFrames, frame: Frame): void {
+  private async show(frames: CameraFrames, frame: Frame): Promise<void> {
     const result: Record<string, unknown> = { type: "tool_result", tool_call_id: text(frame, "id") };
     for (const key of ["request_id", "turn_id"]) {
       if (text(frame, key)) {
@@ -2319,7 +2319,7 @@ export class Session {
     const at = typeof asked["at_ms"] === "number" ? asked["at_ms"] : Date.now();
     const limit = typeof asked["limit"] === "number" ? asked["limit"] : 1;
     try {
-      const selected = frames.select(at, limit);
+      const selected = await frames.read(at, limit);
       const described = JSON.stringify({
         clock: "device_unix_ms",
         frames: selected.map((each) => ({

@@ -942,11 +942,190 @@ func (s *ConfigSuite) TestTheUsageManageKeyIsReadAndExported() {
 	s.Equal("the-manage-key", os.Getenv("ROUTER_USAGE_MANAGE_KEY"))
 }
 
+// A region's own URL is read from a file and exported, and none is the default, which gives
+// vendors the public URL.
+func (s *ConfigSuite) TestARegionsOwnURLIsReadAndExported() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Empty(config.RegionPublicURL)
+
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("public_url: https://router.example.com\n"+
+		"region_public_url: https://region-1.router.example.com\n"), 0o600))
+	config, _, err = Load(path)
+
+	s.Require().NoError(err)
+	s.Equal("https://region-1.router.example.com", config.RegionPublicURL)
+	s.Equal("https://region-1.router.example.com", os.Getenv("ROUTER_REGION_PUBLIC_URL"))
+}
+
+// Vendors get the region's own URL with a path after it, so its trailing slashes are cut once, as
+// it is read, and every URL built on it has one slash before the path.
+func (s *ConfigSuite) TestARegionsOwnURLIsReadWithoutItsTrailingSlashes() {
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://region-1.router.example.com//")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal("https://region-1.router.example.com", config.RegionPublicURL)
+	s.Equal("https://region-1.router.example.com", os.Getenv("ROUTER_REGION_PUBLIC_URL"))
+}
+
+// Vendors get the region's own URL with a path after it, so only a bare http or https address
+// is taken.
+func (s *ConfigSuite) TestARegionsOwnURLThatNoPathCanFollowIsRefused() {
+	for _, region := range []string{
+		"region-1.router.example.com",
+		"ftp://region-1.router.example.com",
+		"https://",
+		"https://user@region-1.router.example.com",
+		"https://region-1.router.example.com/?region=1",
+		"https://region-1.router.example.com/#region",
+		"https://region 1.router.example.com",
+	} {
+		s.T().Setenv("ROUTER_REGION_PUBLIC_URL", region)
+
+		_, _, err := Load("")
+
+		s.ErrorContains(err, "region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address", region)
+	}
+	s.T().Setenv("ROUTER_PUBLIC_URL", "http://localhost:8080")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "http://localhost:8080/")
+	_, _, err := Load("")
+	s.NoError(err, "a local router's address is taken")
+}
+
+// A region URL with a password in it is refused without the password, since the error goes to
+// the router's log.
+func (s *ConfigSuite) TestARefusedRegionURLLeavesItsPasswordOutOfTheError() {
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://ops:region-password@region-1.router.example.com")
+
+	_, _, err := Load("")
+
+	s.Require().ErrorContains(err, "region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address")
+	s.NotContains(err.Error(), "region-password")
+}
+
+// The app's Stream call hook only goes to the public URL, so a region URL without one would
+// leave every inbound call unanswered: the router does not start.
+func (s *ConfigSuite) TestARegionsOwnURLWithoutAPublicURLIsRefused() {
+	s.T().Setenv("ROUTER_REGION_PUBLIC_URL", "https://region-1.router.example.com")
+
+	_, _, err := Load("")
+
+	s.ErrorContains(err, "public_url (ROUTER_PUBLIC_URL) is not: set public_url as well")
+
+	s.T().Setenv("ROUTER_PUBLIC_URL", "https://router.example.com")
+	_, _, err = Load("")
+	s.NoError(err)
+}
+
 func (s *ConfigSuite) TestNoUsageServiceIsTheDefault() {
 	config, _, err := Load("")
 
 	s.Require().NoError(err)
 	s.Empty(config.Usage.URL)
+}
+
+func (s *ConfigSuite) TestPermissionsModeMustBeKnown() {
+	config, _, err := Load("")
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode, "a deployment that says nothing runs in shadow")
+
+	for _, mode := range []PermissionsMode{PermissionsEnforce, PermissionsShadow, PermissionsOff} {
+		s.T().Setenv("ROUTER_PERMISSIONS_MODE", string(mode))
+		config, _, err := Load("")
+		s.Require().NoError(err, mode)
+		s.Equal(mode, config.Permissions.Mode)
+		s.Equal(string(mode), os.Getenv("ROUTER_PERMISSIONS_MODE"), "exported")
+	}
+
+	for _, mode := range []string{"Enforce", "strict", "true"} {
+		s.T().Setenv("ROUTER_PERMISSIONS_MODE", mode)
+		_, _, err := Load("")
+		s.Require().ErrorContains(err, "permissions.mode (ROUTER_PERMISSIONS_MODE)", mode)
+		s.ErrorContains(err, "enforce, shadow or off")
+	}
+}
+
+// A deployment manifest can set the variable to an empty value. The router then runs in shadow, as when the variable is
+// not set. It does not refuse to start.
+func (s *ConfigSuite) TestAnEmptyPermissionsModeRunsInShadow() {
+	s.T().Setenv("ROUTER_PERMISSIONS_MODE", "")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal(PermissionsShadow, config.Permissions.Mode)
+}
+
+func (s *ConfigSuite) TestTheAppsInEnforceAreACommaSeparatedListAndExported() {
+	s.T().Setenv("ROUTER_PERMISSIONS_ENFORCE_APPS", " app-1, app-2,,")
+
+	config, _, err := Load("")
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
+	s.Equal("app-1,app-2", os.Getenv("ROUTER_PERMISSIONS_ENFORCE_APPS"))
+}
+
+// A file is not split like a variable, so an id with spaces or an empty one would never match an app.
+func (s *ConfigSuite) TestAnAppInEnforceWithSpacesOrNoIDIsRefused() {
+	for _, apps := range []string{`[" app-1"]`, `["app-1", ""]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS)", apps)
+	}
+}
+
+// A file is not split at commas either, so "a1,b2", "a1 b2" or "a1;b2" would be one id that matches no app.
+func (s *ConfigSuite) TestAnAppInEnforceWithACommaIsRefused() {
+	for _, apps := range []string{`"app-1,app-2"`, `["app-1,app-2"]`, `["a1 b2"]`, `["a1;b2"]`, `["a1\tb2"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().ErrorContains(err, "permissions.enforce_apps holds one app id per item", apps)
+	}
+}
+
+// Catches an id rule that refuses a real app id: real Stream ids are digits, and the rule also allows letters, '.', '_', '~' and '-'.
+func (s *ConfigSuite) TestAnAppInEnforceMayBeDigitsOrLettersAndDotsDashes() {
+	for _, apps := range []string{`["123456"]`, `["App_1.x~y-z"]`, `[1234, "654321"]`} {
+		path := filepath.Join(s.T().TempDir(), "router.yaml")
+		s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: "+apps+"\n"), 0o600))
+
+		_, _, err := Load(path)
+
+		s.Require().NoError(err, apps)
+	}
+}
+
+// Catches an empty item in enforce_apps passing as an id, or getting the message for a bad character.
+func (s *ConfigSuite) TestAnEmptyAppInEnforceIsRefused() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, \"\"]\n"), 0o600))
+
+	_, _, err := Load(path)
+
+	s.Require().ErrorContains(err, "permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: remove the empty item")
+}
+
+// Catches the comma rule refusing a YAML list of two ids.
+func (s *ConfigSuite) TestTheAppsInEnforceAreAYAMLList() {
+	path := filepath.Join(s.T().TempDir(), "router.yaml")
+	s.Require().NoError(os.WriteFile(path, []byte("permissions:\n  enforce_apps: [app-1, app-2]\n"), 0o600))
+
+	config, _, err := Load(path)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"app-1", "app-2"}, config.Permissions.EnforceApps)
 }
 
 func (s *ConfigSuite) TestLimitsModeMustBeKnown() {

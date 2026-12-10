@@ -249,11 +249,11 @@ func (s *Server) setConnectorProviderApp(ctx context.Context, request *providerA
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil || s.slackApps == nil {
-		return nil, notConfigured("provider apps cannot be created: connectors are not enabled on this deployment")
+		return nil, notConfigured("connectors", "provider apps cannot be created: connectors are not enabled on this deployment")
 	}
 	public := strings.TrimRight(s.publicURL, "/")
 	if !providerAppsURL(public) {
-		return nil, notConfigured("this deployment is not set up to create provider apps")
+		return nil, notConfigured("provider_apps", "this deployment is not set up to create provider apps")
 	}
 	manifest, err := s.managedConnector(ctx, customerID, request.ID)
 	if err != nil {
@@ -335,7 +335,7 @@ func (s *Server) deleteConnectorProviderApp(ctx context.Context, request *delete
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil || s.slackApps == nil {
-		return nil, notConfigured("provider apps cannot be deleted: connectors are not enabled on this deployment")
+		return nil, notConfigured("connectors", "provider apps cannot be deleted: connectors are not enabled on this deployment")
 	}
 	err := s.store.ConnectorConfigTokens.WithProviderAppLock(ctx, customerID, request.ID, func() error {
 		record, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, request.ID)
@@ -373,7 +373,7 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 		return nil, errNoConnectors
 	}
 	if s.connectorSecrets == nil || s.operatorApps == nil {
-		return nil, notConfigured("operator apps cannot be set: connectors are not enabled on this deployment")
+		return nil, notConfigured("connectors", "operator apps cannot be set: connectors are not enabled on this deployment")
 	}
 	definition, err := s.store.ConnectorDefinitions.LatestBuiltin(ctx, request.ID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
@@ -389,7 +389,7 @@ func (s *Server) setOperatorProviderApp(ctx context.Context, request *operatorPr
 	}
 	app, found := s.operatorApps(manifest)
 	if !found {
-		return nil, notConfigured(fmt.Sprintf("this deployment has no app of its own for %s: set %s%s, %s_MCP_CLIENT_ID, %s_MCP_CLIENT_SECRET and %s%s",
+		return nil, notConfigured("provider_apps", fmt.Sprintf("this deployment has no app of its own for %s: set %s%s, %s_MCP_CLIENT_ID, %s_MCP_CLIENT_SECRET and %s%s",
 			manifest.ID, manifest.Client.Env, operatorAppIDSuffix, manifest.Client.Env, manifest.Client.Env, manifest.Client.Env, signingSecretSuffix))
 	}
 	record := &store.ConnectorOAuthClient{
@@ -462,8 +462,8 @@ func whyNotManaged(manifest core.Manifest) error {
 			manifest.ID, manifest.Client.Registration))
 	}
 	// The app's events reach the provider app's own route (receiveProviderAppEvent), which
-	// verifies them with the app's signing secret only for a channel whose secret is
-	// provider_app. Any other channel's events would never be read there.
+	// reads them for a channel on the provider_app secret. An app the router creates is held to
+	// that channel.
 	if manifest.Channel != nil && manifest.Channel.Verifier.Secret != core.SecretProviderApp {
 		return invalidRequest(fmt.Sprintf("%s verifies its events with the %s secret, not the app's own (provider_app), so an app the router creates could not deliver them",
 			manifest.ID, manifest.Channel.Verifier.Secret))
