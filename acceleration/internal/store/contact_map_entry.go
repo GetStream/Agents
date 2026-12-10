@@ -90,9 +90,8 @@ func (r *ContactMapEntries) Map(ctx context.Context, entry *ContactMapEntry) (cr
 	proposed := entry.ConversationID
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	entry.CreatedAt, entry.UpdatedAt = now, now
-	if entry.ID == "" {
-		entry.ID = newID()
-	}
+	// This proposes a new id every time, for the reason Upsert gives.
+	entry.ID = newID()
 	// The update is there only so RETURNING hands back the row that won: DO NOTHING returns
 	// none.
 	_, err = r.store.global.NewInsert().Model(entry).
@@ -183,11 +182,9 @@ func (r *ContactMapEntries) Upsert(ctx context.Context, entry *ContactMapEntry) 
 		return stack.Wrap(err)
 	}
 	now := time.Now().UTC()
-	entry.UpdatedAt = now
-	if entry.ID == "" {
-		entry.ID = newID()
-		entry.CreatedAt = now
-	}
+	// Every insert proposes a new id, even for a row read back. While another router updates the
+	// row, Postgres can miss the address conflict, and the old id then fails on the primary key.
+	entry.ID, entry.CreatedAt, entry.UpdatedAt = newID(), now, now
 	_, err := r.store.global.NewInsert().Model(entry).
 		On("CONFLICT (customer_id, config_id, kind, address) DO UPDATE").
 		Set("user_id = EXCLUDED.user_id").

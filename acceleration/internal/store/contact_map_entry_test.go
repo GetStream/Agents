@@ -5,6 +5,7 @@ package store
 import (
 	"errors"
 	"sync"
+	"time"
 )
 
 // contact is a contact map row of the acme-app customer's agent for a phone number, which a
@@ -56,6 +57,23 @@ func (s *StoreSuite) TestTheSameNumberForAnotherAgentIsAnotherContact() {
 
 	s.Require().NoError(err)
 	s.True(created)
+}
+
+// A contact read back and given another agent is mapped as a contact of its own, so a caller
+// never has to clear the id it read.
+func (s *StoreSuite) TestAContactReadBackForAnotherAgentIsMappedAsANewContact() {
+	first := contact("+15550100", "agent:omni-one")
+	_, err := s.store.ContactMapEntries.Map(s.ctx, first)
+	s.Require().NoError(err)
+	other := *first
+	other.ConfigID, other.ConversationID = "agent-two", "agent:omni-two"
+
+	created, err := s.store.ContactMapEntries.Map(s.ctx, &other)
+
+	s.Require().NoError(err)
+	s.True(created)
+	s.NotEqual(first.ID, other.ID)
+	s.Equal(2, s.contactRows())
 }
 
 func (s *StoreSuite) TestTheSameNumberOfAnotherCustomerIsAnotherContact() {
@@ -186,28 +204,35 @@ func (s *StoreSuite) TestWhoANumberIsCanBeRecordedAndItsConversationMovedOn() {
 	s.Equal("phone:"+address, held.UserID)
 }
 
-// Two routers answering a number's first messages at once each open a conversation: the one
-// recorded first is kept, and each is handed it.
-func (s *StoreSuite) TestTwoConcurrentFirstMessagesFromOneNumberEndInOneConversation() {
+// Routers answering a number's first messages at once each open a conversation: the one
+// recorded first is kept, and each is handed it. Four routers record theirs at the same moment,
+// on many numbers, because a clash between them shows only now and then.
+func (s *StoreSuite) TestFirstMessagesFromOneNumberAtOnceEndInOneConversation() {
 	customerID, configID := newID(), newID()
-	address := "+1347" + newID()[:7]
-	kept := make([]string, 2)
-	var wg sync.WaitGroup
-	for i := range kept {
-		wg.Go(func() {
-			identity := ContactMapEntry{CustomerID: customerID, ConfigID: configID, Kind: "sms", Address: address, UserID: "phone:" + address}
-			s.NoError(s.store.ContactMapEntries.Upsert(s.ctx, &identity))
-			identity.ConversationID = "agent:omni-" + newID()
-			s.NoError(s.store.ContactMapEntries.Upsert(s.ctx, &identity))
-			kept[i] = identity.ConversationID
-		})
-	}
-	wg.Wait()
+	for range 100 {
+		address := "+1347" + newID()[:7]
+		kept := make([]string, 4)
+		var identified, wg sync.WaitGroup
+		identified.Add(len(kept))
+		for i := range kept {
+			wg.Go(func() {
+				identity := ContactMapEntry{CustomerID: customerID, ConfigID: configID, Kind: "sms", Address: address, UserID: "phone:" + address}
+				s.NoError(s.store.ContactMapEntries.Upsert(s.ctx, &identity))
+				identified.Done()
+				identified.Wait()
+				identity.ConversationID = "agent:omni-" + newID()
+				s.NoError(s.store.ContactMapEntries.Upsert(s.ctx, &identity))
+				kept[i] = identity.ConversationID
+			})
+		}
+		wg.Wait()
 
-	held, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, configID, "sms", address)
-	s.Require().NoError(err)
-	s.Equal(held.ConversationID, kept[0])
-	s.Equal(held.ConversationID, kept[1])
+		held, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, configID, "sms", address)
+		s.Require().NoError(err)
+		for _, k := range kept {
+			s.Require().Equal(held.ConversationID, k, address)
+		}
+	}
 }
 
 // A router that saw no row for a number writes one with no conversation: one another router
@@ -227,6 +252,28 @@ func (s *StoreSuite) TestAFirstSightingOfANumberKeepsTheConversationRecordedMean
 	held, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, configID, "sms", address)
 	s.Require().NoError(err)
 	s.Equal("agent:omni-first", held.ConversationID)
+}
+
+// A row read back and given another agent is recorded as a row of its own, so a caller never
+// has to clear the id it read.
+func (s *StoreSuite) TestARowReadBackForAnotherAgentIsRecordedAsANewRow() {
+	customerID, address := newID(), "+1347"+newID()[:7]
+	first := ContactMapEntry{CustomerID: customerID, ConfigID: newID(), Kind: "sms", Address: address,
+		UserID: "phone:" + address, ConversationID: "agent:one"}
+	s.Require().NoError(s.store.ContactMapEntries.Upsert(s.ctx, &first))
+	second := first
+	second.ConfigID, second.ConversationID = newID(), "agent:two"
+
+	s.Require().NoError(s.store.ContactMapEntries.Upsert(s.ctx, &second))
+
+	s.NotEqual(first.ID, second.ID)
+	s.WithinDuration(time.Now(), first.CreatedAt, time.Minute, "a new row is stamped when it is made")
+	for _, want := range []ContactMapEntry{first, second} {
+		held, err := s.store.ContactMapEntries.GetByAddress(s.ctx, customerID, want.ConfigID, "sms", address)
+		s.Require().NoError(err)
+		s.Equal(want.ID, held.ID)
+		s.Equal(want.ConversationID, held.ConversationID)
+	}
 }
 
 // The same person writing to two agents is two conversations.
