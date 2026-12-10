@@ -23,7 +23,7 @@ own workflow, so one can also be released alone, between releases of the repo.
 | Dart | `stream_agents_core`, `stream_agents_ui`, `stream_agents_voice` | pub.dev | `release-sdk-dart.yml` | the one in `pubspec.yaml` | `sdk-dart-v*` |
 | Go | `github.com/GetStream/agents-go` | the Go proxy, through `GetStream/agents-go` split repository | `release-sdk-go.yml` + `sync-sdk-go.yml` | nothing: tagged by hand | `sdks/go/v*` |
 
-The Android (Kotlin) SDK, `io.getstream:stream-agents-android-*`, is released from [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), with its own versions; a release here publishes none of it. Its `sdk-kotlin-v*` tags here are history.
+The Android (Kotlin) SDK, `io.getstream:stream-agents-android-*`, is released from [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), with its own versions; a release here publishes none of it.
 
 ## What publishing a GitHub release starts
 

@@ -76,6 +76,6 @@ The unit tests are plain JVM tests, run by the Android Gradle plugin with no emu
 
 ## Releasing
 
-The SDK is no longer released from this repository. It moves to
+The SDK is not released from this repository. It lives in
 [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), which
-releases it with its own versions (0.9.1 was the last from here, tagged `sdk-kotlin-v0.9.1`).
+releases it.
