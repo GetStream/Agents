@@ -5,12 +5,15 @@ import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Conversation
 import io.getstream.agents.android.core.StreamAgents
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -277,6 +280,53 @@ class AgentSessionStateTest {
             state.close()
         } finally {
             scope.cancel()
+            agents.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun theFirstReplyOfAConversationEndsTheWaitEvenWhenItStartsAndEndsUnseen() = runBlocking {
+        val server = LocalAgentServer()
+        val agents = StreamAgents(url = server.url, customerId = "acme")
+        // One thread, so the test can hold it and the state reads the conversation only once the reply ended.
+        val thread = Executors.newSingleThreadExecutor()
+        val scope = CoroutineScope(SupervisorJob() + thread.asCoroutineDispatcher())
+        val held = CountDownLatch(1)
+        try {
+            val state = AgentSessionState.create(scope = scope) { agents.agent("orders").chat() }
+            withTimeout(5_000) { state.connection.first { it is SessionConnectionState.Ready } }
+
+            state.createResponse("Track order 1042")
+            server.awaitResponseRequest()
+            withTimeout(5_000) {
+                state.messages.first { messages ->
+                    messages.singleOrNull()?.let { it.role == MessageRole.User && it.id != PENDING_MESSAGE_ID } == true
+                }
+            }
+            withTimeout(5_000) { state.status.first { it is ThinkingStatus.Thinking } }
+
+            thread.execute { held.await() }
+            server.socketReady.await()
+            server.send(
+                """{"type":"responding","turn_id":"t1"}""",
+                """{"type":"responded","turn_id":"t1","text":"It ships today."}""",
+            )
+            val session = checkNotNull(state.session.value)
+            withTimeout(5_000) {
+                session.conversation.first { conv ->
+                    conv.state == Conversation.State.Idle && conv.turns.lastOrNull()?.let { it.isAgent && it.isDone } == true
+                }
+            }
+            held.countDown()
+
+            withTimeout(5_000) { state.status.first { it == ThinkingStatus.Idle } }
+            assertEquals(listOf("Track order 1042", "It ships today."), state.messages.value.map { it.text })
+            state.close()
+        } finally {
+            held.countDown()
+            scope.cancel()
+            thread.shutdown()
             agents.close()
             server.close()
         }

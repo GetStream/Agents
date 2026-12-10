@@ -193,7 +193,9 @@ internal suspend fun connectChatEngine(
                     inFlightFlow.value = false
                 }
             }
-        } else if (inFlightFlow.value && anchor != null) {
+        } else if (inFlightFlow.value) {
+            // The first question in an empty conversation has no earlier message to compare with. Its reply
+            // can start and end between two reads of the conversation, so the reply showing up ends the send.
             val last = updated.lastOrNull()
             if (last != null && last.id != anchor && last.role == MessageRole.Assistant) {
                 inFlightFlow.value = false

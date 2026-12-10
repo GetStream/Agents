@@ -1122,11 +1122,14 @@ public class AgentSession internal constructor(
     }
 
     private fun stopped(error: AgentsException?) {
-        stoppedBy.value = error
         synchronized(lifecycle) {
+            // A reader that was still running when detach() or close() let go of the session gets here once
+            // its socket closes. The session did not end, so a detached conversation keeps the state it had.
+            if (phase == Phase.Closed) return
             phase = Phase.Closed
             connected.value = false
         }
+        stoppedBy.value = error
         backend.left(this)
         unwatch()
         hasStopped.value = true
