@@ -44,3 +44,20 @@ func sold(country string) error {
 	return stack.Wrap(Invalid(fmt.Errorf("numbers in the country %q are not for sale: use %q or %q",
 		quote.Value(country), soldIn[0], soldIn[1])))
 }
+
+// calledIn are the countries the deployment's vendor accounts call. Each account refuses a call
+// elsewhere only after the router accepted it. It is kept apart from soldIn because what an
+// account may call and where numbers are sold are each widened on their own.
+var calledIn = []string{"US", "CA"}
+
+// called refuses a call to a country the deployment's vendor accounts do not call, before any
+// vendor is asked. A customer's own SIP trunk calls where its carrier lets it. A number in no
+// known country goes on: one in an area code newer than the phone library would be refused.
+func called(vendor, to string) error {
+	country := Country(to)
+	if vendor == SIPTrunkVendor || country == "" || slices.Contains(calledIn, country) {
+		return nil
+	}
+	return stack.Wrap(notDialable{marked{fmt.Errorf("to must be a number in %q or %q, not in %q",
+		calledIn[0], calledIn[1], country), ErrDestinationRefused}})
+}
