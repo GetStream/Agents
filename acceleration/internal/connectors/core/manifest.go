@@ -959,7 +959,7 @@ func (m Manifest) problems() error {
 		fail("scopes.separator", "%q is not one of %q", m.Scopes.Separator, scopeSeparators)
 	}
 	if m.Scopes.Narrowable && len(m.Scopes.List) == 0 {
-		fail("scopes.narrowable", "needs scopes.list to choose from")
+		fail("scopes.narrowable", "must be false if scopes.list is empty")
 	}
 	m.checkCoveredBy(fail)
 

@@ -1276,18 +1276,14 @@ export type paths = {
         };
         readonly get?: never;
         /**
-         * Ask a connector's users for fewer scopes
-         * @description Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-         *
-         *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+         * Set the scopes that a connector asks for
+         * @description Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
          */
         readonly put: operations["setConnectorScopeSubset"];
         readonly post?: never;
         /**
-         * Ask a connector's users for all its scopes again
-         * @description Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
-         *
-         *     Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+         * Reset the scopes that a connector asks for
+         * @description Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.
          */
         readonly delete: operations["deleteConnectorScopeSubset"];
         readonly options?: never;
@@ -6572,11 +6568,11 @@ export type components = {
             readonly sandbox?: components["schemas"]["ConnectorSandbox"];
             /** @description The auth schemes that a connection can use, for example oauth2_code. */
             readonly schemes: readonly string[] | null;
-            /** @description The scopes that the app asks its users for. Set them with PUT /v1/agents/connectors/{id}/scopes. Only a get of one connector returns it. It is absent if the app asks for all the scopes of the connector. */
+            /** @description The scopes that a consent asks for. Only a get of one connector returns it. It is absent if a consent asks for all the scopes of the connector. */
             readonly scope_subset?: readonly string[];
             /** @description The scopes that a consent requests. */
             readonly scopes: readonly string[] | null;
-            /** @description If true, the app can ask its users for only some of the scopes of the connector. Set them with PUT /v1/agents/connectors/{id}/scopes. */
+            /** @description If true, the app can set the scopes that a consent asks for, with PUT /v1/agents/connectors/{id}/scopes. */
             readonly scopes_narrowable?: boolean;
             /** @description If true, the tools of the connector read private data. It is present only for a custom connector. */
             readonly sensitive?: boolean;
@@ -6873,14 +6869,14 @@ export type components = {
             /** @description The hosts that can get the credential. Each item is a host, or *. followed by a domain. The second form matches the domain and all names under it. */
             readonly hosts: readonly string[];
         };
-        /** @description The scopes an app asks its users for at a connector. */
+        /** @description The scopes that a consent asks for at a connector. */
         readonly ConnectorScopeSubset: {
-            /** @description The scopes each user is asked for when they connect, in the order the connector lists them. */
+            /** @description The scopes that a consent asks for, in the order that the connector lists them. */
             readonly scopes: readonly string[];
         };
-        /** @description The scopes an app asks its users for at a connector, fewer than the connector lists. */
+        /** @description The scopes to ask the users of an app for at a connector. */
         readonly ConnectorScopeSubsetRequest: {
-            /** @description The scopes to ask each user for when they connect. Each one must be a scope of the connector, for example chat:write for slack. */
+            /** @description The scopes to ask each user for, such as chat:write for the connector slack. */
             readonly scopes: readonly string[];
         };
         /** @description The setup at the provider before the first consent. */
@@ -15702,7 +15698,7 @@ export interface operations {
             };
         };
         readonly responses: {
-            /** @description The scopes the app asks for */
+            /** @description The scopes that a consent asks for */
             readonly 200: {
                 headers: {
                     readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];
@@ -15736,7 +15732,7 @@ export interface operations {
         };
         readonly requestBody?: never;
         readonly responses: {
-            /** @description Consents ask for all the connector's scopes */
+            /** @description A consent asks for all the scopes */
             readonly 204: {
                 headers: {
                     readonly "X-Stream-Balance-Micros": components["headers"]["X-Stream-Balance-Micros"];

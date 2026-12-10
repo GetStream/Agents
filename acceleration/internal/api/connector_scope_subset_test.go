@@ -168,7 +168,7 @@ func (s *ConnectorScopeSubsetSuite) TestASubsetThatNamesNoScopeOfTheConnectorRef
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered))
 	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
-	s.Equal(`the app's scopes for the connector "slack" name none of the scopes it lists now: `+
+	s.Equal(`the connector with ID "slack" lists none of the scopes that the app asks for: `+
 		`set them again with PUT /v1/agents/connectors/slack/scopes`, answered.Error.Message)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil))
 	s.Equal(authorizeURLAsking("chat%3Awrite"), s.consentURL())
@@ -279,8 +279,8 @@ func (s *ConnectorScopeSubsetSuite) TestNoListIsRefused() {
 
 func (s *ConnectorScopeSubsetSuite) TestAScopeTheConnectorDoesNotListIsRefused() {
 	s.refused(map[string]any{"scopes": []string{"chat:write", "admin"}},
-		"validation failed: is not a scope of this connector: use one of the scopes the connector lists (body.scopes[1]: admin)",
-		map[string]string{"scopes.1": "is not a scope of this connector: use one of the scopes the connector lists"})
+		"validation failed: must be a scope that the connector lists (body.scopes[1]: admin)",
+		map[string]string{"scopes.1": "must be a scope that the connector lists"})
 }
 
 func (s *ConnectorScopeSubsetSuite) TestAScopeListedTwiceIsRefused() {
@@ -293,8 +293,8 @@ func (s *ConnectorScopeSubsetSuite) TestAScopeListedTwiceIsRefused() {
 // keep asking for its full list.
 func (s *ConnectorScopeSubsetSuite) TestAConnectorThatTakesNoSubsetRefusesOne() {
 	s.refusedAt("github", map[string]any{"scopes": []string{"repo"}},
-		`validation failed: the connector "github" asks for all of its scopes and takes no subset (body.scopes)`,
-		map[string]string{"scopes": `the connector "github" asks for all of its scopes and takes no subset`})
+		`validation failed: the connector with ID "github" does not take a subset of its scopes (body.scopes)`,
+		map[string]string{"scopes": `the connector with ID "github" does not take a subset of its scopes`})
 	s.False(s.connector("github").ScopesNarrowable)
 }
 

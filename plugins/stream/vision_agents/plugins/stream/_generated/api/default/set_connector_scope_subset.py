@@ -100,19 +100,18 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: ConnectorScopeSubsetRequest,
 ) -> Response[ConnectorScopeSubset | ErrorResponse]:
-    """Ask a connector's users for fewer scopes
+    """Set the scopes that a connector asks for
 
-     Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
-    both in this list and in the connection's grant. A consent made before keeps its grant until the
-    user connects again. Only a connector whose scopes_narrowable is true takes it.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for
+    all the scopes of the connector. A connection gets only the tools whose scopes are in this list and
+    in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of
+    the connector is false, or a scope is not a scope of the connector, the response is a 400. A client
+    device cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
-        body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
-            fewer than the connector lists.
+        body (ConnectorScopeSubsetRequest): The scopes to ask the users of an app for at a
+            connector.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -140,19 +139,18 @@ def sync(
     client: AuthenticatedClient | Client,
     body: ConnectorScopeSubsetRequest,
 ) -> ConnectorScopeSubset | ErrorResponse | None:
-    """Ask a connector's users for fewer scopes
+    """Set the scopes that a connector asks for
 
-     Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
-    both in this list and in the connection's grant. A consent made before keeps its grant until the
-    user connects again. Only a connector whose scopes_narrowable is true takes it.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for
+    all the scopes of the connector. A connection gets only the tools whose scopes are in this list and
+    in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of
+    the connector is false, or a scope is not a scope of the connector, the response is a 400. A client
+    device cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
-        body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
-            fewer than the connector lists.
+        body (ConnectorScopeSubsetRequest): The scopes to ask the users of an app for at a
+            connector.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -175,19 +173,18 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: ConnectorScopeSubsetRequest,
 ) -> Response[ConnectorScopeSubset | ErrorResponse]:
-    """Ask a connector's users for fewer scopes
+    """Set the scopes that a connector asks for
 
-     Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
-    both in this list and in the connection's grant. A consent made before keeps its grant until the
-    user connects again. Only a connector whose scopes_narrowable is true takes it.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for
+    all the scopes of the connector. A connection gets only the tools whose scopes are in this list and
+    in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of
+    the connector is false, or a scope is not a scope of the connector, the response is a 400. A client
+    device cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
-        body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
-            fewer than the connector lists.
+        body (ConnectorScopeSubsetRequest): The scopes to ask the users of an app for at a
+            connector.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -213,19 +210,18 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: ConnectorScopeSubsetRequest,
 ) -> ConnectorScopeSubset | ErrorResponse | None:
-    """Ask a connector's users for fewer scopes
+    """Set the scopes that a connector asks for
 
-     Sets the scopes that every later consent of the app's connections to the connector asks for, instead
-    of all the scopes the connector lists. Each connection is offered only the tools whose scopes are
-    both in this list and in the connection's grant. A consent made before keeps its grant until the
-    user connects again. Only a connector whose scopes_narrowable is true takes it.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for
+    all the scopes of the connector. A connection gets only the tools whose scopes are in this list and
+    in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of
+    the connector is false, or a scope is not a scope of the connector, the response is a 400. A client
+    device cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
-        body (ConnectorScopeSubsetRequest): The scopes an app asks its users for at a connector,
-            fewer than the connector lists.
+        body (ConnectorScopeSubsetRequest): The scopes to ask the users of an app for at a
+            connector.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

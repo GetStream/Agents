@@ -21,20 +21,20 @@ type DeleteConnectorScopeSubsetOutput struct{}
 // ConnectorScopeSubsetRequest is the body that sets the scopes an app asks its users for at
 // one connector.
 type ConnectorScopeSubsetRequest struct {
-	Scopes []string `json:"scopes" minItems:"1" uniqueItems:"true" nullable:"false" doc:"The scopes to ask each user for when they connect. Each one must be a scope of the connector, for example chat:write for slack."`
+	Scopes []string `json:"scopes" minItems:"1" uniqueItems:"true" nullable:"false" doc:"The scopes to ask each user for, such as chat:write for the connector slack."`
 }
 
 func (*ConnectorScopeSubsetRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The scopes an app asks its users for at a connector, fewer than the connector lists."
+	schema.Description = "The scopes to ask the users of an app for at a connector."
 	return schema
 }
 
 // ConnectorScopeSubset holds the scopes an app asks its users for at one connector.
 type ConnectorScopeSubset struct {
-	Scopes []string `json:"scopes" nullable:"false" doc:"The scopes each user is asked for when they connect, in the order the connector lists them."`
+	Scopes []string `json:"scopes" nullable:"false" doc:"The scopes that a consent asks for, in the order that the connector lists them."`
 }
 
 func (*ConnectorScopeSubset) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The scopes an app asks its users for at a connector."
+	schema.Description = "The scopes that a consent asks for at a connector."
 	return schema
 }

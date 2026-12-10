@@ -1180,7 +1180,7 @@ impl Client {
         )
         .await
     }
-    /// Ask a connector's users for fewer scopes
+    /// Set the scopes that a connector asks for
     ///
     /// `PUT /v1/agents/connectors/{id}/scopes` (`setConnectorScopeSubset`).
     pub async fn set_connector_scope_subset(
@@ -1197,7 +1197,7 @@ impl Client {
         )
         .await
     }
-    /// Ask a connector's users for all its scopes again
+    /// Reset the scopes that a connector asks for
     ///
     /// `DELETE /v1/agents/connectors/{id}/scopes` (`deleteConnectorScopeSubset`).
     pub async fn delete_connector_scope_subset(&self, id: &str) -> Result<()> {

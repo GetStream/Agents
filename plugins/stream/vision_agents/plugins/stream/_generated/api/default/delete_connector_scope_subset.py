@@ -88,13 +88,11 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[Any | ErrorResponse]:
-    """Ask a connector's users for all its scopes again
+    """Reset the scopes that a connector asks for
 
-     Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for
-    all the scopes the connector lists. A connection keeps the grant it has until the user connects
-    again.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes
+    of the connector again. A connection keeps its grant until the user connects again. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
@@ -123,13 +121,11 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
 ) -> Any | ErrorResponse | None:
-    """Ask a connector's users for all its scopes again
+    """Reset the scopes that a connector asks for
 
-     Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for
-    all the scopes the connector lists. A connection keeps the grant it has until the user connects
-    again.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes
+    of the connector again. A connection keeps its grant until the user connects again. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
@@ -153,13 +149,11 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[Any | ErrorResponse]:
-    """Ask a connector's users for all its scopes again
+    """Reset the scopes that a connector asks for
 
-     Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for
-    all the scopes the connector lists. A connection keeps the grant it has until the user connects
-    again.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes
+    of the connector again. A connection keeps its grant until the user connects again. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.
@@ -186,13 +180,11 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
 ) -> Any | ErrorResponse | None:
-    """Ask a connector's users for all its scopes again
+    """Reset the scopes that a connector asks for
 
-     Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for
-    all the scopes the connector lists. A connection keeps the grant it has until the user connects
-    again.
-
-    Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+     Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes
+    of the connector again. A connection keeps its grant until the user connects again. A client device
+    cannot call it.
 
     Args:
         id (str): The ID of the connector, such as slack.

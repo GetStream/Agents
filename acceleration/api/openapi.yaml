@@ -3648,7 +3648,7 @@ components:
           nullable: true
           type: array
         scope_subset:
-          description: The scopes that the app asks its users for. Set them with PUT /v1/agents/connectors/{id}/scopes. Only a get of one connector returns it. It is absent if the app asks for all the scopes of the connector.
+          description: The scopes that a consent asks for. Only a get of one connector returns it. It is absent if a consent asks for all the scopes of the connector.
           items:
             type: string
           readOnly: true
@@ -3660,7 +3660,7 @@ components:
           nullable: true
           type: array
         scopes_narrowable:
-          description: If true, the app can ask its users for only some of the scopes of the connector. Set them with PUT /v1/agents/connectors/{id}/scopes.
+          description: If true, the app can set the scopes that a consent asks for, with PUT /v1/agents/connectors/{id}/scopes.
           readOnly: true
           type: boolean
         sensitive:
@@ -4220,10 +4220,10 @@ components:
         - hosts
       type: object
     ConnectorScopeSubset:
-      description: The scopes an app asks its users for at a connector.
+      description: The scopes that a consent asks for at a connector.
       properties:
         scopes:
-          description: The scopes each user is asked for when they connect, in the order the connector lists them.
+          description: The scopes that a consent asks for, in the order that the connector lists them.
           items:
             type: string
           type: array
@@ -4231,10 +4231,10 @@ components:
         - scopes
       type: object
     ConnectorScopeSubsetRequest:
-      description: The scopes an app asks its users for at a connector, fewer than the connector lists.
+      description: The scopes to ask the users of an app for at a connector.
       properties:
         scopes:
-          description: The scopes to ask each user for when they connect. Each one must be a scope of the connector, for example chat:write for slack.
+          description: The scopes to ask each user for, such as chat:write for the connector slack.
           items:
             type: string
           minItems: 1
@@ -17620,10 +17620,7 @@ paths:
       summary: Create or update a provider app
   /v1/agents/connectors/{id}/scopes:
     delete:
-      description: |-
-        Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
-
-        Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+      description: Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.
       operationId: deleteConnectorScopeSubset
       parameters:
         - description: The ID of the connector, such as slack.
@@ -17635,7 +17632,7 @@ paths:
             type: string
       responses:
         "204":
-          description: Consents ask for all the connector's scopes
+          description: A consent asks for all the scopes
           headers:
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
@@ -17659,12 +17656,9 @@ paths:
           $ref: '#/components/responses/InternalError'
         "503":
           $ref: '#/components/responses/Unavailable'
-      summary: Ask a connector's users for all its scopes again
+      summary: Reset the scopes that a connector asks for
     put:
-      description: |-
-        Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-
-        Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+      description: Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
       operationId: setConnectorScopeSubset
       parameters:
         - description: The ID of the connector, such as slack.
@@ -17686,7 +17680,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ConnectorScopeSubset'
-          description: The scopes the app asks for
+          description: The scopes that a consent asks for
           headers:
             X-Stream-Balance-Micros:
               $ref: '#/components/headers/X-Stream-Balance-Micros'
@@ -17710,7 +17704,7 @@ paths:
           $ref: '#/components/responses/InternalError'
         "503":
           $ref: '#/components/responses/Unavailable'
-      summary: Ask a connector's users for fewer scopes
+      summary: Set the scopes that a connector asks for
   /v1/agents/connectors/events/{connector_id}:
     post:
       description: Receives the events that a provider sends for a built-in connector, for example the tokens_revoked and app_uninstalled events that Slack sends to the Request URL of the Slack app of the operator. The router checks each request with the verifier of the connector manifest (channel.verifier) and the secret of the operator. A request without a valid signature changes nothing. The router answers a URL verification with its challenge as text/plain. If an event ends a grant, the connections of that provider account that the app of the operator connected go to needs_reauthorization, except connections that connected after the event. The router writes each message that an agent answers into the thread channel of its external thread in Stream Chat, and drops a message that the provider sends again. The body must be 256 KiB or smaller. It has no authentication. Only the provider calls it.

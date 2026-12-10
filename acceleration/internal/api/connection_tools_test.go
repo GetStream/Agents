@@ -1019,7 +1019,7 @@ func (s *ConnectionToolsSuite) TestAToolOutsideTheSubsetIsRefusedWithTheScopesTo
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered))
 	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
-	s.Equal(`the tool "fail" needs scopes the app does not ask its users for ("channels:read", "groups:read"): `+
+	s.Equal(`the tool "fail" needs scopes that the app does not ask for ("channels:read", "groups:read"): `+
 		"add them with PUT "+path, answered.Error.Message)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path,
 		map[string]any{"scopes": []string{"chat:write", "channels:read", "groups:read"}}, nil))

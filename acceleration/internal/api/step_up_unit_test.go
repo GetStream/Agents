@@ -98,7 +98,7 @@ func (s *SteppedUpSuite) TestAStepUpPartlyOutsideTheSubsetAsksOnlyForTheScopesIn
 func (s *SteppedUpSuite) TestAStepUpWhoseInsidePartIsGrantedAlreadyIsRefusedNamingTheScopesOutside() {
 	for _, union := range []bool{false, true} {
 		manifest, subset := s.subsetted(union)
-		s.connection.ConnectorID = "slack"
+		s.connection.ID, s.connection.ConnectorID = "conn_1", "slack"
 
 		_, err := steppedUp(manifest, s.connection,
 			core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "files:read"}}, subset)
@@ -107,7 +107,7 @@ func (s *SteppedUpSuite) TestAStepUpWhoseInsidePartIsGrantedAlreadyIsRefusedNami
 		s.Require().True(ok, "union %v: %v", union, err)
 		s.Equal(ErrorTypeConflict, refusal.Type, union)
 		s.Equal(codeScopeSubsetOutdated, refusal.Code, union)
-		s.Equal(`the provider asked for scopes the app does not ask its users for ("channels:history"): `+
+		s.Equal(`the connection with ID "conn_1" needs scopes that the app does not ask for ("channels:history"): `+
 			"add them with PUT /v1/agents/connectors/slack/scopes", refusal.Message, union)
 	}
 }
@@ -137,7 +137,7 @@ func (s *SteppedUpSuite) TestAUnionStepUpAsksForNothingOutsideTheSubset() {
 
 func (s *SteppedUpSuite) TestAStepUpWhollyOutsideTheSubsetIsRefusedNamingTheScopes() {
 	manifest, subset := s.subsetted(false)
-	s.connection.ConnectorID = "slack"
+	s.connection.ID, s.connection.ConnectorID = "conn_1", "slack"
 
 	_, err := steppedUp(manifest, s.connection,
 		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "groups:history"}}, subset)
@@ -146,7 +146,7 @@ func (s *SteppedUpSuite) TestAStepUpWhollyOutsideTheSubsetIsRefusedNamingTheScop
 	s.Require().True(ok, "%v", err)
 	s.Equal(ErrorTypeConflict, refusal.Type)
 	s.Equal(codeScopeSubsetOutdated, refusal.Code)
-	s.Equal(`the provider asked for scopes the app does not ask its users for ("channels:history", "groups:history"): `+
+	s.Equal(`the connection with ID "conn_1" needs scopes that the app does not ask for ("channels:history", "groups:history"): `+
 		"add them with PUT /v1/agents/connectors/slack/scopes", refusal.Message)
 }
 
@@ -177,7 +177,7 @@ func (s *SteppedUpSuite) TestAStepUpPartlyOutsideTheSubsetAsksForEveryScopeInsid
 func (s *SteppedUpSuite) TestAStepUpWhoseInsideScopeIsCoveredByAGrantedOneIsRefused() {
 	manifest, subset := s.subsetted(false)
 	manifest.Scopes.CoveredBy = map[string][]string{"files:read": {"files:all"}}
-	s.connection.ConnectorID = "slack"
+	s.connection.ID, s.connection.ConnectorID = "conn_1", "slack"
 	s.connection.GrantedScopes = []string{"files:all"}
 
 	_, err := steppedUp(manifest, s.connection,

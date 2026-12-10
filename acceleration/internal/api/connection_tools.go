@@ -747,7 +747,7 @@ func toolOutsideSubset(manifest core.ResolvedManifest, connectorID string, subse
 			continue
 		}
 		if outside := rule.UnaskedScopes(asked, name); len(outside) > 0 {
-			return scopeSubsetOutdated(fmt.Sprintf("the tool %q needs scopes the app does not ask its users for (%s): add them with %s",
+			return scopeSubsetOutdated(fmt.Sprintf("the tool %q needs scopes that the app does not ask for (%s): add them with %s",
 				quote.Value(name), quotedList(outside), scopesOperation(connectorID)))
 		}
 	}

@@ -76,11 +76,10 @@ class Connector:
             connector, sorted by config name and then alias. A forced delete does not change them, so read them before a
             forced delete. Only a get of one connector returns it, not the list. It is absent if no agent config binds the
             connector.
-        scope_subset (list[str] | Unset): The scopes that the app asks its users for. Set them with PUT
-            /v1/agents/connectors/{id}/scopes. Only a get of one connector returns it. It is absent if the app asks for all
-            the scopes of the connector.
-        scopes_narrowable (bool | Unset): If true, the app can ask its users for only some of the scopes of the
-            connector. Set them with PUT /v1/agents/connectors/{id}/scopes.
+        scope_subset (list[str] | Unset): The scopes that a consent asks for. Only a get of one connector returns it. It
+            is absent if a consent asks for all the scopes of the connector.
+        scopes_narrowable (bool | Unset): If true, the app can set the scopes that a consent asks for, with PUT
+            /v1/agents/connectors/{id}/scopes.
     """
 
     channel: bool

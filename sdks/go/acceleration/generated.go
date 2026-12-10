@@ -6062,13 +6062,13 @@ type Connector struct {
 	// Schemes The auth schemes that a connection can use, for example oauth2_code.
 	Schemes *[]string `json:"schemes"`
 
-	// ScopeSubset The scopes that the app asks its users for. Set them with PUT /v1/agents/connectors/{id}/scopes. Only a get of one connector returns it. It is absent if the app asks for all the scopes of the connector.
+	// ScopeSubset The scopes that a consent asks for. Only a get of one connector returns it. It is absent if a consent asks for all the scopes of the connector.
 	ScopeSubset *[]string `json:"scope_subset,omitempty"`
 
 	// Scopes The scopes that a consent requests.
 	Scopes *[]string `json:"scopes"`
 
-	// ScopesNarrowable If true, the app can ask its users for only some of the scopes of the connector. Set them with PUT /v1/agents/connectors/{id}/scopes.
+	// ScopesNarrowable If true, the app can set the scopes that a consent asks for, with PUT /v1/agents/connectors/{id}/scopes.
 	ScopesNarrowable *bool `json:"scopes_narrowable,omitempty"`
 
 	// Sensitive If true, the tools of the connector read private data. It is present only for a custom connector.
@@ -6408,15 +6408,15 @@ type ConnectorSandbox struct {
 	Hosts []string `json:"hosts"`
 }
 
-// ConnectorScopeSubset The scopes an app asks its users for at a connector.
+// ConnectorScopeSubset The scopes that a consent asks for at a connector.
 type ConnectorScopeSubset struct {
-	// Scopes The scopes each user is asked for when they connect, in the order the connector lists them.
+	// Scopes The scopes that a consent asks for, in the order that the connector lists them.
 	Scopes []string `json:"scopes"`
 }
 
-// ConnectorScopeSubsetRequest The scopes an app asks its users for at a connector, fewer than the connector lists.
+// ConnectorScopeSubsetRequest The scopes to ask the users of an app for at a connector.
 type ConnectorScopeSubsetRequest struct {
-	// Scopes The scopes to ask each user for when they connect. Each one must be a scope of the connector, for example chat:write for slack.
+	// Scopes The scopes to ask each user for, such as chat:write for the connector slack.
 	Scopes []string `json:"scopes"`
 }
 
@@ -15000,31 +15000,25 @@ type ClientInterface interface {
 	// Corresponds with PUT /v1/agents/connectors/{id}/provider-app (the `SetConnectorProviderApp` operationId).
 	SetConnectorProviderApp(ctx context.Context, id string, body SetConnectorProviderAppJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// DeleteConnectorScopeSubset Ask a connector's users for all its scopes again
+	// DeleteConnectorScopeSubset Reset the scopes that a connector asks for
 	//
-	// Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
-	//
-	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+	// Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.
 	//
 	// Corresponds with DELETE /v1/agents/connectors/{id}/scopes (the `DeleteConnectorScopeSubset` operationId).
 	DeleteConnectorScopeSubset(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetConnectorScopeSubsetWithBody Ask a connector's users for fewer scopes
+	// SetConnectorScopeSubsetWithBody Set the scopes that a connector asks for
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-	//
-	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+	// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /v1/agents/connectors/{id}/scopes (the `SetConnectorScopeSubset` operationId).
 	SetConnectorScopeSubsetWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// SetConnectorScopeSubset Ask a connector's users for fewer scopes
+	// SetConnectorScopeSubset Set the scopes that a connector asks for
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-	//
-	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+	// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -19170,11 +19164,9 @@ func (c *Client) SetConnectorProviderApp(ctx context.Context, id string, body Se
 	return c.Client.Do(req)
 }
 
-// DeleteConnectorScopeSubset Ask a connector's users for all its scopes again
+// DeleteConnectorScopeSubset Reset the scopes that a connector asks for
 //
-// Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
-//
-// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+// Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.
 //
 // Corresponds with DELETE /v1/agents/connectors/{id}/scopes (the `DeleteConnectorScopeSubset` operationId).
 func (c *Client) DeleteConnectorScopeSubset(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -19189,11 +19181,9 @@ func (c *Client) DeleteConnectorScopeSubset(ctx context.Context, id string, reqE
 	return c.Client.Do(req)
 }
 
-// SetConnectorScopeSubsetWithBody Ask a connector's users for fewer scopes
+// SetConnectorScopeSubsetWithBody Set the scopes that a connector asks for
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-//
-// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 //
 // Takes any type of body and a specified content type.
 //
@@ -19210,11 +19200,9 @@ func (c *Client) SetConnectorScopeSubsetWithBody(ctx context.Context, id string,
 	return c.Client.Do(req)
 }
 
-// SetConnectorScopeSubset Ask a connector's users for fewer scopes
+// SetConnectorScopeSubset Set the scopes that a connector asks for
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-//
-// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -38339,33 +38327,27 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PUT /v1/agents/connectors/{id}/provider-app (the `SetConnectorProviderApp` operationId).
 	SetConnectorProviderAppWithResponse(ctx context.Context, id string, body SetConnectorProviderAppJSONRequestBody, reqEditors ...RequestEditorFn) (*SetConnectorProviderAppResponse, error)
 
-	// DeleteConnectorScopeSubsetWithResponse Ask a connector's users for all its scopes again
+	// DeleteConnectorScopeSubsetWithResponse Reset the scopes that a connector asks for
 	//
-	// Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
-	//
-	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+	// Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with DELETE /v1/agents/connectors/{id}/scopes (the `DeleteConnectorScopeSubset` operationId).
 	DeleteConnectorScopeSubsetWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*DeleteConnectorScopeSubsetResponse, error)
 
-	// SetConnectorScopeSubsetWithBodyWithResponse Ask a connector's users for fewer scopes
+	// SetConnectorScopeSubsetWithBodyWithResponse Set the scopes that a connector asks for
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-	//
-	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+	// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /v1/agents/connectors/{id}/scopes (the `SetConnectorScopeSubset` operationId).
 	SetConnectorScopeSubsetWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*SetConnectorScopeSubsetResponse, error)
 
-	// SetConnectorScopeSubsetWithResponse Ask a connector's users for fewer scopes
+	// SetConnectorScopeSubsetWithResponse Set the scopes that a connector asks for
 	//
-	// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-	//
-	// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+	// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -70690,11 +70672,9 @@ func (c *ClientWithResponses) SetConnectorProviderAppWithResponse(ctx context.Co
 	return ParseSetConnectorProviderAppResponse(rsp)
 }
 
-// DeleteConnectorScopeSubsetWithResponse Ask a connector's users for all its scopes again
+// DeleteConnectorScopeSubsetWithResponse Reset the scopes that a connector asks for
 //
-// Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
-//
-// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+// Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -70707,11 +70687,9 @@ func (c *ClientWithResponses) DeleteConnectorScopeSubsetWithResponse(ctx context
 	return ParseDeleteConnectorScopeSubsetResponse(rsp)
 }
 
-// SetConnectorScopeSubsetWithBodyWithResponse Ask a connector's users for fewer scopes
+// SetConnectorScopeSubsetWithBodyWithResponse Set the scopes that a connector asks for
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-//
-// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -70724,11 +70702,9 @@ func (c *ClientWithResponses) SetConnectorScopeSubsetWithBodyWithResponse(ctx co
 	return ParseSetConnectorScopeSubsetResponse(rsp)
 }
 
-// SetConnectorScopeSubsetWithResponse Ask a connector's users for fewer scopes
+// SetConnectorScopeSubsetWithResponse Set the scopes that a connector asks for
 //
-// Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection is offered only the tools whose scopes are both in this list and in the connection's grant. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
-//
-// Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+// Sets the scopes that a consent at the connector asks each user for. By default, a consent asks for all the scopes of the connector. A connection gets only the tools whose scopes are in this list and in its grant. A connection keeps its grant until the user connects again. If scopes_narrowable of the connector is false, or a scope is not a scope of the connector, the response is a 400. A client device cannot call it.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //

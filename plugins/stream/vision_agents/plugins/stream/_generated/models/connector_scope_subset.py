@@ -11,10 +11,10 @@ T = TypeVar("T", bound="ConnectorScopeSubset")
 
 @_attrs_define
 class ConnectorScopeSubset:
-    """The scopes an app asks its users for at a connector.
+    """The scopes that a consent asks for at a connector.
 
     Attributes:
-        scopes (list[str]): The scopes each user is asked for when they connect, in the order the connector lists them.
+        scopes (list[str]): The scopes that a consent asks for, in the order that the connector lists them.
     """
 
     scopes: list[str]

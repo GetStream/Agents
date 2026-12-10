@@ -9,12 +9,12 @@ namespace GetStream\VisionAgents\Generated;
 use GetStream\VisionAgents\Json;
 
 /**
- * The scopes an app asks its users for at a connector.
+ * The scopes that a consent asks for at a connector.
  */
 final readonly class ConnectorScopeSubset
 {
     public function __construct(
-        // The scopes each user is asked for when they connect, in the order the connector lists them.
+        // The scopes that a consent asks for, in the order that the connector lists them.
         /** @var list<string> */
         public array $scopes,
     ) {

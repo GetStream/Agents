@@ -21,12 +21,11 @@ var _ endpoint.Controller[*payload.DeleteConnectorScopeSubsetInput, *payload.Del
 func (DeleteConnectorScopeSubset) Spec() endpoint.Spec {
 	return endpoint.Spec{
 		Name:    "deleteConnectorScopeSubset",
-		Summary: "Ask a connector's users for all its scopes again",
-		Description: "Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the " +
-			"scopes the connector lists. A connection keeps the grant it has until the user connects again.\n\n" +
-			"Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.",
+		Summary: "Reset the scopes that a connector asks for",
+		Description: "Removes the scopes that PUT /v1/agents/connectors/{id}/scopes set. A consent asks for all the scopes " +
+			"of the connector again. A connection keeps its grant until the user connects again. A client device cannot call it.",
 		Status:            http.StatusNoContent,
-		StatusDescription: "Consents ask for all the connector's scopes",
+		StatusDescription: "A consent asks for all the scopes",
 		Errors: map[int]string{
 			http.StatusBadRequest:   "",
 			http.StatusUnauthorized: "",

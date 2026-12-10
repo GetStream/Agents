@@ -1131,7 +1131,7 @@ func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {
 func (s *ManifestSuite) TestANarrowablePolicyWithoutAListIsRejected() {
 	_, err := ParseManifest(minimal("scopes:\n  narrowable: true\n"))
 
-	s.ErrorContains(err, "scopes.narrowable: needs scopes.list to choose from")
+	s.ErrorContains(err, "scopes.narrowable: must be false if scopes.list is empty")
 }
 
 // coveredSource is a manifest asking for files.readonly and files.all, whose create_file needs

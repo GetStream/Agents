@@ -590,7 +590,7 @@ func askedScopes(connectorID string, scopes core.ScopePolicy, subset []string) (
 	// asks for nothing gets a token for nothing. A connector that lists no scope asks for none.
 	if subset != nil && len(asked.List) == 0 {
 		return core.ScopePolicy{}, scopeSubsetOutdated(fmt.Sprintf(
-			"the app's scopes for the connector %q name none of the scopes it lists now: set them again with %s",
+			"the connector with ID %q lists none of the scopes that the app asks for: set them again with %s",
 			quote.Value(connectorID), scopesOperation(connectorID)))
 	}
 	return asked, nil
@@ -634,8 +634,8 @@ func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnect
 			})
 			if len(ungranted) == 0 {
 				return core.ResolvedManifest{}, scopeSubsetOutdated(fmt.Sprintf(
-					"the provider asked for scopes the app does not ask its users for (%s): add them with %s",
-					quotedList(outside), scopesOperation(connection.ConnectorID)))
+					"the connection with ID %q needs scopes that the app does not ask for (%s): add them with %s",
+					quote.Value(connection.ID), quotedList(outside), scopesOperation(connection.ConnectorID)))
 			}
 			if !manifest.Scopes.StepUpUnion {
 				scopes = ungranted

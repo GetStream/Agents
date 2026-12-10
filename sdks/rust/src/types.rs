@@ -4120,13 +4120,13 @@ pub struct Connector {
     ///The auth schemes that a connection can use, for example oauth2_code.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub schemes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    ///The scopes that the app asks its users for. Set them with PUT /v1/agents/connectors/{id}/scopes. Only a get of one connector returns it. It is absent if the app asks for all the scopes of the connector.
+    ///The scopes that a consent asks for. Only a get of one connector returns it. It is absent if a consent asks for all the scopes of the connector.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scope_subset: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
     ///The scopes that a consent requests.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub scopes: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    ///If true, the app can ask its users for only some of the scopes of the connector. Set them with PUT /v1/agents/connectors/{id}/scopes.
+    ///If true, the app can set the scopes that a consent asks for, with PUT /v1/agents/connectors/{id}/scopes.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub scopes_narrowable: ::std::option::Option<bool>,
     ///If true, the tools of the connector read private data. It is present only for a custom connector.
@@ -4855,16 +4855,16 @@ pub struct ConnectorSandbox {
     ///The hosts that can get the credential. Each item is a host, or *. followed by a domain. The second form matches the domain and all names under it.
     pub hosts: ::std::vec::Vec<::std::string::String>,
 }
-///The scopes an app asks its users for at a connector.
+///The scopes that a consent asks for at a connector.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ConnectorScopeSubset {
-    ///The scopes each user is asked for when they connect, in the order the connector lists them.
+    ///The scopes that a consent asks for, in the order that the connector lists them.
     pub scopes: ::std::vec::Vec<::std::string::String>,
 }
-///The scopes an app asks its users for at a connector, fewer than the connector lists.
+///The scopes to ask the users of an app for at a connector.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct ConnectorScopeSubsetRequest {
-    ///The scopes to ask each user for when they connect. Each one must be a scope of the connector, for example chat:write for slack.
+    ///The scopes to ask each user for, such as chat:write for the connector slack.
     pub scopes: ::std::vec::Vec<::std::string::String>,
 }
 ///The setup at the provider before the first consent.

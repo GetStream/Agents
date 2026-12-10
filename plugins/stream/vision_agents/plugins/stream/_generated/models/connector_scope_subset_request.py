@@ -11,11 +11,10 @@ T = TypeVar("T", bound="ConnectorScopeSubsetRequest")
 
 @_attrs_define
 class ConnectorScopeSubsetRequest:
-    """The scopes an app asks its users for at a connector, fewer than the connector lists.
+    """The scopes to ask the users of an app for at a connector.
 
     Attributes:
-        scopes (list[str]): The scopes to ask each user for when they connect. Each one must be a scope of the
-            connector, for example chat:write for slack.
+        scopes (list[str]): The scopes to ask each user for, such as chat:write for the connector slack.
     """
 
     scopes: list[str]
