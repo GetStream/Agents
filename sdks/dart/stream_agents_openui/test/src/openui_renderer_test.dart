@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/stream_agents_openui.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import 'openui_test_app.dart';
 
@@ -281,17 +281,17 @@ void main() {
     group('theme', () {
       const brand = Color(0xFF8E24AA);
       const program = 'root = Card([Buttons([Button("Send", @ToAssistant("Send"))])])';
-      Color? buttonColor(WidgetTester tester) =>
-          tester.widget<FilledButton>(find.byType(FilledButton)).style!.backgroundColor!.resolve({});
+      Color buttonColor(WidgetTester tester) =>
+          StreamTheme.of(tester.element(find.byType(StreamButton))).colorScheme.accentPrimary;
 
-      Future<void> pumpUnder(WidgetTester tester, OpenUIRenderer renderer, ThemeData appTheme) async {
+      Future<void> pumpUnder(WidgetTester tester, OpenUIRenderer renderer, AITheme aiTheme) async {
         final engine = renderer.createEngine(_Host());
         addTearDown(engine.dispose);
-        await tester.pumpWidget(testApp(engine.view(_doc(program), 'r1')!, appTheme: appTheme));
+        await tester.pumpWidget(testApp(engine.view(_doc(program), 'r1')!, aiTheme: aiTheme));
       }
 
       testWidgets("draws with the app's AITheme without a theme of its own", (tester) async {
-        await pumpUnder(tester, OpenUIRenderer(), AITheme.brand(primary: brand).toThemeData());
+        await pumpUnder(tester, OpenUIRenderer(), AITheme.brand(primary: brand));
 
         expect(buttonColor(tester), brand);
       });
@@ -301,7 +301,7 @@ void main() {
         await pumpUnder(
           tester,
           OpenUIRenderer(theme: OpenUIThemeData(accent: red)),
-          AITheme.brand(primary: brand).toThemeData(),
+          AITheme.brand(primary: brand),
         );
 
         expect(buttonColor(tester), red);
@@ -346,7 +346,7 @@ void main() {
       addTearDown(engine.dispose);
       await _pump(tester, engine, _doc('root = Stack([Button("", @ToAssistant("Next"))])'));
 
-      await tester.tap(find.byType(OpenUIButton).first);
+      await tester.tap(find.byType(StreamButton).first);
 
       expect(host.sent.single.label, 'Continue');
       expect(host.sent.single.payload, {'message': 'Next'});
@@ -359,7 +359,7 @@ void main() {
       final view = engine.view(_doc('root = Stack([Button("", @ToAssistant("Next"))])'), 'r1')!;
       await tester.pumpWidget(testApp(OpenUITranslationsScope(translations: const _Dutch(), child: view)));
 
-      await tester.tap(find.byType(OpenUIButton).first);
+      await tester.tap(find.byType(StreamButton).first);
 
       expect(host.sent.single.label, 'Doorgaan');
     });
@@ -380,7 +380,7 @@ void main() {
       await tester.pumpWidget(app(const DefaultOpenUITranslations()));
       await tester.pumpWidget(app(const _Dutch()));
 
-      await tester.tap(find.byType(OpenUIButton).first);
+      await tester.tap(find.byType(StreamButton).first);
 
       expect(host.sent.single.label, 'Doorgaan');
     });

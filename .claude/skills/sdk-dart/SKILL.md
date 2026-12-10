@@ -31,8 +31,10 @@ sdks/dart/stream_agents_ui     Flutter text/chat SDK (re-exports stream_agents_c
                                                 generative_ui/: the host (AIUIHost, AIUIView)
                                (zero WebRTC / voice UI / Stream Video / stream_chat_flutter_ai /
                                 stream_core_flutter deps; exposes minimal lib/internal.dart)
-sdks/dart/stream_agents_a2ui   A2UI 1.0 renderer (A2UIRenderer), on stream_agents_ui and a2ui_core
-sdks/dart/stream_agents_openui OpenUI Lang 1.0 renderer (OpenUIRenderer), on stream_agents_ui;
+sdks/dart/stream_agents_a2ui   A2UI 1.0 renderer (A2UIRenderer), on stream_agents_ui, a2ui_core
+                               and Stream's design system (stream_core_flutter)
+sdks/dart/stream_agents_openui OpenUI Lang 1.0 renderer (OpenUIRenderer), on stream_agents_ui and
+                               Stream's design system (stream_core_flutter, stream_core);
                                its chart components in lib/src/chart (fl_chart)
 sdks/dart/stream_agents_a2ui_conformance    unpublished: A2UI's upstream suites @ b3ac429
 sdks/dart/stream_agents_openui_conformance  unpublished: OpenUI Lang's spec and generated fixtures
@@ -61,9 +63,10 @@ CI and the release) enforces:
 4. Across areas, only through the area's barrel (`package:<pkg>/src/<area>/<area>.dart`); inside
    one, relative imports.
 5. Each renderer (and its conformance package) reaches `stream_agents_ui` only through its barrel
-   and `internal.dart`, and never imports `stream_chat_flutter_ai*`, `stream_core_flutter`,
-   `stream_core`, `stream_chat`, `stream_video_flutter`, `stream_agents_voice` or the other
-   renderer. `a2ui_core` and `json_schema_builder` are `stream_agents_a2ui/core`'s; `fl_chart` is
+   and `internal.dart`, and never imports `stream_chat_flutter_ai*`, `stream_chat`,
+   `stream_video_flutter`, `stream_agents_voice` or the other renderer. The renderers, and only
+   they, use Stream's design system (`stream_core_flutter`, `stream_core`); `stream_agents_ui` and
+   `stream_agents_voice` refuse both. `a2ui_core` and `json_schema_builder` are `stream_agents_a2ui/core`'s; `fl_chart` is
    `stream_agents_openui/chart`'s, an area that imports nothing else from its package, so it can
    move to `stream_agents_ui` later without a breaking change.
 6. `stream_chat` is `stream_agents_ui/chat`'s; `connectivity_plus` is `stream_agents_ui/flutter`'s;
@@ -422,17 +425,21 @@ the renderers, as Kotlin's `ui.internal` does; nothing else of `src/` is theirs 
 `stream_chat_flutter_ai_openui` 0.3.0 (`GetStream/stream-chat-flutter-ai` at `01fa8b1f`), copied with
 `cp -R`, with their public names unchanged. Each package's `DEVELOPMENT.md`
 names the source commit and lists every file that differs from it and why (host rewiring, the
-control kit, the theme); a change to a copied file adds it there. The Stream design system is gone:
-each renderer has a private Material 3 control kit (described in its `DEVELOPMENT.md`), and the two
-share nothing with each other. Golden tests were removed on purpose.
+link rule, the brand bridge, the charts); a change to a copied file adds it there. The components
+are drawn with Stream's design system (`stream_core_flutter`: `StreamButton`, `StreamTextInput`,
+`StreamCheckbox`, `StreamSheetRoute`, `StreamNetworkImage`, `context.streamIcons`, ...), as in the
+source, so an app's `StreamComponentFactory` builders apply; OpenUI's `@Sort` uses `stream_core`'s
+`normalizeStringForSort`. The two renderers share nothing with each other. Golden tests were
+removed on purpose.
 
-**Theme.** A card takes its look from `AITheme`: `A2UIThemeData.fromAITheme(AITheme, ThemeData)`
-and `OpenUIThemeData.fromAITheme(...)`, the counterparts of Swift's `A2UITheme+AIAppearance` and
-`OpenUITheme(appearance:)`, fill every field, and an `A2UITheme` / `OpenUITheme` (or the renderer's
-`theme:`) overrides what it sets. Accent and on-accent are `primaryColor` / `onPrimaryColor`; text,
-secondary and tertiary text, surface, subtle surface, border, error, success and warning are the
-`AITheme` colours of the same name; the body is `assistantTextStyle`, the other styles the Material
-`TextTheme`; radii and spacing are those of `stream_agents_ui`'s own cards. Dark mode follows.
+**Theme.** A card's defaults come from the app's `StreamTheme` (or the design system's light or
+dark default), with the colours the app's `AITheme` sets over it: `a2uiStreamThemeOf` /
+`openUIStreamThemeOf` in each renderer's `*_stream_theme.dart`. Accent and on-accent are
+`primaryColor` / `onPrimaryColor`; a card is `surfaceSubtleColor` and what is set into it
+`surfaceColor`; text, border, error, success and warning are the `AITheme` colours of the same
+name; text styles, radii and spacing stay the Stream theme's. An `A2UITheme` / `OpenUITheme` (or
+the renderer's `theme:`) overrides any value. Dark mode follows. (GetStream/Agents#3277 is the
+alternative without the design system: Material 3 control kits and `fromAITheme`.)
 
 **Conformance.** `stream_agents_a2ui_conformance` (A2UI's upstream suites at `b3ac429`) and
 `stream_agents_openui_conformance` (the OpenUI Lang spec and 3.4 MB of generated fixtures) are
@@ -562,8 +569,9 @@ Reject it if it:
   a question again beyond the one `interrupted` re-ask;
 - treats an unknown frame as fatal;
 - uses the `StreamVideo` singleton factory;
-- imports `stream_chat_flutter_ai`, `stream_core_flutter`, or WebRTC into `stream_agents_ui` (or
-  `stream_chat_flutter_ai` / `stream_core_flutter` into `stream_agents_voice` or a renderer);
+- imports `stream_chat_flutter_ai`, `stream_core_flutter`, `stream_core`, or WebRTC into
+  `stream_agents_ui` (or `stream_chat_flutter_ai` / `stream_core_flutter` into `stream_agents_voice`,
+  or `stream_chat_flutter_ai` into a renderer);
 - changes a renderer's copied file without listing it in that package's `DEVELOPMENT.md`, or
-  shares a control between the two renderers;
+  shares code between the two renderers;
 - mocks, or asserts that a method was called.

@@ -1,10 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:meta/meta.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_agents_ui/internal.dart' show AINetworkImage;
 import 'package:stream_agents_ui/stream_agents_ui.dart' show AIMarkdownBody, AITheme;
+import 'package:stream_core_flutter/core.dart';
 
 /// How opaque the accent is where it highlights something, such as a chosen
 /// chip, a slider's overlay or a list's marker.
@@ -284,14 +283,14 @@ class OpenUIRemoteImage extends StatelessWidget {
     final label = alt ?? '';
     final child = url == null
         ? _Placeholder(alt: label)
-        : AINetworkImage(
+        : StreamNetworkImage(
             url.toString(),
             fit: fit,
             width: double.infinity,
             height: double.infinity,
             cacheWidth: openUIDecodeWidth(context, extent: extent, fit: fit),
-            loadingBuilder: (context) => _Placeholder(alt: label, loading: true),
-            errorBuilder: (context, error, stackTrace) => _Placeholder(alt: label),
+            placeholderBuilder: (context) => _Placeholder(alt: label, loading: true),
+            errorBuilder: (context, error, retry) => _Placeholder(alt: label),
           );
     if (label.isEmpty) return ExcludeSemantics(child: child);
     return Semantics(image: true, label: label, excludeSemantics: true, child: child);
@@ -339,12 +338,12 @@ class _Placeholder extends StatelessWidget {
         child: Padding(
           padding: EdgeInsets.all(theme.sSpacing),
           child: loading
-              ? const OpenUISpinner()
+              ? StreamLoadingSpinner()
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   spacing: theme.xsSpacing,
                   children: [
-                    Icon(Icons.image_outlined, color: theme.tertiaryText),
+                    Icon(context.streamIcons.image, color: theme.tertiaryText),
                     if (alt.isNotEmpty)
                       Text(
                         alt,

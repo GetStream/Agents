@@ -2,25 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
-import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart' show AIMarkdownBody;
+import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../openui_test_app.dart';
 
 void main() {
-  for (final (name, appTheme) in [('light', lightAppTheme), ('dark', darkAppTheme)]) {
+  for (final (name, stream) in [('light', StreamTheme.light()), ('dark', StreamTheme.dark())]) {
     group('drawn with the theme ($name)', () {
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), appTheme);
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), stream);
 
       testWidgets('Card is a bordered surface as wide as its space, with its children in a column', (tester) async {
         final runtime = testRuntime();
         addTearDown(runtime.dispose);
-        await pumpOpenUI(
-          tester,
-          runtime,
-          appTheme: appTheme,
-          program: 'root = Card([CardHeader("A"), CardHeader("B")])',
-        );
+        await pumpOpenUI(tester, runtime, stream: stream, program: 'root = Card([CardHeader("A"), CardHeader("B")])');
 
         final box = find.byType(DecoratedBox).first;
         final decoration = tester.widget<DecoratedBox>(box).decoration as BoxDecoration;
@@ -39,7 +34,7 @@ void main() {
       testWidgets('CardHeader draws its title and subtitle in their styles', (tester) async {
         final runtime = testRuntime();
         addTearDown(runtime.dispose);
-        await pumpOpenUI(tester, runtime, appTheme: appTheme, program: 'root = Card([CardHeader("Title", "Sub")])');
+        await pumpOpenUI(tester, runtime, stream: stream, program: 'root = Card([CardHeader("Title", "Sub")])');
 
         final title = _styleOf(tester, 'Title');
         expect(title.color, theme.text);
@@ -55,7 +50,7 @@ void main() {
       testWidgets('TextContent draws its Markdown in body text of the primary color', (tester) async {
         final runtime = testRuntime();
         addTearDown(runtime.dispose);
-        await pumpOpenUI(tester, runtime, appTheme: appTheme, program: 'root = Card([TextContent("Hello")])');
+        await pumpOpenUI(tester, runtime, stream: stream, program: 'root = Card([TextContent("Hello")])');
 
         final style = _styleOf(tester, 'Hello');
         expect(style.color, theme.text);
@@ -97,21 +92,22 @@ void main() {
   });
 
   group('TextContent', () {
-    for (final (size, style, weight) in <(String, TextStyle Function(OpenUIResolvedTheme), FontWeight?)>[
-      ('small', (t) => t.bodySmall, null),
-      ('large', (t) => t.bodyLarge, null),
-      ('small-heavy', (t) => t.bodySmall, FontWeight.w600),
-      ('large-heavy', (t) => t.title, FontWeight.w700),
-      ('default', (t) => t.body, null),
+    final styles = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
+
+    for (final (size, expected, weight) in [
+      ('small', styles.bodySmall, styles.bodySmall.fontWeight),
+      ('large', styles.bodyLarge, styles.bodyLarge.fontWeight),
+      ('small-heavy', styles.bodySmall, FontWeight.w600),
+      ('large-heavy', styles.title, FontWeight.w700),
+      ('default', styles.body, styles.body.fontWeight),
     ]) {
       testWidgets('the size $size draws in its style', (tester) async {
         final runtime = testRuntime();
         addTearDown(runtime.dispose);
         await pumpOpenUI(tester, runtime, program: 'root = Card([TextContent("Hi", "$size")])');
-        final expected = style(_themeOf(tester));
 
         expect(_styleOf(tester, 'Hi').fontSize, expected.fontSize);
-        expect(_styleOf(tester, 'Hi').fontWeight, weight ?? expected.fontWeight);
+        expect(_styleOf(tester, 'Hi').fontWeight, weight);
       });
     }
 
@@ -152,14 +148,14 @@ void main() {
       });
     }
 
-    testWidgets('a link takes the accent of a theme that changes it, and the resolved accent otherwise', (
+    testWidgets('a link takes the accent of a theme that changes it, and the design system link color otherwise', (
       tester,
     ) async {
       final runtime = testRuntime();
       addTearDown(runtime.dispose);
       const program = 'root = Card([TextContent("[go](https://getstream.io)")])';
       await pumpOpenUI(tester, runtime, program: program);
-      expect(_styleOf(tester, 'go').color, _themeOf(tester).accent);
+      expect(_styleOf(tester, 'go').color, StreamTheme.light().colorScheme.textLink);
 
       const red = Color(0xFFFF0000);
       await pumpOpenUI(
@@ -180,10 +176,6 @@ void main() {
     });
   });
 }
-
-// The theme the pumped view draws with.
-OpenUIResolvedTheme _themeOf(WidgetTester tester) =>
-    tester.widget<OpenUIViewScope>(find.byType(OpenUIViewScope).first).theme;
 
 // The style the text [text] is drawn with, inside rich text.
 TextStyle _styleOf(WidgetTester tester, String text) {

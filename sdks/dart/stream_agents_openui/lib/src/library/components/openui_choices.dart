@@ -1,9 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/library/components/openui_fields.dart';
 import 'package:stream_agents_openui/src/library/components/openui_form.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
 import 'package:stream_agents_openui/src/library/support/openui_form_fields.dart';
@@ -11,6 +10,7 @@ import 'package:stream_agents_openui/src/library/support/openui_grid.dart';
 import 'package:stream_agents_openui/src/library/support/openui_icon_map.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `CheckBoxGroup`: a checkbox for each of its `items`, each with
 /// its `label` and `description`.
@@ -73,7 +73,7 @@ Widget _toggleGroup(BuildContext context, OpenUIComponentScope scope, {required 
             child: Row(
               spacing: theme.mSpacing,
               children: [
-                if (!isSwitch) OpenUICheckbox(value: isOn, onChanged: onChanged),
+                if (!isSwitch) StreamCheckbox(value: isOn, onChanged: onChanged),
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
@@ -82,7 +82,7 @@ Widget _toggleGroup(BuildContext context, OpenUIComponentScope scope, {required 
                     child: _TitleSubtitle(title: item.text('label') ?? itemName, subtitle: item.text('description')),
                   ),
                 ),
-                if (isSwitch) OpenUISwitch(value: isOn, onChanged: onChanged),
+                if (isSwitch) StreamSwitch(value: isOn, onChanged: onChanged),
               ],
             ),
           ),
@@ -363,7 +363,7 @@ class _Chip extends StatelessWidget {
             ),
             if (selected)
               ExcludeSemantics(
-                child: Icon(Icons.check_rounded, size: openUIScaled(context, 12), color: color),
+                child: Icon(context.streamIcons.checkmark, size: openUIScaled(context, 12), color: color),
               ),
           ],
         ),
@@ -373,7 +373,7 @@ class _Chip extends StatelessWidget {
 }
 
 IconData? _iconOf(BuildContext context, OpenUIComponentScope icon) {
-  return openUIIconOf(icon.text('name') ?? '', icon.string('category'));
+  return openUIIconOf(context.streamIcons, icon.text('name') ?? '', icon.string('category'));
 }
 
 class _OptionCard extends StatelessWidget {
@@ -447,7 +447,7 @@ class _OptionCard extends StatelessWidget {
             top: theme.sSpacing,
             end: theme.sSpacing,
             child: ExcludeSemantics(
-              child: Icon(Icons.check_rounded, size: openUIScaled(context, 16), color: colors.accent),
+              child: Icon(context.streamIcons.checkmark, size: openUIScaled(context, 16), color: colors.accent),
             ),
           ),
       ],

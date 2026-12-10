@@ -1,15 +1,14 @@
 import 'dart:ui' show SemanticsRole;
 
-import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds `Tabs`: a bar with the `trigger` of each of its `items`, and the
 /// `content` of the chosen one under it.
@@ -501,7 +500,7 @@ class _Disclosures extends StatelessWidget {
                               turns: isOpen(item) ? 0.5 : 0,
                               duration: const Duration(milliseconds: 200),
                               child: Icon(
-                                Icons.expand_more,
+                                context.streamIcons.chevronDown,
                                 size: openUIScaled(context, 16),
                                 color: colors.secondaryText,
                               ),
@@ -565,10 +564,11 @@ class _OpenUICarouselState extends State<_OpenUICarousel> {
       return MergeSemantics(
         child: Semantics(
           label: label,
-          child: OpenUIButton.icon(
+          child: StreamButton.icon(
             icon: Icon(icon),
-            size: OpenUIButtonSize.small,
-            kind: OpenUIButtonKind.outlined,
+            size: StreamButtonSize.small,
+            style: StreamButtonStyle.secondary,
+            type: StreamButtonType.outline,
             onPressed: enabled ? () => _go(target) : null,
           ),
         ),
@@ -594,7 +594,7 @@ class _OpenUICarouselState extends State<_OpenUICarousel> {
             spacing: theme.mSpacing,
             children: [
               pager(
-                rtl ? Icons.chevron_right : Icons.chevron_left,
+                rtl ? context.streamIcons.chevronRight : context.streamIcons.chevronLeft,
                 OpenUITranslations.of(context).previousSlide,
                 current - 1,
                 enabled: current > 0,
@@ -620,7 +620,7 @@ class _OpenUICarouselState extends State<_OpenUICarousel> {
                 ),
               ),
               pager(
-                rtl ? Icons.chevron_left : Icons.chevron_right,
+                rtl ? context.streamIcons.chevronLeft : context.streamIcons.chevronRight,
                 OpenUITranslations.of(context).nextSlide,
                 current + 1,
                 enabled: current < count - 1,

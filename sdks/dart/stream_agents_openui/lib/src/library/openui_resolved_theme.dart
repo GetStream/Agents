@@ -1,14 +1,14 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_openui/src/view/openui_stream_theme.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// An [OpenUIThemeData] with every value set but [OpenUIThemeData.chartPalette],
 /// which the OpenUI components draw with.
 ///
 /// Resolution order is: the view's own theme, then the nearest [OpenUITheme],
-/// then [OpenUIThemeData.fromAITheme] of the app's [AITheme] and Material
-/// [Theme], so the components follow the app's brand and its dark mode.
+/// then the defaults from the app's [StreamTheme].
 ///
 /// Internal to the package.
 @immutable
@@ -19,26 +19,12 @@ final class OpenUIResolvedTheme {
   /// Resolves the theme at [context], with [override], the view's own theme,
   /// layered on top.
   factory OpenUIResolvedTheme.resolve(BuildContext context, {OpenUIThemeData? override}) {
-    return OpenUIResolvedTheme.fromData(
-      OpenUITheme.of(context).merge(override),
-      Theme.of(context),
-      ai: AITheme.of(context),
-    );
+    return OpenUIResolvedTheme.fromData(OpenUITheme.of(context).merge(override), openUIStreamThemeOf(context));
   }
 
-  /// Fills [data]'s unset values from [OpenUIThemeData.fromAITheme] of [ai]
-  /// under [material].
-  ///
-  /// Without [ai], the [AITheme] among [material]'s extensions, else the
-  /// SDK's default for [material]'s brightness: what [OpenUIResolvedTheme.resolve] gives under
-  /// [material] when that sets every value, as [AITheme.toThemeData] of
-  /// [AITheme.light] or [AITheme.dark] does.
-  factory OpenUIResolvedTheme.fromData(OpenUIThemeData data, ThemeData material, {AITheme? ai}) {
-    final theme =
-        ai ??
-        material.extension<AITheme>() ??
-        (material.brightness == Brightness.dark ? AITheme.dark() : AITheme.light());
-    return OpenUIResolvedTheme._(OpenUIThemeData.fromAITheme(theme, material).merge(data));
+  /// Fills [data]'s unset values from [stream].
+  factory OpenUIResolvedTheme.fromData(OpenUIThemeData data, StreamTheme stream) {
+    return OpenUIResolvedTheme._(OpenUIThemeData.defaults(stream).merge(data));
   }
 
   final OpenUIThemeData _data;

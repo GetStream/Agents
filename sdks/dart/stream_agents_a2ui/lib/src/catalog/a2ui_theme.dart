@@ -1,17 +1,17 @@
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
-import 'package:stream_agents_a2ui/src/catalog/a2ui_theme_ai_theme.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:flutter/widgets.dart';
+// Imported for the doc links below only.
+import 'package:stream_core_flutter/core.dart';
 
 /// Overrides for the look of a reply's A2UI: the colors, fonts and corners its
 /// components are drawn with.
 ///
 /// Every field is nullable, and `null` means "use the default", which derives
-/// from the app's [AITheme] and Material [ThemeData] at build time
-/// ([A2UIThemeData.fromAITheme]), so one instance covers light and dark mode.
-/// Without any overrides, A2UI looks like the rest of the conversation.
+/// from the app's Stream theme ([StreamTheme]) at build time, so one instance
+/// covers light and dark mode. Without any overrides, A2UI looks like the rest
+/// of the conversation.
 ///
 /// ```dart
 /// A2UITheme(
@@ -20,8 +20,14 @@ import 'package:stream_agents_ui/stream_agents_ui.dart';
 /// )
 /// ```
 ///
-/// Buttons, check boxes, fields, images and sheets are Material 3 widgets
-/// styled with this theme's colors, text styles and corner radii.
+/// Buttons, check boxes, fields, images and sheets are drawn with the Stream
+/// design system's components, such as [StreamButton] and
+/// [StreamNetworkImage], so the builders an app registers through
+/// [StreamComponentFactory] for buttons, check boxes, text inputs and network
+/// images draw them in A2UI too. Around each surface the design system's
+/// colors, body text and corner radii are this theme's, so those components
+/// follow it; component themes the app sets for them still apply. A field for
+/// a secret never goes to the app's text input builder.
 ///
 /// [copyWith] cannot unset a field: a `null` argument keeps the current value.
 @immutable
@@ -50,17 +56,6 @@ class A2UIThemeData with Diagnosticable {
   }) : assert(headings == null || headings.isNotEmpty, 'An A2UIThemeData needs at least one heading style.'),
        headings = headings == null ? null : List.unmodifiable(headings);
 
-  /// The theme of [ai] and [material], with every field set, so a reply's
-  /// A2UI looks like the rest of its conversation: the counterpart of Swift's
-  /// `A2UITheme(appearance:)`.
-  ///
-  /// Colors come from [ai], body text from [AITheme.assistantTextStyle] (else
-  /// [TextTheme.bodyMedium]), and headings, captions and labels from
-  /// [material]'s [TextTheme]. The text styles have no color, so text takes
-  /// [text], or [secondaryText] for captions. The corner radii are those of
-  /// `stream_agents_ui`'s own cards.
-  factory A2UIThemeData.fromAITheme(AITheme ai, ThemeData material) => a2uiThemeDataFromAITheme(ai, material);
-
   /// An [A2UIThemeData] that overrides nothing.
   const A2UIThemeData.empty()
     : accent = null,
@@ -81,67 +76,69 @@ class A2UIThemeData with Diagnosticable {
       controlCornerRadius = null;
 
   /// The color of primary buttons, selected options and the active parts of
-  /// controls, such as the selected tab. Defaults to
-  /// [AITheme.primaryColor].
+  /// controls, such as the selected tab. Defaults to the Stream theme's
+  /// `accentPrimary`.
   final Color? accent;
 
   /// The color of text and icons on [accent], such as a primary button's
-  /// title. Defaults to [AITheme.onPrimaryColor].
+  /// title. Defaults to `textOnAccent`.
   final Color? onAccent;
 
-  /// The color of text and icons. Defaults to [AITheme.textPrimaryColor].
+  /// The color of text and icons. Defaults to `textPrimary`.
   final Color? text;
 
   /// The color of captions, labels and other quieter text. Defaults to
-  /// [AITheme.textSecondaryColor].
+  /// `textSecondary`.
   final Color? secondaryText;
 
-  /// The background of cards. Defaults to [AITheme.surfaceSubtleColor].
+  /// The background of cards. Defaults to `backgroundSurfaceCard`.
   final Color? surface;
 
   /// The background of buttons, fields and options, and of images while they
-  /// load. Defaults to [AITheme.surfaceColor].
+  /// load. Defaults to `backgroundSurface`.
   final Color? subtleSurface;
 
-  /// The color of dividers and outlines. Defaults to [AITheme.borderColor].
+  /// The color of dividers and outlines. Defaults to `borderDefault`.
   final Color? border;
 
-  /// The color of a field's errors. Defaults to [AITheme.errorColor].
+  /// The color of a field's errors. Defaults to `accentError`.
   final Color? error;
 
-  /// The color of a field's warnings. Defaults to [AITheme.warningColor].
+  /// The color of a field's warnings. Defaults to `accentWarning`.
   final Color? warning;
 
-  /// The style of text. Defaults to [AITheme.assistantTextStyle], else
-  /// [TextTheme.bodyMedium], drawn in [text].
+  /// The style of text. Defaults to `bodyDefault`, drawn in [text].
   final TextStyle? body;
 
   /// The style of A2UI's captions, such as text in the `caption` variant, and
-  /// of a field's messages. Defaults to [TextTheme.bodySmall], drawn in
+  /// of a field's messages. Defaults to `metadataDefault`, drawn in
   /// [secondaryText].
   final TextStyle? caption;
 
   /// The style of labels, such as tab titles and a field's label. Defaults to
-  /// [TextTheme.labelLarge].
+  /// `captionDefault`.
   final TextStyle? label;
 
   /// The styles of headings in text, from level 1 down. Defaults to six
-  /// levels of the Material [TextTheme]: bold `headlineSmall` and
-  /// `titleLarge`, semibold `titleMedium` and `titleSmall`, `titleSmall` and
-  /// semibold `labelLarge`.
+  /// levels: `headingLg` at the Stream theme's largest text size, then
+  /// `headingLg`, `headingMd`, `headingSm`, `headingSm` again and `headingXs`.
   ///
   /// A level deeper than it has uses the last one.
   final List<TextStyle>? headings;
 
-  /// The corner radius of cards, and of the top of sheets. Defaults to 14,
-  /// the radius of `stream_agents_ui`'s cards.
+  /// The corner radius of cards, and of the top of sheets. Defaults to the
+  /// Stream theme's `xl` radius for cards, and leaves sheets as the app's
+  /// sheet theme draws them.
   final double? cornerRadius;
 
-  /// The corner radius of buttons. Defaults to a radius that fully rounds
-  /// them.
+  /// The corner radius of buttons. Defaults to the Stream theme's `max`
+  /// radius, which fully rounds them; unset, buttons are drawn as the app's
+  /// button theme draws them.
   final double? buttonCornerRadius;
 
-  /// The corner radius of fields, images and players. Defaults to 10.
+  /// The corner radius of fields, images and players. Defaults to the Stream
+  /// theme's `xl` radius for images and players, and leaves fields as the
+  /// app's text input theme draws them.
   final double? controlCornerRadius;
 
   /// Returns a copy with the given fields replaced. A `null` argument keeps the
@@ -320,8 +317,7 @@ class A2UIThemeData with Diagnosticable {
 /// Overrides the A2UI theme for the widgets below it.
 ///
 /// A reply's A2UI reads its look from the nearest [A2UITheme], and takes each
-/// value it doesn't set from [A2UIThemeData.fromAITheme] of the app's
-/// [AITheme] and [ThemeData]:
+/// value it doesn't set from the app's Stream theme:
 ///
 /// ```dart
 /// A2UITheme(
@@ -352,11 +348,11 @@ class A2UITheme extends InheritedTheme {
   ///
   /// Never `null`; with no [A2UITheme] above, every field is `null` and takes
   /// its default. A builder of a surface's catalog reads the theme the surface
-  /// is drawn with, and resolves the fields it leaves unset from
-  /// [A2UIThemeData.fromAITheme]:
+  /// is drawn with, and resolves the fields it leaves unset from the Stream
+  /// theme, as the basic components do:
   ///
   /// ```dart
-  /// final border = A2UITheme.of(context).border ?? AITheme.of(context).borderColor!;
+  /// final border = A2UITheme.of(context).border ?? context.streamColorScheme.borderDefault;
   /// ```
   static A2UIThemeData of(BuildContext context) {
     return context.dependOnInheritedWidgetOfExactType<A2UITheme>()?.data ?? const A2UIThemeData.empty();

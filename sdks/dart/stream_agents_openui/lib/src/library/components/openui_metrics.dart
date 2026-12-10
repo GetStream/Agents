@@ -1,10 +1,10 @@
-import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `MetricIndicatorInline`: its `value` in the metric style, with its
 /// `subtext` below and its `trend` beside it.
@@ -102,6 +102,7 @@ class _TrendBadge extends StatelessWidget {
     final color = up ? theme.success : theme.error;
     final translations = OpenUITranslations.of(context);
     final shown = translations.trendPercent(value);
+    final icons = context.streamIcons;
     return Semantics(
       container: true,
       label: up ? translations.trendUp(value) : translations.trendDown(value),
@@ -119,7 +120,7 @@ class _TrendBadge extends StatelessWidget {
             children: [
               Transform.flip(
                 flipY: !up,
-                child: Icon(Icons.north_east_rounded, size: openUIScaled(context, 12), color: color),
+                child: Icon(icons.arrowUpRight, size: openUIScaled(context, 12), color: color),
               ),
               Text(
                 shown,

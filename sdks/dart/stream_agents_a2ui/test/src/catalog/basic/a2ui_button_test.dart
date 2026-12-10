@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
-import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_action_event.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../a2ui_test_app.dart';
 
@@ -67,10 +67,37 @@ void main() {
     expect(_background(tester), lightTheme().subtleSurface);
   });
 
+  testWidgets("the app's button builder draws a button", (tester) async {
+    await pumpSurface(
+      tester,
+      components: _button(),
+      builders: StreamComponentBuilders(button: (context, props) => const Text('App button')),
+    );
+
+    expect(find.text('App button'), findsOneWidget);
+  });
+
+  testWidgets("the app's button builder is given the button's action", (tester) async {
+    final events = <A2UIActionEvent>[];
+    await pumpSurface(
+      tester,
+      components: _button(),
+      events: events,
+      builders: StreamComponentBuilders(
+        button: (context, props) => GestureDetector(onTap: props.onPressed, child: const Text('App button')),
+      ),
+    );
+
+    await tester.tap(find.text('App button'));
+    await tester.pump();
+
+    expect(events.single.name, 'book');
+  });
+
   testWidgets('a button of text is as tall as a medium button', (tester) async {
     await pumpSurface(tester, components: _button());
 
-    expect(tester.getSize(_face).height, A2UIButtonSize.medium.height);
+    expect(tester.getSize(_face).height, StreamButtonSize.medium.value);
   });
 
   testWidgets('a button is as wide as its child, not as the width it is given', (tester) async {
@@ -102,13 +129,15 @@ void main() {
       ],
     );
 
-    expect(tester.getSize(_face).height, greaterThanOrEqualTo(tester.getSize(find.byType(Column).last).height));
+    final face = find.descendant(of: find.byType(ElevatedButton), matching: find.byType(Material)).first;
+
+    expect(tester.getSize(face).height, greaterThanOrEqualTo(tester.getSize(find.byType(Column).last).height));
   });
 
   testWidgets('a button has the corners of buttons', (tester) async {
     await pumpSurface(tester, components: _button(variant: 'primary'));
 
-    final shape = _material(tester).shape! as RoundedRectangleBorder;
+    final shape = _material(tester).shape! as RoundedSuperellipseBorder;
 
     expect(shape.borderRadius, BorderRadius.all(Radius.circular(lightTheme().buttonCornerRadius)));
   });
@@ -135,7 +164,7 @@ void main() {
       data: _notAccepted,
     );
 
-    expect(tester.widget<FilledButton>(find.byType(FilledButton)).onPressed, isNull);
+    expect(tester.widget<StreamButton>(find.byType(StreamButton)).props.onPressed, isNull);
   });
 
   testWidgets('a button shows the messages of its failing checks', (tester) async {
@@ -259,7 +288,7 @@ void main() {
   group('a button of an icon', () {
     const icon = {'component': 'Icon', 'name': 'favorite'};
 
-    testWidgets("is an icon button, read by the agent's label as its tooltip", (tester) async {
+    testWidgets("is the design system's icon button, read by the agent's label as its tooltip", (tester) async {
       final events = <A2UIActionEvent>[];
       await pumpSurface(
         tester,
@@ -267,9 +296,9 @@ void main() {
         events: events,
       );
 
-      expect(find.byType(IconButton), findsOneWidget);
+      expect(tester.widget<StreamButton>(find.byType(StreamButton)).props.child, isNull);
       expect(
-        tester.getSemantics(find.byType(IconButton)),
+        tester.getSemantics(find.byType(StreamButton)),
         isSemantics(
           tooltip: 'Save the place',
           isButton: true,
@@ -279,7 +308,7 @@ void main() {
         ),
       );
 
-      await tester.tap(find.byType(IconButton));
+      await tester.tap(find.byType(StreamButton));
       await tester.pump();
       expect(events.single.name, 'book');
     });
@@ -287,7 +316,7 @@ void main() {
     testWidgets('without a label has no tooltip', (tester) async {
       await pumpSurface(tester, components: _button(child: icon));
 
-      expect(find.byType(IconButton), findsOneWidget);
+      expect(tester.widget<StreamButton>(find.byType(StreamButton)).props.child, isNull);
       expect(find.byType(Tooltip), findsNothing);
     });
 
@@ -301,10 +330,10 @@ void main() {
       );
 
       expect(
-        tester.getSemantics(find.byType(IconButton)),
+        tester.getSemantics(find.byType(StreamButton)),
         isSemantics(isButton: true, hasEnabledState: true, isEnabled: false, hasTapAction: false),
       );
-      await tester.tap(find.byType(IconButton), warnIfMissed: false);
+      await tester.tap(find.byType(StreamButton), warnIfMissed: false);
       await tester.pump();
       expect(events, isEmpty);
     });
@@ -313,8 +342,24 @@ void main() {
   testWidgets('a button of text is read by its text, with no tooltip', (tester) async {
     await pumpSurface(tester, components: _button(accessibility: {'label': 'Book a table'}));
 
-    expect(find.byType(Tooltip), findsNothing);
+    expect(tester.widget<StreamButton>(find.byType(StreamButton)).props.tooltip, isNull);
     expect(tester.getSemantics(find.bySemanticsLabel('Book')), isSemantics(isButton: true, hasTapAction: true));
+  });
+
+  testWidgets("an app's button builder gets an icon button's tooltip", (tester) async {
+    StreamButtonProps? props;
+    await pumpSurface(
+      tester,
+      components: _button(child: {'component': 'Icon', 'name': 'favorite'}, accessibility: {'label': 'Save the place'}),
+      builders: StreamComponentBuilders(
+        button: (context, given) {
+          props = given;
+          return const SizedBox();
+        },
+      ),
+    );
+
+    expect((props?.tooltip, props?.child), ('Save the place', null));
   });
 
   testWidgets("a button without an accessibility label is read as its child's text", (tester) async {
@@ -403,13 +448,9 @@ List<Map<String, Object?>> _button({
   ];
 }
 
-// The button's face: the material of the Material button around its child.
-final _face = find
-    .descendant(
-      of: find.byWidgetPredicate((widget) => widget is FilledButton || widget is TextButton),
-      matching: find.byType(Material),
-    )
-    .first;
+// The button's face: the material of the design system's button around its
+// child.
+final _face = find.descendant(of: find.byType(ElevatedButton), matching: find.byType(Material)).first;
 
 Material _material(WidgetTester tester) => tester.widget<Material>(_face);
 

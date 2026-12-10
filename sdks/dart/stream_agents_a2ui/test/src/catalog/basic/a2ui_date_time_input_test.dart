@@ -3,9 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_a2ui/src/a2ui_error.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_date_time_input.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_input.dart';
-import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../a2ui_test_app.dart';
 
@@ -16,7 +16,7 @@ void main() {
     expect(find.text(const DefaultMaterialLocalizations().formatShortDate(DateTime(2026, 10, 2))), findsOneWidget);
   });
 
-  testWidgets('an input has no fill, as a text field', (tester) async {
+  testWidgets('an input has no fill', (tester) async {
     await pumpSurface(tester, components: [_input()], data: {'day': '2026-10-02'});
 
     expect(_frameOf(tester).color, isNull);
@@ -25,7 +25,7 @@ void main() {
   testWidgets('an input is outlined in the border color', (tester) async {
     await pumpSurface(tester, components: [_input()], data: {'day': '2026-10-02'});
 
-    expect((_frameOf(tester).shape as RoundedRectangleBorder).side.color, lightTheme().border);
+    expect((_frameOf(tester).shape as RoundedSuperellipseBorder).side.color, lightTheme().border);
   });
 
   testWidgets('a required input left empty is outlined in the error color', (tester) async {
@@ -35,7 +35,7 @@ void main() {
       data: const {},
     );
 
-    expect((_frameOf(tester).shape as RoundedRectangleBorder).side.color, lightTheme().error);
+    expect((_frameOf(tester).shape as RoundedSuperellipseBorder).side.color, lightTheme().error);
     expect(find.text('Pick a day.'), findsOneWidget);
   });
 
@@ -46,7 +46,7 @@ void main() {
       data: {'day': '2026-10-02'},
     );
 
-    expect((_frameOf(tester).shape as RoundedRectangleBorder).side.color, lightTheme().border);
+    expect((_frameOf(tester).shape as RoundedSuperellipseBorder).side.color, lightTheme().border);
   });
 
   testWidgets('an input is at least as tall as a person can tap', (tester) async {
@@ -60,7 +60,7 @@ void main() {
       tester,
       components: inColumn([
         _input(id: 'when'),
-        // With an empty label, which a field would draw
+        // With an empty label, which the design system's field would draw
         // inside it.
         {
           'id': 'name',
@@ -73,8 +73,8 @@ void main() {
     );
 
     expect(
-      tester.getSize(find.byType(A2UIFieldFrame)).height,
-      tester.getSize(find.byType(TextField)).height,
+      tester.getSize(find.byType(A2UIStreamFieldFrame)).height,
+      tester.getSize(find.byType(StreamTextInput)).height,
     );
   });
 
@@ -511,8 +511,8 @@ const _required = [
 ];
 
 ShapeDecoration _frameOf(WidgetTester tester) {
-  final frame = find.descendant(of: find.byType(A2UIFieldFrame), matching: find.byType(DecoratedBox));
-  return tester.widget<DecoratedBox>(frame.first).decoration as ShapeDecoration;
+  final frame = find.descendant(of: find.byType(A2UIStreamFieldFrame), matching: find.byType(Container));
+  return tester.widget<Container>(frame).decoration! as ShapeDecoration;
 }
 
 Object? _value(A2UIProcessor processor) => processor.surface('s')!.read('/day');

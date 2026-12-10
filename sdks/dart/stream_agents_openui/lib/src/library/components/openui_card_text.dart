@@ -4,6 +4,7 @@ import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_icon_map.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `Text`: its `value` as inline Markdown in the size its `size`
 /// names (`xs`, `sm`, `lg`, or the medium size for any other), with its
@@ -112,7 +113,9 @@ Widget buildOpenUIIconText(BuildContext context, OpenUIComponentScope scope) {
   final icon = scope.child('icon');
   final iconScope = icon == null ? null : scope.scopeOf(icon);
   final badge = _IconBadge(
-    icon: iconScope == null ? null : openUIIconOf(iconScope.string('name') ?? '', iconScope.string('category')),
+    icon: iconScope == null
+        ? null
+        : openUIIconOf(context.streamIcons, iconScope.string('name') ?? '', iconScope.string('category')),
     variant: scope.string('iconVariant'),
     size: scope.string('iconSize'),
   );

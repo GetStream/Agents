@@ -141,12 +141,14 @@ cases.
 
 ## Theming
 
-A reply is drawn from your app's `AITheme`, so it follows its brand and light and dark mode with no setup:
-`A2UIThemeData.fromAITheme` takes the accent from `primaryColor`, text, surfaces, borders and the error, success and
-warning colors from the `AITheme` colors of the same name, the body text from `assistantTextStyle` and the other text
-styles from the Material `TextTheme`.
+A reply is drawn with Stream's design system (`stream_core_flutter`): its values come from the app's `StreamTheme`,
+or the design system's light or dark default, with the colors your app's `AITheme` sets over it, so a card follows
+the app's brand and light and dark mode with no setup. `primaryColor` is the accent, `onPrimaryColor` the text on
+it, `surfaceSubtleColor` a card, `surfaceColor` what is set into a card, and the text, border, error, success and
+warning colors are the `AITheme` colors of the same name. Text styles, spacing and corner radii are the Stream
+theme's.
 
-Override any value with an `A2UIThemeData`; what you leave unset still comes from the `AITheme`.
+Override any value with an `A2UIThemeData`; what you leave unset still comes from the Stream theme.
 
 ```dart
 final renderer = A2UIRenderer(theme: A2UIThemeData(accent: const Color(0xFFE65100), cornerRadius: 8));
@@ -162,8 +164,10 @@ A2UITheme(
 )
 ```
 
-Buttons, fields, check boxes and sheets are Material 3 controls styled from this theme. To draw one another way,
-replace its builder in the catalog, below.
+Buttons, fields, check boxes, images and sheets are the design system's components (`StreamButton`,
+`StreamTextInput`, `StreamCheckbox`, `StreamNetworkImage`, its sheet), drawn with this theme, so the component
+builders an app registers with `StreamComponentFactory` apply to them too. To draw one another way, replace its
+builder in the catalog, below.
 
 ## Customising
 

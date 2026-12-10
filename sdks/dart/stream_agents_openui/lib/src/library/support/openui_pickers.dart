@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:meta/meta.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// [date] as `yyyy-MM-dd`.
 ///
@@ -94,8 +94,8 @@ Future<String?> pickOpenUIOption(
   required List<(String, String)> options,
   required String? selected,
 }) {
-  return showOpenUISheet<String>(
-    context,
+  return showStreamSheet<String>(
+    context: context,
     isDismissible: true,
     builder: (context, scrollController) {
       final theme = OpenUIViewScope.of(context).theme;
@@ -105,11 +105,11 @@ Future<String?> pickOpenUIOption(
         padding: EdgeInsets.symmetric(vertical: theme.mSpacing),
         children: [
           for (final (value, label) in options)
-            OpenUIListTile(
+            StreamListTile(
               selected: value == selected,
               onTap: () => Navigator.of(context).pop(value),
               title: Text(label),
-              trailing: value == selected ? const Icon(Icons.check_rounded) : null,
+              trailing: value == selected ? Icon(context.streamIcons.checkmark) : null,
             ),
         ],
       );

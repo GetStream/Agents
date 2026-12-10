@@ -2,14 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Material, MaterialType, ModalBottomSheetRoute;
+import 'package:flutter/material.dart' show Material, MaterialLocalizations, MaterialType;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/core/openui_runtime.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `Modal`: a sheet with its `title` and its `children`, shown while
 /// its `open` is `true`.
@@ -24,7 +24,7 @@ import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
 /// A `size` of `sm` opens the sheet at no more than half the room above the
 /// keyboard, its content scrolling within, and it can't be expanded; any other
 /// size lets it grow to fit its content. That stands in for sheet heights the
-/// person can drag between until the sheet supports them.
+/// person can drag between until the design system's sheet supports them.
 /// The sheet's content stays above the keyboard.
 ///
 /// Internal to the package.
@@ -44,7 +44,7 @@ class _OpenUIModalState extends State<_OpenUIModal> {
   // What the open sheet shows, and the themes it is drawn with: the sheet is
   // built apart from the reply, so a change reaches it through here.
   ValueNotifier<(OpenUIComponentScope, CapturedThemes)>? _content;
-  ModalBottomSheetRoute<void>? _sheet;
+  StreamSheetRoute<void>? _sheet;
   bool _wantsOpen = false;
   bool _scheduled = false;
 
@@ -95,9 +95,18 @@ class _OpenUIModalState extends State<_OpenUIModal> {
       return;
     }
     final content = (_content ??= ValueNotifier((widget.scope, captured)))..value = (widget.scope, captured);
-    final route = _sheet = openUISheetRoute<void>(
-      context,
-      builder: (context, scrollController) => _OpenUIModalSheet(content: content, scrollController: scrollController),
+    final localizations = MaterialLocalizations.of(context);
+    // The app's component builders aren't a theme, so they are given apart.
+    final factory = context.getInheritedWidgetOfExactType<StreamComponentFactory>();
+    final route = _sheet = StreamSheetRoute<void>(
+      isDismissible: true,
+      barrierLabel: localizations.scrimLabel,
+      barrierOnTapHint: localizations.scrimOnTapHint(localizations.bottomSheetLabel),
+      builder: (context, scrollController) {
+        final sheet = _OpenUIModalSheet(content: content, scrollController: scrollController);
+        if (factory == null) return sheet;
+        return StreamComponentFactory(builders: factory.builders, child: sheet);
+      },
     );
     unawaited(navigator.push(route));
     unawaited(
@@ -183,7 +192,7 @@ class _OpenUIModalSheet extends StatelessWidget {
                         mainAxisSize: MainAxisSize.min,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          OpenUISheetHeader(title: Text(scope.text('title') ?? '')),
+                          StreamSheetHeader(title: Text(scope.text('title') ?? '')),
                           Flexible(
                             child: SingleChildScrollView(
                               controller: scrollController,

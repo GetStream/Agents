@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_a2ui/src/a2ui_error.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../a2ui_test_app.dart';
 
@@ -93,16 +94,16 @@ void main() {
     expect(find.byIcon(Icons.radio_button_checked_rounded), findsOneWidget);
   });
 
-  testWidgets('a multiple choice shows its options with check boxes', (tester) async {
+  testWidgets("a multiple choice shows its options with the design system's check boxes", (tester) async {
     await pumpSurface(
       tester,
       components: [_picker(variant: 'multipleSelection')],
       data: _relaxed,
     );
 
-    final boxes = tester.widgetList<Checkbox>(find.byType(Checkbox));
+    final boxes = tester.widgetList<StreamCheckbox>(find.byType(StreamCheckbox));
     expect(boxes, hasLength(2));
-    expect(boxes.where((box) => box.value == true), hasLength(1));
+    expect(boxes.where((box) => box.props.value), hasLength(1));
   });
 
   testWidgets("a row of a multiple choice is read as one node, without its box's own", (tester) async {
@@ -117,7 +118,7 @@ void main() {
     expect(row.childrenCount, 0);
   });
 
-  testWidgets('a multiple choice draws its boxes in a Material 2 app with no Material', (
+  testWidgets('a multiple choice draws its boxes under Material 3 in a Material 2 app with no Material', (
     tester,
   ) async {
     final processor = A2UIProcessor(catalogs: A2UICatalogs());
@@ -128,13 +129,17 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(useMaterial3: false),
+        theme: ThemeData(useMaterial3: false, extensions: [StreamTheme.light()]),
         home: A2UISurfaceView(surface: processor.surface('s')!),
       ),
     );
 
     expect(tester.takeException(), isNull);
-    expect(find.byType(Checkbox), findsNWidgets(2));
+    // The box's look, its fill and border, is drawn only under Material 3.
+    for (final box in find.byType(StreamCheckbox).evaluate()) {
+      expect(Theme.of(box).useMaterial3, isTrue);
+    }
+    expect(find.byType(StreamCheckbox), findsNWidgets(2));
   });
 
   testWidgets('a row of a multiple choice is one stop when moving focus with the keyboard', (tester) async {
@@ -158,7 +163,7 @@ void main() {
   testWidgets('a single choice shows no check boxes', (tester) async {
     await pumpSurface(tester, components: [_picker()], data: _relaxed);
 
-    expect(find.byType(Checkbox), findsNothing);
+    expect(find.byType(StreamCheckbox), findsNothing);
   });
 
   testWidgets('chips show their options without radio buttons or checkboxes', (tester) async {
@@ -281,10 +286,10 @@ void main() {
     expect(find.text('Take it slow'), findsOneWidget);
   });
 
-  testWidgets('the filter field is a text input', (tester) async {
+  testWidgets("the filter field is the design system's text input", (tester) async {
     await pumpSurface(tester, components: [_picker(filterable: true)], data: _relaxed);
 
-    expect(find.byType(TextField), findsOneWidget);
+    expect(find.byType(StreamTextInput), findsOneWidget);
   });
 
   testWidgets('a filterable picker shows only the options whose label holds the filter', (tester) async {
@@ -332,7 +337,7 @@ void main() {
       data: _relaxed,
     );
 
-    expect(tester.getTopRight(find.byType(TextField)).dx, 400);
+    expect(tester.getTopRight(find.byType(StreamTextInput)).dx, 400);
   });
 
   testWidgets('a picker shows the messages of its failing checks', (tester) async {

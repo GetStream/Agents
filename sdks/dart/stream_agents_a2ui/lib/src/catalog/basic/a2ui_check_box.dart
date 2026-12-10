@@ -3,12 +3,15 @@ import 'package:flutter/material.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_input.dart';
-import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
-/// Builds a `CheckBox`: a Material [Checkbox], checked in
+/// Builds a `CheckBox`: the Stream design system's [StreamCheckbox], checked in
 /// [A2UIThemeData.accent] while its `value` is true, beside its `label`; a tap on
 /// either writes the other value.
+///
+/// The builder an app registers for check boxes through
+/// [StreamComponentFactory] draws the box instead.
 ///
 /// One whose `value` isn't bound to the data model shows fainter, and a tap
 /// does nothing. The messages of its failing checks show below it.
@@ -43,13 +46,10 @@ Widget buildA2UICheckBox(BuildContext context, A2UIComponentScope scope) {
               ExcludeFocus(
                 child: Material(
                   type: MaterialType.transparency,
-                  child: CheckboxTheme(
-                    data: a2uiCheckboxTheme(theme),
-                    child: Checkbox(
-                      value: isChecked,
-                      onChanged: canEdit ? (value) => scope.write('value', value) : null,
-                      semanticLabel: accessibility.label ?? label,
-                    ),
+                  child: StreamCheckbox(
+                    value: isChecked,
+                    onChanged: canEdit ? (value) => scope.write('value', value) : null,
+                    semanticLabel: accessibility.label ?? label,
                   ),
                 ),
               ),

@@ -4,10 +4,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
+import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
+import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/basic/a2ui_media.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/localization/a2ui_translations.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
+import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../a2ui_test_app.dart';
 import 'a2ui_media_fakes.dart';
@@ -20,7 +24,10 @@ void main() {
 
     await _pumpAudio(tester, audio: {'url': _song, 'description': 'Episode 12'});
 
-    expect(tester.widget<Text>(find.text('Episode 12')).style, lightTheme().caption.copyWith(color: lightTheme().text));
+    // The Stream theme as the surface reads it, with the app's font.
+    final stream = StreamTheme.of(tester.element(find.byType(A2UISurfaceView)));
+    final theme = A2UIResolvedTheme.fromData(const A2UIThemeData.empty(), stream);
+    expect(tester.widget<Text>(find.text('Episode 12')).style, theme.caption.copyWith(color: theme.text));
   });
 
   testWidgets('an AudioPlayer keeps its caption to one line', (tester) async {

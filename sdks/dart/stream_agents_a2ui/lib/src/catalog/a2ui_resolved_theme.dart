@@ -1,14 +1,14 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_agents_a2ui/src/surface/a2ui_stream_theme.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// An [A2UIThemeData] with every field resolved, which the basic components
 /// draw with.
 ///
 /// Resolution order is: the surface's own theme, then the nearest
-/// [A2UITheme], then the defaults from the app's [AITheme] and Material
-/// [ThemeData], so dark mode follows the app.
+/// [A2UITheme], then the defaults from the app's [StreamTheme].
 ///
 /// Internal to the package.
 @immutable
@@ -38,33 +38,48 @@ final class A2UIResolvedTheme {
   /// Resolves the theme at [context], with [override], the surface's own
   /// theme, layered on top.
   factory A2UIResolvedTheme.resolve(BuildContext context, {A2UIThemeData? override}) {
-    return A2UIResolvedTheme.fromData(
-      A2UITheme.of(context).merge(override),
-      A2UIThemeData.fromAITheme(AITheme.of(context), Theme.of(context)),
-    );
+    return A2UIResolvedTheme.fromData(A2UITheme.of(context).merge(override), a2uiStreamThemeOf(context));
   }
 
-  /// Fills [data]'s unset fields from [defaults], which sets every field, as
-  /// [A2UIThemeData.fromAITheme] does.
-  factory A2UIResolvedTheme.fromData(A2UIThemeData data, A2UIThemeData defaults) {
-    final theme = defaults.merge(data);
+  /// Fills [data]'s unset fields from [stream].
+  ///
+  /// The default text styles set no color, so text takes [text], or
+  /// [secondaryText] for captions.
+  factory A2UIResolvedTheme.fromData(A2UIThemeData data, StreamTheme stream) {
+    final colors = stream.colorScheme;
+    final textTheme = stream.textTheme;
+    final radius = stream.radius;
+    final typography = stream.typography;
+    final largest = typography.fontSize.xxl;
     return A2UIResolvedTheme(
-      accent: theme.accent!,
-      onAccent: theme.onAccent!,
-      text: theme.text!,
-      secondaryText: theme.secondaryText!,
-      surface: theme.surface!,
-      subtleSurface: theme.subtleSurface!,
-      border: theme.border!,
-      error: theme.error!,
-      warning: theme.warning!,
-      body: theme.body!,
-      caption: theme.caption!,
-      label: theme.label!,
-      headings: theme.headings!,
-      cornerRadius: theme.cornerRadius!,
-      buttonCornerRadius: theme.buttonCornerRadius!,
-      controlCornerRadius: theme.controlCornerRadius!,
+      accent: data.accent ?? colors.accentPrimary,
+      onAccent: data.onAccent ?? colors.textOnAccent,
+      text: data.text ?? colors.textPrimary,
+      secondaryText: data.secondaryText ?? colors.textSecondary,
+      surface: data.surface ?? colors.backgroundSurfaceCard,
+      subtleSurface: data.subtleSurface ?? colors.backgroundSurface,
+      border: data.border ?? colors.borderDefault,
+      error: data.error ?? colors.accentError,
+      warning: data.warning ?? colors.accentWarning,
+      body: data.body ?? _colorless(textTheme.bodyDefault),
+      caption: data.caption ?? _colorless(textTheme.metadataDefault),
+      label: data.label ?? _colorless(textTheme.captionDefault),
+      headings:
+          data.headings ??
+          [
+            // A level-two heading is the large heading style, so a level-one
+            // heading stands above it at the largest text size, with the
+            // large style's line spacing.
+            _colorless(textTheme.headingLg.copyWith(fontSize: largest)),
+            _colorless(textTheme.headingLg),
+            _colorless(textTheme.headingMd),
+            _colorless(textTheme.headingSm),
+            _colorless(textTheme.headingSm),
+            _colorless(textTheme.headingXs),
+          ],
+      cornerRadius: data.cornerRadius ?? radius.xl.x,
+      buttonCornerRadius: data.buttonCornerRadius ?? radius.max.x,
+      controlCornerRadius: data.controlCornerRadius ?? radius.xl.x,
     );
   }
 
@@ -121,6 +136,35 @@ final class A2UIResolvedTheme {
   /// A [level] below 1 gives the first of [headings], and one past the last
   /// gives the last.
   TextStyle heading(int level) => headings[level.clamp(1, headings.length) - 1];
+
+  // [style] without its color, so text drawn with it takes the color around
+  // it, such as the color of text on a button.
+  static TextStyle _colorless(TextStyle style) {
+    return TextStyle(
+      inherit: style.inherit,
+      backgroundColor: style.backgroundColor,
+      fontSize: style.fontSize,
+      fontWeight: style.fontWeight,
+      fontStyle: style.fontStyle,
+      letterSpacing: style.letterSpacing,
+      wordSpacing: style.wordSpacing,
+      textBaseline: style.textBaseline,
+      height: style.height,
+      leadingDistribution: style.leadingDistribution,
+      locale: style.locale,
+      shadows: style.shadows,
+      fontFeatures: style.fontFeatures,
+      fontVariations: style.fontVariations,
+      decoration: style.decoration,
+      decorationColor: style.decorationColor,
+      decorationStyle: style.decorationStyle,
+      decorationThickness: style.decorationThickness,
+      debugLabel: style.debugLabel,
+      fontFamily: style.fontFamily,
+      fontFamilyFallback: style.fontFamilyFallback,
+      overflow: style.overflow,
+    );
+  }
 
   @override
   bool operator ==(Object other) {

@@ -1,12 +1,14 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_component_scope.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_resolved_theme.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
+import 'package:stream_agents_a2ui/src/surface/a2ui_stream_theme.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Shows one surface of a reply's A2UI: its components from the root down,
 /// each built by its type's builder in [catalog] and drawn with [theme].
@@ -22,8 +24,9 @@ class A2UISurfaceView extends StatelessWidget {
   /// Creates the view of [surface].
   ///
   /// The surface is drawn with [theme] layered over the nearest [A2UITheme],
-  /// and takes each value neither sets from the `AITheme` around it, so
-  /// it follows light and dark mode.
+  /// and takes each value neither sets from the [StreamTheme] around it, with
+  /// the colors the app's [AITheme] sets over it, so it follows the app's
+  /// brand and light and dark mode.
   ///
   /// Media whose URL has a scheme loads from the URL [mediaUrl] gives for it:
   /// an image, a video's poster, a video and an audio clip. Only web links
@@ -72,8 +75,9 @@ class A2UISurfaceView extends StatelessWidget {
       theme: theme,
       mediaUrl: mediaUrl,
       onOpenLink: onOpenLink,
-      child: _MaterialTheme(
+      child: A2UIStreamTheme(
         theme: theme,
+        data: A2UITheme.of(context).merge(override),
         child: DefaultTextStyle.merge(
           style: theme.body.copyWith(color: theme.text),
           child: IconTheme.merge(
@@ -93,38 +97,5 @@ class A2UISurfaceView extends StatelessWidget {
     // A builder reading A2UITheme.of sees the surface's own overrides too.
     if (override == null) return view;
     return A2UITheme.merge(data: override, child: view);
-  }
-}
-
-// Makes the Material widgets below [child] draw with [theme]'s colors, under
-// Material 3 even in a Material 2 app, as the control kit's widgets draw their
-// look only there. Everything else of the app's theme stays.
-class _MaterialTheme extends StatelessWidget {
-  const _MaterialTheme({required this.theme, required this.child});
-
-  final A2UIResolvedTheme theme;
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    final material = Theme.of(context);
-    return Theme(
-      data: material.copyWith(
-        // ThemeData's constructors can't keep the rest of the app's theme.
-        // ignore: deprecated_member_use
-        useMaterial3: true,
-        colorScheme: material.colorScheme.copyWith(
-          primary: theme.accent,
-          onPrimary: theme.onAccent,
-          surface: theme.surface,
-          onSurface: theme.text,
-          onSurfaceVariant: theme.secondaryText,
-          outline: theme.border,
-          error: theme.error,
-        ),
-      ),
-      child: child,
-    );
   }
 }

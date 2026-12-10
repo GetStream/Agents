@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_a2ui/src/a2ui_error.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_catalog.dart';
-import 'package:stream_agents_a2ui/src/catalog/controls/a2ui_controls.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_action_event.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../a2ui_test_app.dart';
 
@@ -22,7 +22,30 @@ void main() {
     await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
 
-    expect(find.descendant(of: find.byType(BottomSheet), matching: find.text('Open daily, 9 to 5.')), findsOneWidget);
+    expect(find.descendant(of: find.byType(StreamSheet), matching: find.text('Open daily, 9 to 5.')), findsOneWidget);
+  });
+
+  testWidgets("the app's component builders draw the components in a modal's sheet", (tester) async {
+    final processor = A2UIProcessor(catalogs: A2UICatalogs());
+    addTearDown(processor.dispose);
+    processor.apply([createSurface(_modal(contentIsButton: true))]);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(extensions: [StreamTheme.light()]),
+        home: StreamComponentFactory(
+          builders: StreamComponentBuilders(
+            button: (context, props) => GestureDetector(onTap: props.onPressed, child: props.child),
+          ),
+          child: Material(child: A2UISurfaceView(surface: processor.surface('s')!)),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+
+    expect(find.descendant(of: find.byType(StreamSheet), matching: find.byType(ElevatedButton)), findsNothing);
+    expect(find.descendant(of: find.byType(StreamSheet), matching: find.text('Book')), findsOneWidget);
   });
 
   testWidgets("a modal's button still sends its event", (tester) async {
@@ -49,7 +72,7 @@ void main() {
         child: Directionality(
           textDirection: TextDirection.ltr,
           child: Theme(
-            data: ThemeData(),
+            data: ThemeData(extensions: [StreamTheme(brightness: Brightness.light)]),
             child: Material(child: A2UISurfaceView(surface: processor.surface('s')!)),
           ),
         ),
@@ -79,7 +102,7 @@ void main() {
     await tester.tap(find.text('Details'), warnIfMissed: false);
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(StreamSheet), findsNothing);
   });
 
   testWidgets('tapping a trigger that is not a button opens the sheet', (tester) async {
@@ -88,7 +111,7 @@ void main() {
     await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(StreamSheet), findsOneWidget);
   });
 
   testWidgets('a trigger that is not a button is read as a button', (tester) async {
@@ -108,7 +131,7 @@ void main() {
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(StreamSheet), findsNothing);
   });
 
   testWidgets('dragging the sheet down by content that scrolls closes it', (tester) async {
@@ -119,15 +142,15 @@ void main() {
     await tester.drag(find.byType(SingleChildScrollView).last, const Offset(0, 500));
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(StreamSheet), findsNothing);
   });
 
-  testWidgets('the sheet starts with the sheet header', (tester) async {
+  testWidgets("the sheet starts with the design system's sheet header", (tester) async {
     await pumpSurface(tester, components: _modal());
     await tester.tap(find.text('Details'));
     await tester.pumpAndSettle();
 
-    expect(find.descendant(of: find.byType(BottomSheet), matching: find.byType(A2UISheetHeader)), findsOneWidget);
+    expect(find.descendant(of: find.byType(StreamSheet), matching: find.byType(StreamSheetHeader)), findsOneWidget);
   });
 
   testWidgets("the sheet's close button closes it", (tester) async {
@@ -138,7 +161,7 @@ void main() {
     await tester.tap(find.byTooltip(const DefaultMaterialLocalizations().closeButtonTooltip));
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(StreamSheet), findsNothing);
   });
 
   testWidgets("the sheet draws its content with the surface's catalog", (tester) async {
@@ -201,7 +224,7 @@ void main() {
     controller.jumpTo(2500);
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.byType(StreamSheet), findsOneWidget);
   });
 
   testWidgets('a list lets a modal go once its sheet is closed', (tester) async {
@@ -229,7 +252,7 @@ void main() {
     ]);
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(StreamSheet), findsNothing);
   });
 
   testWidgets('the open sheet shows the content the agent changes the modal to', (tester) async {
@@ -305,7 +328,7 @@ void main() {
     await tester.tap(find.text('Inner'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.byType(StreamSheet), findsNothing);
   });
 
   testWidgets('a button in the sheet sends its event', (tester) async {
@@ -386,6 +409,7 @@ Future<ScrollController> _pumpInList(WidgetTester tester) async {
   addTearDown(controller.dispose);
   await tester.pumpWidget(
     MaterialApp(
+      theme: ThemeData(extensions: [StreamTheme.light()]),
       home: Scaffold(
         body: ListView(
           controller: controller,

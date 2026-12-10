@@ -5,6 +5,7 @@ import 'package:stream_agents_a2ui/src/a2ui_error.dart';
 import 'package:stream_agents_a2ui/src/catalog/a2ui_theme.dart';
 import 'package:stream_agents_a2ui/src/core/a2ui_adapter.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../a2ui_test_app.dart';
 
@@ -21,7 +22,7 @@ void main() {
   testWidgets('tapping the box itself writes the other value', (tester) async {
     final processor = await pumpSurface(tester, components: [_box()], data: {'subscribe': false});
 
-    await tester.tap(find.byType(Checkbox));
+    await tester.tap(find.byType(StreamCheckbox));
     await tester.pump();
 
     expect(processor.surface('s')!.read('/subscribe'), isTrue);
@@ -37,6 +38,17 @@ void main() {
     await tester.pump();
 
     expect(FocusManager.instance.primaryFocus, first);
+  });
+
+  testWidgets("the app's check box builder draws the box", (tester) async {
+    await pumpSurface(
+      tester,
+      components: [_box()],
+      data: {'subscribe': true},
+      builders: StreamComponentBuilders(checkbox: (context, props) => Text('App box ${props.value}')),
+    );
+
+    expect(find.text('App box true'), findsOneWidget);
   });
 
   testWidgets('tapping a checked box writes false', (tester) async {
@@ -77,9 +89,44 @@ void main() {
       theme: A2UIThemeData(accent: accent),
     );
 
-    final theme = CheckboxTheme.of(tester.element(find.byType(Checkbox)));
+    final style = tester.widget<IconButton>(find.byType(IconButton)).style!;
 
-    expect(theme.fillColor!.resolve({WidgetState.selected}), accent);
+    expect(style.backgroundColor!.resolve({WidgetState.selected}), accent);
+  });
+
+  testWidgets("the app's check box builder writes the value through the props", (tester) async {
+    late StreamCheckboxProps props;
+    final processor = await pumpSurface(
+      tester,
+      components: [_box()],
+      data: {'subscribe': false},
+      builders: StreamComponentBuilders(
+        checkbox: (context, value) {
+          props = value;
+          return const SizedBox();
+        },
+      ),
+    );
+
+    props.onChanged!(true);
+
+    expect(processor.surface('s')!.read('/subscribe'), isTrue);
+  });
+
+  testWidgets("the app's check box builder is given no way to change a box whose value isn't bound", (tester) async {
+    late StreamCheckboxProps props;
+    await pumpSurface(
+      tester,
+      components: [_box(value: true)],
+      builders: StreamComponentBuilders(
+        checkbox: (context, value) {
+          props = value;
+          return const SizedBox();
+        },
+      ),
+    );
+
+    expect(props.onChanged, isNull);
   });
 
   testWidgets('a box shows under a Material 2 theme with no Material around it', (tester) async {
@@ -91,21 +138,19 @@ void main() {
 
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData(
-          useMaterial3: false,
-        ),
+        theme: ThemeData(useMaterial3: false, extensions: [StreamTheme.light()]),
         home: A2UISurfaceView(surface: processor.surface('s')!),
       ),
     );
 
     expect(tester.takeException(), isNull);
-    expect(find.byType(Checkbox), findsOneWidget);
+    expect(find.byType(StreamCheckbox), findsOneWidget);
   });
 
   testWidgets('an unchecked box is drawn empty', (tester) async {
     await pumpSurface(tester, components: [_box()], data: {'subscribe': false});
 
-    expect(tester.widget<Checkbox>(find.byType(Checkbox)).value, isFalse);
+    expect(tester.widget<StreamCheckbox>(find.byType(StreamCheckbox)).props.value, isFalse);
   });
 
   testWidgets('a checked box is read as checked', (tester) async {

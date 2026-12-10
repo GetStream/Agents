@@ -1,12 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show Icons;
 import 'package:flutter/widgets.dart';
 import 'package:meta/meta.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `Callout`: its `title` and `description` on a tinted surface of
 /// its `variant`'s color, with that variant's icon.
@@ -121,12 +121,13 @@ class _CalloutState extends State<_Callout> {
   Widget _content(BuildContext context) {
     final theme = OpenUIViewScope.of(context).theme;
     final color = openUIVariantColor(theme, widget.variant);
+    final icons = context.streamIcons;
     final icon = switch (widget.variant) {
-      'success' => Icons.check,
-      'warning' => Icons.warning_amber_rounded,
-      'error' || 'danger' => Icons.error_rounded,
-      'neutral' => Icons.info_outline_rounded,
-      _ => Icons.info_outline_rounded,
+      'success' => icons.checkmark,
+      'warning' => icons.exclamationTriangleFill,
+      'error' || 'danger' => icons.exclamationCircleFill,
+      'neutral' => icons.info,
+      _ => icons.info,
     };
     return DecoratedBox(
       key: const ValueKey('callout'),

@@ -35,12 +35,12 @@ part 'openui_node_view.dart';
 ///
 /// ```dart
 /// Widget buildBadge(BuildContext context, OpenUIComponentScope scope) {
-///   // `of` gives the values the app set; the rest come from the AITheme.
+///   // `of` gives the values the app set; the rest come from the Stream theme.
 ///   final theme = OpenUITheme.of(context);
 ///   return Text(
 ///     scope.text('label') ?? '',
-///     style: Theme.of(context).textTheme.labelSmall?.copyWith(
-///       color: theme.accent ?? AITheme.of(context).primaryColor,
+///     style: context.streamTextTheme.metadataDefault.copyWith(
+///       color: theme.accent ?? context.streamColorScheme.accentPrimary,
 ///     ),
 ///   );
 /// }

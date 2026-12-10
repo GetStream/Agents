@@ -23,6 +23,11 @@ dependencies:
   # The generative-UI host, AITheme, AIMarkdownBody, CodeBlockView and the network image and link
   # rule of `internal.dart`.
   stream_agents_ui: ^0.9.0
+  # The sort key `@Sort` orders text by, folding case and accents.
+  stream_core: ^0.5.2
+  # Stream's design system: the theme tokens and the components OpenUI components are drawn
+  # with, so an app's component builders apply to them too.
+  stream_core_flutter: ^0.5.4
 
 dev_dependencies:
   flutter_test:

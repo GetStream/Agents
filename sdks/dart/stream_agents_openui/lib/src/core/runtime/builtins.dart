@@ -7,9 +7,9 @@ library;
 import 'dart:math' as math;
 
 import 'package:meta/meta.dart';
-import 'package:stream_agents_openui/src/core/runtime/sort_key.dart';
 import 'package:stream_agents_openui/src/core/values/js.dart';
 import 'package:stream_agents_openui/src/core/values/openui_value.dart';
+import 'package:stream_core/stream_core.dart' show normalizeStringForSort;
 
 /// A built-in function: its arguments, positional and already evaluated
 /// (absent when not written), to its result.
@@ -185,7 +185,7 @@ final class _SortItem {
       index,
       Builtins._isNumericLike(value) ? JS.toNumber(value) : null,
       text,
-      openUISortKey(text),
+      normalizeStringForSort(text),
     );
   }
 

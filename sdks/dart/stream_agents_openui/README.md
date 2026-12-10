@@ -183,12 +183,13 @@ out, and reported in debug builds.
 
 ## The look
 
-A reply's OpenUI is drawn from the app's `AITheme`, so it follows its brand and light and dark mode:
-`OpenUIThemeData.fromAITheme` takes the accent from `primaryColor`, text, surfaces, borders and the error, success and
-warning colors from the `AITheme` colors of the same name, the body text from `assistantTextStyle`, the other text
-styles from the Material `TextTheme`, and the spacing and corner radii of the SDK's own cards. An `OpenUIThemeData`
-given to the renderer, or an `OpenUITheme` above the conversation, overrides any of its colors, spacing, corner radii
-and text styles; the values it leaves unset still come from the `AITheme`:
+A reply's OpenUI is drawn with Stream's design system (`stream_core_flutter`): its values come from the app's
+`StreamTheme`, or the design system's light or dark default, with the colors the app's `AITheme` sets over it, so it
+follows the app's brand and light and dark mode. `primaryColor` is the accent, `onPrimaryColor` the text on it,
+`surfaceSubtleColor` a card, `surfaceColor` what is set into a card, and the text, border, error, success and warning
+colors are the `AITheme` colors of the same name. Text styles, spacing and corner radii are the Stream theme's. An
+`OpenUIThemeData` given to the renderer, or an `OpenUITheme` above the conversation, overrides any of its colors,
+spacing, corner radii and text styles; the values it leaves unset still come from the Stream theme:
 
 ```dart
 final renderer = OpenUIRenderer(
@@ -196,8 +197,10 @@ final renderer = OpenUIRenderer(
 );
 ```
 
-Buttons, check boxes, switches, fields, spinners and sheets are Material 3 controls styled from this theme. To draw
-one another way, replace the component's builder in the library.
+Buttons, check boxes, switches, fields, list tiles, images, spinners, sheets and the image viewer are the design
+system's components, drawn with this theme, so the component builders an app registers with `StreamComponentFactory`
+apply to them too, and icons are the design system's. To draw one another way, replace the component's builder in the
+library.
 
 Images load only from web links contained in the program text or given by one of its tools, so an image can't send
 what the person types to a server. They load through the renderer's `mediaUrl`, which loads web links unless it is

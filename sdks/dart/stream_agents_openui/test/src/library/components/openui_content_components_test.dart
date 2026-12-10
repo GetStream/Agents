@@ -2,21 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_library.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
 import 'package:stream_agents_openui/src/view/openui_view.dart';
-import 'package:stream_agents_ui/internal.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../../core/runtime/fake_tools.dart';
 import '../../openui_test_app.dart';
 
 void main() {
-  for (final (name, appTheme) in [('light', lightAppTheme), ('dark', darkAppTheme)]) {
+  for (final (name, stream) in [('light', StreamTheme.light()), ('dark', StreamTheme.dark())]) {
     group('drawn with the theme ($name)', () {
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), appTheme);
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), stream);
 
       testWidgets('Callout tints its surface with its variant color and draws its title and description', (
         tester,
@@ -26,7 +25,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          appTheme: appTheme,
+          stream: stream,
           program: 'root = Card([Callout("warning", "Careful", "Mind the **gap**")])',
         );
 
@@ -47,7 +46,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          appTheme: appTheme,
+          stream: stream,
           program: 'root = Card([TextCallout("danger", "Bad", "Wrong")])',
         );
 
@@ -66,7 +65,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          appTheme: appTheme,
+          stream: stream,
           program: 'root = Card([Separator(), Separator("vertical")])',
         );
 
@@ -82,7 +81,7 @@ void main() {
         await pumpOpenUI(
           tester,
           runtime,
-          appTheme: appTheme,
+          stream: stream,
           program: 'root = Card([Label("Name"), InlineHeader("Head", "About")])',
         );
 
@@ -106,7 +105,7 @@ void main() {
             'root = Card([MarkDownRenderer("a **b**"), MarkDownRenderer("c", "sunk"), MarkDownRenderer("d", "card")])',
       );
 
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
       expect(_styleOf(tester, 'b').fontWeight, FontWeight.bold);
       final colors = tester
           .widgetList<DecoratedBox>(find.byType(DecoratedBox))
@@ -369,7 +368,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
       expect(find.text('Beta'), findsOneWidget);
 
       expect(find.text('3'), findsOneWidget);
-      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), ThemeData.light());
+      final theme = OpenUIResolvedTheme.fromData(const OpenUIThemeData.empty(), StreamTheme.light());
       final badge = tester
           .widgetList<DecoratedBox>(find.byType(DecoratedBox))
           .where(
@@ -420,7 +419,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
       await pumpOpenUI(tester, runtime, program: 'root = Card([Image("A cat", "ftp://x/cat.png")])');
 
       expect(find.text('A cat'), findsOneWidget);
-      expect(find.byType(AINetworkImage), findsNothing);
+      expect(find.byType(StreamNetworkImage), findsNothing);
       expect(tester.getSize(find.byType(ClipRRect).first).height, 180);
       expect(find.bySemanticsLabel('A cat'), findsOneWidget);
     });
@@ -431,8 +430,8 @@ root = Card([MarkDownRenderer("x", \$variant)])
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([Image("", "ftp://x/cat.png")])');
 
-      expect(find.byIcon(Icons.image_outlined), findsOneWidget);
-      expect(tester.getSemantics(find.byIcon(Icons.image_outlined)).label, isEmpty);
+      expect(find.byIcon(StreamTheme.light().icons.image), findsOneWidget);
+      expect(tester.getSemantics(find.byIcon(StreamTheme.light().icons.image)).label, isEmpty);
       handle.dispose();
     });
 
@@ -440,12 +439,12 @@ root = Card([MarkDownRenderer("x", \$variant)])
       final runtime = testRuntime();
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([ImageBlock("https://a.dev/x.png", "X")])');
-      expect(find.byType(AINetworkImage), findsOneWidget);
+      expect(find.byType(StreamNetworkImage), findsOneWidget);
       expect(tester.getSize(find.byType(AspectRatio)).aspectRatio, closeTo(16 / 9, 0.01));
 
       runtime.update('root = Card([ImageBlock("", "X")])', isStreaming: false);
       await tester.pump();
-      expect(find.byType(AINetworkImage), findsNothing);
+      expect(find.byType(StreamNetworkImage), findsNothing);
       expect(find.text('X'), findsOneWidget);
     });
 
@@ -458,7 +457,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
         program: '\$q = "cat"\nroot = Card([ImageBlock("https://a.dev/x.png?q=" + \$q, "X")])',
       );
 
-      expect(find.byType(AINetworkImage), findsNothing);
+      expect(find.byType(StreamNetworkImage), findsNothing);
       expect(find.text('X'), findsOneWidget);
     });
 
@@ -474,7 +473,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
       );
       await tester.pump();
 
-      expect(find.byType(AINetworkImage), findsNothing);
+      expect(find.byType(StreamNetworkImage), findsNothing);
     });
 
     testWidgets('a web address a tool gives loads', (tester) async {
@@ -488,7 +487,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
       );
       await tester.pump();
 
-      expect(find.byType(AINetworkImage), findsOneWidget);
+      expect(find.byType(StreamNetworkImage), findsOneWidget);
     });
 
     const gallery =
@@ -499,19 +498,19 @@ root = Card([MarkDownRenderer("x", \$variant)])
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: gallery);
 
-      expect(find.byType(AINetworkImage), findsNWidgets(3));
-      await tester.tap(find.byType(AINetworkImage).at(1));
+      expect(find.byType(StreamNetworkImage), findsNWidgets(3));
+      await tester.tap(find.byType(StreamNetworkImage).at(1));
       await tester.pumpAndSettle();
-      expect(find.byType(OpenUIMediaViewer), findsOneWidget);
+      expect(find.byType(StreamMediaViewer), findsOneWidget);
       expect(find.byType(PageView), findsOneWidget);
       // Only the tapped image is built in the viewer, besides the tiles.
-      expect(find.byType(AINetworkImage), findsNWidgets(4));
+      expect(find.byType(StreamNetworkImage), findsNWidgets(4));
       expect(find.text('First'), findsNothing);
       expect(find.text('Two'), findsWidgets);
 
       await tester.tap(find.byTooltip('Done'));
       await tester.pumpAndSettle();
-      expect(find.byType(OpenUIMediaViewer), findsNothing);
+      expect(find.byType(StreamMediaViewer), findsNothing);
     });
 
     testWidgets('the viewer shows the details of the image, follows the page, and hides its chrome on tap', (
@@ -520,7 +519,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
       final runtime = testRuntime();
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: gallery);
-      await tester.tap(find.byType(AINetworkImage).first);
+      await tester.tap(find.byType(StreamNetworkImage).first);
       await tester.pumpAndSettle();
       expect(find.text('First'), findsOneWidget);
 
@@ -529,11 +528,11 @@ root = Card([MarkDownRenderer("x", \$variant)])
       expect(find.text('First'), findsNothing);
       expect(find.text('Two'), findsWidgets);
 
-      final viewer = tester.widget<OpenUIMediaViewer>(find.byType(OpenUIMediaViewer));
-      expect(viewer.showChrome, isTrue);
+      final viewer = tester.widget<StreamMediaViewer>(find.byType(StreamMediaViewer));
+      expect(viewer.props.showChrome, isTrue);
       await tester.tapAt(tester.getCenter(find.byType(PageView)));
       await tester.pumpAndSettle();
-      expect(tester.widget<OpenUIMediaViewer>(find.byType(OpenUIMediaViewer)).showChrome, isFalse);
+      expect(tester.widget<StreamMediaViewer>(find.byType(StreamMediaViewer)).props.showChrome, isFalse);
     });
 
     testWidgets('a tile is a button named by its alt', (tester) async {
@@ -554,20 +553,16 @@ root = Card([MarkDownRenderer("x", \$variant)])
       await pumpOpenUI(tester, runtime, program: gallery);
 
       final ratio = tester.view.devicePixelRatio;
-      final image = tester.widget<Image>(
-        find.descendant(of: find.byType(AINetworkImage).first, matching: find.byType(Image)),
-      );
+      final image = tester.widget<StreamNetworkImage>(find.byType(StreamNetworkImage).first);
       // A tile covers its box, so it is decoded at twice that.
-      expect((image.image as ResizeImage).width, (100 * ratio * 2).ceil());
-      expect((image.image as ResizeImage).height, isNull);
+      expect(image.props.cacheWidth, (100 * ratio * 2).ceil());
+      expect(image.props.cacheHeight, isNull);
 
       // An image with no box of its own is decoded no wider than twice the screen, and 2048 pixels.
       runtime.update('root = Card([ImageBlock("https://a.dev/x.png", "X")])', isStreaming: false);
       await tester.pump();
-      final block = tester.widget<Image>(
-        find.descendant(of: find.byType(AINetworkImage), matching: find.byType(Image)),
-      );
-      expect((block.image as ResizeImage).width, (tester.view.physicalSize.width * 2).ceil().clamp(0, 2048));
+      final block = tester.widget<StreamNetworkImage>(find.byType(StreamNetworkImage));
+      expect(block.props.cacheWidth, (tester.view.physicalSize.width * 2).ceil().clamp(0, 2048));
     });
 
     testWidgets('ImageGallery labels a tile without alt by its place and keeps an alt', (tester) async {
@@ -593,7 +588,7 @@ root = Card([MarkDownRenderer("x", \$variant)])
       addTearDown(runtime.dispose);
       await pumpOpenUI(tester, runtime, program: 'root = Card([ImageGallery([])])');
 
-      expect(find.byType(AINetworkImage), findsNothing);
+      expect(find.byType(StreamNetworkImage), findsNothing);
     });
   });
 

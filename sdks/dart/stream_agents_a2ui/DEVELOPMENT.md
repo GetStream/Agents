@@ -16,13 +16,11 @@ touches is listed below, so the diff against the source reads as this list.
 
 Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `AIUIToolDefinition`, the link rule):
 
-- `lib/stream_agents_a2ui.dart`: library docs name this SDK and `AITheme`.
+- `lib/stream_agents_a2ui.dart`: library docs name this SDK, its `AIUIHost` example and the `AITheme`'s colors.
 - `lib/src/a2ui_renderer.dart`: `capabilities` takes `AIUIToolDefinition`; docs.
 - `lib/src/engine/a2ui_instructions.dart`: `toolLine` reads `AIUIToolDefinition.inputSchema` (nullable).
 - `lib/src/core/a2ui_adapter.dart`, `lib/src/core/a2ui_catalogs.dart`: `openUrl` no longer checks
   `AIUILinkSchemes`; the core's own scheme check stays, and the host's `open` opens only what `canOpen` allows.
-- `lib/src/catalog/a2ui_catalog.dart`, `lib/src/catalog/a2ui_node_view.dart`, `lib/src/surface/a2ui_surface_view.dart`:
-  docs no longer name the Stream design system or `StreamComponentFactory`.
 - `lib/src/catalog/a2ui_component_scope.dart`, `lib/src/engine/a2ui_engine.dart`,
   `lib/src/engine/a2ui_app_components.dart`: imports sorted after the rename.
 - `test/src/engine/a2ui_reply_test_support.dart`: replies are shown through `TestHost`, a small host implementing
@@ -31,27 +29,21 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
   `StreamTheme`. `a2ui_instructions_test.dart` gives the real `AIUIHost` an `AgentTool` with `readOnlyTools`.
 - `test/src/surface/a2ui_entrance_test.dart`: no `StreamTheme`. `test/src/a2ui_renderer_test.dart`,
   `test/src/engine/a2ui_app_components_test.dart`, `test/src/examples/a2ui_examples_test.dart`: imports sorted.
-- `lib/src/catalog/basic/a2ui_image.dart`, `a2ui_video.dart`: `AINetworkImage` in place of `StreamNetworkImage`, given
-  the same `cacheWidth` (`a2uiDecodeWidth`) and logging the same error text; the image is kept out of the semantics
-  tree by `ExcludeSemantics`.
-- `lib/src/catalog/basic/a2ui_modal.dart`: sheet is `a2uiSheetRoute` and `A2UISheetHeader`; no `StreamComponentFactory`.
-- `test/src/catalog/basic/a2ui_{image,video,modal}_test.dart`: on `AINetworkImage`, `BottomSheet`, `A2UISheetHeader`;
-  the app-builder tests are gone.
-- `lib/src/catalog/basic/a2ui_{button,check_box,choice_picker,text_field,date_time_input}.dart`: on the control kit
-  (`a2uiButton`, `Checkbox` in `a2uiCheckboxTheme`, `TextField` in `a2uiInputDecoration`, `A2UIFieldFrame`); a
-  text field draws its label above itself for every variant and reads its placeholder as the node's hint.
-- `lib/src/catalog/basic/a2ui_input.dart`: `a2uiStreamFieldDecoration` and `A2UIStreamFieldFrame` are gone (the kit has them).
-- `test/src/catalog/basic/a2ui_{button,check_box,choice_picker,text_field,date_time_input,flex_fills}_test.dart`: on
-  `FilledButton`, `IconButton`, `Checkbox`, `TextField`, `A2UIFieldFrame`; the app-builder and text-input-theme tests are gone.
-  A date and time input has no fill, as the source's had none.
-- `lib/src/catalog/a2ui_theme.dart`: `A2UIThemeData.fromAITheme(AITheme, ThemeData)`; docs name `AITheme` defaults.
-- `lib/src/catalog/a2ui_resolved_theme.dart`: `resolve` fills unset fields from `fromAITheme(AITheme.of, Theme.of)`, so
-  dark mode follows; `fromData(data, defaults)` takes a complete `A2UIThemeData` in place of a `StreamTheme`.
-- `lib/src/surface/a2ui_surface_view.dart`: a private Material 3 `Theme` with the resolved colors replaces `A2UIStreamTheme`.
-- `lib/src/surface/a2ui_stream_theme.dart` and its test: deleted.
-- `test/src/a2ui_test_app.dart`: apps carry an `AITheme` (`aiTheme:`) in place of a `StreamTheme` and component
-  builders; `lightTheme()` is `fromAITheme(AITheme.light())`.
-- `test/src/catalog/a2ui_resolved_theme_test.dart`, `test/src/surface/a2ui_surface_view_test.dart`: on `AITheme`.
+- `lib/src/catalog/a2ui_resolved_theme.dart`, `lib/src/surface/a2ui_surface_view.dart`: import
+  `stream_core_flutter` themselves (the Chat AI barrel re-exported it); `resolve` reads the Stream theme through
+  `a2uiStreamThemeOf`.
+- `lib/src/surface/a2ui_stream_theme.dart`: gains `a2uiStreamThemeOf(context)`, the app's `StreamTheme.of(context)`
+  with the colors the app's `AITheme` sets over it (accent, text on it, the three text colors, background, card and
+  surface, both borders, error, success and warning); without an `AITheme` it is the Stream theme as is.
+  `A2UIStreamTheme` builds on it. This is how an Agents app's brand reaches the cards: Chat AI's apps set a
+  `StreamTheme`, the SDK's views are themed with an `AITheme`. A card is `surfaceSubtleColor` and what is set into
+  it `surfaceColor`, as the SDK's own cards.
+- `test/src/a2ui_test_app.dart`: `pumpSurface` and `surfaceApp` take the app's `aiTheme`.
+- `test/src/surface/a2ui_surface_view_test.dart`: an `AITheme`'s colors reach the text and a `StreamButton`, what
+  it leaves unset stays the Stream theme's, and an `A2UIThemeData` value wins over it.
+- `test/src/catalog/basic/a2ui_audio_player_test.dart`: the caption's style is compared with the theme of the
+  Stream theme as the surface reads it (`StreamTheme.of`), which since `stream_core_flutter` 0.5.5 carries the app's
+  Material font.
 - `test/src/a2ui_docs_test.dart`: the example app was not copied, so links into `../example` are not followed (a test
   checks they are only the gallery and its assets); the per-component gallery file, `example/pubspec.yaml` and
   `docs/a2ui` checks are gone.
@@ -61,37 +53,21 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
 - Golden tests removed: `test/src/a2ui_components_golden_test.dart`, `a2ui_inputs_golden_test.dart`,
   `a2ui_media_golden_test.dart`, `test/src/goldens/`, `test/flutter_test_config.dart` and `dart_test.yaml` (its only
   tag was `golden`).
-- `test/src/surface/a2ui_surface_view_test.dart`: the deleted theme test's Material color scheme, theme extension
-  and Material 3 tests, and its field and sheet corner tests, on the kit.
 - `lib/src/catalog/basic/a2ui_text.dart`, `test/src/surface/a2ui_interactive_accessibility_test.dart`: comments no
-  longer name `stream_chat_flutter_ai` or the Stream design system.
+  longer name `stream_chat_flutter_ai`.
 
 New:
 
-- `lib/src/catalog/a2ui_theme_ai_theme.dart`: the counterpart of Swift's `A2UITheme+AIAppearance.swift`. The styles it
-  takes from the Material `TextTheme` drop their letter spacing, as the source's had none. A card is the `AITheme`'s
-  `surfaceSubtleColor` and the subtle surface its `surfaceColor`, as the source's card and surface tokens, so the dark
-  theme's border and chips show on a card.
-- `test/src/catalog/a2ui_theme_ai_theme_test.dart`: a card under `AITheme.brand`, overrides, dark mode, no null field.
-- `lib/src/catalog/controls/`: the control kit, below.
 - `DEVELOPMENT.md`: this file.
 
-## Control kit
+## Stream's design system
 
-`lib/src/catalog/controls/a2ui_controls.dart` (import it; not exported from the barrel). Material 3 controls styled
-from an `A2UIResolvedTheme`; every symbol is `@internal`.
+The components are drawn with Stream's design system, `stream_core_flutter`, as in the source: `StreamButton`,
+`StreamTextInput`, `StreamCheckbox`, `StreamNetworkImage`, `StreamSheetRoute`, `context.streamIcons` and the theme
+tokens, with `A2UIStreamTheme` restyling the design system's components below a surface. An app's
+`StreamComponentFactory` builders apply to them. `tool/check_boundaries.dart` lets the renderers (and only them)
+depend on `stream_core_flutter` and `stream_core`; `stream_agents_ui`, `stream_agents_core` and `stream_agents_voice`
+stay free of both.
 
-- `enum A2UIButtonKind { filled, tonal, outlined, text }`; `enum A2UIButtonSize { small, medium, large }` (32/40/48).
-- `ButtonStyle a2uiButtonStyle(A2UIResolvedTheme theme, {A2UIButtonKind kind = filled, A2UIButtonSize size = medium, EdgeInsetsGeometry? padding})`
-- `Widget a2uiButton({required A2UIButtonKind kind, required ButtonStyle style, required VoidCallback? onPressed, required Widget child})`:
-  `FilledButton` (filled, tonal), `OutlinedButton` or `TextButton`.
-- `Widget a2uiIconButton(A2UIResolvedTheme theme, {A2UIButtonKind kind = tonal, A2UIButtonSize size = medium, required VoidCallback? onPressed, String? tooltip, required Widget icon})`
-- `InputDecoration a2uiInputDecoration(A2UIResolvedTheme theme, {String? hintText, bool readsHint = true, String? labelText, String? helperText, String? errorText, bool hasError = false, Widget? suffixIcon})`
-- `a2uiFieldPadding`; `A2UIFieldFrame({required A2UIResolvedTheme theme, bool hasError = false, required Widget child})`: a field's
-  outline, drawn over the padding as a text field's, so both are as tall. Fields have no fill.
-- `CheckboxThemeData a2uiCheckboxTheme(theme)`: give it through `CheckboxTheme`.
-- `ModalBottomSheetRoute<T> a2uiSheetRoute<T>(BuildContext context, {required A2UIResolvedTheme theme, required A2UISheetBuilder builder, CapturedThemes? capturedThemes})`,
-  `typedef A2UISheetBuilder = Widget Function(BuildContext, ScrollController)`; push it, close it with `removeRoute`. A drag
-  down past the top of content scrolled by the controller drags the sheet, as the source's sheet did.
-- `A2UISheetHeader({required A2UIResolvedTheme theme, String? title})`: title and a close button that pops.
-- Network images: `AINetworkImage` from `package:stream_agents_ui/internal.dart`.
+This is one of two implementations. The other (GetStream/Agents#3277) replaces the design system with a private
+Material 3 control kit and themes the cards with `A2UIThemeData.fromAITheme`.

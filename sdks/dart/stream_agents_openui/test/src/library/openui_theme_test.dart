@@ -3,24 +3,29 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_openui/src/library/openui_resolved_theme.dart';
 import 'package:stream_agents_openui/src/library/openui_theme.dart';
-import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart';
 
 import '../openui_test_app.dart';
 
-// The theme the components draw with under [appTheme], with [data] in an
+// The theme the components draw with under [stream], with [data] in an
 // OpenUITheme around when given.
-Future<OpenUIResolvedTheme> _resolve(WidgetTester tester, {ThemeData? appTheme, OpenUIThemeData? data}) async {
+Future<OpenUIResolvedTheme> _resolve(WidgetTester tester, {StreamTheme? stream, OpenUIThemeData? data}) async {
   late OpenUIResolvedTheme resolved;
   Widget child = Builder(
     builder: (context) {
       resolved = OpenUIResolvedTheme.resolve(context);
+      _resolvedText = StreamTheme.of(context).textTheme;
       return const SizedBox();
     },
   );
   if (data != null) child = OpenUITheme(data: data, child: child);
-  await tester.pumpWidget(testApp(child, appTheme: appTheme));
+  await tester.pumpWidget(testApp(child, stream: stream));
   return resolved;
 }
+
+// The text theme of the Stream theme the last [_resolve] read, which takes the
+// app's Material font when it sets none.
+late StreamTextTheme _resolvedText;
 
 const _red = Color(0xFFFF0000);
 const _blue = Color(0xFF0000FF);
@@ -204,36 +209,34 @@ Object _other(String name) {
 final _allNames = [..._colorNames, 'chartPalette', ..._sizeNames, ..._styleNames];
 
 void main() {
-  for (final (name, ai) in [('light', AITheme.light()), ('dark', AITheme.dark())]) {
+  for (final (name, stream) in [('light', StreamTheme.light()), ('dark', StreamTheme.dark())]) {
     group('defaults ($name)', () {
-      final appTheme = ai.toThemeData();
+      final colors = stream.colorScheme;
 
-      testWidgets('the colors come from the AITheme', (tester) async {
-        final c = await _resolve(tester, appTheme: appTheme);
-        expect(c.accent, ai.primaryColor);
-        expect(c.onAccent, ai.onPrimaryColor);
-        expect(c.text, ai.textPrimaryColor);
-        expect(c.secondaryText, ai.textSecondaryColor);
-        expect(c.tertiaryText, ai.textTertiaryColor);
-        expect(c.surface, ai.surfaceSubtleColor);
-        expect(c.sunkenSurface, ai.surfaceColor);
-        expect(c.subtleFill, ai.surfaceSubtleColor);
-        expect(c.border, ai.borderColor);
-        expect(c.success, ai.successColor);
-        expect(c.warning, ai.warningColor);
-        expect(c.error, ai.errorColor);
-        expect(c.info, ai.primaryColor);
-        expect(c.neutral, ai.textTertiaryColor);
+      testWidgets('the colors come from the color scheme', (tester) async {
+        final c = await _resolve(tester, stream: stream);
+        expect(c.accent, colors.accentPrimary);
+        expect(c.onAccent, colors.textOnAccent);
+        expect(c.text, colors.textPrimary);
+        expect(c.secondaryText, colors.textSecondary);
+        expect(c.tertiaryText, colors.textTertiary);
+        expect(c.surface, colors.backgroundSurfaceCard);
+        expect(c.sunkenSurface, colors.backgroundSurface);
+        expect(c.subtleFill, colors.backgroundSurfaceSubtle);
+        expect(c.border, colors.borderDefault);
+        expect(c.success, colors.accentSuccess);
+        expect(c.warning, colors.accentWarning);
+        expect(c.error, colors.accentError);
+        expect(c.info, colors.accentPrimary);
+        expect(c.neutral, colors.accentNeutral);
       });
 
-      testWidgets('the text styles come from the AITheme and the Material text theme, without colors', (
-        tester,
-      ) async {
-        final s = await _resolve(tester, appTheme: appTheme);
-        final text = Theme.of(tester.element(find.byType(SizedBox).last)).textTheme;
-        void same(TextStyle actual, TextStyle token) {
+      testWidgets('the text styles come from the text theme, without colors', (tester) async {
+        final s = await _resolve(tester, stream: stream);
+        final text = _resolvedText;
+        void same(TextStyle actual, TextStyle token, {FontWeight? weight}) {
           expect(actual.fontSize, token.fontSize);
-          expect(actual.fontWeight, token.fontWeight);
+          expect(actual.fontWeight, weight ?? token.fontWeight);
           expect(actual.height, token.height);
           expect(actual.fontFamily, token.fontFamily);
           expect(actual.color, isNull);
@@ -242,12 +245,12 @@ void main() {
           expect(actual.decorationColor, isNull);
         }
 
-        same(s.title, text.titleMedium!);
-        same(s.heading, text.titleSmall!);
-        same(s.body, ai.assistantTextStyle!);
-        same(s.bodyLarge, text.bodyLarge!);
-        same(s.bodySmall, text.bodySmall!);
-        same(s.caption, text.labelSmall!);
+        same(s.title, text.headingMd);
+        same(s.heading, text.headingSm);
+        same(s.body, text.bodyDefault);
+        same(s.bodyLarge, text.headingMd, weight: text.bodyDefault.fontWeight);
+        same(s.bodySmall, text.captionDefault);
+        same(s.caption, text.metadataDefault);
         expect(s.code.fontFamily, 'monospace');
         expect(s.code.fontSize, 13);
         expect((s.metric.fontSize, s.metric.fontWeight), (22, FontWeight.w600));
@@ -267,9 +270,27 @@ void main() {
     expect((await _resolve(tester)).chartPalette, isNull);
   });
 
-  testWidgets('code and metric are the same in light and dark mode', (tester) async {
-    final light = await _resolve(tester, appTheme: lightAppTheme);
-    final dark = await _resolve(tester, appTheme: darkAppTheme);
+  testWidgets('spacing and radii come from the Stream tokens', (tester) async {
+    final stream =
+        StreamTheme.light().copyWith(
+              spacing: const StreamSpacing(xxs: 1, xs: 2, sm: 3, md: 4, xl: 5, xxl: 6),
+              radius: const StreamRadius(
+                md: Radius.circular(7),
+                lg: Radius.circular(8),
+                xl: Radius.circular(9),
+                max: Radius.circular(10),
+              ),
+            )
+            as StreamTheme;
+    final t = await _resolve(tester, stream: stream);
+
+    expect([t.xsSpacing, t.sSpacing, t.mSpacing, t.lSpacing, t.xlSpacing, t.xxlSpacing], [1, 2, 3, 4, 5, 6]);
+    expect([t.smallCornerRadius, t.mediumCornerRadius, t.cornerRadius, t.pillCornerRadius], [7, 8, 9, 10]);
+  });
+
+  testWidgets('code and metric are the same for every Stream theme', (tester) async {
+    final light = await _resolve(tester, stream: StreamTheme.light());
+    final dark = await _resolve(tester, stream: StreamTheme.dark());
 
     expect(dark.code, light.code);
     expect(dark.metric, light.metric);

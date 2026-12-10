@@ -12,6 +12,7 @@ import 'package:stream_agents_a2ui/src/localization/a2ui_translations.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_scope.dart';
 import 'package:stream_agents_a2ui/src/surface/a2ui_surface_view.dart';
 import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart';
 
 // Shows a surface of [components] and [data], the way a reply shows it, in a
 // box at most [width] wide, and returns the processor, disposed when the test
@@ -31,6 +32,8 @@ Future<A2UIProcessor> pumpSurface(
   TextDirection direction = TextDirection.ltr,
   double width = 400,
   Brightness brightness = Brightness.light,
+  StreamComponentBuilders? builders,
+  StreamTheme? streamTheme,
   AITheme? aiTheme,
   A2UITranslations? translations,
 }) async {
@@ -46,6 +49,8 @@ Future<A2UIProcessor> pumpSurface(
     direction: direction,
     width: width,
     brightness: brightness,
+    builders: builders,
+    streamTheme: streamTheme,
     aiTheme: aiTheme,
   );
   await tester.pumpWidget(translations == null ? app : A2UITranslationsScope(translations: translations, child: app));
@@ -53,8 +58,8 @@ Future<A2UIProcessor> pumpSurface(
 }
 
 // An app that shows [surface] at the top of a box at most [width] wide, under
-// a Material theme of [brightness] with [aiTheme], or the SDK's light or dark
-// AITheme.
+// a Stream theme of [brightness], or [streamTheme], and the app's [aiTheme],
+// with the component [builders] of the app, if any.
 Widget surfaceApp(
   A2UISurface surface, {
   A2UICatalog catalog = A2UICatalog.basic,
@@ -64,13 +69,19 @@ Widget surfaceApp(
   TextDirection direction = TextDirection.ltr,
   double width = 400,
   Brightness brightness = Brightness.light,
+  StreamComponentBuilders? builders,
+  StreamTheme? streamTheme,
   AITheme? aiTheme,
 }) {
   return MaterialApp(
     theme: ThemeData(
       brightness: brightness,
-      extensions: [aiTheme ?? (brightness == Brightness.dark ? AITheme.dark() : AITheme.light())],
+      extensions: [
+        streamTheme ?? StreamTheme(brightness: brightness),
+        ?aiTheme,
+      ],
     ),
+    builder: (context, child) => StreamComponentFactory(builders: builders ?? StreamComponentBuilders(), child: child!),
     home: Directionality(
       textDirection: direction,
       child: Material(
@@ -123,15 +134,8 @@ String updateData(String path, Object? value) {
   });
 }
 
-// The theme a surface under the SDK's light AITheme is drawn with, with the
-// text sizes MaterialApp gives its theme.
-A2UIResolvedTheme lightTheme() => A2UIResolvedTheme.fromData(
-  const A2UIThemeData.empty(),
-  A2UIThemeData.fromAITheme(
-    AITheme.light(),
-    ThemeData.localize(ThemeData(), ThemeData().typography.englishLike),
-  ),
-);
+// The theme a surface under a light Stream theme is drawn with.
+A2UIResolvedTheme lightTheme() => A2UIResolvedTheme.fromData(const A2UIThemeData.empty(), StreamTheme.light());
 
 // A root column of [children], each given as a component.
 List<Map<String, Object?>> inColumn(List<Map<String, Object?>> children) => [

@@ -2,16 +2,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart' show Icons, TextField;
 import 'package:flutter/widgets.dart';
 import 'package:stream_agents_openui/src/core/openui_node.dart';
-import 'package:stream_agents_openui/src/library/controls/controls.dart';
 import 'package:stream_agents_openui/src/library/openui_component_scope.dart';
 import 'package:stream_agents_openui/src/library/openui_translations.dart';
 import 'package:stream_agents_openui/src/library/support/openui_actions.dart';
 import 'package:stream_agents_openui/src/library/support/openui_pickers.dart';
 import 'package:stream_agents_openui/src/library/support/openui_support.dart';
 import 'package:stream_agents_openui/src/view/openui_view_scope.dart';
+import 'package:stream_core_flutter/core.dart';
 
 /// Builds a `Table`: its `columns`, each a `Col` with a `label` and its
 /// cells (`data`), side by side, ten rows a page.
@@ -197,10 +196,11 @@ class _Pager extends StatelessWidget {
       return MergeSemantics(
         child: Semantics(
           label: label,
-          child: OpenUIButton.icon(
+          child: StreamButton.icon(
             icon: Icon(icon),
-            size: OpenUIButtonSize.small,
-            kind: OpenUIButtonKind.outlined,
+            size: StreamButtonSize.small,
+            style: StreamButtonStyle.secondary,
+            type: StreamButtonType.outline,
             onPressed: target == null ? null : () => onPage(target),
           ),
         ),
@@ -212,7 +212,7 @@ class _Pager extends StatelessWidget {
       spacing: theme.sSpacing,
       children: [
         button(
-          rtl ? Icons.chevron_right : Icons.chevron_left,
+          rtl ? context.streamIcons.chevronRight : context.streamIcons.chevronLeft,
           OpenUITranslations.of(context).previousPage,
           page > 0 ? page - 1 : null,
         ),
@@ -229,7 +229,7 @@ class _Pager extends StatelessWidget {
           ),
         ),
         button(
-          rtl ? Icons.chevron_left : Icons.chevron_right,
+          rtl ? context.streamIcons.chevronLeft : context.streamIcons.chevronRight,
           OpenUITranslations.of(context).nextPage,
           page < pages - 1 ? page + 1 : null,
         ),
@@ -516,9 +516,10 @@ class _OpenUIEditableTableState extends State<_OpenUIEditableTable> {
                   style: styles.caption.copyWith(color: colors.secondaryText),
                 ),
               ),
-              OpenUIButton(
-                size: OpenUIButtonSize.small,
-                kind: OpenUIButtonKind.outlined,
+              StreamButton(
+                size: StreamButtonSize.small,
+                style: StreamButtonStyle.secondary,
+                type: StreamButtonType.outline,
                 onPressed: enabled
                     ? () => setState(
                         () => _rows = [
@@ -528,8 +529,8 @@ class _OpenUIEditableTableState extends State<_OpenUIEditableTable> {
                     : null,
                 child: Text(OpenUITranslations.of(context).reset),
               ),
-              OpenUIButton(
-                size: OpenUIButtonSize.small,
+              StreamButton(
+                size: StreamButtonSize.small,
                 onPressed: enabled ? _save : null,
                 child: Text(OpenUITranslations.of(context).saveChanges),
               ),
@@ -614,12 +615,10 @@ class _CellEditorState extends State<_CellEditor> {
           if (date != null && mounted) widget.onChanged(OpenUIString(openUIDateString(date)));
         });
     }
-    return TextField(
+    return StreamTextInput(
       controller: _controller,
       enabled: widget.enabled,
-      cursorColor: theme.accent,
-      style: openUIFieldTextStyle(theme, small: true),
-      decoration: openUIInputDecoration(theme, hintText: column.header, small: true),
+      hintText: column.header,
       keyboardType: switch (column.type) {
         'number' => const TextInputType.numberWithOptions(decimal: true, signed: true),
         'url' => TextInputType.url,
