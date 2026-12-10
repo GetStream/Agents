@@ -22,4 +22,6 @@ tools:
 
 Go reads and syncs them (`agents.ToolGroupSettings.Definitions`, `sdks/go/agents/folder.go`; unknown keys in a definition or an approval are refused) and JavaScript does the same (`sdks/js/src/folder.ts`, which now reads nested block YAML with typed scalars and blank lines inside a block). The schema keeps its numbers and booleans as YAML types them: `minimum: 1` is a number and `additionalProperties: false` a boolean. Every generated client has `ToolDefinition`; Swift, Kotlin and Dart have nothing to regenerate, since configs are server side.
 
-Other SDKs need to update: Python (`plugins/stream` folder sync, which refuses `definitions` as an unknown tool group key today), .NET, Ruby, Rust and PHP read `definitions:` under each tool group in their folder sync and send it. The Stream CLI (GetStream/cli `internal/agentrc`) refuses the key too, so `crew_assistant` and `android_lix`, which it syncs, need a CLI that reads it.
+Python does the same (`ToolGroupSettings.definitions`, `plugins/stream/vision_agents/plugins/stream/folder.py`), and also refuses a definition whose name the group's `tools` does not list or that comes twice.
+
+Other SDKs need to update: .NET, Ruby, Rust and PHP read `definitions:` under each tool group in their folder sync and send it. `crew_assistant` and `android_lix` now hold definitions, and the Stream CLI syncs them, so they need a CLI release that reads the key.
