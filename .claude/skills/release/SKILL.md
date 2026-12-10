@@ -9,11 +9,12 @@ A release is one version of the whole repo: the router, the SDKs, the Python pac
 apps. It is a tag `vX.Y.Z` on a `main` commit and a GitHub release for that tag. The GitHub
 release starts `.github/workflows/release.yml`, which publishes the Python packages to PyPI. It
 also starts `.github/workflows/release-sdks.yml`, which runs the release workflow of the .NET,
-Ruby, Rust, PHP, JS, React, React Native and Dart SDKs (the `release-sdks` skill). The Android
-(Kotlin) SDK is not released from here: it is released, with its own versions, from
-[GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android).
+Ruby, Rust, PHP, JS, React and React Native SDKs (the `release-sdks` skill). The Android
+(Kotlin) and Flutter (Dart) SDKs are not released from here: they are released, with their own
+versions, from [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android)
+and [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter).
 Router deploy tags (`accelerate-v*`) and SDK tags (`sdk-js-v*`, `sdk-react-v*`,
-`sdk-react-native-v*`, `sdk-dotnet-v*`, `sdk-dart-v*`, `sdks/go/v*`) are not
+`sdk-react-native-v*`, `sdk-dotnet-v*`, `sdks/go/v*`) are not
 releases here and get no CHANGELOG section.
 
 A version uploaded to PyPI can never be uploaded again. Ask the human before step 5.
@@ -57,12 +58,7 @@ In the root `CHANGELOG.md`:
   ending with the PR number, e.g. `(#2207)`. Since AI-3557, PRs add only breaking-change lines,
   so most of the entries are written here. Skip docs-only, CI-only, test-only and skill-only PRs.
 
-For the release to publish the Dart SDK too, set `version` in
-`sdks/dart/stream_agents_core/pubspec.yaml`, `sdks/dart/stream_agents_ui/pubspec.yaml`, and
-`sdks/dart/stream_agents_voice/pubspec.yaml` (along with their inter-package constraints) and
-`sdkVersion` in `sdks/dart/stream_agents_core/lib/src/backend.dart` to `X.Y.Z`, and add the
-entries to their `CHANGELOG.md` files: Dart is published at the version its pubspecs name. Before
-tagging, run "Release all SDKs" as a dry run with `version` `X.Y.Z` (the `release-sdks` skill).
+Before tagging, run "Release all SDKs" as a dry run with `version` `X.Y.Z` (the `release-sdks` skill).
 
 Open the PR with the title `Release vX.Y.Z: CHANGELOG`. It needs one approving review. Merge it
 before you tag.

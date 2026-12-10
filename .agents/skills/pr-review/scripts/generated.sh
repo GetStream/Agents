@@ -21,7 +21,6 @@ GENERATED=(
   sdks/rust/src/types.rs
   sdks/rust/src/operations.rs
   sdks/ruby/lib/getstream/vision_agents/generated
-  sdks/dart/stream_agents/lib/src/core/generated
 )
 
 # Prints each generated file that is out of step with its source in checkout $1.
@@ -62,9 +61,6 @@ stale() {
       -v va-rust-rustup:/usr/local/rustup -v va-rust-target:/repo/sdks/rust/target \
       -w /repo/sdks/rust rust:1 cargo run -q -p generate
     docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
-    docker run --rm -v "$REPO":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-      -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
-      sh -c 'flutter pub get && dart run tool/generate.dart'
   } >/dev/null
   git -C "$co" status --porcelain --untracked-files=all -- "${GENERATED[@]}" | cut -c4-
   git -C "$co" restore -- "${GENERATED[@]}"

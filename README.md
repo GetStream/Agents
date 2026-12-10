@@ -120,7 +120,7 @@ Full apps with chat, voice and tools, one per client SDK:
 * [Swift](https://github.com/GetStream/stream-agents-swift/tree/main/DemoApp)
 * [React Native](examples/voice_agents/react_native_assistant)
 * [React](examples/voice_agents/react_assistant)
-* [Flutter](examples/voice_agents/flutter_assistant)
+* [Flutter](https://github.com/GetStream/stream-agents-flutter/tree/main/examples/flutter_assistant)
 
 ## Tool Calling
 

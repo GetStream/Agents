@@ -11,13 +11,13 @@ name: Release all SDKs
 # - By hand from main: choose the SDKs, the version (or the part of each one's last version to
 #   raise), and whether it is a dry run (the default).
 #
-# Four decide their version themselves, whatever is asked for: JS, React and React Native read
+# Three decide their version themselves, whatever is asked for: JS, React and React Native read
 # their own commits (those that changed what the package ships or carry its scope: `sdk-js`,
-# `sdk-react`, `sdk-react-native`) and release nothing when there are none, and Dart releases the
-# version in its pubspec.yaml if that one is not out yet.
+# `sdk-react`, `sdk-react-native`) and release nothing when there are none.
 #
 # Not started from here: Go is a tag on main made by hand (the sdk-go skill). The Android SDK is
-# released from GetStream/stream-agents-android, not from this repository.
+# released from GetStream/stream-agents-android, and the Flutter SDK from
+# GetStream/stream-agents-flutter, not from this repository.
 # See the release-sdks skill.
 on:
   release:
@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       sdks:
-        description: SDKs to release, comma separated (js, react, react-native, dotnet, ruby, rust, php, dart), or all
+        description: SDKs to release, comma separated (js, react, react-native, dotnet, ruby, rust, php), or all
         type: string
         default: all
       version:
@@ -72,7 +72,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          all="js dotnet ruby rust php dart react react-native"
+          all="js dotnet ruby rust php react react-native"
           nothing() {
             echo "$1" >> "$GITHUB_STEP_SUMMARY"
             echo "sdks=" >> "$GITHUB_OUTPUT"
@@ -161,7 +161,7 @@ jobs:
             workflow="release-sdk-$sdk.yml"
             fields=(-f "dry_run=$DRY_RUN")
             case "$sdk" in
-              js|react|react-native|dart) ;;
+              js|react|react-native) ;;
               *) if [ -n "$VERSION" ]; then fields+=(-f "version=$VERSION"); else fields+=(-f "bump=$BUMP"); fi ;;
             esac
             run=
@@ -222,7 +222,7 @@ jobs:
           done < "$RUNNER_TEMP/runs"
           {
             echo
-            echo "JS, React, React Native and Dart choose their own version. A Dart release is published by a second run of release-sdk-dart.yml, on its \`sdk-dart-v\` tag."
-            echo "Not started from here: the Python packages are published by the GitHub release itself, Go is tagged on main by hand, and the Android SDK is released from GetStream/stream-agents-android."
+            echo "JS, React and React Native choose their own version."
+            echo "Not started from here: the Python packages are published by the GitHub release itself, Go is tagged on main by hand, the Android SDK is released from GetStream/stream-agents-android, and the Flutter SDK from GetStream/stream-agents-flutter."
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"

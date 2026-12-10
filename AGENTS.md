@@ -17,7 +17,7 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
 | Android SDK | Not here: [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android) (`io.getstream:stream-agents-android-*`), with its sample apps |
-| `sdks/dart/` | Client-side SDK for Flutter: one package, `stream_agents`, with core, chat and rtc kept apart inside it; its views are Stream Chat's AI components (`stream_chat_flutter_ai`) |
+| Flutter SDK | Not here: [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter) (`stream_agents_core`, `stream_agents_ui`, `stream_agents_voice`), with its sample apps |
 | `sdks/dotnet/`, `sdks/ruby/`, `sdks/rust/`, `sdks/php/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
@@ -378,7 +378,7 @@ module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, 
 
 ## Changelog
 
-- Lives in the root `CHANGELOG.md`, not the Dart package's own `CHANGELOG.md`. A pull request does not edit it: when every PR added
+- Lives in the root `CHANGELOG.md`. A pull request does not edit it: when every PR added
   lines at the same place, any two open PRs conflicted there. One exception: a PR that breaks a
   published SDK's API (Go: a renamed or removed field or signature) adds one line under
   `# Unreleased` → **Breaking Changes**.
