@@ -101,18 +101,28 @@ export STREAM_ACCELERATION_CUSTOMER_ID=acme
 ### A token for a user's device
 
 An app's front end acts for one user with a token your backend mints for them.
-`CreateUserToken` signs it with the app's secret, so it is server side only:
+`CreateUserToken` signs it with the app's secret, so it is server side only and needs
+`STREAM_API_SECRET` (a local router reached by customer id has none to sign with):
 
 ```go
+import (
+	"github.com/GetStream/Agents/sdks/go/client"
+	"github.com/GetStream/Agents/sdks/go/stream"
+)
+
 api, err := client.New(stream.Backend{})
 if err != nil {
 	log.Fatal(err)
 }
 token, err := api.CreateUserToken("user-42", client.UserTokenOptions{})
+if err != nil {
+	log.Fatal(err)
+}
 ```
 
 `UserTokenOptions` can name the user's `Team`, `UsageCategories` and `Validity` (an hour by
-default). Without a `client.Client`, `stream.Backend{}.UserToken` does the same.
+default). Without a `client.Client`, call `UserToken` on a resolved backend:
+`backend, err := stream.Backend{}.Resolve()`, then `backend.UserToken(...)`.
 
 ## In writing
 

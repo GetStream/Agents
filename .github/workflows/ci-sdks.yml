@@ -99,11 +99,11 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SHA: ${{ github.sha }}
 
-      - name: 'Go SDK: set up Go 1.24.0'
+      - name: 'Go SDK: set up the Go its go directive names'
         if: ${{ !cancelled() }}
         uses: actions/setup-go@v5
         with:
-          go-version: '1.24.0'
+          go-version-file: sdks/go/go.mod
           cache-dependency-path: sdks/go/go.sum
 
       - name: 'Go SDK: check formatting'

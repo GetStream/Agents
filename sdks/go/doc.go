@@ -12,7 +12,7 @@
 // operation methods are not the SDK's API and carry no compatibility promise.
 //
 // A backend mints a token for one user's device with client.Client.CreateUserToken, or
-// stream.Backend.UserToken without a client.
+// UserToken on a resolved stream.Backend without a client.
 //
 // The generator runs as a pinned `go run` rather than a `tool` directive in go.mod: a tool's
 // dependencies are requirements of this module, so every program importing it would inherit
