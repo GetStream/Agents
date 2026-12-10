@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -27,4 +28,23 @@ func (s *ToolOutsideSubsetSuite) TestAConnectorWithoutAnMCPSourceRefusesNoTool()
 	}
 
 	s.NoError(toolOutsideSubset(manifest, "custom_weather", []string{"read"}, []string{"get_forecast"}))
+}
+
+// A validate that names two tools is refused for the second one when only that one is outside
+// the subset. A check that stops after the first name would let it through.
+func (s *ToolOutsideSubsetSuite) TestAToolOutsideTheSubsetIsRefusedAfterAToolInsideIt() {
+	manifest := core.ResolvedManifest{
+		Scopes: core.ScopePolicy{List: []string{"chat:write", "channels:read"}, Narrowable: true},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindMCP, Tools: []core.ToolRule{
+			{Name: "echo", NeedsScopes: []string{"chat:write"}},
+			{Name: "fail", NeedsScopes: []string{"channels:read"}},
+		}}},
+	}
+
+	err := toolOutsideSubset(manifest, "slack", []string{"chat:write"}, []string{"echo", "fail"})
+
+	var refused APIError
+	s.Require().True(errors.As(err, &refused), "got %v", err)
+	s.Equal(codeScopeSubsetOutdated, refused.Code)
+	s.Contains(refused.Message, `"fail"`)
 }
