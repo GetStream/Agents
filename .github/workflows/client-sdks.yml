@@ -11,9 +11,6 @@ on:
       - 'examples/voice_agents/flutter_demo/**'
       - 'examples/voice_agents/flutter_assistant/**'
       - 'examples/voice_agents/swift_demo/app/**'
-      - 'examples/voice_agents/android_demo/**'
-      - 'examples/voice_agents/android_default/**'
-      - 'examples/voice_agents/android_lix/**'
       - 'acceleration/api/openapi.yaml'
       - 'acceleration/api/client-operations/**'
       - '.github/workflows/client-sdks.yml'
@@ -29,9 +26,6 @@ on:
       - 'examples/voice_agents/flutter_demo/**'
       - 'examples/voice_agents/flutter_assistant/**'
       - 'examples/voice_agents/swift_demo/app/**'
-      - 'examples/voice_agents/android_demo/**'
-      - 'examples/voice_agents/android_default/**'
-      - 'examples/voice_agents/android_lix/**'
       - 'acceleration/api/openapi.yaml'
       - 'acceleration/api/client-operations/**'
       - '.github/workflows/client-sdks.yml'
@@ -59,9 +53,6 @@ jobs:
         with:
           filters: |
             kotlin:
-              - 'examples/voice_agents/android_demo/**'
-              - 'examples/voice_agents/android_default/**'
-              - 'examples/voice_agents/android_lix/**'
               - 'acceleration/api/openapi.yaml'
               - 'acceleration/api/client-operations/**'
               - '.github/workflows/client-sdks.yml'
@@ -78,8 +69,9 @@ jobs:
               - 'acceleration/api/openapi.yaml'
               - '.github/workflows/client-sdks.yml'
 
-  # The Android SDK lives in GetStream/stream-agents-android. Here: the spec still opens every
-  # operation it calls, and the Android examples build against its release from Maven.
+  # The Android SDK and its samples live in GetStream/stream-agents-android. Here: the spec
+  # still opens every operation that SDK calls, so a spec change that closes one fails before
+  # it merges.
   kotlin:
     needs: changes
     if: github.event_name == 'push' || needs.changes.outputs.kotlin == 'true'
@@ -100,33 +92,9 @@ jobs:
         with:
           version: "0.13.6"
 
-      # A spec change that closes or removes an operation the Android SDK calls fails here,
-      # before it merges. The list is kept in step with that repository's generate.py.
+      # The list is kept in step with that repository's generate.py.
       - name: Operations the Android SDK calls are still client-accessible
         run: uv run acceleration/api/client-operations/check.py acceleration/api/client-operations/kotlin.txt
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
-
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
-
-      # The runner carries an Android SDK, but not necessarily compileSdk 37.
-      - name: Android platform 37
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" >/dev/null
-
-      - name: Build android_demo
-        working-directory: examples/voice_agents/android_demo
-        run: ./gradlew :app:assembleDebug
-
-      - name: Build android_default
-        working-directory: examples/voice_agents/android_default
-        run: ./gradlew :app:assembleDebug
-
-      - name: Build android_lix
-        working-directory: examples/voice_agents/android_lix
-        run: ./gradlew :app:assembleDebug
 
   # sdks/dart is a Dart pub workspace with three packages: pure-Dart stream_agents_core, Flutter
   # text/chat stream_agents_ui (zero WebRTC), and Flutter voice/camera stream_agents_voice.
