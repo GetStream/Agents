@@ -582,6 +582,25 @@ describe("AgentSessionState", () => {
     assert.equal(asking?.attachments[0]?.extraData["note"], "kept");
   });
 
+  it("names a sign-in's connector by its id when the router gives no name for it", async () => {
+    const step = (id: string, authorization: Record<string, unknown>) => ({
+      type: "ai_tool_call",
+      id,
+      name: "list_issues",
+      status: "running",
+      authorization: { title: "Connect Linear", status: "connected", ...authorization },
+    });
+    const { value } = await opened([
+      question("q0", 1),
+      reply("r1", 2, "", [step("named", { provider: "linear", provider_name: "Linear" }), step("id", { provider: "linear" })]),
+    ]);
+
+    assert.deepEqual(
+      ["named", "id"].map((id) => callIn(value().messages, id)?.authorization?.providerName),
+      ["Linear", "linear"],
+    );
+  });
+
   it("lets a sign-in that expired or failed be started again, as its status or the router's words say", async () => {
     const step = (id: string, status: string, authorization: Record<string, unknown>, summary?: string) => ({
       type: "ai_tool_call",
