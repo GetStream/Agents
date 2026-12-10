@@ -1538,3 +1538,20 @@ func BenchmarkLogLine(b *testing.B) {
 func pemLine(kind, label string) string {
 	return "-----" + kind + " " + label + "PRIVATE KEY-----"
 }
+
+func TestMayHoldCredentialIgnoresMidWordSkAndFcSubstrings(t *testing.T) {
+	for _, benign := range []string{
+		`{"task_id":"123","disk_usage":42,"ask_approval":true}`,
+		`compliant with rfc-7519 and rfc-3339`,
+	} {
+		require.False(t, mayHoldCredential(benign), "benign text should not trigger credential scan: %q", benign)
+	}
+	for _, secret := range []string{
+		`{"err":"bad sk_0123456789ABCDEF0123456789abcdef"}`,
+		`token=fc-0123456789abcdefghij`,
+		`sk_car_abcdefghijkl`,
+	} {
+		require.True(t, mayHoldCredential(secret), "secret prefix at token boundary must trigger scan: %q", secret)
+		require.Contains(t, RedactLogText(secret), "[redacted]")
+	}
+}

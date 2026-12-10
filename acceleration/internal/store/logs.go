@@ -88,19 +88,19 @@ var shapedCredentials = []shapedCredential{
 	newShaped(shapeStart+`github_pat_[A-Za-z0-9_]{20,}`, "github_pat_"),
 	// Google API key: AIza and 35 characters.
 	newShaped(shapeStart+`AIza[0-9A-Za-z_-]{30,}`, "AIza"),
-	// Groq API key: gsk_ and 20+ alphanumeric characters.
-	newShaped(shapeStart+`gsk_[A-Za-z0-9]{20,}`, "gsk_"),
-	// xAI API key: xai- and 20+ alphanumeric characters.
-	newShaped(shapeStart+`xai-[A-Za-z0-9]{20,}`, "xai-"),
-	// HuggingFace token: hf_ and 20+ alphanumeric characters.
-	newShaped(shapeStart+`hf_[A-Za-z0-9]{20,}`, "hf_"),
-	// Perplexity API key: pplx- and 20+ alphanumeric characters.
-	newShaped(shapeStart+`pplx-[A-Za-z0-9]{20,}`, "pplx-"),
-	// Firecrawl API key: fc- and 20+ alphanumeric/hex characters.
-	newShaped(shapeStart+`fc-[A-Za-z0-9]{20,}`, "fc-"),
+	// Groq API key: gsk_ and 20+ token characters.
+	newShaped(shapeStart+`gsk_[A-Za-z0-9_-]{20,}`, "gsk_"),
+	// xAI API key: xai- and 20+ token characters.
+	newShaped(shapeStart+`xai-[A-Za-z0-9_-]{20,}`, "xai-"),
+	// HuggingFace token: hf_ and 20+ token characters.
+	newShaped(shapeStart+`hf_[A-Za-z0-9_-]{20,}`, "hf_"),
+	// Perplexity API key: pplx- and 20+ token characters.
+	newShaped(shapeStart+`pplx-[A-Za-z0-9_-]{20,}`, "pplx-"),
+	// Firecrawl API key: fc- and 20+ token characters.
+	newShaped(shapeStart+`fc-[A-Za-z0-9_-]{20,}`, "fc-"),
 	// Underscore-prefixed provider keys: Cartesia (sk_car_), Stripe (sk_live_/sk_test_),
 	// ElevenLabs (sk_<32+ hex>).
-	newShaped(shapeStart+`sk_(?:(?:live|test|car)_[A-Za-z0-9_-]{12,}|[a-f0-9]{32,})`, "sk_"),
+	newShaped(shapeStart+`sk_(?:(?:live|test|car)_[A-Za-z0-9_-]{12,}|[A-Fa-f0-9]{32,})`, "sk_"),
 	// AWS access key id: AKIA and 16 characters
 	// (https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html).
 	newShaped(shapeStart+`AKIA[0-9A-Z]{16}`, "AKIA"),
@@ -220,13 +220,38 @@ var legacyWords = []string{"bearer", "authorization", "cookie", "key", "token", 
 
 // shapeWords are the start of each shape in shapedCredentials. A text with only one of these
 // (a base64 body with eyJ in it) runs the shaped rules and not the ones above, which scan the
-// whole text.
-var shapeWords = []string{"xox", "xapp-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", "gsk_", "xai-", "hf_", "pplx-", "fc-", "sk_", "akia", "asia", "eyj"}
+// whole text. Short prefixes that commonly occur mid-identifier ("fc-" in "rfc-7519", "sk_" in
+// "task_id") are checked only at token boundaries (boundedShapeWords) so ordinary JSON logs
+// do not enter redactCredentials unnecessarily.
+var shapeWords = []string{"xox", "xapp-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", "gsk_", "xai-", "hf_", "pplx-", "akia", "asia", "eyj"}
+
+var boundedShapeWords = []string{"fc-", "sk_"}
 
 // mayHoldCredential is false for a text no rule can match, which is most of what is logged,
 // so it skips the regular expressions.
 func mayHoldCredential(text string) bool {
-	return holdsLegacyWord(text) || holdsWord(text, shapeWords)
+	return holdsLegacyWord(text) || holdsWord(text, shapeWords) || holdsBoundedWord(text, boundedShapeWords)
+}
+
+func holdsBoundedWord(text string, words []string) bool {
+	for i := range len(text) {
+		if i > 0 {
+			prev := text[i-1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' {
+				continue
+			}
+		}
+		c := text[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		for _, w := range words {
+			if c == w[0] && len(text)-i >= len(w) && strings.EqualFold(text[i:i+len(w)], w) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // holdsLegacyWord is true for a text one of the rules other than the shaped ones can match. The

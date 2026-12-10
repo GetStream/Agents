@@ -608,10 +608,11 @@ type scrubReadCloser struct {
 	buf       []byte
 	ready     []byte
 	eof       bool
+	err       error
 }
 
 func (s *scrubReadCloser) Read(p []byte) (int, error) {
-	if len(s.ready) == 0 && !s.eof {
+	for len(s.ready) == 0 && !s.eof && s.err == nil {
 		var tmp [4096]byte
 		n, err := s.src.Read(tmp[:])
 		if n > 0 {
@@ -620,19 +621,22 @@ func (s *scrubReadCloser) Read(p []byte) (int, error) {
 		if err == io.EOF {
 			s.eof = true
 		} else if err != nil {
-			return 0, err
+			s.err = err
 		}
 		s.flush()
 	}
 	if len(s.ready) > 0 {
 		n := copy(p, s.ready)
 		s.ready = s.ready[n:]
+		if len(s.ready) == 0 {
+			s.ready = s.ready[:0]
+		}
 		return n, nil
 	}
-	if s.eof {
-		return 0, io.EOF
+	if s.err != nil {
+		return 0, s.err
 	}
-	return 0, nil
+	return 0, io.EOF
 }
 
 func (s *scrubReadCloser) flush() {
@@ -643,8 +647,9 @@ func (s *scrubReadCloser) flush() {
 	for _, needle := range s.needles {
 		replaced = strings.ReplaceAll(replaced, needle, "[redacted]")
 	}
-	if s.eof || len(replaced) <= s.maxNeedle-1 {
-		if s.eof {
+	draining := s.eof || s.err != nil
+	if draining || len(replaced) <= s.maxNeedle-1 {
+		if draining {
 			s.ready = append(s.ready, replaced...)
 			s.buf = nil
 		} else {
@@ -945,19 +950,24 @@ func (p *Pool) Dial(
 		if response != nil {
 			p.observe(key, response)
 		}
-		if err == nil || response == nil || key == "" {
-			return conn, response, key, err
+		if err == nil {
+			return conn, response, key, nil
+		}
+		if response == nil || key == "" {
+			return conn, response, key, redactKeyFromError(err, key)
 		}
 		rest, refused := p.refused(response)
 		if refused || rejectsKey(response) {
 			p.countRefused(ctx, refusalStatus(response))
 		}
 		if !refused {
-			return conn, response, key, err
+			redactKeyFromResponse(response, key)
+			return conn, response, key, redactKeyFromError(err, key)
 		}
 		p.Cooldown(key, rest)
 		if attempt >= attempts-1 || ctx.Err() != nil {
-			return conn, response, key, err
+			redactKeyFromResponse(response, key)
+			return conn, response, key, redactKeyFromError(err, key)
 		}
 	}
 }
