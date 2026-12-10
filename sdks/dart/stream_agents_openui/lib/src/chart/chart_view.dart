@@ -1050,22 +1050,19 @@ class ChartView extends StatelessWidget {
           showTitles: true,
           reservedSize: _kBottomAxisSize,
           getTitlesWidget: (value, meta) {
-            final String text;
             if (labels.isEmpty) {
-              text = meta.formattedValue;
-            } else {
-              // Only label whole positions — fl_chart also asks for the
-              // fractional values in between. Compared with a tolerance rather
-              // than exactly, since the values it derives from its interval
-              // aren't guaranteed to land precisely on the integer.
-              final i = value.round();
-              if (i < 0 || i >= labels.length || (value - i).abs() > 0.01) return const SizedBox.shrink();
-              text = labels[i];
+              return Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(meta.formattedValue, style: labelStyle, overflow: TextOverflow.ellipsis),
+              );
             }
-            return Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Text(text, style: labelStyle, overflow: TextOverflow.ellipsis),
-            );
+            // Only label whole positions — fl_chart also asks for the
+            // fractional values in between. Compared with a tolerance rather
+            // than exactly, since the values it derives from its interval
+            // aren't guaranteed to land precisely on the integer.
+            final i = value.round();
+            if (i < 0 || i >= labels.length || (value - i).abs() > 0.01) return const SizedBox.shrink();
+            return _CategoryAxisLabel(labels: labels, index: i, axisLength: meta.parentAxisSize, style: labelStyle);
           },
         ),
       ),
@@ -1081,6 +1078,69 @@ class ChartView extends StatelessWidget {
   );
 }
 
+/// The label of the category at [index] under the x axis.
+///
+/// When the labels don't fit side by side, only every n-th is shown, as many
+/// as fit, and each one is cut to the room it has, as Kotlin's charts do; Swift
+/// Charts drops the labels that collide. The widest label decides n, measured
+/// up to [_kCategoryLabelMaxChars] characters so one long name doesn't hide
+/// all the others.
+class _CategoryAxisLabel extends StatelessWidget {
+  const _CategoryAxisLabel({required this.labels, required this.index, required this.axisLength, required this.style});
+
+  final List<String> labels;
+  final int index;
+  final double axisLength;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = DefaultTextStyle.of(context).style.merge(this.style);
+    // The room a label has: never more than the distance between two labels.
+    // fl_chart spaces bars evenly with a gap at both ends, and puts a line's
+    // first and last points on the ends, so that distance is at least this.
+    final band = axisLength / (labels.length + 1);
+    var every = 1;
+    if (band > 0) {
+      final textScaler = MediaQuery.textScalerOf(context);
+      final textDirection = Directionality.of(context);
+      final widest = labels
+          .map(
+            (label) =>
+                _width(label.characters.take(_kCategoryLabelMaxChars).toString(), style, textScaler, textDirection),
+          )
+          .reduce(max);
+      every = max(1, ((widest + _kCategoryLabelGap) / band).ceil());
+    }
+    if (index % every != 0) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: SizedBox(
+        width: band > 0 ? band * every : null,
+        child: Text(
+          labels[index],
+          style: style,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          textAlign: TextAlign.center,
+        ),
+      ),
+    );
+  }
+
+  static double _width(String text, TextStyle style, TextScaler textScaler, TextDirection textDirection) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: 1,
+    )..layout();
+    final width = painter.width;
+    painter.dispose();
+    return width;
+  }
+}
+
 /// One drawable pie slice, as [ChartSemantics.drawnPieSlices] returns it.
 typedef _PieSlice = ({String label, double value});
 
@@ -1092,6 +1152,11 @@ const _kPlotHorizontalPadding = 16.0;
 // category labels along the bottom, and the gap between a label and its axis.
 const _kLeftAxisSize = 40.0;
 const _kBottomAxisSize = 28.0;
+
+// The space kept between two category labels, and how much of a label decides
+// how many fit, as in Kotlin's charts.
+const _kCategoryLabelGap = 8.0;
+const _kCategoryLabelMaxChars = 14;
 const _kAxisLabelGap = 4.0;
 
 // The thickness of one bar.

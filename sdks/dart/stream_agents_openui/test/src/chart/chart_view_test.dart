@@ -10,6 +10,59 @@ import 'package:stream_agents_openui/src/chart/uspec.dart';
 
 void main() {
   group('ChartView', () {
+    group('category labels', () {
+      const names = [
+        'Church of St. Sophia',
+        'Ancient Theatre',
+        'Plaošnik',
+        "Samuel's Fortress",
+        'St. John at Kaneo',
+        'Monastery of St. Naum',
+        'Bay of Bones',
+      ];
+
+      USpec barsOf(List<String> labels) => USpec(
+        kind: USpecKind.bar,
+        series: [
+          USeries(
+            name: 'Hours',
+            points: [for (final (i, label) in labels.indexed) UPoint(x: label, y: i + 1.0)],
+          ),
+        ],
+      );
+
+      // The labels under the axis that are drawn, left to right, with where.
+      List<(String, Rect)> shownLabels(WidgetTester tester, List<String> labels) {
+        final shown = [
+          for (final label in labels)
+            if (find.text(label).evaluate().isNotEmpty) (label, tester.getRect(find.text(label))),
+        ];
+        return shown..sort((a, b) => a.$2.left.compareTo(b.$2.left));
+      }
+
+      testWidgets('long labels that do not fit side by side thin out and never overlap', (tester) async {
+        await tester.pumpWidget(_wrapSized(ChartView(spec: barsOf(names))));
+
+        final shown = shownLabels(tester, names);
+        expect(shown.length, inInclusiveRange(2, names.length - 1));
+        expect(shown.first.$1, names.first);
+        for (var i = 1; i < shown.length; i++) {
+          expect(
+            shown[i].$2.left,
+            greaterThanOrEqualTo(shown[i - 1].$2.right - 0.5),
+            reason: '${shown[i].$1} overlaps',
+          );
+        }
+      });
+
+      testWidgets('short labels are all shown', (tester) async {
+        const months = ['Jan', 'Feb', 'Mar', 'Apr'];
+        await tester.pumpWidget(_wrapSized(ChartView(spec: barsOf(months))));
+
+        expect(shownLabels(tester, months).map((e) => e.$1), months);
+      });
+    });
+
     testWidgets('line renders LineChart', (tester) async {
       await tester.pumpWidget(_wrap(const ChartView(spec: _lineSpec)));
       expect(find.byType(LineChart), findsOneWidget);

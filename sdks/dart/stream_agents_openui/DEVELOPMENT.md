@@ -71,6 +71,9 @@ Beyond the renames the copy script makes:
   `DefaultChartStrings`). `ChartTheme.of` no longer reads `AITheme`; what neither sets comes
   from the Material `Theme` instead of `StreamTheme`. `chart_theme_lerp.dart` (new) copies the
   `theme_lerp` helpers.
+- `lib/src/chart/chart_view.dart`: the category labels under the x axis thin out, showing every
+  n-th, when they don't fit side by side, and each is cut to its room, as Kotlin's charts do
+  (the source drew them all, overlapping); tested in `chart_view_test.dart`'s `category labels`.
 - `lib/src/library/components/openui_charts.dart`: passes the OpenUI theme's colors and body
   style as the chart's `defaults`, and `OpenUITranslations`' chart texts as its `strings`.
 - `lib/src/library/openui_translations.dart`: gains `unnamedChartSeries`, `unnamedChartSlice`
