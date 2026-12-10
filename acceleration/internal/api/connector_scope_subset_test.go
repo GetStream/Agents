@@ -242,6 +242,29 @@ func (s *ConnectorScopeSubsetSuite) TestAStepUpWhollyOutsideTheSubsetStartsNoCon
 	s.Zero(attempts)
 }
 
+// The connection holds files:read already, so a step-up for it and channels:history has
+// nothing inside the subset to ask for and is refused. A new connection holds nothing, which
+// is why the tests above cannot tell the grant is read.
+func (s *ConnectorScopeSubsetSuite) TestAStepUpWhoseInsidePartIsGrantedOnTheConnectionStartsNoConsent() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"),
+		map[string]any{"scopes": []string{"chat:write", "files:read"}}, nil))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
+	_, err := s.store.GlobalDB().ExecContext(s.T().Context(),
+		`UPDATE connector_connections SET granted_scopes = '["files:read"]'::jsonb WHERE id = ?`, created.ID)
+	s.Require().NoError(err)
+	connection, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), created.ID)
+	s.Require().NoError(err)
+	c := consents{store: s.store, registry: s.connectors, secrets: s.sealer, publicURL: s.publicURL}
+
+	_, err = c.begin(s.T().Context(), connection,
+		&core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"files:read", "channels:history"}}, "", "")
+
+	refusal, ok := errors.AsType[APIError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(codeScopeSubsetOutdated, refusal.Code)
+}
+
 func (s *ConnectorScopeSubsetSuite) TestAnEmptyListIsRefused() {
 	s.refused(map[string]any{"scopes": []string{}}, "validation failed: expected array length >= 1 (body.scopes)",
 		map[string]string{"scopes": "expected array length >= 1"})

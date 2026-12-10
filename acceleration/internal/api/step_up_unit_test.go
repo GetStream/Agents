@@ -159,3 +159,31 @@ func (s *SteppedUpSuite) TestAClaimsChallengeWithASubsetAsksForTheSubset() {
 	s.Require().NoError(err)
 	s.Equal(subset, asked.Scopes.List)
 }
+
+// Neither inside scope is granted, so the step-up asks for both and not only the first.
+func (s *SteppedUpSuite) TestAStepUpPartlyOutsideTheSubsetAsksForEveryScopeInsideItThatIsNotGranted() {
+	manifest, subset := s.subsetted(false)
+	s.connection.GrantedScopes = []string{"profile"}
+
+	asked, err := steppedUp(manifest, s.connection,
+		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "chat:write", "files:read"}}, subset)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"chat:write", "files:read"}, asked.Scopes.List)
+}
+
+// The connection holds files:all, which covers files:read, so the inside part is granted
+// already and the step-up is refused. Only the manifest's covered_by says so.
+func (s *SteppedUpSuite) TestAStepUpWhoseInsideScopeIsCoveredByAGrantedOneIsRefused() {
+	manifest, subset := s.subsetted(false)
+	manifest.Scopes.CoveredBy = map[string][]string{"files:read": {"files:all"}}
+	s.connection.ConnectorID = "slack"
+	s.connection.GrantedScopes = []string{"files:all"}
+
+	_, err := steppedUp(manifest, s.connection,
+		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "files:read"}}, subset)
+
+	refusal, ok := errors.AsType[APIError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(codeScopeSubsetOutdated, refusal.Code)
+}
