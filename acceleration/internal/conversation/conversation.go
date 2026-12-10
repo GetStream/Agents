@@ -568,7 +568,7 @@ func SessionCommandChannel(channelType, id string, custom map[string]any) bool {
 const TriggerField = "support_trigger"
 const SessionCommandTrigger = "session_commands"
 
-// SourceField marks every message the router writes into an agent channel, so the router never answers its own
+// SourceField marks every message the router writes as its own, so the router never answers its own
 // messages. The name is the router's own because a customer's app may put a "source" field on a message it wants
 // answered.
 const SourceField = "stream_agents_source"
