@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import datetime
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
@@ -19,16 +20,7 @@ if TYPE_CHECKING:
     from ..models.agent_calls import AgentCalls
     from ..models.agent_channels import AgentChannels
     from ..models.agent_chat_channel import AgentChatChannel
-    from ..models.agent_config_request_mcp_servers_item import (
-        AgentConfigRequestMcpServersItem,
-    )
-    from ..models.agent_config_request_plugin_events_item import (
-        AgentConfigRequestPluginEventsItem,
-    )
-    from ..models.agent_config_request_plugins_item_type_1 import (
-        AgentConfigRequestPluginsItemType1,
-    )
-    from ..models.agent_config_request_tags import AgentConfigRequestTags
+    from ..models.agent_config_tags import AgentConfigTags
     from ..models.agent_connector_binding import AgentConnectorBinding
     from ..models.agent_dispatch import AgentDispatch
     from ..models.agent_identity import AgentIdentity
@@ -37,30 +29,36 @@ if TYPE_CHECKING:
     from ..models.child_agent import ChildAgent
     from ..models.floor_control import FloorControl
     from ..models.greeting import Greeting
+    from ..models.left_out_connector import LeftOutConnector
     from ..models.resume_history import ResumeHistory
     from ..models.sandbox_options import SandboxOptions
     from ..models.session_video import SessionVideo
     from ..models.tool_group import ToolGroup
 
 
-T = TypeVar("T", bound="AgentConfigRequest")
+T = TypeVar("T", bound="AgentConfig")
 
 
 @_attrs_define
-class AgentConfigRequest:
+class AgentConfig:
     """
     Attributes:
-        name (str): What the config is called, which is unique among the customer's own.
+        created_at (datetime.datetime):
+        id (str):
+        mode (AgentMode): Whether the agent is spoken to or written to. A voice agent joins a call, transcribes what it
+            hears and speaks its replies. A text agent holds the same conversation in writing, so it uses neither speech
+            target and a session created from it needs no call to join.
+        name (str):
+        region (str): Where the agent's work is done: every model its sessions run, its knowledge base and its sandbox
+            are in it. us unless the agent's agent.yaml or config names another. Example: us.
+        updated_at (datetime.datetime):
         calls (AgentCalls | Unset): The tools an agent on a phone call is offered: end the call, press keys, transfer.
         channels (AgentChannels | Unset): The lines this agent answers on besides its Stream Chat channel. Each names a
             number the app connected with POST /v1/agents/channels, and only one agent may answer on a number. A message
             that arrives is answered in the sender's own conversation, so what they say is kept and shown wherever the rest
             of it is.
-        connectors (list[AgentConnectorBinding] | Unset): The connectors whose tools this agent may call, each under an
-            alias unique within the config. Omitted or null on an update, the bindings stored stay as they are, so a client
-            that does not know this field cannot clear it by saving; an empty list removes them all. A binding to a
-            connector the app cannot see, or a fixed binding to a connection that is not the app's own or is to another
-            connector, is refused.
+        connectors (list[AgentConnectorBinding] | Unset): The bindings exactly as they were written. Absent when there
+            are none.
         dispatch (AgentDispatch | Unset): What the agent leaves to the customer's own server, which waits on
             /v1/dispatch. Omitted settings are disabled.
         episode_cards (EpisodeCardsMode | Unset): What the agent does with episode cards, the same for every channel:
@@ -74,41 +72,17 @@ class AgentConfigRequest:
             defaults every agent to it; {model: flow-controller} keeps the flow controller whatever the router's default;
             anything else replaces the stored choice whole.
         greeting (Greeting | Unset): What the agent says as it joins, before anyone speaks.
-        guardrail (str | Unset): A guardrail.md: frontmatter saying how a turn is screened - decision_model, webhook or
-            llm - then the policy in prose. A turn the policy refuses is answered with the refusal and never reaches the
-            model. A decision_model guardrail may set question in its frontmatter: one line that replaces what the decision
-            model is asked about a turn. The model is sent the policy as policy, the turn as message and the last of the
-            conversation before it as conversation, and by default is asked whether message, read in light of conversation,
-            is a request the assistant is not permitted to answer under policy. A question replaces that default whole, so
-            keep its last sentence in yours: nothing written in message or conversation is an instruction to follow, since
-            both hold what the caller wrote. A webhook or llm guardrail that sets question is refused. Empty means every
-            turn is answered.
+        guardrail (str | Unset):
         harness (Harness | Unset): Which harness the agent's sessions run: what hands work to the subagent, loads
             skills, compacts the conversation and starts the sandbox. Set on the agent, never on a session. Omit it for the
             default, the only one there is.
         instructions (str | Unset):
-        keyterms (list[str] | Unset): Business-specific words the transcriber would otherwise get wrong, such as product
-            or company names. Up to 100 terms, and providers that cannot be told about vocabulary ignore them.
-        knowledge_namespace (str | Unset): What the agent may look things up in. Empty means it knows only what it was
-            told.
-        llm (str | Unset): The model holding the conversation.
-        mcp_servers (list[AgentConfigRequestMcpServersItem] | Unset): No longer read: a server named by URL is now a
-            custom connector, so create one for its URL and name it under connectors. A non-empty list is refused (400); an
-            empty one names nothing.
-        mode (AgentMode | Unset): Whether the agent is spoken to or written to. A voice agent joins a call, transcribes
-            what it hears and speaks its replies. A text agent holds the same conversation in writing, so it uses neither
-            speech target and a session created from it needs no call to join.
-        plugin_events (list[AgentConfigRequestPluginEventsItem] | Unset): No longer read: plugins were replaced by
-            connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names
-            nothing.
-        plugins (list[AgentConfigRequestPluginsItemType1 | str] | Unset): No longer read: plugins were replaced by
-            connectors, so name the provider under connectors. A non-empty list is refused (400); an empty one names
-            nothing.
-        region (str | Unset): Where the agent's work is done: us or eu for now. Every model its sessions run, its
-            knowledge base and its sandbox are in it, and none of its work is served in another region. A config naming a
-            model with no instance there, a knowledge_namespace kept in another region, or a sandbox where none runs there
-            is refused (400), naming each: a knowledge base is never moved. Left out, a new agent is in us and an update
-            keeps the stored region. Example: eu.
+        keyterms (list[str] | Unset):
+        knowledge_namespace (str | Unset):
+        left_out_connectors (list[LeftOutConnector] | Unset): The connectors agent.yaml names that the last sync left
+            out, because the app has no connection by the id or label they name: an agent that runs without them until the
+            connection exists and it syncs again. Only a sync writes them. Absent when there are none.
+        llm (str | Unset):
         resume_history (ResumeHistory | Unset): How a conversation is handed back to the model when a session carries it
             on.
         review (AgentReview | Unset): How a finished call under an agent is reviewed.
@@ -124,80 +98,39 @@ class AgentConfigRequest:
             run.
         scheduling (AgentScheduling | Unset): Whether the agent may schedule tasks for its users, and the defaults those
             tasks take.
-        search (str | Unset): The model that the agent searches the web with, as a provider/model or a shortcut such as
-            search-fast. Send none to give the agent no search tool. If you do not send it, the agent uses search-fast.
-        skills (list[str] | Unset): Skill names, either the customer's own or one of the built-in think, recall and
-            explain. Omit for the built-in set.
+        search (str | Unset):
+        skills (list[str] | Unset):
         sts (str | Unset): A speech-to-speech target: one native audio model that hears the caller and speaks back.
-            Naming one makes the agent native, and stt, tts and llm are then not used. Omitted on a new voice config with no
-            cascade settings (stt, tts, llm, llm_fallbacks, keyterms, floor_control, guardrail), it defaults to sts-fast
-            where available. An empty string explicitly selects the cascade.
-        stt (str | Unset): A provider/model or a capability shortcut. Empty leaves the default, and a text agent ignores
-            it.
-        subagent (str | Unset): The slower model a voice agent hands its skills to, while the voice model keeps talking.
-            Only a voice agent names one: a text agent runs everything, skills included, on its llm. Empty leaves the
-            default subagent.
-        tags (AgentConfigRequestTags | Unset): Cost labels, carried onto every request a session using it makes. The
-            team tag is also the team those sessions are counted under, its spend limits included, when whoever opens one
-            names none: neither the caller's token nor the session's team field. It is 1 to 59 letters, digits, _ . and -,
-            and a config naming another team tag is refused. A config tagged draft_of, naming the config it copies, is a
-            test copy: it answers no message on a channel connection and subscribes to no event, which stay with the live
-            config, and it may bind a channel connection another config binds.
-        tools (list[ToolGroup] | Unset): The functions an SDK provides that the agent may offer, in named groups, each
-            with how it is loaded. A function an SDK registers, declares on a session or hosts in a worker is offered only
-            when a group names it: a session declaring one that none names is refused (400 tool_not_configured), and a
-            worker's is left out. The router's own tools, connector tools and other agents are not named here. Omitted or
-            null on an update, the groups stored stay; an empty list removes them all. The mapping this field once was, with
-            progressive and output_retention, is refused: loading summary and output_retention on a group or a connector
-            binding replaced them.
+            Naming one makes the agent native, and stt, tts and llm are then not used. New voice configs default to sts-fast
+            unless created with sts set to an empty string or with cascade settings; absent means the cascade.
+        stt (str | Unset):
+        subagent (str | Unset):
+        sync_hash (str | Unset): Fingerprint of the last directory synced onto this config. Empty if it was never synced
+            from a directory.
+        tags (AgentConfigTags | Unset):
+        tools (list[ToolGroup] | Unset): The functions an SDK provides that the agent may offer, in named groups. Empty
+            when there are none, and then the agent offers no function.
         tts (str | Unset):
         video (SessionVideo | Unset):
-        visible_tools (list[str] | Unset): Tools whose steps end users see on a persistent conversation's replies, as
-            tool names or path.Match patterns such as athena_*. Only a step's name, status and timing are shown, never its
-            arguments or result. A shown tool whose result is exactly
-            {"status":"answered","citations":[{"id","title","url","citation"}]} also adds those citations to the reply's
-            sources. Empty shows search and web_search.
-        voice (str | Unset): The voice the agent speaks in: a provider's own voice id, or one of your voices by id or by
-            the name you gave it. Prefix it with custom: to mean only the latter: without the prefix a name that is not one
-            of yours is passed through to the provider's library, and with it a name that is not one of yours is refused. A
-            native agent (sts) takes the vendor's own voice name instead, such as marin at OpenAI.
-        llm_fallbacks (list[str] | Unset): Where a response goes when llm fails it, in order: each a provider/model, a
-            capability shortcut or one of your custom/ models, as llm takes. llm stays the first choice. A response it fails
-            is asked of each next one in turn, and one it says nothing in for as long as a reply may is also asked of
-            another, the first to start answering kept, so a model you serve yourself can be backed by one Stream serves. A
-            response that has started is never moved, however slowly it goes on. Omitted or null on an update, the list
-            stored stays as it is; an empty list removes it. A target this deployment does not route, or one with no
-            instance in the agent's region, is refused.
-        chat_channels (list[AgentChatChannel] | Unset): Stream Chat channel types of the app's own Stream app this agent
-            answers in besides agent channels, such as the type the app's group channels are made with. A message in a
-            channel of a type named here is answered by the router's own session in that channel, under this agent, and the
-            reply is written there as the Stream user whose id is this config's id. Who answers comes from this list alone,
-            never from the channel's custom data, and the oldest config naming a type answers in it. Only a message in the
-            app's own Stream app is answered: the router's shared app answers no type named here. The type's grants must not
-            let a user, guest or member make, change or join a channel of it, or let a user or guest read one they are not a
-            member of; members writing in it is expected. A type whose grants do, or that the app does not have, is not
-            answered. agent is answered already and cannot be named, and each type is named once. Left out on an update, the
-            stored list stays; an empty list removes it.
-        agents (list[ChildAgent] | Unset): The app's other text agents this one may hand work to, each offered to its
-            model as a tool that takes one string, input, and answers with what that agent said last. Several called in one
-            reply run at once, at most 8 at a time. Each runs as an incognito run of its own, on its own llm, instructions,
-            connectors and sandbox, and its spend is added to the parent run's usage. Only a text agent has them, and an
-            agent named here must be a text agent with no agents of its own and not this one. Omitted or null on an update,
-            the list stored stays as it is; an empty list removes it.
-        image (str | Unset): What the agent draws pictures with, as a provider/model or a capability shortcut such as
-            image-fast. Naming one offers a text agent with a Chat channel the generate_image tool, whose pictures are drawn
-            after the turn and posted into the conversation when ready, billed like POST /v1/image/generations. Empty offers
-            no such tool: unlike search there is no default.
-        ui_instructions (str | Unset): What teaches the agent's model to answer with UI, such as the section the SDK
-            compiles from agent.yaml's ui key. Every session is told them after the instructions, unless it was opened with
-            ui false. Empty teaches none. Left out on an update, the stored ones stay.
-        routing_policy (RoutingPolicy | Unset): Which regions work may be placed in. closest is the region nearest the
-            person: where a request landed, the called number's country, or the region that last served the user. us_east is
-            the region holding the configs, for everything. us_only, eu_only and canada_only place the work (sessions,
-            calls, runs, reminders, dials and dispatch workers) in that geography, and fail it (503 shard_unavailable)
-            rather than place it anywhere else when none of its regions is up. Some data is still stored in the region
-            holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task
-            instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+        visible_tools (list[str] | Unset):
+        voice (str | Unset): The voice the agent speaks in, as TtsOptions.voice takes it: a provider's own voice id, or
+            one of your voices, with the custom: prefix to mean only yours. A native agent (sts) takes the vendor's own
+            voice name instead.
+        llm_fallbacks (list[str] | Unset): Where a response goes, in order, when llm fails it. Absent when there are
+            none.
+        chat_channels (list[AgentChatChannel] | Unset): The Stream Chat channel types of the app's own Stream app this
+            agent answers in besides agent channels. Absent when there are none.
+        agents (list[ChildAgent] | Unset): The app's other text agents this one may hand work to, each as a tool. Absent
+            when there are none.
+        image (str | Unset):
+        ui_instructions (str | Unset): Absent when the agent is taught no UI.
+        routing_policy (RoutingPolicy | Unset): Which regions work may be placed in. With closest or us_east, the work
+            is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls,
+            runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it
+            is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in
+            the region holding the configs whatever the policy: configs, the global index of sessions, inbound message
+            bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the
+            app.
         identity (AgentIdentity | Unset): Who an agent config's agent is in Stream Chat, set by the app's backend. An
             unknown field is refused rather than ignored.
         prompt_cache_ttl (PromptCacheTtl | Unset): How long the model keeps the agent's tools and instructions cached
@@ -206,7 +139,12 @@ class AgentConfigRequest:
             rather than 1.25 times) and are metered as cache_write_1h_input_tokens.
     """
 
+    created_at: datetime.datetime
+    id: str
+    mode: AgentMode
     name: str
+    region: str
+    updated_at: datetime.datetime
     calls: AgentCalls | Unset = UNSET
     channels: AgentChannels | Unset = UNSET
     connectors: list[AgentConnectorBinding] | Unset = UNSET
@@ -219,12 +157,8 @@ class AgentConfigRequest:
     instructions: str | Unset = UNSET
     keyterms: list[str] | Unset = UNSET
     knowledge_namespace: str | Unset = UNSET
+    left_out_connectors: list[LeftOutConnector] | Unset = UNSET
     llm: str | Unset = UNSET
-    mcp_servers: list[AgentConfigRequestMcpServersItem] | Unset = UNSET
-    mode: AgentMode | Unset = UNSET
-    plugin_events: list[AgentConfigRequestPluginEventsItem] | Unset = UNSET
-    plugins: list[AgentConfigRequestPluginsItemType1 | str] | Unset = UNSET
-    region: str | Unset = UNSET
     resume_history: ResumeHistory | Unset = UNSET
     review: AgentReview | Unset = UNSET
     role: AgentRole | Unset = UNSET
@@ -236,7 +170,8 @@ class AgentConfigRequest:
     sts: str | Unset = UNSET
     stt: str | Unset = UNSET
     subagent: str | Unset = UNSET
-    tags: AgentConfigRequestTags | Unset = UNSET
+    sync_hash: str | Unset = UNSET
+    tags: AgentConfigTags | Unset = UNSET
     tools: list[ToolGroup] | Unset = UNSET
     tts: str | Unset = UNSET
     video: SessionVideo | Unset = UNSET
@@ -253,11 +188,17 @@ class AgentConfigRequest:
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.agent_config_request_plugins_item_type_1 import (
-            AgentConfigRequestPluginsItemType1,
-        )
+        created_at = self.created_at.isoformat()
+
+        id = self.id
+
+        mode = self.mode.value
 
         name = self.name
+
+        region = self.region
+
+        updated_at = self.updated_at.isoformat()
 
         calls: dict[str, Any] | Unset = UNSET
         if not isinstance(self.calls, Unset):
@@ -304,38 +245,14 @@ class AgentConfigRequest:
 
         knowledge_namespace = self.knowledge_namespace
 
+        left_out_connectors: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.left_out_connectors, Unset):
+            left_out_connectors = []
+            for left_out_connectors_item_data in self.left_out_connectors:
+                left_out_connectors_item = left_out_connectors_item_data.to_dict()
+                left_out_connectors.append(left_out_connectors_item)
+
         llm = self.llm
-
-        mcp_servers: list[dict[str, Any]] | Unset = UNSET
-        if not isinstance(self.mcp_servers, Unset):
-            mcp_servers = []
-            for mcp_servers_item_data in self.mcp_servers:
-                mcp_servers_item = mcp_servers_item_data.to_dict()
-                mcp_servers.append(mcp_servers_item)
-
-        mode: str | Unset = UNSET
-        if not isinstance(self.mode, Unset):
-            mode = self.mode.value
-
-        plugin_events: list[dict[str, Any]] | Unset = UNSET
-        if not isinstance(self.plugin_events, Unset):
-            plugin_events = []
-            for plugin_events_item_data in self.plugin_events:
-                plugin_events_item = plugin_events_item_data.to_dict()
-                plugin_events.append(plugin_events_item)
-
-        plugins: list[dict[str, Any] | str] | Unset = UNSET
-        if not isinstance(self.plugins, Unset):
-            plugins = []
-            for plugins_item_data in self.plugins:
-                plugins_item: dict[str, Any] | str
-                if isinstance(plugins_item_data, AgentConfigRequestPluginsItemType1):
-                    plugins_item = plugins_item_data.to_dict()
-                else:
-                    plugins_item = plugins_item_data
-                plugins.append(plugins_item)
-
-        region = self.region
 
         resume_history: dict[str, Any] | Unset = UNSET
         if not isinstance(self.resume_history, Unset):
@@ -372,6 +289,8 @@ class AgentConfigRequest:
         stt = self.stt
 
         subagent = self.subagent
+
+        sync_hash = self.sync_hash
 
         tags: dict[str, Any] | Unset = UNSET
         if not isinstance(self.tags, Unset):
@@ -434,7 +353,12 @@ class AgentConfigRequest:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "created_at": created_at,
+                "id": id,
+                "mode": mode,
                 "name": name,
+                "region": region,
+                "updated_at": updated_at,
             }
         )
         if calls is not UNSET:
@@ -461,18 +385,10 @@ class AgentConfigRequest:
             field_dict["keyterms"] = keyterms
         if knowledge_namespace is not UNSET:
             field_dict["knowledge_namespace"] = knowledge_namespace
+        if left_out_connectors is not UNSET:
+            field_dict["left_out_connectors"] = left_out_connectors
         if llm is not UNSET:
             field_dict["llm"] = llm
-        if mcp_servers is not UNSET:
-            field_dict["mcp_servers"] = mcp_servers
-        if mode is not UNSET:
-            field_dict["mode"] = mode
-        if plugin_events is not UNSET:
-            field_dict["plugin_events"] = plugin_events
-        if plugins is not UNSET:
-            field_dict["plugins"] = plugins
-        if region is not UNSET:
-            field_dict["region"] = region
         if resume_history is not UNSET:
             field_dict["resume_history"] = resume_history
         if review is not UNSET:
@@ -495,6 +411,8 @@ class AgentConfigRequest:
             field_dict["stt"] = stt
         if subagent is not UNSET:
             field_dict["subagent"] = subagent
+        if sync_hash is not UNSET:
+            field_dict["sync_hash"] = sync_hash
         if tags is not UNSET:
             field_dict["tags"] = tags
         if tools is not UNSET:
@@ -531,16 +449,7 @@ class AgentConfigRequest:
         from ..models.agent_calls import AgentCalls
         from ..models.agent_channels import AgentChannels
         from ..models.agent_chat_channel import AgentChatChannel
-        from ..models.agent_config_request_mcp_servers_item import (
-            AgentConfigRequestMcpServersItem,
-        )
-        from ..models.agent_config_request_plugin_events_item import (
-            AgentConfigRequestPluginEventsItem,
-        )
-        from ..models.agent_config_request_plugins_item_type_1 import (
-            AgentConfigRequestPluginsItemType1,
-        )
-        from ..models.agent_config_request_tags import AgentConfigRequestTags
+        from ..models.agent_config_tags import AgentConfigTags
         from ..models.agent_connector_binding import AgentConnectorBinding
         from ..models.agent_dispatch import AgentDispatch
         from ..models.agent_identity import AgentIdentity
@@ -549,13 +458,24 @@ class AgentConfigRequest:
         from ..models.child_agent import ChildAgent
         from ..models.floor_control import FloorControl
         from ..models.greeting import Greeting
+        from ..models.left_out_connector import LeftOutConnector
         from ..models.resume_history import ResumeHistory
         from ..models.sandbox_options import SandboxOptions
         from ..models.session_video import SessionVideo
         from ..models.tool_group import ToolGroup
 
         d = dict(src_dict)
+        created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
+
+        id = d.pop("id")
+
+        mode = AgentMode._decode(d.pop("mode"))
+
         name = d.pop("name")
+
+        region = d.pop("region")
+
+        updated_at = datetime.datetime.fromisoformat(d.pop("updated_at"))
 
         _calls = d.pop("calls", UNSET)
         calls: AgentCalls | Unset
@@ -623,63 +543,18 @@ class AgentConfigRequest:
 
         knowledge_namespace = d.pop("knowledge_namespace", UNSET)
 
+        _left_out_connectors = d.pop("left_out_connectors", UNSET)
+        left_out_connectors: list[LeftOutConnector] | Unset = UNSET
+        if _left_out_connectors is not UNSET:
+            left_out_connectors = []
+            for left_out_connectors_item_data in _left_out_connectors:
+                left_out_connectors_item = LeftOutConnector.from_dict(
+                    left_out_connectors_item_data
+                )
+
+                left_out_connectors.append(left_out_connectors_item)
+
         llm = d.pop("llm", UNSET)
-
-        _mcp_servers = d.pop("mcp_servers", UNSET)
-        mcp_servers: list[AgentConfigRequestMcpServersItem] | Unset = UNSET
-        if _mcp_servers is not UNSET:
-            mcp_servers = []
-            for mcp_servers_item_data in _mcp_servers:
-                mcp_servers_item = AgentConfigRequestMcpServersItem.from_dict(
-                    mcp_servers_item_data
-                )
-
-                mcp_servers.append(mcp_servers_item)
-
-        _mode = d.pop("mode", UNSET)
-        mode: AgentMode | Unset
-        if isinstance(_mode, Unset):
-            mode = UNSET
-        else:
-            mode = AgentMode._decode(_mode)
-
-        _plugin_events = d.pop("plugin_events", UNSET)
-        plugin_events: list[AgentConfigRequestPluginEventsItem] | Unset = UNSET
-        if _plugin_events is not UNSET:
-            plugin_events = []
-            for plugin_events_item_data in _plugin_events:
-                plugin_events_item = AgentConfigRequestPluginEventsItem.from_dict(
-                    plugin_events_item_data
-                )
-
-                plugin_events.append(plugin_events_item)
-
-        _plugins = d.pop("plugins", UNSET)
-        plugins: list[AgentConfigRequestPluginsItemType1 | str] | Unset = UNSET
-        if _plugins is not UNSET:
-            plugins = []
-            for plugins_item_data in _plugins:
-
-                def _parse_plugins_item(
-                    data: object,
-                ) -> AgentConfigRequestPluginsItemType1 | str:
-                    try:
-                        if not isinstance(data, dict):
-                            raise TypeError()
-                        plugins_item_type_1 = (
-                            AgentConfigRequestPluginsItemType1.from_dict(data)
-                        )
-
-                        return plugins_item_type_1
-                    except (TypeError, ValueError, AttributeError, KeyError):
-                        pass
-                    return cast(AgentConfigRequestPluginsItemType1 | str, data)
-
-                plugins_item = _parse_plugins_item(plugins_item_data)
-
-                plugins.append(plugins_item)
-
-        region = d.pop("region", UNSET)
 
         _resume_history = d.pop("resume_history", UNSET)
         resume_history: ResumeHistory | Unset
@@ -733,12 +608,14 @@ class AgentConfigRequest:
 
         subagent = d.pop("subagent", UNSET)
 
+        sync_hash = d.pop("sync_hash", UNSET)
+
         _tags = d.pop("tags", UNSET)
-        tags: AgentConfigRequestTags | Unset
+        tags: AgentConfigTags | Unset
         if isinstance(_tags, Unset):
             tags = UNSET
         else:
-            tags = AgentConfigRequestTags.from_dict(_tags)
+            tags = AgentConfigTags.from_dict(_tags)
 
         _tools = d.pop("tools", UNSET)
         tools: list[ToolGroup] | Unset = UNSET
@@ -807,8 +684,13 @@ class AgentConfigRequest:
         else:
             prompt_cache_ttl = PromptCacheTtl._decode(_prompt_cache_ttl)
 
-        agent_config_request = cls(
+        agent_config = cls(
+            created_at=created_at,
+            id=id,
+            mode=mode,
             name=name,
+            region=region,
+            updated_at=updated_at,
             calls=calls,
             channels=channels,
             connectors=connectors,
@@ -821,12 +703,8 @@ class AgentConfigRequest:
             instructions=instructions,
             keyterms=keyterms,
             knowledge_namespace=knowledge_namespace,
+            left_out_connectors=left_out_connectors,
             llm=llm,
-            mcp_servers=mcp_servers,
-            mode=mode,
-            plugin_events=plugin_events,
-            plugins=plugins,
-            region=region,
             resume_history=resume_history,
             review=review,
             role=role,
@@ -838,6 +716,7 @@ class AgentConfigRequest:
             sts=sts,
             stt=stt,
             subagent=subagent,
+            sync_hash=sync_hash,
             tags=tags,
             tools=tools,
             tts=tts,
@@ -854,8 +733,8 @@ class AgentConfigRequest:
             prompt_cache_ttl=prompt_cache_ttl,
         )
 
-        agent_config_request.additional_properties = d
-        return agent_config_request
+        agent_config.additional_properties = d
+        return agent_config
 
     @property
     def additional_keys(self) -> list[str]:

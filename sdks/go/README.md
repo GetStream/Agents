@@ -1,16 +1,16 @@
-# Vision Agents Go SDK
+# Stream Agents Go SDK
 
-The Go SDK for agents that run in Stream's [acceleration backend](https://github.com/GetStream/Vision-Agents/tree/main/acceleration).
+The Go SDK for agents that run in Stream's [acceleration backend](https://github.com/GetStream/Agents/tree/main/acceleration).
 
-It is the Go counterpart of [plugins/stream](https://github.com/GetStream/Vision-Agents/tree/main/plugins/stream), not of
-[sdks/python](https://github.com/GetStream/Vision-Agents/tree/main/sdks/python). The backend already runs the whole pipeline: it joins the
+It is the Go counterpart of [plugins/stream](https://github.com/GetStream/Agents/tree/main/plugins/stream), not of
+[sdks/python](https://github.com/GetStream/Agents/tree/main/sdks/python). The backend already runs the whole pipeline: it joins the
 call, transcribes, answers and speaks. What this does is create the session, hold the events
 socket, run your functions and configure everything.
 
 It needs Go 1.25 or newer.
 
 ```bash
-go get github.com/GetStream/Agents/sdks/go@latest
+go get github.com/GetStream/agents-go@latest
 ```
 
 ## Quickstart
@@ -37,8 +37,8 @@ import (
 	"fmt"
 	"log"
 
-	"github.com/GetStream/Agents/sdks/go/agents"
-	"github.com/GetStream/Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/agents"
+	"github.com/GetStream/agents-go/tools"
 )
 
 type LookupOrder struct {
@@ -362,7 +362,7 @@ searched or forked afterwards, which is the point of it.
 of a different agent, with the parent left untouched and each writing its own transcript:
 
 ```go
-// acceleration is github.com/GetStream/Agents/sdks/go/acceleration, in this module.
+// acceleration is github.com/GetStream/agents-go/acceleration, in this module.
 // pointer is a helper of your own: func pointer[T any](v T) *T { return &v }
 harder, _ := session.Fork(ctx, client.ForkOptions{
     Title:           "Again, with reasoning",
@@ -636,6 +636,16 @@ its knowledge base and its sandbox are there and nowhere else. Left out, the sto
 stays, and a new agent is in `us`. The router refuses a sync naming a model with no instance in
 the region, naming each, and one whose knowledge base is already kept in another region.
 
+`routing_policy: eu_only` (or `closest`, `us_east`, `us_only`) in `agent.yaml` limits the regions
+the agent's work may be placed in. Left out, the stored policy stays, and a new agent follows the
+app's. The router refuses a sync that changes the agent in these five cases (a sync with the same hash gets 200 `unchanged` before any check):
+
+- The app's own policy is `us_only`, `eu_only` or `canada_only`, and the agent's policy, set in the sync or already stored, is a different one.
+- The policy in effect is `canada_only`, from the agent or from the app. No model runs in Canada yet.
+- The router that takes the sync runs in a region outside the policy's geography.
+- The agent's `region` is outside the geography. `eu_only` needs `region: eu`.
+- The `region` of an agent it hands work to is outside the geography.
+
 ## When the router says no
 
 A request or a socket the router refuses comes back as a `*stream.RouterError`, whichever of
@@ -646,10 +656,15 @@ added, so expect one this SDK does not know, and a failure that was not the rout
 as a proxy's error page, has its body as the `Message` and no type or code.
 
 A 429 or a 503 that asks to be given time says how long in `RetryAfter`. The SDK retries no
-request itself: it cannot know which of yours are safe to send twice. `Responses.Create` is,
-because every question carries a request id the router answers once, and so is a tool call,
-which the router may send again and is answered from what the first run returned. A text
-session's socket is the one thing reconnected for you.
+request but a 403 `wrong_region` (below): it cannot know which of yours are safe to send
+twice. `Responses.Create` is, because every question carries a request id the router answers
+once, and so is a tool call, which the router may send again and is answered from what the
+first run returned. A text session's socket is the one thing reconnected for you.
+
+A 403 `wrong_region` on the default URL is sent once more to the region the router names, and
+the client stays there, since the router refuses such a request before it does anything. A
+socket refused this way is opened once more at that region too, and later sockets of the app
+open there first. A client set to a region or to another URL gets the 403 as an error.
 
 ## What it cost, and when credit runs low
 
@@ -773,15 +788,18 @@ connection, which any of its agents may be bound to.
 
 ## Versioning
 
-Versions are tags of the form `sdks/go/vX.Y.Z`, which `go get` reads as `vX.Y.Z`. The SDK is
-developed on the repository's `main` branch, and a version is a tag on a `main` commit. While
-the version is `0.x`, a minor version may change a signature; a patch only fixes. A version found broken after release is
-retracted in `go.mod` and followed by the next patch, never replaced.
+The Go SDK is developed in [`sdks/go`](https://github.com/GetStream/Agents/tree/main/sdks/go)
+on `GetStream/Agents`'s `main` branch and automatically mirrored to
+[`github.com/GetStream/agents-go`](https://github.com/GetStream/agents-go). Releases are tagged
+`sdks/go/vX.Y.Z` in the monorepo and published as `vX.Y.Z` on `GetStream/agents-go`, which `go get`
+reads directly. While the version is `0.x`, a minor version may change a signature; a patch only
+fixes. A version found broken after release is retracted in `go.mod` and followed by the next
+patch, never replaced.
 
 ## Generated types
 
 `acceleration/` is generated from the router's OpenAPI spec. Import it as
-`github.com/GetStream/Agents/sdks/go/acceleration`; it ships in this module, so
+`github.com/GetStream/agents-go/acceleration`; it ships in this module, so
 `go get` needs nothing more. Its types are this SDK's models:
 `Session`, `AgentConfig`, `SttOptions` and the rest appear in signatures, and you build and read
 them like any struct. Its operation methods (`CreateSessionWithResponse` and the rest) are not
@@ -795,10 +813,10 @@ wherever one exists.
 ## Regenerating the client
 
 `acceleration/generated.go` comes from
-[acceleration/api/openapi.yaml](https://github.com/GetStream/Vision-Agents/blob/main/acceleration/api/openapi.yaml), which is the same file
+[acceleration/api/openapi.yaml](https://github.com/GetStream/Agents/blob/main/acceleration/api/openapi.yaml), which is the same file
 the Go server and the Python client come from. It is committed, so installing this module
 needs no code generation. Generating it needs the spec beside it, so it runs in a checkout of
-this repository:
+`GetStream/Agents`:
 
 ```bash
 go generate ./...
@@ -821,7 +839,7 @@ what they are given.
 
 `e2e_test.go` drives a running router instead of a stand-in for one, so it is behind a tag.
 Start Postgres, Redis and the router as
-[acceleration/README.md](https://github.com/GetStream/Vision-Agents/blob/main/acceleration/README.md) describes, then:
+[acceleration/README.md](https://github.com/GetStream/Agents/blob/main/acceleration/README.md) describes, then:
 
 ```bash
 STREAM_ACCELERATION_URL=http://localhost:8080 \

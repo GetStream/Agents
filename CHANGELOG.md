@@ -2,7 +2,7 @@
 
 ## Breaking Changes
 
-- Go SDK: the module path is `github.com/GetStream/Agents/sdks/go`, from v0.7.0. Change each import and `go get github.com/GetStream/Agents/sdks/go@latest`. The old path `github.com/GetStream/Vision-Agents/sdks/go` is deprecated and stays at v0.6.1 (AI-4950).
+- Go SDK: the module path is `github.com/GetStream/agents-go`, from v0.8.0 (mirrored from `sdks/go` in this repository). Change each import and `go get github.com/GetStream/agents-go@latest`. The old paths `github.com/GetStream/Vision-Agents/sdks/go` (v0.6.1) and `github.com/GetStream/Agents/sdks/go` (v0.7.0) are deprecated (AI-4950).
 
 - Python SDK: a release publishes only `vision-agents` and `stream-agents` to PyPI. The `vision-agents-plugins-*` packages are no longer published and stay at 0.6.9 there, so `vision-agents[openai]` and the other provider extras install their 0.6.9 plugins.
 - Python SDK: the Stream Agents package is `stream-agents` on PyPI, imported as `stream_agents` (`uv add stream-agents`, then `import stream_agents as stream` or `from stream_agents import Client`). It was `vision-agents-plugins-stream`, imported as `vision_agents.plugins.stream`, and was never released under that name. `vision-agents[stream]` still installs it. The tools logger `vision_agents.plugins.stream.tools` is now `stream_agents.tools`.
@@ -83,7 +83,7 @@ Column {
 A worker hosting tools says which ones it runs as it starts (`running tool dispatch for tools: [weather_lookup]`), warns of a tool that fails and of a call of a tool it does not run, and every minute that saw calls sums them up: `so far handled 10 tool calls: 42 ms average, 180 ms p99, 90% success rate, 1 error`. It sums up once more as it stops. The average is over every call, the p99 over the latest 1,000, and a call the router cancelled is not counted. It is on by default, writing to standard error, and set on the client in each SDK's own way:
 
 - **JavaScript:** `new Client({ logging: false })` or `client.logging = false`; `logging` also takes a `Logger` (anything with `info` and `warn`). `Dispatch` takes `logEveryMs`.
-- **Python:** `stream.Client(log=False)` or `client.log = False`; `log` also takes a `logging.Logger`. The default logger, `stream_agents.tools`, prints to stderr only when the app configured no logging. `Dispatch` takes `log_every`.
+- **Python:** `stream.Client(log=False)` or `client.log = False`; `log` also takes a `logging.Logger`. The default logger, `vision_agents.plugins.stream.tools`, prints to stderr only when the app configured no logging. `Dispatch` takes `log_every`.
 - **Ruby:** `Client.new(logger: nil)` or `client.logger = nil`; `logger:` takes any `Logger`. `Dispatch` takes `log_every:`.
 - **PHP:** `new Client(logger: new NullLogger())`; `logger` takes any PSR-3 logger, and the default is `StderrLogger`. `composer.json` now requires `psr/log`. `Dispatch` takes `logEvery`.
 - **Go:** `client.WithLogger`, which already existed, now also reaches `RunDispatch`; `slog.New(slog.DiscardHandler)` turns it off. The lines are structured `slog` records. `DispatchOptions.LogEvery` sets the interval. A hosted tool that panics is now recovered and answered as failed rather than crashing the worker, and the per-call `running a hosted tool` line moved from Info to Debug.
