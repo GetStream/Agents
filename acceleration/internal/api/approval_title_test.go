@@ -25,6 +25,14 @@ func (s *ApprovalTitleSuite) SetupTest() {
 
 const blankTitleRefusal = "tools[0].definitions[0].approval.title must not be blank"
 
+// twoDeviceTools is a group of two functions that ask location and contacts before they run.
+func twoDeviceTools(location, contacts string) []any {
+	return []any{map[string]any{"name": "device", "tools": []any{"get_location", "get_contacts"}, "definitions": []any{
+		map[string]any{"name": "get_location", "description": "Where the person is.", "approval": map[string]any{"title": location}},
+		map[string]any{"name": "get_contacts", "description": "Whom the person knows.", "approval": map[string]any{"title": contacts}},
+	}}}
+}
+
 // deviceTools is a group whose one function asks title before it runs.
 func deviceTools(title string) []any {
 	return []any{map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
@@ -39,6 +47,20 @@ func (s *ApprovalTitleSuite) TestACreateWithABlankApprovalTitleIsRefused() {
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(codeValidationFailed, detail.Code)
 	s.Equal(blankTitleRefusal, detail.Message)
+	s.Equal(map[string]string{"tools.0.definitions.0.approval.title": "must not be blank"}, detail.ExceptionFields)
+}
+
+// The let-through is per function: a stored blank title on one does not let a new one through on
+// another.
+func (s *ApprovalTitleSuite) TestAStoredBlankApprovalTitleDoesNotLetANewOneThroughOnAnotherFunction() {
+	id := s.storedWithBlankTitle(twoDeviceTools("Share your location?", "Share your contacts?"))
+
+	status, detail := s.serverClient.failureDetail(http.MethodPut, "/v1/agents/configs/"+id,
+		map[string]any{"name": "assistant", "tools": twoDeviceTools("", "")})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("tools[0].definitions[1].approval.title must not be blank", detail.Message)
+	s.Equal(map[string]string{"tools.0.definitions.1.approval.title": "must not be blank"}, detail.ExceptionFields)
 }
 
 func (s *ApprovalTitleSuite) TestAnUpdateThatBlanksAnApprovalTitleIsRefused() {
@@ -123,10 +145,14 @@ func (s *ApprovalTitleSuite) created(tools []any) string {
 	return config.Id
 }
 
-// storedWithBlankTitle is the id of a config named assistant whose approval title is blank, as a
-// config written before the rule holds it: written through the store, past the API.
-func (s *ApprovalTitleSuite) storedWithBlankTitle() string {
-	id := s.created(deviceTools("Share your location?"))
+// storedWithBlankTitle is the id of a config named assistant created with tools (deviceTools by
+// default) whose first approval title is then blanked, as a config written before the rule holds
+// it: written through the store, past the API.
+func (s *ApprovalTitleSuite) storedWithBlankTitle(tools ...[]any) string {
+	if tools == nil {
+		tools = [][]any{deviceTools("Share your location?")}
+	}
+	id := s.created(tools[0])
 	ctx := s.T().Context()
 	config, err := s.store.AgentConfigs.Get(ctx, s.customerID(), id)
 	s.Require().NoError(err)
