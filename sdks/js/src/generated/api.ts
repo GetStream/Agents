@@ -1325,7 +1325,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Receive a connector's provider event
-         * @description Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves every connection of that account to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
+         * @description Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator's app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
          */
         readonly post: operations["receiveConnectorEvent"];
         readonly delete?: never;
@@ -6688,7 +6688,7 @@ export type components = {
             readonly name: string;
             /** @description If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector. */
             readonly owner_email?: boolean;
-            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
+            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
             /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector. */
             readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
@@ -6943,7 +6943,7 @@ export type components = {
             readonly client_secret?: string;
             /** @description The provider's id for the app the client belongs to, such as a Slack app id (A012ABCD0A0). The app's events then reach POST /v1/connectors/events/{id}/{provider_app_id}. An app serves one customer: another customer's record naming it is a 409. */
             readonly provider_app_id?: string;
-            /** @description The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret. */
+            /** @description The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id. Only a connector that receives events from the app's own provider app takes it, such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret. */
             readonly signing_secret?: string;
         };
         /**
@@ -9960,7 +9960,7 @@ export type components = {
             readonly tts?: components["schemas"]["TtsOptions"];
         };
         /**
-         * @description Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+         * @description Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
          * @enum {string}
          */
         readonly RoutingPolicy: "" | "closest" | "us_east" | "us_only" | "eu_only" | "canada_only";
@@ -11213,7 +11213,7 @@ export type components = {
             /** @description How a conversation is handed back to the model when a session carries it on. A setting left out keeps what is stored. */
             readonly resume_history?: components["schemas"]["ResumeHistory"];
             readonly role?: components["schemas"]["AgentRole"];
-            /** @description agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, or when the agent's region is outside that geography: eu_only needs region eu. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy. */
+            /** @description agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync that changes the agent is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, when it keeps work in a geography this deployment has no region in, or when the agent's region is outside that geography: eu_only needs region eu. A repeat sync with nothing to write is answered unchanged first. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy. */
             readonly routing_policy?: components["schemas"]["RoutingPolicy"];
             readonly sandbox?: components["schemas"]["Sandbox"];
             readonly sandbox_options?: components["schemas"]["SandboxOptions"];
