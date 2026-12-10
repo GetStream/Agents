@@ -4,13 +4,15 @@ How the package is built, tested and released, and what it depends on. Using it 
 
 ## Native modules
 
-The package has three native parts, each renamed from the kit's:
+The package has five native parts:
 
 | Name                    | Kind                         | What it does                                                                                     |
 | ----------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
 | `StreamAgentsAgent`     | Turbo module, iOS and Android | The install id (`AIClientIdentity`), kept on the device, and the system sign-in browser (`authSessionSignIn`) |
+| `StreamAgentsCameraFrames` | Turbo module, iOS and Android | Samples the call's own camera for the agent; compiled in only with Stream Video's WebRTC         |
 | `StreamAgentsDictation` | Turbo module, iOS and Android | Speech recognition for the composer's microphone, with the audio level                            |
 | `StreamAgentsPerfText`  | Fabric component, Android     | Draws a code block's highlighted text in one native view, as fast as it streams                 |
+| `StreamAgentsShimmerView` | Fabric component, iOS and Android | The sweep over a label that is still working, such as "Thinking…" or a running tool call |
 
 Codegen names the library `StreamAgentsSpec`; the Android package is
 `io.getstream.agents.reactnative`, the iOS pod `stream-agents-react-native`.
@@ -71,12 +73,17 @@ what it does: `@shopify/react-native-skia` for `/voice`, and with `victory-nativ
 (without them a chart shows as its code); `@a2ui/web_core` for `/a2ui`; `expo-image-picker` or
 `react-native-image-picker` for the composer's photos (without either it offers none);
 `expo-clipboard` or `@react-native-clipboard/clipboard` for copying a reply (without either it
-offers no copy); `expo` for the config plugin.
+offers no copy); `expo-video` or `react-native-video` for video, and `expo-audio` or
+`react-native-video` for audio, played in place in a reply's UI (without them each is a link that
+opens where the device plays it); `expo` for the config plugin.
 
 ## Working on this package
 
-It is part of the repository's Yarn workspace. Metro and Jest read its TypeScript source, and the
-core's: the build writes only the declarations, for an app's type checker.
+It is part of the repository's Yarn workspace. Metro and Jest read its TypeScript source: the
+build writes only the declarations, for an app's type checker. The core (`sdks/js`) is read two
+ways: Jest and the typecheck read its source, an app's Metro reads its build, so a change there
+reaches the example app after `yarn build` in `sdks/js`. CI bundles the example with Metro and
+Hermes to catch what only the build shows.
 
 ```bash
 yarn install                 # at the repository root
@@ -85,6 +92,18 @@ yarn typecheck
 yarn test                    # Jest with @react-native/jest-preset and React Native Testing Library
 yarn build                   # dist/: the declarations
 ```
+
+### What lives in the core
+
+What the web and React Native views share, and draw differently, is the core's, in
+`sdks/js/src/react/` (the `@stream-io/stream-agents/react` entry) and `sdks/js/src/react/a2ui/`
+(`@stream-io/stream-agents/react/a2ui`): the rows of a conversation and what its list offers,
+streaming text and reasoning, tool calls and sign-ins, the generated UI's host, the composer's
+state and send, voice presence, the strings both platforms show, and the A2UI runtime. This
+package keeps the markup, the styling and the native glue (dictation, sign-in, the keyboard, the list's scrolling, Reanimated), and re-exports what it takes from the core
+through `src/shared/<area>.ts`, so an app's imports name only this package. A change both platforms
+should have goes in the core, with its test in `sdks/js/tests/`; this package's tests cover how it
+draws.
 
 Nothing here builds the native code: an app does, with `pod install` and Gradle, or an Expo
 development build.

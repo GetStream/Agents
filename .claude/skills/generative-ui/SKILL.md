@@ -10,7 +10,10 @@ The model writes the card as a program in a fenced block, the router splits it o
 streams, and the apps render it with their own renderer (`AIUIHost` in
 `@stream-io/stream-agents-react`, with its `./openui` and `./a2ui` entries, `AIUIHost` in
 `@stream-io/stream-agents-react-native`, with its `./a2ui` entry, `stream_agents_ui`,
-`StreamAgentsUI`). The router knows no UI format beyond OpenUI patches; it carries the program as
+`StreamAgentsUI`). The two React hosts are one, the core's (`@stream-io/stream-agents/react`),
+each package giving it how a link opens, and the A2UI runtime both draw with, the stream, the
+catalogs, the instructions and their check, secrets and the reply's state, is the core's
+`./react/a2ui`. The router knows no UI format beyond OpenUI patches; it carries the program as
 text.
 
 ```
@@ -94,7 +97,7 @@ JSON Schema, the basic catalog's components and functions that `keep` names besi
 each app component as the renderer has it (`PortableComponent`: its parameters as properties, its
 events joining its description). `sdks/go/agents/a2ui/` holds the basic catalog and the protocol as
 the renderer has them, which `a2ui/generate.sh` writes again from a stream-chat-swift checkout; a Go
-test holds the catalog to the one in `swift_assistant/a2ui/instructions.md`, which the renderer
+test holds the catalog to the one in `assistant/a2ui/instructions.md`, which the renderer
 wrote, so regenerate both together. JavaScript carries the same three files as a module,
 `sdks/js/src/generated/a2ui.ts`, which `npm run a2ui` in `sdks/js` writes from Go's copies; run it
 after `generate.sh`, or a JavaScript test fails. The router's splitter
@@ -150,9 +153,9 @@ remove one with `name = null` (a `$variable` set to `null` stays). `MergeOpenUIS
 - `LiveUI` lays the socket's UI over the Stream Chat reply while it is written, so the card draws
   at socket speed instead of at Chat's 150ms. JavaScript's `AgentChat` applies it to every
   message it hands out; in Dart, `LiveUI` / `AIChannelSync` does it (`sdks/dart/stream_agents_ui/lib/src/chat`),
-  and in Swift too (`swift_assistant`'s
-  `AgentChat.swift`, which publishes each change inside an animation) and Kotlin
-  (`android_assistant`'s `AgentTransport.kt`, which redraws the conversation when `observe` says
+  and in Swift too (the Swift assistant's
+  `AgentChat.swift`, in GetStream/stream-agents-swift, which publishes each change inside an animation) and Kotlin
+  (`AgentSessionState` in GetStream/stream-agents-android, which redraws the conversation when `observe` says
   what shows changed). Swift's, JavaScript's, Kotlin's and Dart's `TurnUI.content` also hold back
   the OpenUI statement no newline has ended yet while it streams, so a card grows a part at a time
   rather than reflowing with every delta, and `LiveUI` leaves a reply its text until one

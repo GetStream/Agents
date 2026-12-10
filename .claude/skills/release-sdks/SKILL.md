@@ -12,8 +12,6 @@ own workflow, so one can also be released alone, between releases of the repo.
 | SDK | Package | Registry | Workflow | On a release `vX.Y.Z` | Tag |
 | --- | --- | --- | --- | --- | --- |
 | Python | `vision-agents` and the plugins | PyPI | `release.yml` | `X.Y.Z`, from the tag | `v*` |
-| Swift | `stream-agents` (SwiftPM) | this repository | none | the tag is the version | `v*` |
-| Kotlin | `io.getstream:stream-agents-android-core` | stream-io-repo.com | `publish-sdk-kotlin.yml` | `X.Y.Z` | `sdk-kotlin-v*` |
 | .NET | `getstream-calypso` | NuGet | `release-sdk-dotnet.yml` | `X.Y.Z` | `sdk-dotnet-v*` |
 | Ruby | `getstream-vision-agents` | RubyGems | `release-sdk-ruby.yml` | `X.Y.Z` | `sdk-ruby-v*` |
 | Rust | `vision-agents` | crates.io | `release-sdk-rust.yml` | `X.Y.Z` | `sdk-rust-v*` |
@@ -24,12 +22,13 @@ own workflow, so one can also be released alone, between releases of the repo.
 | Dart | `stream_agents_core`, `stream_agents_ui`, `stream_agents_voice` | pub.dev | `release-sdk-dart.yml` | the one in `pubspec.yaml` | `sdk-dart-v*` |
 | Go | `github.com/GetStream/agents-go` | the Go proxy, through `GetStream/agents-go` split repository | `release-sdk-go.yml` + `sync-sdk-go.yml` | nothing: tagged by hand | `sdks/go/v*` |
 
+The Android (Kotlin) SDK, `io.getstream:stream-agents-android-*`, is released from [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), with its own versions; a release here publishes none of it.
+
 ## What publishing a GitHub release starts
 
-Three workflows run on the `release` event of a `vX.Y.Z` tag on `main`:
+Two workflows run on the `release` event of a `vX.Y.Z` tag on `main`:
 
 - `release.yml`: the Python packages.
-- `publish-sdk-kotlin.yml`: Kotlin `X.Y.Z`.
 - `release-sdks.yml` ("Release all SDKs"): starts `release-sdk-<sdk>.yml` on `main` for .NET,
   Ruby, Rust, PHP, JS, React, React Native and Dart, for real, waits and reports one row per SDK
   with its run. React and React Native start only once the JS run has succeeded, so a view is
@@ -55,7 +54,10 @@ What the version does not move:
   never releases them: a change that should ship in the views without touching them gets a commit
   with their scope. Their `@stream-io/stream-agents` peer range is one core minor (`~0.9.0`),
   because a breaking core change moves only the minor: move it in a `sdk-react` or
-  `sdk-react-native` commit when the views take a new core minor.
+  `sdk-react-native` commit when the views take a new core minor. Most of what the views show is
+  the core's `./react`, so a change that moves view logic into the core, or that the views start
+  reading from it, also raises the views' peer to the core patch that has it (`~0.9.4`), in the
+  same pull request.
 - **Dart** releases the version committed in `sdks/dart/stream_agents_core/pubspec.yaml`,
   `sdks/dart/stream_agents_ui/pubspec.yaml`, and `sdks/dart/stream_agents_voice/pubspec.yaml`, if
   it has no `sdk-dart-v*` tag yet. To have a release of the repo include Dart, its CHANGELOG pull
@@ -109,7 +111,7 @@ One SDK's own workflow takes the same inputs and can be run directly.
   dry runs included, that works out another version. Going to 1.0.0 is a decision: remove it and the breaking-change rule in
   `sdks/js/release.config.mjs`.
 - The version in `version.rb`, `Cargo.toml` and `package.json` is not maintained. The release
-  writes the one it publishes into the package and commits nothing back. Dart, Go and Swift do
+  writes the one it publishes into the package and commits nothing back. Dart and Go do
   name their version in a file, as above.
 - A job that publishes runs in the `registry-publish` environment and only from `main`, and a
   job that holds a registry's OIDC token restores no dependency cache.

@@ -1,7 +1,7 @@
 # Crew assistant
 
 Crew, the assistant a restaurant's team members talk to from their phone, before, during and
-after a shift. It is forked from [swift_assistant](../swift_assistant) and talked to from the
+after a shift. It is forked from [assistant](../assistant) and talked to from the
 React Native app in [app/](app).
 
 ```
@@ -20,7 +20,7 @@ backend/handbook.go  the handbook's passages, read from the router's knowledge b
 app/                 the React Native app the team member talks to it from
 ```
 
-It runs on Stream's hosted Agents, and is synced and tested with the beta Stream CLI
+It runs on Stream's hosted Agents, and is synced and tested with the Stream CLI
 (`getstream agents`).
 
 [USE_CASES.md](USE_CASES.md) walks through the nine things a team member does with it, and for
@@ -46,7 +46,7 @@ each, what Stream gives you and what your own backend adds.
   `trainer` or `team_member`) is kept in their Stream user's custom data as `crew_role`.
 - **Cal.com.** `agent.yaml` binds `calcom` as each person's own, with only tools that read. The
   first time the agent looks at their calendar, the call waits for them to connect it, shown on
-  its step in the chat, as swift_assistant does with Linear. Cal.com registers Stream as its OAuth
+  its step in the chat, as `assistant` does with Linear. Cal.com registers Stream as its OAuth
   client at each sign-in, so it needs no setup.
 - **The handbook.** It is the agent's knowledge base on the router. `knowledge/` holds its
   documents: the Markdown files the CLI syncs, and PDF, Word or Excel files `configure` uploads,
@@ -75,7 +75,7 @@ Everything lives in memory and starts from the same restaurant each time the bac
 
 ## Run it
 
-With the beta Stream CLI (`curl -fsSL https://getstream.io/cli/beta/install.sh | bash`), and the
+With the Stream CLI (`curl -fsSL https://getstream.io/cli.sh | bash`), and the
 key and secret of the Stream app the app runs in, from the repo root:
 
 ```bash
@@ -109,7 +109,7 @@ reaches their inbox through Cal.com.
 
 The backend and `configure` reach Stream's hosted router. `STREAM_ACCELERATION_URL`, with
 `STREAM_ACCELERATION_CUSTOMER_ID` for one without keys, points them at a router of your own, as
-in the [Swift demo](../swift_demo/README.md#run-it); the CLI only reaches the hosted one. Both
+in the [demo](../demo/README.md#run-it); the CLI only reaches the hosted one. Both
 point at the SDK next door with a `replace`, so `GOWORK=off` runs them without adding them to
 `go.work`.
 

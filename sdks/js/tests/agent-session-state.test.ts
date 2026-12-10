@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 
 import { AgentSessionState, type AIMessage, type AIToolCall, type AgentSessionStateOptions } from "../src/chat.js";
-import { Client, Tools } from "../src/index.js";
+import { Client, Tools, setNetworkSource } from "../src/index.js";
+import { TestNetworkSource } from "./device.js";
 import { TestRouter, type Answer, type Connection } from "./router.js";
 import { QUERY_PATH, arrive, channelPage, chatClient, chatMessage, until, update, type TestChat } from "./stream-chat.js";
 
@@ -432,6 +433,28 @@ describe("AgentSessionState", () => {
     );
   });
 
+  it("keeps a question the agent could not answer unanswered when its reply closes with nothing in it", async () => {
+    const { streamChat, conversation, connection, value } = await opened();
+
+    conversation.createResponse("Plan it");
+    await until(() => asked().length === 1, "the question was never asked");
+    const first = asked()[0]!;
+    arrive(streamChat, question(String(first["request_id"]), 10, "Plan it"));
+    await until(() => value().messages.some((message) => message.id === first["request_id"]), "the question never showed");
+    connection.send({ type: "error", error: "upstream failed", code: "provider_error", context: "llm" });
+    await until(() => value().status.kind === "error", "the failure never showed");
+    arrive(streamChat, reply("r1", 11, "", [], { generating: true }));
+    await until(() => value().messages.some((message) => message.id === "r1"), "the reply never started");
+    update(streamChat, reply("r1", 11, ""));
+    await until(() => !value().messages.some((message) => message.id === "r1"), "the empty reply stayed");
+
+    const status = value().status;
+    assert.deepEqual(status.kind === "error" && [status.message, status.canRetry], [COULD_NOT_ANSWER, true]);
+    conversation.retry();
+    await until(() => asked().length === 2, "the question was never asked again");
+    assert.equal(asked()[1]?.["text"], "Plan it");
+  });
+
   it("shows a question as unanswered when the agent does not start its reply in time", async () => {
     const { conversation, value } = await opened([], { replyTimeoutMs: 50 });
 
@@ -579,6 +602,25 @@ describe("AgentSessionState", () => {
       ],
     );
     assert.equal(asking?.attachments[0]?.extraData["note"], "kept");
+  });
+
+  it("names a sign-in's connector by its id when the router gives no name for it", async () => {
+    const step = (id: string, authorization: Record<string, unknown>) => ({
+      type: "ai_tool_call",
+      id,
+      name: "list_issues",
+      status: "running",
+      authorization: { title: "Connect Linear", status: "connected", ...authorization },
+    });
+    const { value } = await opened([
+      question("q0", 1),
+      reply("r1", 2, "", [step("named", { provider: "linear", provider_name: "Linear" }), step("id", { provider: "linear" })]),
+    ]);
+
+    assert.deepEqual(
+      ["named", "id"].map((id) => callIn(value().messages, id)?.authorization?.providerName),
+      ["Linear", "linear"],
+    );
   });
 
   it("lets a sign-in that expired or failed be started again, as its status or the router's words say", async () => {
@@ -745,7 +787,10 @@ describe("AgentSessionState", () => {
       await router.socket();
       await until(() => value().messages.length === 2 && value().hasOlderMessages, "the first page never loaded");
 
-      conversation.loadOlderMessages();
+      // Settles with how the load went, and never rejects. A second ask waits for the same load.
+      const asked = conversation.loadOlderMessages();
+      assert.equal(conversation.loadOlderMessages(), asked);
+      assert.equal(await asked, false);
       await until(() => value().status.kind === "error", "the failed load never showed");
       const status = value().status;
       assert.equal(status.kind === "error" && status.canRetry, true);
@@ -756,6 +801,30 @@ describe("AgentSessionState", () => {
         value().messages.map((message) => message.id),
         ["q0", "q1", "r1"],
       );
+      assert.deepEqual([value().hasOlderMessages, value().status.kind], [false, "idle"]);
+    });
+
+    it("clears a failed load once loading older messages again works, as a list asks again on its own", async () => {
+      const streamChat = await chatClient(router.url);
+      api.use({ chat: streamChat as never });
+      router.serve("POST", QUERY_PATH, (_request, calls) =>
+        calls === 0
+          ? channelPage([question("q1", 3), reply("r1", 4)])
+          : calls === 1
+            ? { status: 400, body: { code: 4, message: "The older page could not be read", StatusCode: 400 } }
+            : channelPage([question("q0", 1)]),
+      );
+      const conversation = AgentSessionState.create(api.agent("support"), { pageSize: 2 });
+      const value = held(conversation);
+      await router.socket();
+      await until(() => value().messages.length === 2 && value().hasOlderMessages, "the first page never loaded");
+
+      assert.equal(await conversation.loadOlderMessages(), false);
+      await until(() => value().status.kind === "error", "the failed load never showed");
+
+      // Asked again, as the list's scheduler does 3 s later, not through `retry()`.
+      assert.equal(await conversation.loadOlderMessages(), true);
+      await until(() => value().messages.length === 3, "the older page never loaded");
       assert.deepEqual([value().hasOlderMessages, value().status.kind], [false, "idle"]);
     });
 
@@ -830,6 +899,45 @@ describe("AgentSessionState", () => {
       } finally {
         restore();
       }
+    });
+
+    it("shows the device offline from the network source the app set, where there is no browser to ask", async () => {
+      const network = new TestNetworkSource();
+      setNetworkSource(network);
+      try {
+        const { conversation, value } = await opened();
+        assert.equal(value().isOffline, false);
+
+        network.set(true);
+        assert.equal(value().isOffline, true, "React Native has no online or offline events: only the source can say");
+
+        network.set(false);
+        assert.equal(value().isOffline, false);
+
+        await conversation.close();
+        assert.equal(network.listening, 0, "a closed conversation stops listening to the device's network");
+      } finally {
+        setNetworkSource(undefined);
+      }
+    });
+
+    it("follows a network source named while the conversation is open, as the device's network it is", async () => {
+      const network = new TestNetworkSource();
+      network.set(true);
+      try {
+        const { value } = await opened();
+        assert.equal(value().isOffline, false);
+
+        setNetworkSource(network);
+        assert.equal(value().isOffline, true, "the source named says there is no network");
+
+        network.set(false);
+        assert.equal(value().isOffline, false);
+        assert.equal(network.listening, 1, "listens to the source named, once");
+      } finally {
+        setNetworkSource(undefined);
+      }
+      assert.equal(network.listening, 0, "lets go of a source once another is named");
     });
 
     it("hands the function the conversation to carry on when it opens the session again", async () => {

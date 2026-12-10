@@ -80,7 +80,7 @@ export type AIToolAuthorization = {
   /** The call's id, which `connectTool` and `declineToolAuthorization` answer. */
   readonly id: string;
   readonly title: string;
-  /** The connector's name for people, such as `GitHub`, when the router gives one. */
+  /** The connector's name for people, such as `GitHub`, else its id, such as `github`, when the router gives either. */
   readonly providerName: string | undefined;
   readonly message: string;
   /** The page to sign in at, or undefined while the reply shows none. */
@@ -507,9 +507,13 @@ export class AgentSessionState {
     this.driver.clearError();
   }
 
-  /** Loads the channel's messages before the oldest one loaded. */
-  loadOlderMessages(): void {
-    this.driver.loadOlderMessages();
+  /**
+   * Loads the channel's messages before the oldest one loaded. Settles once the load is over:
+   * `true` when it loaded or there was nothing to load, `false` when it failed, which `status`
+   * says. It never rejects, so it needs no `catch` when nothing waits for it.
+   */
+  loadOlderMessages(): Promise<boolean> {
+    return this.driver.loadOlderMessages();
   }
 
   /** Allows or declines the tool call `toolCallId`, which waits for the person. */
@@ -625,7 +629,7 @@ export interface Driver {
   interrupt(): void;
   retry(): void;
   clearError(): void;
-  loadOlderMessages(): void;
+  loadOlderMessages(): Promise<boolean>;
   decideTool(toolCallId: string, allowed: boolean): void;
   connectTool(toolCallId: string): void;
   declineToolAuthorization(toolCallId: string): void;
@@ -742,7 +746,9 @@ class PreviewDriver implements Driver {
     }
   }
 
-  loadOlderMessages(): void {}
+  loadOlderMessages(): Promise<boolean> {
+    return Promise.resolve(true);
+  }
   decideTool(): void {}
   connectTool(): void {}
   declineToolAuthorization(): void {}

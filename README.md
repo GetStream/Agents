@@ -116,8 +116,8 @@ The design here is that it should be trivial to switch from a frontier model to 
 
 Full apps with chat, voice and tools, one per client SDK:
 
-* [Kotlin](examples/voice_agents/android_assistant)
-* [Swift](examples/voice_agents/swift_assistant)
+* [Kotlin](https://github.com/GetStream/stream-agents-android/tree/develop/stream-agents-android-sample)
+* [Swift](https://github.com/GetStream/stream-agents-swift/tree/main/DemoApp)
 * [React Native](examples/voice_agents/react_native_assistant)
 * [React](examples/voice_agents/react_assistant)
 * [Flutter](examples/voice_agents/flutter_assistant)

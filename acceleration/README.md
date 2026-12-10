@@ -160,7 +160,7 @@ the other commands that read them there.
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
 | `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=eu-1,US=us-1`), and an agent region other than `us` to its shard (`eu=eu-1`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
 | `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
-| `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
+| `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn`, `error` or `off` for every logger, or a JSON object of a level per logger name, where `*` is every logger not named: `{"*": "warn", "turn": "info"}` logs only warnings and errors except each turn. The router's own logger writes text to stderr; a named one writes JSON to stdout, each line with `logger=<name>`, which a log pipeline routes by. The `turn` logger's `msg="agent turn"` line, one per turn, says who asked (app, organization, tier, key, user), from where (address, user agent, client), what it cost, which tools it called, how it ended, and the start of the prompt and of the reply (none for an incognito session); `{"turn": "off"}` stops it |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
 | `TURBOPUFFER_API_KEY`   | turbopuffer credentials. Without it an agent looks nothing up |
@@ -1154,6 +1154,7 @@ Google reports it as a token count rather than streaming it, so there are no
 | `deepgram/flux-general-multi`                              | 12        | $0.276         |
 | `elevenlabs/scribe_v2_realtime`                            | 57        | $0.22          |
 | `elevenlabs/scribe_v3_live`                                | 57        | $0.22          |
+| `gemini/gemini-transcribe-live-1`                          | 88        | ~$0.38         |
 | `gemini/gemini-3.5-transcribe-live`                        | 85+       | ~$0.54         |
 | `grok/grok-stt`                                            | 25        | $0.20          |
 | `inworld/inworld-stt-1`                                    | 30        | $0.15          |
@@ -2493,6 +2494,7 @@ is left out when the request has none:
 | `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
 | `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
 | `x_stream_client`, `user_agent` | The `X-Stream-Client` and `User-Agent` headers, each cut to 256 bytes |
+| `client_ip` | The address the router takes as the caller's. Behind the deployment's own proxies (`trusted_proxies`) it is the address they vouch for in `X-Forwarded-For`. Otherwise it is the address the connection came from. Per-address limits count this address, with one exception: when `trusted_proxies` is empty and a proxy names the user, the limit counts the user and no address. None when the router cannot read an address |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |
 | `build_version` | The release the router was built from. None in a local build |
@@ -3501,8 +3503,6 @@ generator, so it is never edited by hand. After changing an operation:
 go run ./cmd/openapi
 (cd ../sdks/go && go generate ./...)
 uv run ../plugins/stream/generate.py
-uv run ../sdks/swift/generate.py
-uv run ../sdks/kotlin/generate.py
 (cd ../sdks/js && yarn types)
 REPO=$(git rev-parse --show-toplevel)
 docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
@@ -3526,9 +3526,11 @@ The usage service's operations are a spec of their own, `internal/usage/server/o
 which no SDK is generated from. Render it from the service's binary, whose error responses it
 describes: `go run ./cmd/usage openapi`.
 
-The Swift client is generated from a filter rather than from the whole spec, and
-`generate.py --check` fails if anything in that filter is not marked `x-client-accessible`,
-or if the committed client was generated from another version of the spec's client part.
+The Swift client, in [GetStream/stream-agents-swift](https://github.com/GetStream/stream-agents-swift), is generated from a filter
+rather than from the whole spec, and its `generate.py --check` fails if anything in that
+filter is not marked `x-client-accessible`, or if the committed client was generated from
+another version of the spec's client part. Its `contract-drift.yml` runs that check against
+this repository's `main` every weekday.
 Dropping that mark is therefore the whole of removing an operation from the iOS SDK.
 
 The JavaScript client generates types and no runtime, because one package has to work in a

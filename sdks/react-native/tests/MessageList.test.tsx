@@ -1,4 +1,5 @@
 import { AgentSessionState, type AIMessage, type ThinkingStatus } from "@stream-io/stream-agents/chat";
+import type { MessageListRow } from "@stream-io/stream-agents/react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react-native";
 import { useEffect } from "react";
 import { StyleSheet, Text } from "react-native";
@@ -7,7 +8,6 @@ import { MessageComposerState } from "../src/composer/MessageComposerState";
 import { AIReplyActionsView } from "../src/message/AIReplyActionsView";
 import type { AssistantMessageParams, UserMessageParams } from "../src/session/AgentSessionComponentFactory";
 import { MessageList, type MessageListProps } from "../src/session/MessageList";
-import type { MessageListRow } from "../src/session/rows";
 import { approval, toolCall } from "./fixtures";
 import { layoutOf, layOut, pending, renderList, reply, update, user } from "./list";
 
@@ -96,6 +96,25 @@ describe("MessageList", () => {
       expect(screen.queryByText("Broken.")).toBeNull();
       expect(errors.mock.calls.some(([message]) => String(message).includes("A message failed to show"))).toBe(true);
     } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("leaves out a message that throws without logging it in a release build", async () => {
+    const errors = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    Object.assign(globalThis, { __DEV__: false });
+    try {
+      await show(preview([user("u1", "First?"), reply("a1", "Broken.")]), {
+        componentFactory: {
+          AssistantMessage: () => {
+            throw new Error("broken message view");
+          },
+        },
+      });
+      expect(screen.getByText("First?")).toBeTruthy();
+      expect(errors.mock.calls.some(([message]) => String(message).includes("A message failed to show"))).toBe(false);
+    } finally {
+      Object.assign(globalThis, { __DEV__: true });
       errors.mockRestore();
     }
   });
