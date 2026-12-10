@@ -111,13 +111,6 @@ func (c CreateSession) createFailure(ctx context.Context, identity reqctx.Identi
 	if errors.Is(err, session.ErrSessionExists) {
 		return apierr.Conflict(err.Error())
 	}
-	if errors.Is(err, session.ErrConcurrencyLimited) {
-		return apierr.APIError{
-			Type:    apierr.ErrorTypeRateLimited,
-			Code:    errcode.ConcurrencyLimited,
-			Message: "maximum concurrent sessions reached for this agent; try again later",
-		}
-	}
 	if errors.Is(err, session.ErrNoAgentCallType) {
 		return refusal.ErrNoAgentCallType
 	}

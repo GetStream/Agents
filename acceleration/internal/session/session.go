@@ -311,6 +311,8 @@ type Session struct {
 	idleActive     bool
 	idleResponding bool
 	idleTools      int
+	idleTasks      map[string]struct{}
+	idleAnonTasks  int
 	idleTimer      *time.Timer
 	idleArmed      uint64
 	// endCall ends the call at Stream when TimeoutAlone or TimeoutMaxDuration ends the session.
@@ -1903,7 +1905,7 @@ func (s *Session) swap(ctx context.Context, voice bool, call Call) error {
 		s.ClearTimeout()
 	}
 	s.labelMu.Lock()
-	s.spec.Text, s.spec.CallID, s.spec.CallType = next.Text, next.CallID, next.CallType
+	s.spec.Text, s.spec.CallID, s.spec.CallType, s.spec.ownCall = next.Text, next.CallID, next.CallType, next.ownCall
 	s.spec.STSTarget, s.spec.heldSTS = next.STSTarget, next.heldSTS
 	s.spec.SubagentTarget, s.spec.heldSubagent = next.SubagentTarget, next.heldSubagent
 	s.spec.STTTarget, s.spec.TTSTarget = next.STTTarget, next.TTSTarget

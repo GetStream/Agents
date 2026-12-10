@@ -179,13 +179,6 @@ func (s *Server) forkSession(ctx context.Context, request *forkSessionRequest) (
 	}
 
 	created, err := s.sessions.Create(ctx, spec)
-	if errors.Is(err, session.ErrConcurrencyLimited) {
-		return nil, APIError{
-			Type:    ErrorTypeRateLimited,
-			Code:    codeConcurrencyLimited,
-			Message: "maximum concurrent sessions reached for this agent; try again later",
-		}
-	}
 	if errors.Is(err, session.ErrNoAgentCallType) {
 		return nil, errNoAgentCallType
 	}

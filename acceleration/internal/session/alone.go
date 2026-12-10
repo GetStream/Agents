@@ -420,6 +420,7 @@ func (s *Session) maxDurationExpired(armed uint64) {
 
 // setIdleActive enables or disables the voice idle timer. Active when a non-agent participant
 // is on the call (or on a direct audio socket) and stopped when nobody is present or voice stops.
+// No-op when the active state has not changed so periodic aloneMonitor polls do not reset the timer.
 func (s *Session) setIdleActive(active bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -428,12 +429,15 @@ func (s *Session) setIdleActive(active bool) {
 		s.stopIdleLocked()
 		return
 	}
+	if s.idleActive == active {
+		return
+	}
 	s.idleActive = active
 	if !active {
 		s.stopIdleLocked()
 		return
 	}
-	if !s.idleResponding && s.idleTools == 0 {
+	if !s.idleBusyLocked() {
 		s.armIdleLocked()
 	}
 }
@@ -445,13 +449,22 @@ func (s *Session) resetIdle() {
 	s.idleActive = false
 	s.idleResponding = false
 	s.idleTools = 0
+	s.idleTasks = nil
+	s.idleAnonTasks = 0
 	s.stopIdleLocked()
+}
+
+// idleBusyLocked reports whether the agent is actively responding, running a tool, or waiting
+// on a delegated subagent task, during which the idle timer stays paused. Called holding s.mu.
+func (s *Session) idleBusyLocked() bool {
+	return s.idleResponding || s.idleTools > 0 || len(s.idleTasks) > 0 || s.idleAnonTasks > 0
 }
 
 // observeIdle resets or pauses the voice idle timer on conversation activity.
 func (s *Session) observeIdle(event Event) {
 	switch event.(type) {
-	case agent.Responding, agent.Responded,
+	case agent.Responding, agent.Responded, agent.Interrupted,
+		agent.Delegated, agent.TaskSettled, agent.TaskCancelled,
 		agent.ToolStarted, agent.ToolUpdated, agent.ToolApprovalDecided, agent.ToolRan,
 		agent.SpeechStarted, agent.SpeechStopped,
 		agent.Hearing, agent.Heard,
@@ -465,13 +478,41 @@ func (s *Session) observeIdle(event Event) {
 	if s.state == Closing || s.state == Ended || s.maxIdleTimeout <= 0 {
 		return
 	}
-	switch event.(type) {
+	switch e := event.(type) {
 	case agent.Responding:
 		s.idleResponding = true
 		s.stopIdleLocked()
-	case agent.Responded:
+	case agent.Responded, agent.Interrupted:
 		s.idleResponding = false
-		if s.idleActive && s.idleTools == 0 {
+		if s.idleActive && !s.idleBusyLocked() {
+			s.armIdleLocked()
+		}
+	case agent.Delegated:
+		if e.TaskID != "" {
+			if s.idleTasks == nil {
+				s.idleTasks = map[string]struct{}{}
+			}
+			s.idleTasks[e.TaskID] = struct{}{}
+		} else {
+			s.idleAnonTasks++
+		}
+		s.stopIdleLocked()
+	case agent.TaskSettled:
+		if e.TaskID != "" {
+			delete(s.idleTasks, e.TaskID)
+		} else if s.idleAnonTasks > 0 {
+			s.idleAnonTasks--
+		}
+		if s.idleActive && !s.idleBusyLocked() {
+			s.armIdleLocked()
+		}
+	case agent.TaskCancelled:
+		if e.TaskID != "" {
+			delete(s.idleTasks, e.TaskID)
+		} else if s.idleAnonTasks > 0 {
+			s.idleAnonTasks--
+		}
+		if s.idleActive && !s.idleBusyLocked() {
 			s.armIdleLocked()
 		}
 	case agent.ToolStarted:
@@ -481,11 +522,11 @@ func (s *Session) observeIdle(event Event) {
 		if s.idleTools > 0 {
 			s.idleTools--
 		}
-		if s.idleActive && !s.idleResponding && s.idleTools == 0 {
+		if s.idleActive && !s.idleBusyLocked() {
 			s.armIdleLocked()
 		}
 	default:
-		if s.idleActive && !s.idleResponding && s.idleTools == 0 {
+		if s.idleActive && !s.idleBusyLocked() {
 			s.armIdleLocked()
 		}
 	}
@@ -508,7 +549,7 @@ func (s *Session) stopIdleLocked() {
 func (s *Session) idleExpired(armed uint64) {
 	s.commandMu.Lock()
 	s.mu.Lock()
-	if s.state == Closing || s.state == Ended || armed != s.idleArmed || !s.idleActive || s.idleResponding || s.idleTools > 0 {
+	if s.state == Closing || s.state == Ended || armed != s.idleArmed || !s.idleActive || s.idleBusyLocked() {
 		s.mu.Unlock()
 		s.commandMu.Unlock()
 		return

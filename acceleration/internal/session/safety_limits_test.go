@@ -621,3 +621,122 @@ func (s *SafetyLimitsSuite) TestUnsetLimitsUseDefaults() {
 	s.Require().NotNil(created.MaxDurationSeconds())
 	s.Equal(1800, *created.MaxDurationSeconds())
 }
+
+// Regression test: periodic aloneMonitor polls must not reset idleTimer, otherwise any
+// max_idle_timeout_seconds > defaultAlonePollInterval (60s) can never fire on a real call.
+func (s *SafetyLimitsSuite) TestAloneMonitorPeriodicPollsDoNotResetIdleTimer() {
+	var queries atomic.Int32
+	manager, _ := s.newManager(func(o *ManagerOptions) {
+		o.AloneTimeout = 10 * time.Second
+		o.AlonePollInterval = 150 * time.Millisecond
+		o.CallParticipants = func(_ context.Context, _, _ string) (CallSnapshot, error) {
+			queries.Add(1)
+			return CallSnapshot{
+				Participants: []stt.Participant{{ID: "p-1", UserID: "alice"}},
+			}, nil
+		}
+	}, stt.Participant{ID: "p-1", UserID: "alice"})
+
+	created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+		MaxDurationSeconds:    intPtr(0),
+		MaxIdleTimeoutSeconds: intPtr(1),
+	}))
+	s.Require().NoError(err)
+
+	s.Require().Eventually(func() bool {
+		return created.State() == Ended
+	}, 3*time.Second, 20*time.Millisecond, "idle timer must still fire despite repeated aloneMonitor polls")
+	s.GreaterOrEqual(queries.Load(), int32(3), "several aloneMonitor polls should have run before idle fired")
+	s.Equal(TimeoutIdle, created.EndReason())
+}
+
+// Regression test: an interrupted reply (barge-in) emits agent.Interrupted instead of
+// agent.Responded and must unpause idleTimer rather than wedging idleResponding forever.
+func (s *SafetyLimitsSuite) TestInterruptedReplyResumesIdleTimer() {
+	manager, _ := s.newManager(nil, stt.Participant{ID: "p-1", UserID: "alice"})
+
+	created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+		MaxDurationSeconds:    intPtr(0),
+		MaxIdleTimeoutSeconds: intPtr(1),
+	}))
+	s.Require().NoError(err)
+
+	created.observeIdle(agent.Responding{})
+	time.Sleep(400 * time.Millisecond)
+	s.Equal(Live, created.State())
+
+	created.observeIdle(agent.Interrupted{TurnID: "turn-1"})
+
+	s.Require().Eventually(func() bool {
+		return created.State() == Ended
+	}, 3*time.Second, 20*time.Millisecond, "idle timer must resume after agent.Interrupted")
+	s.Equal(TimeoutIdle, created.EndReason())
+}
+
+// Regression test: delegated subagent tasks (agent.Delegated -> TaskSettled / TaskCancelled)
+// must keep idleTimer paused even after Responded{PendingWork: true} clears idleResponding.
+func (s *SafetyLimitsSuite) TestDelegatedTaskPausesIdleTimerUntilSettledOrCancelled() {
+	for _, finish := range []struct {
+		name  string
+		event Event
+	}{
+		{"settled", agent.TaskSettled{TaskID: "task-1"}},
+		{"cancelled", agent.TaskCancelled{TaskID: "task-1"}},
+	} {
+		s.Run(finish.name, func() {
+			manager, _ := s.newManager(nil, stt.Participant{ID: "p-1", UserID: "alice"})
+
+			created, err := manager.Create(s.ctx, voiceSpec(store.AgentLimits{
+				MaxDurationSeconds:    intPtr(0),
+				MaxIdleTimeoutSeconds: intPtr(1),
+			}))
+			s.Require().NoError(err)
+
+			created.observeIdle(agent.Responding{})
+			created.observeIdle(agent.Delegated{TaskID: "task-1"})
+			created.observeIdle(agent.Responded{PendingWork: true})
+
+			time.Sleep(1300 * time.Millisecond)
+			s.Equal(Live, created.State(), "idle timer must stay paused while delegated task is running")
+
+			created.observeIdle(finish.event)
+			s.Require().Eventually(func() bool {
+				return created.State() == Ended
+			}, 3*time.Second, 20*time.Millisecond, "idle timer must resume once delegated task finishes")
+			s.Equal(TimeoutIdle, created.EndReason())
+		})
+	}
+}
+
+// Regression test: Session.swap() must update s.spec.ownCall across StartVoice / StopVoice so
+// callEnder ends router-owned calls and never ends caller-named shared calls.
+func (s *SafetyLimitsSuite) TestSwapUpdatesOwnCallOnStartVoiceAndStopVoice() {
+	manager, _ := s.newManager(nil)
+
+	sp := voiceSpec(store.AgentLimits{MaxDurationSeconds: intPtr(0)})
+	sp.Text = true
+	created, err := manager.Create(s.ctx, sp)
+	s.Require().NoError(err)
+	defer func() { _, _ = manager.Close(created.ID(), Owner{CustomerID: "app-1"}) }()
+	s.False(created.Spec().ownCall, "text session starts with ownCall=false")
+
+	// Text -> own voice call: ownCall must become true.
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.True(created.Spec().ownCall, "StartVoice on own call must set ownCall=true")
+
+	// Own voice call -> text -> StartVoice(Call{}): rejoins own call with ownCall=true.
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.True(created.Spec().ownCall, "rejoining held own call must keep ownCall=true")
+
+	// Own voice call -> text -> shared call: ownCall must become false.
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{Type: "default", ID: "shared-room"}))
+	s.False(created.Spec().ownCall, "StartVoice on caller-named call must set ownCall=false")
+
+	// Shared call -> text -> StartVoice(Call{}): rejoins held shared call with ownCall=false.
+	s.Require().NoError(created.StopVoice(s.ctx))
+	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
+	s.False(created.Spec().ownCall, "rejoining held shared call must keep ownCall=false")
+	s.Equal("shared-room", created.Spec().CallID)
+}
