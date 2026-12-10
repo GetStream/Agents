@@ -44,7 +44,9 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -2826,6 +2828,31 @@ class AgentSessionTest {
 
         watcher.join()
         assertEquals(1012, assertIs<AgentsException.SocketClosed>(withTimeout(5.seconds) { seen.await() }).code)
+    }
+
+    @Test
+    fun `a reader busy with a frame when the session is detached does not end the conversation`() = runBlocking {
+        val chat = agents.chat()
+        val inside = CountDownLatch(1)
+        val hold = CountDownLatch(1)
+        // Unconfined, so this runs on the session's reader thread and holds it in the middle of a frame.
+        val watcher = launch(Dispatchers.Unconfined) {
+            chat.conversation.first { it.state == Conversation.State.Responding }
+            inside.countDown()
+            hold.await()
+        }
+        router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
+        withContext(Dispatchers.IO) { inside.await() }
+
+        chat.detach()
+        // The router's connection ends once the client has read its close frame, so the reader has a closed socket to reach.
+        until { router.socketsGone.get() > 0 }
+        hold.countDown()
+        watcher.join()
+
+        val ended = withTimeoutOrNull(1_000) { chat.conversation.first { it.state == Conversation.State.Ended } }
+        assertNull(ended, "the reader held mid-frame ended a detached conversation")
+        assertNull(chat.failure.value)
     }
 
     @Test
