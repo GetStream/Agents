@@ -534,9 +534,7 @@ _DefinitionResolver.add_implicit_resolver(
     re.compile(r"^(?:~|null|Null|NULL|)$"),
     ["~", "n", "N", ""],
 )
-_DefinitionResolver.add_implicit_resolver(
-    _YAML_MERGE, re.compile(r"^(?:<<)$"), ["<"]
-)
+_DefinitionResolver.add_implicit_resolver(_YAML_MERGE, re.compile(r"^(?:<<)$"), ["<"])
 
 _YAML_1_1 = yaml.resolver.Resolver()
 _YAML_CORE = _DefinitionResolver()
@@ -545,6 +543,8 @@ _DEFINITION_TEXT = tuple(
 )
 _MAX_PARAMETER_LEVELS = 32
 _MAX_PARAMETER_VALUES = 65536
+_PAST_LEVELS = "levels"
+_PAST_VALUES = "values"
 
 
 class _RepeatedKey(ValueError):
@@ -1048,12 +1048,12 @@ def _tool_definitions(
                 " {type: object}"
             )
         limit = _parameters_limit(parameters)
-        if limit == "levels":
+        if limit == _PAST_LEVELS:
             raise ValueError(
                 f"{path}: {definition}: parameters nest more than {_MAX_PARAMETER_LEVELS}"
                 " levels. Flatten the schema."
             )
-        if limit == "values":
+        if limit == _PAST_VALUES:
             raise ValueError(
                 f"{path}: {definition}: parameters hold more than {_MAX_PARAMETER_VALUES}"
                 " values, and the router takes at most 64 KiB of JSON. Shorten the schema."
@@ -1122,17 +1122,17 @@ def _definition_text(path: Path, owner: str, key: str, entry: dict[str, object])
 
 
 def _parameters_limit(value: object) -> str:
-    """Which limit of the router the parameters pass: "levels" for nesting, "values" for
-    more values than 64 KiB of JSON can hold, or empty. An alias counts each time it is
-    used, and the walk stops at the limit, so a mapping that holds itself ends as "levels"
-    and a chain of aliases as "values", not in a RecursionError or minutes."""
+    """Which limit of the router the parameters pass: _PAST_LEVELS for nesting, _PAST_VALUES
+    for more values than 64 KiB of JSON can hold, or empty. An alias counts each time it is
+    used, and the walk stops at the limit, so a mapping that holds itself ends as _PAST_LEVELS
+    and a chain of aliases as _PAST_VALUES, not in a RecursionError or minutes."""
     pending = [(value, 0)]
     visited = 0
     while pending:
         node, level = pending.pop()
         visited += 1
         if visited > _MAX_PARAMETER_VALUES:
-            return "values"
+            return _PAST_VALUES
         if isinstance(node, dict):
             children: Iterable[object] = node.values()
         elif isinstance(node, list):
@@ -1140,7 +1140,7 @@ def _parameters_limit(value: object) -> str:
         else:
             continue
         if level >= _MAX_PARAMETER_LEVELS:
-            return "levels"
+            return _PAST_LEVELS
         pending.extend((child, level + 1) for child in children)
     return ""
 
