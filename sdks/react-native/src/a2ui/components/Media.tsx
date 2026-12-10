@@ -31,6 +31,7 @@ type ExpoVideo = {
 };
 type ExpoAudioPlayer = { pause: () => void; play: () => void; seekTo: (seconds: number) => Promise<void> };
 type ExpoAudio = {
+  setAudioModeAsync?: (mode: { playsInSilentMode: boolean }) => Promise<void>;
   useAudioPlayer: (source: string, options?: { updateInterval?: number }) => ExpoAudioPlayer;
   useAudioPlayerStatus: (player: ExpoAudioPlayer) => {
     currentTime: number;
@@ -42,6 +43,7 @@ type ExpoAudio = {
 type RNVideoRef = { seek: (seconds: number) => void };
 type RNVideo = ComponentType<{
   audioOnly?: boolean;
+  ignoreSilentSwitch?: "ignore" | "obey";
   onEnd?: () => void;
   onProgress?: (progress: { currentTime: number; seekableDuration: number }) => void;
   paused: boolean;
@@ -122,10 +124,16 @@ export const MediaLink = ({
 
 type PlaybackProps = { onEnd: () => void; paused: boolean; url: string };
 
+const playInSilentMode = () =>
+  expoAudio?.setAudioModeAsync?.({ playsInSilentMode: true }).catch(() => undefined) ?? Promise.resolve();
+
 const ExpoVideoPlayback = ({ onEnd, paused, url }: PlaybackProps) => {
   const player = expoVideo!.useVideoPlayer(url);
   const ended = useRef(onEnd);
   ended.current = onEnd;
+  useEffect(() => {
+    void playInSilentMode();
+  }, []);
   useEffect(() => {
     if (paused) player.pause();
     else player.play();
@@ -148,6 +156,7 @@ const RNVideoPlayback = ({ onEnd, paused, url }: PlaybackProps) => {
   const NativeVideo = rnVideo!;
   return (
     <NativeVideo
+      ignoreSilentSwitch="ignore"
       onEnd={() => {
         ref.current?.seek(0);
         onEnd();
@@ -246,7 +255,13 @@ const ExpoAudioPlayback = ({ description, palette, url }: AudioPlaybackProps) =>
   const player = expoAudio!.useAudioPlayer(url, { updateInterval: 250 });
   const status = expoAudio!.useAudioPlayerStatus(player);
   useEffect(() => {
-    player.play();
+    let current = true;
+    void playInSilentMode().then(() => {
+      if (current) player.play();
+    });
+    return () => {
+      current = false;
+    };
   }, [player]);
   useEffect(() => {
     if (!status.didJustFinish) return;
@@ -281,6 +296,7 @@ const RNAudioPlayback = ({ description, palette, url }: AudioPlaybackProps) => {
       />
       <NativeVideo
         audioOnly
+        ignoreSilentSwitch="ignore"
         onEnd={() => {
           ref.current?.seek(0);
           setPaused(true);

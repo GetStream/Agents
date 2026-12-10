@@ -21,6 +21,7 @@ const mockVideoPlayer = {
 };
 const mockAudioPlayer = { pause: jest.fn(), play: jest.fn(), seekTo: jest.fn(() => Promise.resolve()) };
 const mockSources: string[] = [];
+const mockSetAudioMode = jest.fn((_mode: object) => Promise.resolve());
 const idle: Status = { currentTime: 0, didJustFinish: false, duration: 0, playing: false };
 const mockAudio: { setStatus: (status: Status) => void; status: Status } = { setStatus: () => undefined, status: idle };
 
@@ -41,6 +42,7 @@ jest.mock(
 jest.mock(
   "expo-audio",
   () => ({
+    setAudioModeAsync: (mode: object) => mockSetAudioMode(mode),
     useAudioPlayer: (source: string) => {
       mockSources.push(source);
       return mockAudioPlayer;
@@ -116,6 +118,7 @@ describe("video and audio in a reply's UI, with the app's players", () => {
     expect(screen.getByTestId("a2ui-video")).toBeTruthy();
     expect(mockSources).toEqual(["https://example.com/clip.mp4"]);
     expect(mockVideoPlayer.play).toHaveBeenCalledTimes(1);
+    expect(mockSetAudioMode).toHaveBeenCalledWith({ playsInSilentMode: true });
 
     fireEvent.press(screen.getByRole("button", { name: "Pause" }));
     expect(mockVideoPlayer.pause).toHaveBeenCalledTimes(1);
@@ -136,6 +139,8 @@ describe("video and audio in a reply's UI, with the app's players", () => {
     mockAudio.status = { currentTime: 30, didJustFinish: false, duration: 120, playing: true };
     fireEvent.press(playButtons()[1]!);
     expect(mockSources).toEqual(["https://example.com/song.mp3"]);
+    expect(mockSetAudioMode).toHaveBeenCalledWith({ playsInSilentMode: true });
+    await act(async () => undefined);
     expect(mockAudioPlayer.play).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(toJSON())).toContain('"width":"25%"');
 

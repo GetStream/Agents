@@ -74,13 +74,21 @@ describe("video and audio in a reply's UI, with react-native-video", () => {
     expect(mockShown).toEqual([]);
 
     fireEvent.press(screen.getAllByRole("button", { name: "Play" })[0]!);
-    expect(last("rn-video")).toMatchObject({ paused: false, source: { uri: "https://example.com/clip.mp4" } });
+    expect(last("rn-video")).toMatchObject({
+      ignoreSilentSwitch: "ignore",
+      paused: false,
+      source: { uri: "https://example.com/clip.mp4" },
+    });
     act(() => last("rn-video").onEnd?.());
     expect(mockSeek).toHaveBeenCalledWith(0);
     expect(last("rn-video").paused).toBe(true);
 
     fireEvent.press(screen.getAllByRole("button", { name: "Play" })[1]!);
-    expect(last("rn-audio")).toMatchObject({ paused: false, source: { uri: "https://example.com/song.mp3" } });
+    expect(last("rn-audio")).toMatchObject({
+      ignoreSilentSwitch: "ignore",
+      paused: false,
+      source: { uri: "https://example.com/song.mp3" },
+    });
     act(() => last("rn-audio").onProgress?.({ currentTime: 15, seekableDuration: 60 }));
     expect(JSON.stringify(toJSON())).toContain('"width":"25%"');
     fireEvent.press(screen.getByRole("button", { name: "Pause" }));
