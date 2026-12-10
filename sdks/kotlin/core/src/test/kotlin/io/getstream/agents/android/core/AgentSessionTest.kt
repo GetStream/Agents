@@ -2814,6 +2814,21 @@ class AgentSessionTest {
     }
 
     @Test
+    fun `a socket the router closes while it restarts shows its failure as soon as the session reads disconnected`() = runBlocking {
+        val chat = call()
+        val seen = CompletableDeferred<AgentsException?>()
+        val watcher = launch(Dispatchers.Unconfined) {
+            chat.isConnected.first { !it }
+            seen.complete(chat.failure.value)
+        }
+
+        router.script.send(Script.Close(1012, "the router is restarting"))
+
+        watcher.join()
+        assertEquals(1012, assertIs<AgentsException.SocketClosed>(withTimeout(5.seconds) { seen.await() }).code)
+    }
+
+    @Test
     fun `closing a detached session stops it over HTTP`() = runBlocking {
         val chat = agents.chat()
         chat.detach()

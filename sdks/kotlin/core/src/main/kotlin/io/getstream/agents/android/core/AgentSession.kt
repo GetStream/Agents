@@ -1126,10 +1126,11 @@ public class AgentSession internal constructor(
             // A reader that was still running when detach() or close() let go of the session gets here once
             // its socket closes. The session did not end, so a detached conversation keeps the state it had.
             if (phase == Phase.Closed) return
+            // Before isConnected turns false, so a collector of it that reads failure sees why.
+            stoppedBy.value = error
             phase = Phase.Closed
             connected.value = false
         }
-        stoppedBy.value = error
         backend.left(this)
         unwatch()
         hasStopped.value = true
