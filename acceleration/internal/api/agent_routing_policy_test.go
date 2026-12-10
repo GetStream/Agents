@@ -137,7 +137,7 @@ func (s *ConfigsSuite) TestCanadaOnlyIsRefusedOnEveryWrite() {
 
 	for _, answer := range s.everyWrite(s.serverClient, stored, map[string]any{"routing_policy": "canada_only"}) {
 		message := s.refusedAt("routing_policy", answer)
-		s.Contains(message, "no model runs there yet: choose another routing_policy", answer.write)
+		s.Contains(message, "routing_policy canada_only keeps work in Canada, and no model runs there yet: choose another routing_policy", answer.write)
 	}
 	s.storedPolicy(stored.Id, "")
 }

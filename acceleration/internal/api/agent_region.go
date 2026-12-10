@@ -184,7 +184,7 @@ func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentCon
 		fix = changeAppPolicy
 	}
 	if effective == shardmap.PolicyCanadaOnly {
-		return refuse(fmt.Sprintf("%s keeps work in Canada, and no model runs there yet: %s", named, fix)), true, nil
+		return refuse(fmt.Sprintf("%s keeps work in %s, and no model runs there yet: %s", named, geographyName(shardmap.GeographyCanada), fix)), true, nil
 	}
 	if !effective.Strict() {
 		return APIError{}, false, nil
