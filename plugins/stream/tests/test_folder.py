@@ -1432,6 +1432,62 @@ class TestFolder:
         else:
             assert load(root).settings.tools[0].definitions[0].parameters
 
+    @pytest.mark.parametrize(
+        ("definitions", "says"),
+        [
+            (
+                "      - name: get_location\n        name: get_weather\n",
+                "agent.yaml: line 7: name is given twice. Keep one.",
+            ),
+            (
+                "      - name: get_location\n        approval:\n          title: Sure?\n"
+                '          title: ""\n',
+                "agent.yaml: line 9: title is given twice. Keep one.",
+            ),
+            (
+                "      - name: get_location\n        parameters: {type: object, a: 1, a: 2}\n",
+                "agent.yaml: line 7: a is given twice. Keep one.",
+            ),
+            (
+                "      - name: get_location\n        parameters: {<<: {a: 1}, <<: {b: 2}}\n",
+                "agent.yaml: line 7: << is given twice. Keep one.",
+            ),
+            (
+                "      - name: get_location\n    definitions:\n      - name: get_location\n",
+                "agent.yaml: line 7: definitions is given twice. Keep one.",
+            ),
+        ],
+    )
+    def test_a_key_given_twice_in_a_definition_is_refused(
+        self, tmp_path: Path, definitions: str, says: str
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location, get_weather]\n"
+            "    definitions:\n" + definitions,
+        )
+
+        with pytest.raises(ValueError, match=re.escape(str(root / says))):
+            load(root)
+
+    def test_a_key_given_twice_outside_definitions_is_read_as_before(
+        self, tmp_path: Path
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\nllm: a\nllm: b\ntools:\n  - name: device\n"
+            "    loading: full\n    loading: summary\n    tools: [get_location]\n"
+            "    definitions:\n      - name: get_location\n",
+        )
+
+        settings = load(root).settings
+
+        assert (settings.llm, settings.tools[0].loading) == ("b", "summary")
+
     def test_a_definition_of_another_groups_function_is_refused(self, tmp_path: Path):
         root = tmp_path / "triage"
         write(

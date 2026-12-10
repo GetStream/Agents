@@ -547,7 +547,11 @@ _MAX_PARAMETER_LEVELS = 32
 _MAX_PARAMETER_VALUES = 65536
 
 
-def _load_agent_yaml(text: str) -> object:
+class _RepeatedKey(ValueError):
+    """A key given twice in a mapping that Go refuses it in."""
+
+
+def _load_agent_yaml(path: Path, text: str) -> object:
     """Read `agent.yaml` as `yaml.safe_load` does, except the `definitions` of each tool group.
 
     Those are read as Go reads them, so a value means the same to every reader.
@@ -563,12 +567,31 @@ def _load_agent_yaml(text: str) -> object:
             for group in tools.value:
                 if not isinstance(group, yaml.MappingNode):
                     continue
+                _refuse_repeats(group, only="definitions")
                 for index, (key, value) in enumerate(group.value):
                     if _is_key(key, "definitions"):
                         group.value[index] = (key, _definitions_node(value))
         return loader.construct_document(root)
+    except _RepeatedKey as repeat:
+        raise ValueError(f"{path}: {repeat}") from None
     finally:
         loader.dispose()
+
+
+def _refuse_repeats(node: yaml.MappingNode, only: str | None = None) -> None:
+    """Refuse a key given twice, as Go does, so the last one cannot quietly win."""
+    seen: set[tuple[str, str]] = set()
+    for key, _ in node.value:
+        if not isinstance(key, yaml.ScalarNode):
+            continue
+        if only is not None and key.value != only:
+            continue
+        identity = (key.tag, key.value)
+        if identity in seen:
+            raise _RepeatedKey(
+                f"line {key.start_mark.line + 1}: {key.value} is given twice. Keep one."
+            )
+        seen.add(identity)
 
 
 def _is_key(key: yaml.Node, name: str) -> bool:
@@ -603,6 +626,7 @@ def _mapping_node(
 ) -> yaml.MappingNode:
     """A copy of a mapping whose `text` keys keep what was written, and whose `nested` keys
     hold a mapping with text keys of their own."""
+    _refuse_repeats(node)
     copy = yaml.MappingNode(
         node.tag, [], node.start_mark, node.end_mark, node.flow_style
     )
@@ -646,6 +670,7 @@ def _scalars_node(
         sequence.value = [_scalars_node(item, seen) for item in node.value]
         return sequence
     if isinstance(node, yaml.MappingNode):
+        _refuse_repeats(node)
         mapping = yaml.MappingNode(
             node.tag, [], node.start_mark, node.end_mark, node.flow_style
         )
@@ -664,7 +689,7 @@ def _declare(path: Path) -> Settings:
     A key nobody knows is refused rather than dropped, since a misspelled `llm` that goes
     quietly is a config running on a model the file does not name.
     """
-    declared = _load_agent_yaml(path.read_text()) or {}
+    declared = _load_agent_yaml(path, path.read_text()) or {}
     if not isinstance(declared, dict):
         raise ValueError(f"{path} should describe one agent, as a mapping")
 
