@@ -5,7 +5,7 @@ compose-bom = "2026.09.00"
 material-icons = "1.7.8"
 activity = "1.11.0"
 lifecycle = "2.11.0"
-stream-agents = "0.7.1"
+stream-agents = "0.9.1"
 
 [libraries]
 stream-agents-android-ui = { module = "io.getstream:stream-agents-android-ui", version.ref = "stream-agents" }

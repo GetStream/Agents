@@ -19,12 +19,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "android-lix"
 
-includeBuild("../../../sdks/kotlin") {
-    dependencySubstitution {
-        substitute(module("io.getstream:stream-agents-android-core")).using(project(":core"))
-        substitute(module("io.getstream:stream-agents-android-ui")).using(project(":ui"))
-        substitute(module("io.getstream:stream-agents-android-voice")).using(project(":voice"))
-    }
-}
-
 include(":app")

@@ -5,7 +5,7 @@ The agent, its skill and its knowledge, and the two Go programs that store it an
 phone's Stream token, are all swift_demo's. Only the app is here.
 
 ```
-settings.gradle.kts   builds the app against sdks/kotlin as it is in this checkout
+settings.gradle.kts   the Stream Maven repository the SDK comes from
 app/                  the phone half: chat, voice, and tools that run on the device
 ```
 
@@ -34,8 +34,7 @@ device, add `demo.routerUrl` and `demo.backendUrl` with your Mac's address on th
 for example `http://192.168.1.20:8080` and `http://192.168.1.20:8099`. From Android 17 either
 one is the local network, which the app asks for when it opens.
 
-The app builds against `sdks/kotlin` through an included build, so a change to the SDK shows
-up in the app without publishing it. Stream Chat 7.19.0, which brings `AIConversationState`, is on `https://stream-io-repo.com`
+The app uses the Android SDK ([GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android)) as released, `io.getstream:stream-agents-android-*` from `gradle/libs.versions.toml`. Stream Chat 7.19.0, which brings `AIConversationState`, is on `https://stream-io-repo.com`
 rather than Maven Central, which `settings.gradle.kts` adds.
 
 The Chat tab runs on the agent's own model, as a call does: which model a session runs on is the
