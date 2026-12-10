@@ -11,7 +11,11 @@ from pathlib import Path
 import yaml
 
 listed = Path(sys.argv[1])
-spec_path = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(__file__).parents[1] / "openapi.yaml"
+spec_path = (
+    Path(sys.argv[2])
+    if len(sys.argv) > 2
+    else Path(__file__).parents[1] / "openapi.yaml"
+)
 spec = yaml.safe_load(spec_path.read_text())
 
 found = {
@@ -34,5 +38,7 @@ for name in names:
         complaints.append(f"{name} is no longer x-client-accessible")
 for complaint in complaints:
     print(f"::error::{listed.name}: {complaint}")
-print(f"{len(names) - len(complaints)} of {len(names)} operations in {listed.name} are client-accessible")
+print(
+    f"{len(names) - len(complaints)} of {len(names)} operations in {listed.name} are client-accessible"
+)
 sys.exit(1 if complaints else 0)
