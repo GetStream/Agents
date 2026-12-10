@@ -20,7 +20,7 @@ func preflight(mode auth.Mode, origin string) *httptest.ResponseRecorder {
 	request := httptest.NewRequest(http.MethodOptions, "/v1/sessions", nil)
 	request.Header.Set("Origin", origin)
 	request.Header.Set("Access-Control-Request-Method", http.MethodPost)
-	request.Header.Set("Access-Control-Request-Headers", "authorization,stream-auth-type,api_key,content-type")
+	request.Header.Set("Access-Control-Request-Headers", "authorization,x-stream-client,content-type")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
 	return response
@@ -58,7 +58,7 @@ func TestACustomersWebsiteMayCallTheAPIWithItsOwnCredential(t *testing.T) {
 
 		require.Equal(t, http.StatusNoContent, response.Code, mode)
 		require.Equal(t, customerSite, response.Header().Get("Access-Control-Allow-Origin"), mode)
-		for _, header := range []string{"Authorization", auth.AuthTypeHeader, auth.APIKeyHeader} {
+		for _, header := range []string{"Authorization", clientHeader, "Content-Type"} {
 			require.Contains(t, response.Header().Get("Access-Control-Allow-Headers"), header, mode)
 		}
 	}
@@ -87,6 +87,18 @@ func TestACustomersWebsiteMayReadTheQuotaOfAnAnswer(t *testing.T) {
 	}
 }
 
+func TestACustomersWebsiteMayReadWhichShardAnswered(t *testing.T) {
+	for _, mode := range []auth.Mode{auth.APIKey, auth.Proxy} {
+		handler := withCORS(mode, http.NotFoundHandler())
+		request := httptest.NewRequest(http.MethodGet, "/v1/agents/logs", nil)
+		request.Header.Set("Origin", customerSite)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+
+		require.Contains(t, response.Header().Get("Access-Control-Expose-Headers"), "X-Shard", mode)
+	}
+}
+
 func TestACustomersWebsiteMayOpenASessionSocket(t *testing.T) {
 	for _, mode := range []auth.Mode{auth.APIKey, auth.Proxy} {
 		_, err := dialSession(t, mode, customerSite)
@@ -112,5 +124,17 @@ func TestASocketFromNoBrowserIsAcceptedInEveryMode(t *testing.T) {
 	for _, mode := range []auth.Mode{auth.APIKey, auth.Proxy, auth.NoAuth} {
 		_, err := dialSession(t, mode, "")
 		require.NoError(t, err, mode)
+	}
+}
+
+func TestACustomersWebsiteMayReadWhereToSendARequestAgain(t *testing.T) {
+	for _, mode := range []auth.Mode{auth.APIKey, auth.Proxy} {
+		handler := withCORS(mode, http.NotFoundHandler())
+		request := httptest.NewRequest(http.MethodGet, "/v1/agents/configs", nil)
+		request.Header.Set("Origin", customerSite)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+
+		require.Contains(t, response.Header().Get("Access-Control-Expose-Headers"), "Stream-Region-URL", mode)
 	}
 }

@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.agent_mode import AgentMode
 from ..models.agent_role import AgentRole
 from ..models.harness import Harness
+from ..models.prompt_cache_ttl import PromptCacheTtl
+from ..models.routing_policy import RoutingPolicy
 from ..models.sandbox import Sandbox
 from ..types import UNSET, Unset
 
@@ -20,11 +21,11 @@ if TYPE_CHECKING:
     from ..models.agent_connector_binding import AgentConnectorBinding
     from ..models.agent_dispatch import AgentDispatch
     from ..models.agent_scheduling import AgentScheduling
-    from ..models.agent_tools import AgentTools
     from ..models.child_agent import ChildAgent
     from ..models.floor_control import FloorControl
     from ..models.greeting import Greeting
     from ..models.knowledge_document import KnowledgeDocument
+    from ..models.knowledge_file_digest import KnowledgeFileDigest
     from ..models.knowledge_url_declaration import KnowledgeUrlDeclaration
     from ..models.left_out_connector import LeftOutConnector
     from ..models.resume_history import ResumeHistory
@@ -42,6 +43,7 @@ if TYPE_CHECKING:
         SyncAgentRequestPluginsItemType1,
     )
     from ..models.sync_agent_request_tags import SyncAgentRequestTags
+    from ..models.tool_group import ToolGroup
 
 
 T = TypeVar("T", bound="SyncAgentRequest")
@@ -86,13 +88,16 @@ class SyncAgentRequest:
             instructions (str | Unset):
             keyterms (list[str] | Unset):
             knowledge (list[KnowledgeDocument] | Unset):
-            knowledge_urls (list[KnowledgeUrlDeclaration] | Unset): The pages the directory's knowledge/urls.yaml declares.
-                They are subscribed to in the same knowledge base as the files, so one lookup covers both.
+            knowledge_urls (list[KnowledgeUrlDeclaration] | Unset): The pages the directory's knowledge/urls.yaml declares,
+                the whole of the pages its knowledge base is kept filled from: a page of that knowledge base not listed,
+                including one subscribed to through the knowledge url API, is unsubscribed and its passages removed. Left out or
+                empty, the pages stored stay as they are. They are subscribed to in the same knowledge base as the files, so one
+                lookup covers both.
             left_out_connectors (list[LeftOutConnector] | Unset): The connectors agent.yaml names that the client left out
-                of connectors, because the app has no connection by the id or label they name. Stored as sent and served on the
-                config, so the dashboard can say what the agent is missing. A non-empty list is refused without connectors: a
-                sync that sends connectors replaces the stored ones with these, or with none when this is left out, and a sync
-                that sends neither leaves them alone. At most 64, as connectors.
+                of connectors, because the app has no connector by the id they name or no connection by the id or label they
+                name. Stored as sent and served on the config, so the dashboard can say what the agent is missing. A non-empty
+                list is refused without connectors: a sync that sends connectors replaces the stored ones with these, or with
+                none when this is left out, and a sync that sends neither leaves them alone. At most 64, as connectors.
             llm (str | Unset):
             mcp_servers (list[SyncAgentRequestMcpServersItem] | Unset): No longer read: a server named by URL is now a
                 custom connector, so create one for its URL and name it under connectors. A non-empty list is refused (400); an
@@ -132,12 +137,15 @@ class SyncAgentRequest:
                 deleted. Left out, the stored ones are left alone.
             skills (list[SkillRequest] | Unset):
             sts (str | Unset): A speech-to-speech target: one native audio model that hears the caller and speaks back.
-                Naming one makes the agent native, and stt, tts and llm are then not used. Empty means the cascade.
+                Naming one makes the agent native, and stt, tts and llm are then not used. Omitted when creating a new voice
+                config with no cascade settings, it defaults to sts-fast where available; on an existing config, omitting it
+                keeps what is stored. An empty string explicitly selects the cascade.
             stt (str | Unset):
             subagent (str | Unset): Only a voice agent names one: a text agent runs everything on its llm.
             tags (SyncAgentRequestTags | Unset):
-            tools (AgentTools | Unset): How an agent is offered its tools, and how long what they were given and gave back
-                is kept.
+            tools (list[ToolGroup] | Unset): agent.yaml's tools: the functions an SDK provides that the agent may offer, in
+                named groups, as AgentConfigRequest's tools names them, with the same rules. Sent, they replace the stored
+                groups whole, an empty list removing them. Left out, the stored ones stay.
             tts (str | Unset):
             video (SessionVideo | Unset):
             voice (str | Unset): The voice the agent speaks in, as TtsOptions.voice takes it: a provider's own voice id, or
@@ -152,6 +160,22 @@ class SyncAgentRequest:
                 stored list stays. An agent named must already exist, so a directory is synced after the agents it names.
             image (str | Unset): agent.yaml's image: what the agent draws pictures with. Left out, the stored one stays; an
                 empty string removes it.
+            ui_instructions (str | Unset): What teaches the agent's model to answer with UI, which the SDK compiles from
+                agent.yaml's ui key. Kept apart from instructions, so a session opened with ui false is not told them. Left out,
+                the agent is taught none.
+            prompt_cache_ttl (PromptCacheTtl | Unset): How long the model keeps the agent's tools and instructions cached
+                between requests, on providers that let a request choose. 1h suits an agent with a long shared prefix whose
+                sessions or turns are minutes apart; its cache writes bill at a higher rate (at Anthropic, twice the input rate
+                rather than 1.25 times) and are metered as cache_write_1h_input_tokens.
+            knowledge_files (list[KnowledgeFileDigest] | Unset): The files in the directory's knowledge/ that are read
+                rather than sent as text, such as PDF and Word documents, each by its source and the SHA-256 of its content.
+                Sent, they and knowledge are the whole of the knowledge base: a file of it that neither names, including one
+                uploaded through the knowledge file API, is removed. The answer's knowledge_files_to_upload names the ones the
+                knowledge base does not hold with that content, which the client uploads with POST /v1/agents/knowledge/files
+                under the same source. Left out, the uploaded files of the knowledge base are left alone.
+            routing_policy (RoutingPolicy | Unset): Where work runs: closest and us_east use the region the request reached,
+                while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it.
+                Empty means the app's policy on an agent config, and closest on the app.
     """
 
     hash_: str
@@ -189,13 +213,17 @@ class SyncAgentRequest:
     stt: str | Unset = UNSET
     subagent: str | Unset = UNSET
     tags: SyncAgentRequestTags | Unset = UNSET
-    tools: AgentTools | Unset = UNSET
+    tools: list[ToolGroup] | Unset = UNSET
     tts: str | Unset = UNSET
     video: SessionVideo | Unset = UNSET
     voice: str | Unset = UNSET
     chat_channels: list[AgentChatChannel] | Unset = UNSET
     agents: list[ChildAgent] | Unset = UNSET
     image: str | Unset = UNSET
+    ui_instructions: str | Unset = UNSET
+    prompt_cache_ttl: PromptCacheTtl | Unset = UNSET
+    knowledge_files: list[KnowledgeFileDigest] | Unset = UNSET
+    routing_policy: RoutingPolicy | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -350,9 +378,12 @@ class SyncAgentRequest:
         if not isinstance(self.tags, Unset):
             tags = self.tags.to_dict()
 
-        tools: dict[str, Any] | Unset = UNSET
+        tools: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.tools, Unset):
-            tools = self.tools.to_dict()
+            tools = []
+            for tools_item_data in self.tools:
+                tools_item = tools_item_data.to_dict()
+                tools.append(tools_item)
 
         tts = self.tts
 
@@ -377,6 +408,23 @@ class SyncAgentRequest:
                 agents.append(agents_item)
 
         image = self.image
+
+        ui_instructions = self.ui_instructions
+
+        prompt_cache_ttl: str | Unset = UNSET
+        if not isinstance(self.prompt_cache_ttl, Unset):
+            prompt_cache_ttl = self.prompt_cache_ttl.value
+
+        knowledge_files: list[dict[str, Any]] | Unset = UNSET
+        if not isinstance(self.knowledge_files, Unset):
+            knowledge_files = []
+            for knowledge_files_item_data in self.knowledge_files:
+                knowledge_files_item = knowledge_files_item_data.to_dict()
+                knowledge_files.append(knowledge_files_item)
+
+        routing_policy: str | Unset = UNSET
+        if not isinstance(self.routing_policy, Unset):
+            routing_policy = self.routing_policy.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -466,6 +514,14 @@ class SyncAgentRequest:
             field_dict["agents"] = agents
         if image is not UNSET:
             field_dict["image"] = image
+        if ui_instructions is not UNSET:
+            field_dict["ui_instructions"] = ui_instructions
+        if prompt_cache_ttl is not UNSET:
+            field_dict["prompt_cache_ttl"] = prompt_cache_ttl
+        if knowledge_files is not UNSET:
+            field_dict["knowledge_files"] = knowledge_files
+        if routing_policy is not UNSET:
+            field_dict["routing_policy"] = routing_policy
 
         return field_dict
 
@@ -477,11 +533,11 @@ class SyncAgentRequest:
         from ..models.agent_connector_binding import AgentConnectorBinding
         from ..models.agent_dispatch import AgentDispatch
         from ..models.agent_scheduling import AgentScheduling
-        from ..models.agent_tools import AgentTools
         from ..models.child_agent import ChildAgent
         from ..models.floor_control import FloorControl
         from ..models.greeting import Greeting
         from ..models.knowledge_document import KnowledgeDocument
+        from ..models.knowledge_file_digest import KnowledgeFileDigest
         from ..models.knowledge_url_declaration import KnowledgeUrlDeclaration
         from ..models.left_out_connector import LeftOutConnector
         from ..models.resume_history import ResumeHistory
@@ -499,6 +555,7 @@ class SyncAgentRequest:
             SyncAgentRequestPluginsItemType1,
         )
         from ..models.sync_agent_request_tags import SyncAgentRequestTags
+        from ..models.tool_group import ToolGroup
 
         d = dict(src_dict)
         hash_ = d.pop("hash")
@@ -726,11 +783,13 @@ class SyncAgentRequest:
             tags = SyncAgentRequestTags.from_dict(_tags)
 
         _tools = d.pop("tools", UNSET)
-        tools: AgentTools | Unset
-        if isinstance(_tools, Unset):
-            tools = UNSET
-        else:
-            tools = AgentTools.from_dict(_tools)
+        tools: list[ToolGroup] | Unset = UNSET
+        if _tools is not UNSET:
+            tools = []
+            for tools_item_data in _tools:
+                tools_item = ToolGroup.from_dict(tools_item_data)
+
+                tools.append(tools_item)
 
         tts = d.pop("tts", UNSET)
 
@@ -762,6 +821,33 @@ class SyncAgentRequest:
                 agents.append(agents_item)
 
         image = d.pop("image", UNSET)
+
+        ui_instructions = d.pop("ui_instructions", UNSET)
+
+        _prompt_cache_ttl = d.pop("prompt_cache_ttl", UNSET)
+        prompt_cache_ttl: PromptCacheTtl | Unset
+        if isinstance(_prompt_cache_ttl, Unset):
+            prompt_cache_ttl = UNSET
+        else:
+            prompt_cache_ttl = PromptCacheTtl._decode(_prompt_cache_ttl)
+
+        _knowledge_files = d.pop("knowledge_files", UNSET)
+        knowledge_files: list[KnowledgeFileDigest] | Unset = UNSET
+        if _knowledge_files is not UNSET:
+            knowledge_files = []
+            for knowledge_files_item_data in _knowledge_files:
+                knowledge_files_item = KnowledgeFileDigest.from_dict(
+                    knowledge_files_item_data
+                )
+
+                knowledge_files.append(knowledge_files_item)
+
+        _routing_policy = d.pop("routing_policy", UNSET)
+        routing_policy: RoutingPolicy | Unset
+        if isinstance(_routing_policy, Unset):
+            routing_policy = UNSET
+        else:
+            routing_policy = RoutingPolicy._decode(_routing_policy)
 
         sync_agent_request = cls(
             hash_=hash_,
@@ -806,6 +892,10 @@ class SyncAgentRequest:
             chat_channels=chat_channels,
             agents=agents,
             image=image,
+            ui_instructions=ui_instructions,
+            prompt_cache_ttl=prompt_cache_ttl,
+            knowledge_files=knowledge_files,
+            routing_policy=routing_policy,
         )
 
         sync_agent_request.additional_properties = d

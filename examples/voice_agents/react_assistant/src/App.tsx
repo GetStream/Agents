@@ -1,21 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Chat } from "stream-chat-react";
 
-import { Session, type Tools } from "@stream-io/stream-agents";
-import { VoiceSession } from "@stream-io/stream-agents/video";
+import type { Tools } from "@stream-io/stream-agents";
+import { AgentStringsProvider, isAnswering, popupSignIn } from "@stream-io/stream-agents-react";
 
-import { agents, Assistant, chatClient, sessions, signIn } from "./assistant";
-import { ChatScreen, type ChatScreenDeps } from "./chatScreen";
-import { approverFor, ChatView } from "./ChatView";
+import { agents, Assistant, signIn } from "./assistant";
+import { useChatScreen, type ChatScreen, type ChatScreenDeps } from "./chatScreen";
+import { ChatView } from "./ChatView";
 import { ConversationList, SidebarRail } from "./ConversationList";
 import { Conversations, displayTitle, type SessionRow } from "./conversations";
 import { messageOf } from "./errors";
-import { ReplyFormatMenu } from "./ReplyFormatMenu";
+import { cardsInNewConversations, ReplyFormatMenu } from "./ReplyFormatMenu";
 import { deviceTools } from "./deviceTools";
-import { MenuIcon, NewChatIcon } from "./icons";
+import { IncognitoIcon, MenuIcon, NewChatIcon } from "./icons";
 import { useMediaQuery, useStoredFlag, useTheme, WIDE } from "./layout";
 import { scheduleReminders } from "./reminders";
 import { useStore } from "./store";
+import { JUNO_STRINGS } from "./strings";
+import { ChatScreenContext } from "./tripComponents";
 import { VoiceMode } from "./VoiceMode";
 
 /**
@@ -51,22 +52,25 @@ export function App() {
     return <Notice title="Juno could not sign in">{ready}</Notice>;
   }
   return (
-    <Chat client={chatClient}>
+    <AgentStringsProvider strings={JUNO_STRINGS}>
       <Assistant_ />
-    </Chat>
+    </AgentStringsProvider>
   );
 }
 
 function Assistant_() {
   const conversations = useMemo(() => new Conversations(), []);
-  const deps = useMemo(() => screenDeps(deviceTools()), []);
+  const tools = useMemo(() => deviceTools(), []);
+  const deps = useMemo(() => screenDeps(tools, false), [tools]);
+  // An incognito chat's session keeps nothing, so it is never listed, linked to or carried on.
+  const incognitoDeps = useMemo(() => screenDeps(tools, true), [tools]);
+  const [isIncognito, setIncognito] = useState(false);
   // A wide window keeps the conversations beside the chat, folded to a rail when the person
   // chooses; a narrow one slides them over it from the menu button, as the phones do.
   const isWide = useMediaQuery(WIDE);
   const [isCollapsed, setCollapsed] = useStoredFlag("juno.sidebar-collapsed", false);
   const [isMenuOpen, setMenuOpen] = useState(false);
   const isListShown = isWide ? !isCollapsed : isMenuOpen;
-  // Stream's components are light unless told otherwise, so they are told the page's appearance.
   const [theme, setTheme] = useTheme();
   /** The conversation open, or undefined for a new one. A link to one opens it. */
   const [selected, setSelected] = useState<string | undefined>(conversationInUrl);
@@ -76,17 +80,11 @@ function Assistant_() {
     setSelected(sessionId);
     putConversationInUrl(sessionId, "replace");
   };
-  // Which conversation the screen was opened for. It changes only when the person picks one, so
-  // a new conversation getting its session keeps the screen it was started on.
-  const [screen, setScreen] = useState(() => new ChatScreen(conversationInUrl(), deps, started));
+  // What the screen was opened for. It changes only when the person picks a conversation, so a
+  // new conversation getting its session keeps the screen it was started on. `key` makes each
+  // pick a screen of its own, a new conversation from a new one and an incognito one included.
+  const [opening, setOpening] = useState<{ key: number }>({ key: 0 });
   const { items } = useStore(conversations);
-  const { session, isVoiceShown } = useStore(screen);
-
-  useEffect(() => {
-    const leave = () => screen.leave();
-    window.addEventListener("pagehide", leave);
-    return () => window.removeEventListener("pagehide", leave);
-  }, [screen]);
 
   useEffect(() => {
     // A page put away whole by the browser and brought back by Back left its conversation as it
@@ -110,16 +108,10 @@ function Assistant_() {
     if (isListShown && !isListed) void conversations.reload();
   }, [conversations, isListShown, isListed]);
 
-  useEffect(() => {
-    // And once each reply is written, which is when a new conversation has its title.
-    if (!isListShown) return;
-    let wasAnswering = false;
-    return screen.conversation.state.subscribe(({ status }) => {
-      const isAnswering = status === "submitted" || status === "streaming";
-      if (wasAnswering && !isAnswering) void conversations.reload();
-      wasAnswering = isAnswering;
-    });
-  }, [screen, conversations, isListShown]);
+  // And once each reply is written, which is when a new conversation has its title.
+  const answered = () => {
+    if (isListShown) void conversations.reload();
+  };
 
   useEffect(() => {
     if (!isMenuOpen) return;
@@ -131,11 +123,19 @@ function Assistant_() {
   }, [isMenuOpen]);
 
   const open = (sessionId: string | undefined) => {
-    screen.leave();
     setSelected(sessionId);
-    const row = items.find((each) => each.id === sessionId);
-    setScreen(new ChatScreen(sessionId, deps, started, row?.conversation_id ?? undefined));
+    setIncognito(false);
+    setOpening(({ key }) => ({ key: key + 1 }));
     setMenuOpen(false);
+  };
+
+  /**
+   * Starts a new chat that is kept nowhere, or leaves one for a new ordinary chat. What the
+   * incognito chat said is gone once it is left.
+   */
+  const toggleIncognito = () => {
+    setIncognito(!isIncognito);
+    setOpening(({ key }) => ({ key: key + 1 }));
   };
 
   /**
@@ -185,7 +185,7 @@ function Assistant_() {
   );
 
   return (
-    <div className={`app str-chat str-chat__theme-${theme} ${isWide ? "wide" : "narrow"}`}>
+    <div className={`app ${isWide ? "wide" : "narrow"}`}>
       {isWide ? (
         // One sidebar whose width moves between the list and the rail, so folding it is seen.
         <aside className={`sidebar${isCollapsed ? " collapsed" : ""}`}>
@@ -211,19 +211,35 @@ function Assistant_() {
               <MenuIcon />
             </button>
           )}
-          <h1>{title ? displayTitle(title) : "Juno"}</h1>
+          <h1>{isIncognito ? "Incognito chat" : title ? displayTitle(title) : "Juno"}</h1>
           {!isWide && (
             <button aria-label="New chat" className="icon-button" onClick={() => show(undefined)} type="button">
               <NewChatIcon />
             </button>
           )}
+          {/* Offered on a new chat, as an incognito one is: a kept conversation can't become one. */}
+          {selected === undefined && (
+            <button
+              aria-label="Incognito chat"
+              aria-pressed={isIncognito}
+              className="icon-button"
+              onClick={toggleIncognito}
+              title={isIncognito ? "Leave incognito" : "Incognito chat: not saved, nothing remembered"}
+              type="button"
+            >
+              <IncognitoIcon />
+            </button>
+          )}
           <ReplyFormatMenu />
         </header>
         <main className="content">
-          <ChatView key={String(screenKey(screen))} screen={screen} />
-          {/* Over the conversation in this pane on a wide window, over everything on a narrow one.
-              Picking another conversation in the sidebar hangs up, as leaving this one does. */}
-          {isVoiceShown && session && <VoiceMode session={session} screen={screen} />}
+          <ConversationPane
+            deps={isIncognito ? incognitoDeps : deps}
+            key={opening.key}
+            onAnswered={answered}
+            onStarted={isIncognito ? () => undefined : started}
+            sessionId={selected}
+          />
         </main>
       </div>
     </div>
@@ -231,49 +247,80 @@ function Assistant_() {
 }
 
 /**
- * What every screen does with the router: carry a conversation on, or start one on the chat
- * model with sign-ins coming back here, with the page's tools; delete one; and join its call.
+ * The conversation in front: made once it mounts, and left when it unmounts, which a pick in the
+ * list does by giving it another key, or when the page goes.
  */
-function screenDeps(tools: Tools): ChatScreenDeps {
-  // A conversation being opened is read from the router once, by whichever of carrying it on and
-  // reading its messages asks first, and forgotten once it is open.
-  const reading = new Map<string, Promise<SessionRow>>();
-  const read = (sessionId: string) => {
-    let row = reading.get(sessionId);
-    if (!row) {
-      row = sessions().get(sessionId);
-      reading.set(sessionId, row);
-    }
-    return row;
-  };
+function ConversationPane({
+  sessionId,
+  deps,
+  onStarted,
+  onAnswered,
+}: {
+  sessionId: string | undefined;
+  deps: ChatScreenDeps;
+  onStarted: (sessionId: string) => void;
+  /** Told each time a reply is written. */
+  onAnswered: () => void;
+}) {
+  const screen = useChatScreen({ sessionId, deps, onStarted });
+  const latest = useRef(onAnswered);
+  latest.current = onAnswered;
+
+  useEffect(() => {
+    if (!screen) return;
+    const leave = () => screen.leave();
+    window.addEventListener("pagehide", leave);
+    let wasAnswering = false;
+    const stop = screen.state.state.subscribe(({ status }) => {
+      const answering = isAnswering(status);
+      if (wasAnswering && !answering) latest.current();
+      wasAnswering = answering;
+    });
+    return () => {
+      window.removeEventListener("pagehide", leave);
+      stop();
+    };
+  }, [screen]);
+
+  return screen ? <OpenConversation screen={screen} /> : null;
+}
+
+function OpenConversation({ screen }: { screen: ChatScreen }) {
+  const { session, isVoiceShown } = useStore(screen);
+  return (
+    // A card the agent shows, in writing or on the call, can give the conversation's session a tool.
+    <ChatScreenContext value={screen}>
+      <ChatView screen={screen} />
+      {/* Over the conversation in this pane on a wide window, over everything on a narrow one.
+          Picking another conversation in the sidebar hangs up, as leaving this one does. */}
+      {isVoiceShown && <VoiceMode session={session} screen={screen} />}
+    </ChatScreenContext>
+  );
+}
+
+/**
+ * What every screen does with the router: carry a conversation on, or start one on the chat
+ * model with sign-ins coming back here, with the page's tools; sign in a connector's call in a
+ * popup; and join its call. An `incognito` one is started keeping nothing: no channel, no
+ * transcript, no memories.
+ */
+function screenDeps(tools: Tools, incognito: boolean): ChatScreenDeps {
+  const sessions = agents.agent(Assistant.agentName).sessions;
   return {
-    open: async (sessionId) => {
-      if (!sessionId) {
-        return agents.agent(Assistant.agentName).sessions.create({
-          // An overwrite rather than `llm`: the router keeps it on the session, so a conversation
-          // carried on after it ended still runs on this model rather than the agent's own.
-          modelOverwrites: { llm: Assistant.chatModel },
-          returnUrl: Assistant.returnUrl,
-          tools,
-        });
-      }
-      try {
-        // What `sessions.resume` does, with the row the messages may already have read.
-        return await Session.watching(agents, await read(sessionId), { tools });
-      } finally {
-        reading.delete(sessionId);
-      }
-    },
-    channel: async (sessionId, conversationId) => {
-      // The channel the session writes to, read as the page's user, who is a member of it. A
-      // conversation opened from a link has only its id, so its session says which channel.
-      const channelId = conversationId ?? (await read(sessionId)).conversation_id;
-      if (!channelId) return undefined;
-      const [type = "agent", ...rest] = channelId.split(":");
-      return chatClient.channel(type, rest.join(":"));
-    },
-    approver: approverFor,
-    voiceOf: (session) => VoiceSession.of(session),
+    open: (sessionId) =>
+      sessionId
+        ? // Handed back before its socket opens, so its channel shows while the router carries it on.
+          sessions.attach(sessionId, { tools, start: false })
+        : sessions.create({
+            returnUrl: Assistant.returnUrl,
+            tools,
+            ...(incognito ? { incognito } : {}),
+            // Off leaves the UI instructions the backend chose out of this conversation.
+            ...(cardsInNewConversations() ? {} : { ui: false }),
+          }),
+    // Opens the sign-in page in a popup, which the router sends back to `connected.html`.
+    signIn: popupSignIn(),
+    incognito,
   };
 }
 
@@ -302,19 +349,6 @@ function putConversationInUrl(sessionId: string | undefined, how: "push" | "repl
   } else {
     window.history.replaceState(null, "", url);
   }
-}
-
-const keys = new WeakMap<ChatScreen, number>();
-let nextKey = 0;
-
-/** A key per screen, so React draws a picked conversation from scratch. */
-function screenKey(screen: ChatScreen): number {
-  let key = keys.get(screen);
-  if (key === undefined) {
-    key = nextKey++;
-    keys.set(screen, key);
-  }
-  return key;
 }
 
 function Notice({ title, children }: { title: string; children: React.ReactNode }) {

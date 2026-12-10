@@ -64,8 +64,29 @@ var ipv6GlobalUnicast = netip.MustParsePrefix("2000::/3")
 // custom CheckRedirect replaces that check, so it is repeated here.
 const maxRedirects = 10
 
+// MaxResponseHeaderBytes caps the response headers a client reads from a tenant-supplied URL before it
+// gives up on the answer; net/http's default is 10 MiB, buffered on every call. 1 MiB is net/http's own
+// DefaultMaxHeaderBytes (net/http/server.go), the most a Go server takes of a request, and far above what
+// servers send: nginx reads a response header into one proxy_buffer_size buffer, 4k or 8k by default
+// (https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_buffer_size).
+const MaxResponseHeaderBytes = 1 << 20
+
 // httpsPort is what an https URL without a port connects to (RFC 9110 section 4.2.2).
 const httpsPort = 443
+
+// ErrNoPublicAddress is a URL whose shape is allowed but whose host has no public address: an
+// IP address that is not public, a name that does not resolve, or a name that resolves to an
+// address that is not public. The three are one error on purpose: telling a name that does not
+// resolve from one that resolves to a private address would let a caller probe the names the
+// router's resolver knows.
+var ErrNoPublicAddress = errors.New("egress: endpoint host has no public address")
+
+// noPublicAddress is ErrNoPublicAddress with the reason egress found, which only the log reads.
+type noPublicAddress string
+
+func (e noPublicAddress) Error() string { return string(e) }
+
+func (noPublicAddress) Is(target error) bool { return target == ErrNoPublicAddress }
 
 var (
 	errCrossHostRedirect = errors.New("egress: redirect to another host refused")
@@ -85,6 +106,8 @@ type policy struct {
 	// dial opens the socket to an address the policy has already checked.
 	dial      func(ctx context.Context, network, address string) (net.Conn, error)
 	tlsConfig *tls.Config
+	// unpooled sends a request net/http will not send twice on a new HTTP/1.1 connection.
+	unpooled bool
 }
 
 // defaultPolicy dials with the settings http.DefaultTransport uses (30s connect, 30s
@@ -100,6 +123,13 @@ func ValidatePublicHTTPSURL(ctx context.Context, raw string) error {
 	return defaultPolicy.validate(ctx, raw)
 }
 
+// ValidatePublicPageURL checks a page a tenant asks the router to have read, such as a
+// knowledge base's url, before it is stored and before each read. Unlike an endpoint, a page
+// may be http and carry a query or fragment; its host passes the same checks.
+func ValidatePublicPageURL(ctx context.Context, raw string) error {
+	return defaultPolicy.validatePage(ctx, raw)
+}
+
 // NewClient is how connector traffic leaves the router. wrap adds what a scheme puts on
 // each request (Scheme.Wrap) and may be nil. It sits between the redirect policy and the
 // address checks, so it can remove neither: a redirect never leaves the origin, so the
@@ -109,6 +139,18 @@ func ValidatePublicHTTPSURL(ctx context.Context, raw string) error {
 // because a proxy would bypass the address checks.
 func NewClient(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
 	return defaultPolicy.client(timeout, wrap)
+}
+
+// NewUnpooledClient is NewClient for a caller that forwards requests it cannot replay, such as the
+// sandbox egress proxy, whose bodies are not rewindable unless they are small enough for it to keep (a
+// GetBody, AI-3463). A request net/http would not send twice
+// (a POST, or a body it cannot rewind) goes on a new HTTP/1.1 connection, so it never meets a
+// kept-alive connection the origin is closing. It costs a TCP and TLS handshake per such request:
+// every other caller uses NewClient.
+func NewUnpooledClient(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
+	policy := defaultPolicy
+	policy.unpooled = true
+	return policy.client(timeout, wrap)
 }
 
 func (p policy) validate(ctx context.Context, raw string) error {
@@ -122,19 +164,40 @@ func (p policy) validate(ctx context.Context, raw string) error {
 	return p.publicAddresses(ctx, parsed.Hostname())
 }
 
+func (p policy) validatePage(ctx context.Context, raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" || parsed.User != nil {
+		return stack.Wrap(fmt.Errorf("egress: page must be an HTTP or HTTPS URL with a host and without userinfo"))
+	}
+	if err := checkHost(parsed); err != nil {
+		return err
+	}
+	return p.publicAddresses(ctx, parsed.Hostname())
+}
+
 func (p policy) client(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.DialContext = p.dialPublic
+	transport.MaxResponseHeaderBytes = MaxResponseHeaderBytes
 	if p.tlsConfig != nil {
 		transport.TLSClientConfig = p.tlsConfig
 	}
-	var next http.RoundTripper = checkedRoundTripper{transport: transport}
+	// unpooled sends what net/http will not send twice. MaxIdleConnsPerHost below zero makes
+	// tryPutIdleConn (net/http/transport.go) close each HTTP/1.1 connection after its one
+	// request. HTTP/2 connections stay shared: an origin closes one with GOAWAY, which names the
+	// last request it processed (RFC 9113 section 6.8).
+	var unpooled *http.Transport
+	if p.unpooled {
+		unpooled = transport.Clone()
+		unpooled.MaxIdleConnsPerHost = -1
+	}
+	var next http.RoundTripper = checkedRoundTripper{transport: transport, unpooled: unpooled}
 	if wrap != nil {
 		next = wrap(next)
 	}
 	return &http.Client{
-		Transport:     clientRoundTripper{next: next, transport: transport},
+		Transport:     clientRoundTripper{next: next, transport: transport, unpooled: unpooled},
 		Timeout:       timeout,
 		CheckRedirect: checkRedirect,
 	}
@@ -174,13 +237,18 @@ func sameHost(a, b string) bool {
 
 // checkURL is what every outbound URL must satisfy, at validation and on each request.
 func checkURL(target *url.URL) error {
-	host := target.Hostname()
-	if target.Scheme != "https" || host == "" || target.User != nil {
+	if target.Scheme != "https" || target.Hostname() == "" || target.User != nil {
 		return stack.Wrap(fmt.Errorf("egress: only HTTPS URLs with a host and without userinfo are allowed"))
 	}
+	return checkHost(target)
+}
+
+// checkHost is what the port and host of every outbound URL must satisfy, whatever its scheme.
+func checkHost(target *url.URL) error {
 	if _, err := port(target); err != nil {
 		return err
 	}
+	host := target.Hostname()
 	if _, err := netip.ParseAddr(host); err != nil && numericHost(host) {
 		return stack.Wrap(fmt.Errorf("egress: host is neither an IP address nor a domain name"))
 	}
@@ -217,11 +285,11 @@ func numericHost(host string) bool {
 
 // clientRoundTripper is the client's transport. It checks the URL before the scheme's
 // wrapper sees the request, so no credential is applied to a URL that will be refused,
-// and forwards CloseIdleConnections to the inner transport, which the wrapper would
+// and forwards CloseIdleConnections to the inner transports, which the wrapper would
 // otherwise hide from Client.
 type clientRoundTripper struct {
-	next      http.RoundTripper
-	transport *http.Transport
+	next                http.RoundTripper
+	transport, unpooled *http.Transport
 }
 
 func (t clientRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -233,18 +301,49 @@ func (t clientRoundTripper) RoundTrip(request *http.Request) (*http.Response, er
 
 func (t clientRoundTripper) CloseIdleConnections() {
 	t.transport.CloseIdleConnections()
+	if t.unpooled != nil {
+		t.unpooled.CloseIdleConnections()
+	}
 }
 
 // checkedRoundTripper repeats the URL check after the wrapper, which may rewrite the request.
+// With unpooled set (NewUnpooledClient) it sends a request net/http would not send twice on a
+// new HTTP/1.1 connection. An origin closes a kept-alive connection when it has been idle for its
+// own limit, which can be shorter than the transport's 90 s (nginx's keepalive_timeout is 75 s
+// and Apache's KeepAliveTimeout 5 s by default: https://nginx.org/en/docs/http/ngx_http_core_module.html#keepalive_timeout,
+// https://httpd.apache.org/docs/2.4/mod/core.html#keepalivetimeout). A request written as that
+// close happens fails, and once its bytes are written the client cannot tell that close from one
+// after the origin applied the request (RFC 9110 section 9.2.2), so sending it again could apply
+// it twice.
 type checkedRoundTripper struct {
-	transport *http.Transport
+	transport, unpooled *http.Transport
 }
 
 func (t checkedRoundTripper) RoundTrip(request *http.Request) (*http.Response, error) {
 	if err := checkURL(request.URL); err != nil {
 		return nil, err
 	}
+	if t.unpooled != nil && !replayable(request) {
+		return t.unpooled.RoundTrip(request)
+	}
 	return t.transport.RoundTrip(request)
+}
+
+// replayable is net/http's test for a request it sends again on a new connection when the
+// reused one turns out closed (Request.isReplayable in net/http/request.go, used by
+// persistConn.shouldRetryRequest in net/http/transport.go): a body it can send again, and a
+// method safe to repeat or an idempotency key.
+func replayable(request *http.Request) bool {
+	if request.Body != nil && request.Body != http.NoBody && request.GetBody == nil {
+		return false
+	}
+	switch request.Method {
+	case "", http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodTrace:
+		return true
+	}
+	_, key := request.Header["Idempotency-Key"]
+	_, xKey := request.Header["X-Idempotency-Key"]
+	return key || xKey
 }
 
 func (p policy) dialPublic(ctx context.Context, network, address string) (net.Conn, error) {
@@ -285,7 +384,7 @@ func (p policy) resolve(ctx context.Context, host string) ([]netip.Addr, error) 
 func (p policy) publicAddresses(ctx context.Context, host string) error {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		if !isPublic(ip) {
-			return stack.Wrap(fmt.Errorf("egress: endpoint host is not publicly routable"))
+			return stack.Wrap(noPublicAddress("egress: endpoint host is not publicly routable"))
 		}
 		return nil
 	}
@@ -294,11 +393,11 @@ func (p policy) publicAddresses(ctx context.Context, host string) error {
 	}
 	ips, err := p.resolver.LookupNetIP(ctx, "ip", host)
 	if err != nil || len(ips) == 0 {
-		return stack.Wrap(fmt.Errorf("egress: endpoint host could not be resolved"))
+		return stack.Wrap(noPublicAddress("egress: endpoint host could not be resolved"))
 	}
 	for _, ip := range ips {
 		if !isPublic(ip) {
-			return stack.Wrap(fmt.Errorf("egress: endpoint host resolved to a non-public address"))
+			return stack.Wrap(noPublicAddress("egress: endpoint host resolved to a non-public address"))
 		}
 	}
 	return nil

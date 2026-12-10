@@ -3,6 +3,7 @@ package audiofloor
 import (
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
@@ -13,17 +14,22 @@ import (
 
 // holding sends ms of frames, voiced or quiet, 20 ms at a time, each once the checks asked by the
 // one before have answered, so that a check's answer comes at the frame it was asked at, as it
-// nearly does on a call, where a frame takes 20 ms and a check about as long. It returns the
-// final, if one came, and how far into the frames it came.
+// nearly does on a call, where a frame takes 20 ms and a check about as long. A check that ended
+// the turn has its final sent off its own goroutine (await, settle): idle waits for that goroutine,
+// so the next frame comes after the final, or after the turn ended with nothing sent, however long
+// the goroutine takes to be run. It returns the final, if one came, and how far into the frames it
+// came.
 func (s *transcribing) holding(ms int, voiced bool) (stt.Transcript, time.Duration, bool) {
 	s.T().Helper()
 	for sent := 0; sent < ms; sent += 20 {
 		s.say(20, voiced)
 		s.Eventually(func() bool {
 			s.transcriber.mu.Lock()
-			defer s.transcriber.mu.Unlock()
-			return !s.transcriber.still.inFlight && !s.transcriber.pause.inFlight && !s.transcriber.interimOut.Load()
+			out := s.transcriber.still.inFlight || s.transcriber.pause.state == pauseChecking || s.transcriber.interimOut.Load()
+			s.transcriber.mu.Unlock()
+			return !out
 		}, 5*time.Second, time.Millisecond)
+		s.idle()
 		for {
 			select {
 			case event := <-s.transcriber.Events():
@@ -238,4 +244,146 @@ func (s *PausesSuite) TestTheWordsHoldStillAsLongAsTheAgentsPointWaits() {
 func (s *PausesSuite) firstCheck() time.Duration {
 	first, _, _ := s.transcriber.checkTimes()
 	return first
+}
+
+// Resuming speech after a checked pause must reset the still-words clock; otherwise a
+// 350-450 ms thinking pause followed by new speech trips checkHeld before STT emits the
+// new words, cutting the caller off mid-sentence even when Chorus returns wait.
+func (s *FloorSuite) TestResumingAfterCheckedPauseDoesNotTripCheckHeldMidPhrase() {
+	s.ending(0.01)
+	s.writes(1, stt.ModeReplacement, "What I actually wanted to ask was")
+	_, _, ended := s.holding(600, true)
+	s.Require().False(ended)
+
+	// Thinking pause long enough for a pause check (which returns wait at p_eot=0.01).
+	_, _, ended = s.holding(400, false)
+	s.Require().False(ended, "pause check returned wait")
+
+	// Caller resumes speaking; STT takes ~400 ms before emitting the next word.
+	// Elapsed since last word is 1400 ms (> stillFor) with >50% voiced, but checkHeld
+	// must NOT fire right after resuming from a checked pause.
+	_, _, ended = s.holding(400, true)
+	s.Require().False(ended, "resuming speech after a checked pause must not end the turn mid-phrase")
+}
+
+func (s *FloorSuite) TestHeldCheckDoesNotAdvanceStillClockWhileAgentSpeaks() {
+	// Words written by external STT while the agent is speaking must not advance stillWords
+	// in NewFloor; otherwise the turn ends immediately as soon as the agent goes quiet.
+	s.agent.mu.Lock()
+	s.agent.speaking = true
+	s.agent.mu.Unlock()
+	s.ending(0.01)
+	s.writes(1, stt.ModeReplacement, "uh huh")
+	_, _, ended := s.holding(1400, true)
+	s.Require().False(ended, "must not end while agent is speaking")
+
+	// Agent finishes speaking; the still clock must start fresh rather than firing immediately.
+	s.agent.mu.Lock()
+	s.agent.speaking = false
+	s.agent.mu.Unlock()
+	_, _, ended = s.holding(200, true)
+	s.Require().False(ended, "must not end immediately after agent stops speaking on words from while it spoke")
+}
+
+// newUtteranceLocked must invalidate t.still so a stale checkHeld from an ended utterance
+// cannot fire during quiet frames and rewind t.start/t.ended or emit a duplicate ruling.
+func (s *PausesSuite) TestNewUtteranceInvalidatesStaleCheckHeld() {
+	s.transcriber.mu.Lock()
+	s.transcriber.still = stillWords{utterance: 1, inFlight: true}
+	s.transcriber.newUtteranceLocked()
+	utterance, inFlight := s.transcriber.still.utterance, s.transcriber.still.inFlight
+	s.transcriber.mu.Unlock()
+	s.Zero(utterance, "newUtteranceLocked must clear still.utterance")
+	s.False(inFlight, "newUtteranceLocked must clear still.inFlight")
+}
+
+// If the agent starts speaking while checkHeld is in flight, checkHeld must not commit a
+// free-floor turn end over the agent.
+func (s *PausesSuite) TestCheckHeldDoesNotEndTurnIfAgentStartedSpeakingInFlight() {
+	s.ending(0.3)
+	s.saying("Two tickets to Bilbao, please.")
+	_, _, ended := s.holding(1200, true)
+	s.Require().False(ended)
+
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	s.T().Cleanup(release)
+	s.server.mu.Lock()
+	s.server.wordsGate = gate
+	s.server.mu.Unlock()
+
+	// Trigger checkHeld and wait until the server has received the request and parked line-2
+	// words on wordsGate (proving checkHeld passed its initial turn.Speaking guard).
+	s.server.mu.Lock()
+	beforeWithWords := s.server.withWords
+	s.server.mu.Unlock()
+	for range 80 {
+		s.say(20, true)
+		s.server.mu.Lock()
+		reached := s.server.withWords > beforeWithWords
+		s.server.mu.Unlock()
+		if reached {
+			break
+		}
+	}
+	s.Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.withWords > beforeWithWords
+	}, 2*time.Second, time.Millisecond, "checkHeld must reach wordsGate before agent starts speaking")
+	s.agent.speaks(true)
+	s.server.mu.Lock()
+	s.server.wordsGate = nil
+	s.server.mu.Unlock()
+	release()
+	s.Eventually(func() bool {
+		s.transcriber.mu.Lock()
+		defer s.transcriber.mu.Unlock()
+		return !s.transcriber.still.inFlight
+	}, 2*time.Second, time.Millisecond)
+
+	s.Empty(s.agent.rulings(), "checkHeld must not end turn once agent started speaking")
+}
+
+// Room noise arriving while checkHeld is in flight must not be copied into resumedTalked as
+// a phantom next utterance that skips Finalize or triggers PausePlayout.
+func (s *FloorSuite) TestCheckHeldDoesNotCopyRoomNoiseIntoNextUtterance() {
+	s.ending(0.99)
+	gate := make(chan struct{})
+	release := sync.OnceFunc(func() { close(gate) })
+	s.T().Cleanup(release)
+	s.server.mu.Lock()
+	s.server.decideGate = gate
+	s.server.mu.Unlock()
+
+	s.writes(1, stt.ModeReplacement, "Two tickets to Bilbao")
+	// Advance until checkHeld fires while room noise holds VAD voiced.
+	for range 80 {
+		s.say(20, true)
+		s.transcriber.mu.Lock()
+		inFlight := s.transcriber.still.inFlight
+		s.transcriber.mu.Unlock()
+		if inFlight {
+			break
+		}
+	}
+	s.Eventually(func() bool {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return s.server.decideHeld == 1
+	}, 2*time.Second, time.Millisecond)
+
+	// Feed >= resumedCutFrames of room noise while checkHeld is in flight.
+	s.say(int((resumedCutFrames+2)*20), true)
+	release()
+
+	// checkHeld must still ask external STT for its final (not skip Finalize via cutOnResume).
+	s.Eventually(func() bool { return s.askedForFinals() == 1 }, 2*time.Second, 10*time.Millisecond)
+	s.writes(1, stt.ModeFinal, "Two tickets to Bilbao, please.")
+	s.Equal("Two tickets to Bilbao, please.", s.final().Text)
+
+	s.transcriber.mu.Lock()
+	resumedTalked := s.transcriber.pause.resumedTalked
+	s.transcriber.mu.Unlock()
+	s.Zero(resumedTalked, "room noise during checkHeld must not seed resumedTalked for a phantom Utterance 2")
 }

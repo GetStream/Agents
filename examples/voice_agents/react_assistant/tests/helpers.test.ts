@@ -1,17 +1,20 @@
+import { defaultAgentStrings } from "@stream-io/stream-agents-react";
+import { troubleText } from "@stream-io/stream-agents-react/voice";
 import { describe, expect, it } from "vitest";
 
 import { isoDay, parseDay } from "../src/dates";
-import { fitWithin } from "../src/photos";
 import { daySections, dayTitle } from "../src/sections";
+import { JUNO_STRINGS } from "../src/strings";
 
-describe("fitWithin", () => {
-  it("shrinks a photo so its longest side fits, keeping its shape", () => {
-    expect(fitWithin(4032, 3024, 1280)).toEqual({ width: 1280, height: 960 });
-    expect(fitWithin(3024, 4032, 1280)).toEqual({ width: 960, height: 1280 });
-  });
+describe("Juno's words in Stream's views", () => {
+  const strings = { ...defaultAgentStrings, ...JUNO_STRINGS };
 
-  it("never enlarges a small one", () => {
-    expect(fitWithin(640, 480, 1280)).toEqual({ width: 640, height: 480 });
+  it("names the part of Juno that failed on a call, in words the person needs", () => {
+    expect(troubleText("stt", strings)).toBe("Juno can't hear you right now: speech recognition isn't working.");
+    expect(troubleText("tts", strings)).toContain("Juno can't speak");
+    expect(troubleText("sts", strings)).toBe(troubleText("llm", strings));
+    expect(troubleText("llm", strings)).toContain("Juno can't answer");
+    expect(troubleText("", strings)).toBe("Something went wrong on Juno's side.");
   });
 });
 

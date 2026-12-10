@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
@@ -35,7 +37,17 @@ type pipeline struct {
 	cancel      context.CancelFunc
 	running     sync.WaitGroup
 	writeFailed atomic.Bool
+	// speechEnded is set once a native pipeline's speech-to-speech session has stopped
+	// sending, before the agent recovers it (recoverNative).
+	speechEnded atomic.Bool
+	// replying is the cascade's goroutine that reads the model's replies. It reads the harness
+	// without the lock, so stopping the pipeline clears the harness only once it has ended.
+	replying sync.WaitGroup
 }
+
+// ErrSpeechEnded refuses a change of tools whose speech-to-speech session ended while the
+// change waited for it: the agent is replacing the session, which the change would hold up.
+var ErrSpeechEnded = errors.New("agent: the speech-to-speech session ended while the tools were changing; try again")
 
 func newPipeline(parent context.Context, native bool) *pipeline {
 	ctx, cancel := context.WithCancel(parent)
@@ -128,11 +140,11 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 	if err != nil {
 		return stack.Wrap(err)
 	}
-	if err := a.quiesce(ctx); err != nil {
+	if err := a.quiesce(ctx, false); err != nil {
 		prep.close()
 		return stack.Wrap(err)
 	}
-	defer a.switching.Store(false)
+	defer a.endSwitching()
 
 	a.mu.Lock()
 	a.options.LLMTarget = next.LLMTarget
@@ -163,7 +175,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		failures = a.swapCascade(current, next, prep)
 	}
 	if !restart {
-		a.swapDelegation(current, next, prep)
+		a.swapDelegation(next, prep)
 	}
 	for _, failure := range failures {
 		a.logger.Warn("closing a replaced session failed", "error", failure)
@@ -174,6 +186,91 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 		"stt", changed.STT, "tts", changed.TTS, "sts", changed.STS, "voice", changed.Voice)
 	a.emitter.Send(changed)
 	return nil
+}
+
+// SetTools replaces what the model may call. It waits for a turn boundary with no call of
+// any tool in flight, one answered as still running included, and holds the floor while it
+// changes them and runs changed: a call is only ever checked against the tools it was made
+// with, approval included, and changed puts whatever routes calls in step before the next
+// turn can make one. A speech-to-speech model that takes its tools only when it opens refuses
+// (sts.ErrToolsFixed), and then nothing changes and changed does not run.
+func (a *Agent) SetTools(ctx context.Context, tools harness.Tools, changed func()) error {
+	a.swapping.Lock()
+	defer a.swapping.Unlock()
+
+	a.mu.Lock()
+	closed, joined := a.closed, a.joined
+	a.mu.Unlock()
+	if closed {
+		return stack.Wrap(errors.New("agent: closed"))
+	}
+	if joined {
+		if err := a.quiesce(ctx, true); err != nil {
+			return err
+		}
+		defer func() {
+			a.mu.Lock()
+			a.toolsChanging = false
+			a.mu.Unlock()
+			a.endSwitching()
+		}()
+	}
+
+	before := a.availableTools()
+	a.toolsMu.Lock()
+	previous := a.options.Tools
+	a.options.Tools = tools
+	a.toolsMu.Unlock()
+
+	a.mu.Lock()
+	conversation, speech := a.harness, a.sts
+	a.mu.Unlock()
+	var err error
+	switch {
+	case a.native() && speech != nil:
+		// A native model has a harness only for the work it delegates.
+		var offered []llm.Tool
+		if offered, err = a.nativeTools(conversation != nil); err == nil {
+			err = speech.SetTools(offered)
+		}
+	case conversation != nil:
+		err = conversation.SetTools(a.availableTools())
+	}
+	if err != nil {
+		a.toolsMu.Lock()
+		a.options.Tools = previous
+		a.toolsMu.Unlock()
+		return stack.Wrap(err)
+	}
+	a.lapseChangedApprovals(before, a.availableTools())
+	changed()
+	return nil
+}
+
+// lapseChangedApprovals lets go of the calls waiting for a caller's yes whose tool is no
+// longer offered as it was when they were asked, as silence does: a yes to one would run the
+// tool as it is now, for a call the caller was asked about as it was.
+func (a *Agent) lapseChangedApprovals(before, after harness.Tools) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, waiting := range a.approvals {
+		if !waiting.state.pending() {
+			continue
+		}
+		was, _ := before.Lookup(waiting.call.Name)
+		if now, offered := after.Lookup(waiting.call.Name); offered && reflect.DeepEqual(was, now) {
+			continue
+		}
+		a.finishApprovalLocked(waiting, approvalStateLapsed)
+	}
+}
+
+// tools is what the agent was given to offer, before availableTools drops what this call
+// cannot carry out.
+func (a *Agent) tools() harness.Tools {
+	a.toolsMu.RLock()
+	defer a.toolsMu.RUnlock()
+	return a.options.Tools
 }
 
 // Native reports whether the session is held by one speech-to-speech model.
@@ -216,7 +313,7 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 		// was chosen once and works does not need proving again on every call.
 		if err := answers(a.ctx, rebuilt.llm); err != nil {
 			rebuilt.close()
-			return nil, stack.Wrap(fmt.Errorf("agent: %s cannot answer: %w", next.LLMTarget, err))
+			return nil, stack.Wrap(&CannotAnswerError{Target: next.LLMTarget, Err: err})
 		}
 		return rebuilt, nil
 	}
@@ -239,10 +336,11 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 				return fail(fmt.Errorf("agent: start llm: %w", err))
 			}
 			if err = answers(a.ctx, prep.llm); err != nil {
-				return fail(fmt.Errorf("agent: %s cannot answer: %w", next.LLMTarget, err))
+				return fail(&CannotAnswerError{Target: next.LLMTarget, Err: err})
 			}
 		}
-		if next.controller() != current.controller() {
+		// A text session has no floor to control, so it never opens a flow controller.
+		if !a.options.Text && next.controller() != current.controller() {
 			if prep.controller, err = a.startLLM(next.controller(), nil); err != nil {
 				return fail(fmt.Errorf("agent: start flow controller: %w", err))
 			}
@@ -272,8 +370,11 @@ func (a *Agent) prepare(current, next Settings, native, restart bool) (*prepared
 
 // quiesce waits for a turn boundary: nothing being written, said or run on the caller's
 // behalf. It then holds the floor, so no turn starts and no audio is taken in while the
-// pipeline changes underneath.
-func (a *Agent) quiesce(ctx context.Context) error {
+// pipeline changes underneath. toolsDone also waits out a call answered as still running,
+// which no longer holds up a turn but is still being run, and a native reply whose opening
+// receiveSTS has seen and the consumer has not, and marks the tools changing under the same
+// lock, so native calls are refused until SetTools is done.
+func (a *Agent) quiesce(ctx context.Context, toolsDone bool) error {
 	ticker := time.NewTicker(20 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -282,10 +383,22 @@ func (a *Agent) quiesce(ctx context.Context) error {
 			a.mu.Unlock()
 			return stack.Wrap(errors.New("agent: closed"))
 		}
-		if !a.interrupting && a.recoveringVoice == nil && !a.generating && a.utterances == 0 && a.pendingTools == 0 && !a.toolReply &&
-			!a.nativeAwaiting && len(a.streams) == 0 && len(a.generatingCancel) == 0 {
-			a.switching.Store(true)
+		// A session that ended mid-reply leaves the reply generating until recoverNative,
+		// which waits for the swap this holds, replaces the session.
+		if toolsDone && a.pipe != nil && a.pipe.speechEnded.Load() {
 			a.mu.Unlock()
+			return stack.Wrap(ErrSpeechEnded)
+		}
+		if a.turnPhaseLocked() == turnIdle && !a.playoutPaused && !a.hasUnifiedSpeculationLocked() &&
+			len(a.streams) == 0 && len(a.generatingCancel) == 0 &&
+			(!toolsDone || len(a.toolsRunning) == 0 && len(a.nativeResponses) == 0) {
+			a.toolsChanging = toolsDone
+			a.switching.Store(true)
+			stale := a.takePrefetchesLocked()
+			a.mu.Unlock()
+			for _, spec := range stale {
+				spec.drop()
+			}
 			return nil
 		}
 		a.mu.Unlock()
@@ -294,6 +407,38 @@ func (a *Agent) quiesce(ctx context.Context) error {
 		case <-ticker.C:
 		case <-ctx.Done():
 			return stack.Wrap(ctx.Err())
+		}
+	}
+}
+
+// parkedTurn is a turn generate was asked for while a swap held the floor.
+type parkedTurn struct {
+	turn   harness.Turn
+	screen string
+}
+
+// endSwitching lets go of the floor quiesce held and starts the turns that arrived meanwhile.
+// Their callers already said they are being answered (Responding), so one left parked would
+// never end. A turn taken back meanwhile was ended by the interruption that took it back.
+func (a *Agent) endSwitching() {
+	a.mu.Lock()
+	// Cleared under the lock generate parks under, so no turn is parked after these are taken.
+	a.switching.Store(false)
+	parked := slices.DeleteFunc(a.parked, func(p parkedTurn) bool {
+		_, abandoned := a.abandoned[p.turn.ID]
+		return abandoned
+	})
+	a.parked = nil
+	for i := range parked {
+		// The swap may have changed the voice, and with it how a reply is to be written.
+		parked[i].turn.Instructions = a.prompted()
+	}
+	a.mu.Unlock()
+	for _, p := range parked {
+		// generate ends a turn it cannot start, as cut off. Reported as an llm failure as well,
+		// the session would fail every turn still open with it.
+		if err := a.generate(p.turn, p.screen); err != nil {
+			a.logger.Warn("a turn that waited for the models to change could not be started", "turn", p.turn.ID, "error", err)
 		}
 	}
 }
@@ -327,7 +472,7 @@ func (a *Agent) swapCascade(current, next Settings, prep *prepared) []error {
 	var failures []error
 	if prep.tts != nil {
 		p.running.Add(1)
-		go a.consumeTTS(p, prep.tts)
+		goroutine.Go(a.ctx, func() { a.consumeTTS(p, prep.tts) })
 		if err := replacedTTS.Close(); err != nil {
 			failures = append(failures, fmt.Errorf("close tts: %w", err))
 		}
@@ -347,7 +492,7 @@ func (a *Agent) swapCascade(current, next Settings, prep *prepared) []error {
 
 // swapDelegation moves delegated work onto the prepared subagent and new overwrites.
 // Tasks already running finish on the model they started on.
-func (a *Agent) swapDelegation(current, next Settings, prep *prepared) {
+func (a *Agent) swapDelegation(next Settings, prep *prepared) {
 	a.mu.Lock()
 	conversation := a.harness
 	a.mu.Unlock()
@@ -382,16 +527,17 @@ func (a *Agent) startCascade(prep *prepared) {
 	a.nativeMode.Store(false)
 
 	a.running.Add(1)
-	go a.consumeHarness(prep.harness, drained)
+	goroutine.Go(a.ctx, func() { a.consumeHarness(prep.harness, drained) })
 	p.running.Add(1)
-	go a.consumeLLM(p, replies)
+	p.replying.Add(1)
+	goroutine.Go(a.ctx, func() { a.consumeLLM(p, replies) })
 	// The other three all begin at a microphone or end at a speaker, so a conversation
 	// held in writing runs none of them.
 	if !a.options.Text {
 		p.running.Add(3)
-		go a.consumeTTS(p, prep.tts)
-		go a.consumeCadence(p)
-		go a.consumePresence(p)
+		goroutine.Go(a.ctx, func() { a.consumeTTS(p, prep.tts) })
+		goroutine.Go(a.ctx, func() { a.consumeCadence(p) })
+		goroutine.Go(a.ctx, func() { a.consumePresence(p) })
 	}
 }
 
@@ -399,6 +545,8 @@ func (a *Agent) startCascade(prep *prepared) {
 // harness replaces the one the agent had; without one, the agent keeps its own.
 func (a *Agent) startNative(prep *prepared) {
 	p := newPipeline(a.ctx, true)
+	// The cascade's flow controller went with it, if the session was on one.
+	a.converse.Unruled()
 	var drained chan struct{}
 	a.mu.Lock()
 	a.pipe = p
@@ -413,26 +561,32 @@ func (a *Agent) startNative(prep *prepared) {
 	}
 	a.voicePrompt, a.performs = "", false
 	a.nativeListening, a.nativeAwaiting = false, false
-	// The new session heard none of the old one's stops, so it owes no answer to one.
+	// The new session heard none of the old one's stops, so it owes no answer to one, and
+	// has opened no reply.
 	a.nativeAnswerDue = false
+	a.nativeResponses = nil
 	a.mu.Unlock()
 	a.nativeMode.Store(true)
 
 	if drained != nil {
 		a.running.Add(1)
-		go a.consumeHarness(prep.harness, drained)
+		goroutine.Go(a.ctx, func() { a.consumeHarness(prep.harness, drained) })
 	}
 	events := make(chan sts.Event, sts.EmitterBuffer)
+	source := prep.sts.Events()
 	p.running.Add(3)
-	go a.receiveSTS(p, prep.sts.Events(), events)
-	go a.consumeSTS(p, prep.sts, events)
-	go a.consumeNativePresence(p)
+	goroutine.Go(a.ctx, func() { a.receiveSTS(p, source, events) })
+	goroutine.Go(a.ctx, func() { a.consumeSTS(p, prep.sts, events) })
+	goroutine.Go(a.ctx, func() { a.consumeNativePresence(p) })
 }
 
 // stopPipeline closes the running pipeline's sessions and waits for its goroutines. The
 // harness survives when kept, and the call is never left.
 func (a *Agent) stopPipeline(keepHarness bool) []error {
 	p, failures := a.releasePipeline(keepHarness)
+	if p != nil {
+		p.replying.Wait()
+	}
 	a.mu.Lock()
 	if !keepHarness {
 		a.harness, a.harnessDrained = nil, nil
@@ -450,6 +604,7 @@ func (a *Agent) stopPipeline(keepHarness bool) []error {
 func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 	a.dropSpeculations()
 	a.mu.Lock()
+	closing := a.closed
 	p := a.pipe
 	listeners := make([]*sttrouter.Session, 0, len(a.listeners))
 	for _, listener := range a.listeners {
@@ -472,13 +627,14 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 	// The harness goes before the model: it owns the subagent, and abandoning work
 	// nobody will hear is the last useful thing either of them does. Its consumer is
 	// waited on here rather than at the end, so what it abandoned is still reported: the
-	// events channel is about to close.
+	// events channel is about to close. If the caller stopped draining Agent.Events(),
+	// closing the emitter unblocks the consumer so shutdown does not deadlock.
 	if !keepHarness && conversation != nil {
 		if err := conversation.Close(); err != nil {
 			failures = append(failures, fmt.Errorf("close harness: %w", err))
 		}
 		if drained != nil {
-			<-drained
+			a.waitBeforeEmitterClose(closing, drained)
 		}
 	}
 	// Closing the model abandons every reply still being generated, which is what lets the
@@ -490,7 +646,16 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 			failures = append(failures, fmt.Errorf("close llm: %w", err))
 		}
 	}
-	a.pumps.Wait()
+	if closing {
+		pumpsDone := make(chan struct{})
+		goroutine.Go(a.ctx, func() {
+			a.pumps.Wait()
+			close(pumpsDone)
+		})
+		a.waitBeforeEmitterClose(true, pumpsDone)
+	} else {
+		a.pumps.Wait()
+	}
 	if replies != nil {
 		close(replies)
 	}
@@ -510,7 +675,7 @@ func (a *Agent) releasePipeline(keepHarness bool) (*pipeline, []error) {
 }
 
 // openCascade opens the conversation model, the flow controller, the harness and the
-// voice a cascade runs on.
+// voice a cascade runs on. A text cascade opens only the model and the harness.
 func (a *Agent) openCascade(s Settings) (*prepared, error) {
 	// A transcriber opens per participant on each frame until one starts, so a target it
 	// could never start on is refused here, once, rather than on every frame of the call.
@@ -528,22 +693,29 @@ func (a *Agent) openCascade(s Settings) (*prepared, error) {
 	// complete never competes with the reply being streamed to the voice. It routes to a
 	// non-thinking model of its own, since a decision this small has nothing to think about
 	// and thinking would only add latency to every turn the caller waits through.
+	//
+	// A conversation held in writing has no floor: nothing is transcribed, so nothing is
+	// ever put to the flow controller or the judge. Neither is opened for one, or a
+	// deployment whose only model is the caller's own would refuse every text session for
+	// want of a hosted vendor's key it would never use.
 	var judge harness.Judge
-	if a.options.Judge != nil && a.options.JudgeTarget != "" {
-		if judge, err = a.options.Judge.Start(a.ctx, decisionrouter.Request{
-			CustomerID: a.options.CustomerID,
-			AgentID:    a.options.AgentID,
-			CallID:     a.options.CallID,
-			Region:     a.options.Region,
-			Tags:       a.options.Tags,
-			Target:     a.options.JudgeTarget,
-		}); err != nil {
+	if !a.options.Text {
+		if a.options.Judge != nil && a.options.JudgeTarget != "" {
+			if judge, err = a.options.Judge.Start(a.ctx, decisionrouter.Request{
+				CustomerID: a.options.CustomerID,
+				AgentID:    a.options.AgentID,
+				CallID:     a.options.CallID,
+				Region:     a.options.Region,
+				Tags:       a.options.Tags,
+				Target:     a.options.JudgeTarget,
+			}); err != nil {
+				prep.close()
+				return nil, stack.Wrap(fmt.Errorf("agent: start flow judge: %w", err))
+			}
+		} else if prep.controller, err = a.startLLM(s.controller(), nil); err != nil {
 			prep.close()
-			return nil, stack.Wrap(fmt.Errorf("agent: start flow judge: %w", err))
+			return nil, stack.Wrap(fmt.Errorf("agent: start flow controller: %w", err))
 		}
-	} else if prep.controller, err = a.startLLM(s.controller(), nil); err != nil {
-		prep.close()
-		return nil, stack.Wrap(fmt.Errorf("agent: start flow controller: %w", err))
 	}
 	prep.harness, err = harness.New(harness.Options{
 		Text:         a.options.Text,
@@ -565,6 +737,7 @@ func (a *Agent) openCascade(s Settings) (*prepared, error) {
 		CacheKey:     a.options.ConfigID,
 		OnModelCall:  func(timing llm.CallTiming) { a.emitter.Send(ModelCall{CallTiming: timing}) },
 		Logger:       a.logger,
+		Call:         a.ctx,
 	})
 	if err != nil {
 		prep.harness = nil
@@ -588,7 +761,7 @@ func (a *Agent) openNative(s Settings) (*prepared, error) {
 		var err error
 		prep.harness, err = harness.New(harness.Options{
 			OpenSubagent: subagent, Capture: a.captureVideo, Skills: a.options.Skills,
-			Sandbox: a.options.Sandbox, Publish: a.options.Publish, Tasks: a.options.Tasks, Logger: a.logger,
+			Sandbox: a.options.Sandbox, Publish: a.options.Publish, Tasks: a.options.Tasks, Logger: a.logger, Call: a.ctx,
 			Lookup: a.subagentLookup(), Search: a.subagentSearch(),
 			OnModelCall: func(timing llm.CallTiming) { a.emitter.Send(ModelCall{CallTiming: timing}) },
 		})
@@ -610,7 +783,7 @@ func (a *Agent) openNative(s Settings) (*prepared, error) {
 // Both transcripts are asked for, and asked for as terms: what the caller said and what
 // the model said back are what the history, the chat log, the review and memory are all
 // built on, so a model that cannot write them down is not a candidate.
-func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*stsrouter.Session, error) {
+func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool, failed ...string) (*stsrouter.Session, error) {
 	tools, err := a.nativeTools(delegating)
 	if err != nil {
 		return nil, err
@@ -622,12 +795,14 @@ func (a *Agent) openSpeech(ctx context.Context, s Settings, delegating bool) (*s
 	on := true
 	session, err := a.options.STS.Start(routing.WithAttribution(ctx, a.options.Attribution), stsrouter.Request{
 		CustomerID:    a.options.CustomerID,
+		Caller:        a.options.Caller,
 		AgentID:       a.options.AgentID,
 		CallID:        a.options.CallID,
 		Region:        a.options.Region,
 		Tags:          a.options.Tags,
 		Target:        s.STSTarget,
 		LanguageHints: a.options.LanguageHints,
+		Failed:        failed,
 		Tools:         tools,
 		Options: options.STS{
 			Instructions:     instructions,
@@ -661,6 +836,20 @@ func (a *Agent) startLLM(target string, fallbacks []string) (*llmrouter.Session,
 		LanguageHints: a.options.LanguageHints,
 	})
 }
+
+// CannotAnswerError is the error when the new LLM of a running session fails the test request.
+// A caller can change the LLM of a running session. Before the agent uses the new LLM, the
+// agent sends one test request to it.
+type CannotAnswerError struct {
+	Target string // The LLM target, for example "openai/gpt-4.1".
+	Err    error  // The error from the model.
+}
+
+func (e *CannotAnswerError) Error() string {
+	return fmt.Sprintf("agent: %s cannot answer: %v", e.Target, e.Err)
+}
+
+func (e *CannotAnswerError) Unwrap() error { return e.Err }
 
 // answers asks the model for one token, so a model that cannot answer is refused while the
 // caller can still be told rather than on the next turn.
@@ -735,6 +924,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		unsaid = append(unsaid, a.held.unsaid...)
 	}
 	a.held = nil
+	a.stopReleasingLocked()
 	// None of it is counted any more: the count starts again from nothing.
 	for i := range unsaid {
 		unsaid[i].counted = false
@@ -773,19 +963,26 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 				a.held.unsaid = unsaid
 			}
 		} else if !a.generating {
-			cut = a.speakingTurn
-			a.abandoned[cut] = struct{}{}
+			// What the edge already queued plays out, so losing an idle voice after TTS
+			// finished cleanly (or after a silent tool-only turn) cuts nothing off unless
+			// utterances were still unsaid or TTS itself terminated interrupted.
+			if len(unsaid) > 0 || a.cutByVoice {
+				cut = a.speakingTurn
+				a.markAbandonedLocked(cut)
+			}
 			a.speakingTurn = ""
 			a.saying = ""
+			a.cutByVoice = false
 		}
 	}
 	held, current := a.held, a.harness
 	a.mu.Unlock()
 	if greeted != "" {
 		a.converse.wentOnUnheard(greeter)
-		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard})
+		a.dropUnheard(stt.Participant{ID: greeter}, greeted, interruption{cause: causeUnheard}, true)
 	}
 	if cut != "" {
+		a.resumePlayout()
 		a.lostWith(cut, current, outstanding, cutShort)
 	}
 	if !replace {
@@ -795,7 +992,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 	// The new voice is consumed under this pipeline like the one it replaces, so it is
 	// counted before this one's consumer can return.
 	p.running.Add(1)
-	go func() {
+	goroutine.Go(a.ctx, func() {
 		next, err := a.startVoice(settings, failed)
 		if err != nil {
 			a.mu.Lock()
@@ -834,15 +1031,15 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		// server to close the socket), and the reply held for the caller does not wait on it.
 		// The pipeline counts the close, so stopping it or closing the agent waits for it.
 		p.running.Add(1)
-		go func() {
+		goroutine.Go(a.ctx, func() {
 			defer p.running.Done()
 			if err := lost.Close(); err != nil {
 				a.logger.Debug("closing the lost voice", "error", err)
 			}
-		}()
+		})
 		// Start draining before releasing the recovery barrier. The queued answer may
 		// synthesize as soon as it is admitted, and a new voice can fail immediately.
-		go a.consumeTTS(p, next)
+		goroutine.Go(a.ctx, func() { a.consumeTTS(p, next) })
 		a.mu.Lock()
 		recovered := a.recoveringVoice == lost && a.pipe == p && a.tts == next
 		if recovered {
@@ -869,7 +1066,7 @@ func (a *Agent) loseVoice(p *pipeline, lost *ttsrouter.Session) string {
 		if recovered {
 			a.respondQueued()
 		}
-	}()
+	})
 	return again
 }
 
@@ -916,6 +1113,8 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 	a.mu.Lock()
 	performs := a.performs
 	a.mu.Unlock()
+	streaming := voice.Streaming()
+	first := true
 	for {
 		a.mu.Lock()
 		if a.held != held {
@@ -927,6 +1126,7 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		if len(held.unsaid) == 0 || !a.owedLocked(held.turnID) || a.tts != voice || a.closed {
 			a.unsentLocked(held)
 			a.held = nil
+			a.stopReleasingLocked()
 			a.mu.Unlock()
 			return
 		}
@@ -936,6 +1136,20 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		// The lost voice may have acted directions this one would read out.
 		if !performs {
 			text = tts.Unperformed(text)
+		}
+		// A mid-reply failover starts a fresh utterance on the replacement voice, so drop
+		// any separating space that was prepended to continue the lost voice's sentence.
+		if first && strings.TrimSpace(text) != "" {
+			text = strings.TrimLeft(text, " ")
+			first = false
+		}
+		if !streaming {
+			var send bool
+			text, send = a.coalesceUnsaidLocked(held, &heard, text, performs)
+			if !send {
+				a.mu.Unlock()
+				continue
+			}
 		}
 		// Kept with the taking, so a voice lost while it is being sent hands it over too. A
 		// request that only ends the utterance has nothing to keep.
@@ -953,6 +1167,11 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		}
 		a.mu.Lock()
 		mine := a.held == held
+		// More of an utterance refused for money leaves one this voice is saying, which settles
+		// only once it is told that is all.
+		finish := refusedMoney(err) && !heard.counts && slices.ContainsFunc(held.unsaid, func(unsaid unsaidUtterance) bool {
+			return unsaid.final
+		})
 		if mine {
 			// Refused, it is never said, and neither is what comes after it.
 			held.unsaid = append(held.unsaid, heard)
@@ -961,12 +1180,64 @@ func (a *Agent) sayAgain(voice *ttsrouter.Session, held *heldReply) {
 		a.mu.Unlock()
 		// Lost meanwhile, the voice refused it as a lost one: the next voice says it.
 		if mine {
+			if finish {
+				err = errors.Join(err, voice.Synthesize(tts.Request{ID: heard.synthesisID, Final: true}))
+			}
 			a.takeUtterance(heard.synthesisID)
 			a.unsay(held)
-			a.fail(err, "tts")
+			if !errors.Is(err, ttsrouter.ErrInterrupted) {
+				a.fail(err, "tts")
+			}
 		}
 		return
 	}
+}
+
+// coalesceUnsaidLocked merges consecutive queued chunks of heard's synthesis into one
+// Final: true request for a non-streaming fallback voice (which runs through tts.InOrder and
+// waits for Final: true while closeUtterance skips non-streaming voices), keeping a.utterances
+// balanced. Reports whether the resulting request has speakable text to send.
+// Agent.mu must be held.
+func (a *Agent) coalesceUnsaidLocked(held *heldReply, heard *unsaidUtterance, text string, performs bool) (string, bool) {
+	for len(held.unsaid) > 0 && held.unsaid[0].synthesisID == heard.synthesisID {
+		next := held.unsaid[0]
+		held.unsaid = held.unsaid[1:]
+		nextText := next.text
+		if !performs {
+			nextText = tts.Unperformed(nextText)
+		}
+		if trimmed := strings.TrimSpace(nextText); trimmed != "" {
+			if text != "" {
+				text = strings.TrimRight(text, " ") + " " + trimmed
+			} else {
+				text = nextText
+			}
+		}
+		heard.message.End = max(heard.message.End, next.message.End)
+		if next.counted {
+			if heard.counted {
+				a.utterances = max(0, a.utterances-1)
+			} else {
+				heard.counted = true
+			}
+		}
+		heard.counts = heard.counts || next.counts
+	}
+	if strings.TrimSpace(text) == "" {
+		if heard.counted {
+			a.utterances = max(0, a.utterances-1)
+		}
+		return "", false
+	}
+	heard.final = true
+	if !heard.counted {
+		// Sending an uncounted tail chunk as its own Final: true synthesis produces
+		// its own SynthesisComplete, so count it to keep a.utterances balanced.
+		a.utterances++
+		heard.counts = true
+		heard.counted = true
+	}
+	return text, true
 }
 
 // unsentLocked lets go of what of a held reply will not be sent: counted as being said, it
@@ -996,15 +1267,17 @@ func (a *Agent) unsay(held *heldReply) {
 	if mine {
 		a.unsentLocked(held)
 		a.held = nil
+		a.stopReleasingLocked()
 	}
 	if owed {
-		a.abandoned[held.turnID] = struct{}{}
+		a.markAbandonedLocked(held.turnID)
 		a.speakingTurn = ""
 		a.saying = ""
 	}
 	current := a.harness
 	a.mu.Unlock()
 	if owed {
+		a.resumePlayout()
 		a.lostWith(held.turnID, current, true, cutShort{})
 	}
 }

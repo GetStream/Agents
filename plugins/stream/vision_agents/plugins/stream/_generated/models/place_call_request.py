@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -44,6 +43,8 @@ class PlaceCallRequest:
         session_id (str | Unset): The session that holds the call: the answered leg is routed into its call,
             agent:<session id>. It takes what a session id does: up to 64 letters, digits, - and _. Omit to have one chosen,
             since two calls from the same number are two conversations. Open the session under this id with start_voice.
+            After phone.agent_join_timeout from the answer, the router asks Stream who is in the call. If only the person is
+            there, it ends the call. If Stream does not answer, the call continues. A timeout of 0 turns this check off.
         tags (PlaceCallRequestTags | Unset):
     """
 

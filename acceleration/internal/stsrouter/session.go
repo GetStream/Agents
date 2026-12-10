@@ -1,18 +1,25 @@
 package stsrouter
 
 import (
+	"context"
+	"errors"
+	"log/slog"
 	"math"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sts"
 )
 
@@ -36,8 +43,16 @@ type Session struct {
 	// id names the session on its own rows, as their operation, and on the rows of work it
 	// set going, as their parent_session.
 	id string
+	// quota counts each reply on the caller's day, and ctx is what it is asked on: the
+	// context the session was opened with, without its cancellation, since a reply the caller
+	// hung up on cost as much as one they heard.
+	quota *quota.Limiter
+	ctx   context.Context
 
-	events chan sts.Event
+	events         chan sts.Event
+	assembler      *sts.TranscriptAssembler
+	suppressInput  bool
+	suppressOutput bool
 
 	mu sync.Mutex
 	// inFlight tracks replies that have not been settled into a stat row yet.
@@ -68,6 +83,10 @@ type Session struct {
 	// lease holds a minute of the conversation while it runs, so the other routers count it
 	// before its replies are recorded.
 	lease *routing.Lease
+	// spent is the refusal of the caller's day, once a reply has spent it.
+	spent error
+	// timing is what the session's "speech-to-speech timing" line says of it.
+	timing timing
 
 	closeOnce sync.Once
 }
@@ -84,6 +103,30 @@ var leaseMinute = pricing.Quantities{
 	pricing.InputTokens: stsTokensPerMinute / 2, pricing.OutputTokens: stsTokensPerMinute / 2,
 }
 
+// leaseFor returns one minute's reservation for a session. Session-billed models (such as
+// GPT-Live) bill only SessionSeconds even when vendor.json still carries an AudioMs rate for
+// rolling upgrades, so reserving both would hold twice the real cost.
+func leaseFor(capabilities sts.Capabilities) pricing.Quantities {
+	if capabilities.SessionBilled {
+		return pricing.Quantities{pricing.SessionSeconds: 60}
+	}
+	return leaseMinute
+}
+
+// timing is what a session has taken and answered so far, for its timing line.
+type timing struct {
+	// tookMs is all the caller's audio the provider took, which heardMs only holds since the
+	// last reply.
+	tookMs                    float64
+	inputTokens, outputTokens int64
+	replies                   int
+	// firstByteMs is how long the caller waited for the first reply that answered a wait, and
+	// zero while none has: a reply nobody waited for, such as the greeting, reports no wait.
+	firstByteMs float64
+	// errorCode and errorMessage are the session's first failure, of a reply or of its own.
+	errorCode, errorMessage string
+}
+
 // reply is what the session remembers about one response until it completes.
 type reply struct {
 	// startedAt is when the model began, so the stat row is stamped with when the customer
@@ -95,26 +138,48 @@ type reply struct {
 }
 
 func newSession(
+	ctx context.Context,
 	provider sts.STS,
 	config routing.ProviderConfig,
 	owner routing.Owner,
 	recorder, backend *routing.Recorder,
+	limiter *quota.Limiter,
 ) *Session {
+	return newSessionWithSuppression(ctx, provider, config, owner, recorder, backend, limiter, false, false)
+}
+
+func newSessionWithSuppression(
+	ctx context.Context,
+	provider sts.STS,
+	config routing.ProviderConfig,
+	owner routing.Owner,
+	recorder, backend *routing.Recorder,
+	limiter *quota.Limiter,
+	suppressInput, suppressOutput bool,
+) *Session {
+	// The session's rows, its side rows included, add up on a Spent of its own for its timing
+	// line, and still to what the socket that opened it spent.
+	owner.Spent = owner.Spent.Part()
 	session := &Session{
-		provider: provider,
-		config:   config,
-		owner:    owner,
-		recorder: recorder,
-		backend:  backend,
-		id:       uuid.NewString(),
-		events:   make(chan sts.Event, sts.EmitterBuffer),
-		inFlight: map[string]*reply{},
-		settled:  map[string]struct{}{},
-		billed:   map[string]struct{}{},
-		openedAt: time.Now(),
+		provider:       provider,
+		config:         config,
+		owner:          owner,
+		recorder:       recorder,
+		backend:        backend,
+		id:             uuid.NewString(),
+		quota:          limiter,
+		ctx:            context.WithoutCancel(ctx),
+		events:         make(chan sts.Event, sts.EmitterBuffer),
+		assembler:      sts.NewTranscriptAssembler(),
+		suppressInput:  suppressInput,
+		suppressOutput: suppressOutput,
+		inFlight:       map[string]*reply{},
+		settled:        map[string]struct{}{},
+		billed:         map[string]struct{}{},
+		openedAt:       time.Now(),
 	}
-	session.lease = routing.StartLeaseEvery(recorder, config, owner, "sts", session.id, leaseMinute, leaseRenew, 3*leaseRenew)
-	go session.forward()
+	session.lease = routing.StartLeaseEvery(recorder, config, owner, "sts", session.id, leaseFor(provider.Capabilities()), leaseRenew, 3*leaseRenew, nil)
+	goroutine.Go(ctx, session.forward)
 	return session
 }
 
@@ -129,6 +194,7 @@ func (s *Session) ProcessAudio(pcm sts.PcmData, participant sts.Participant) err
 	}
 	s.mu.Lock()
 	s.heardMs += pcm.DurationMs()
+	s.timing.tookMs += pcm.DurationMs()
 	s.mu.Unlock()
 	return nil
 }
@@ -165,6 +231,26 @@ func (s *Session) Answer(callID string, output string, err error) error {
 	return s.provider.Answer(callID, output, err)
 }
 
+// AnswersWithoutTools reports whether the model's reply to a tool result can be asked to call
+// no tool.
+func (s *Session) AnswersWithoutTools() bool {
+	answerer, ok := s.provider.(sts.ToolFreeAnswerer)
+	return ok && answerer.AnswersWithoutTools()
+}
+
+// AnswerWithoutTools returns what a tool produced and asks for a reply that calls no tool,
+// where the model can be asked that (AnswersWithoutTools).
+func (s *Session) AnswerWithoutTools(callID string, output string, err error) error {
+	answerer, ok := s.provider.(sts.ToolFreeAnswerer)
+	if !ok {
+		return stack.Wrap(sts.ErrNoToolChoice)
+	}
+	if refused := s.unpaid(); refused != nil {
+		return refused
+	}
+	return answerer.AnswerWithoutTools(callID, output, err)
+}
+
 // Prompt asks the model to speak, guided by the text.
 func (s *Session) Prompt(text string) error {
 	if err := s.unpaid(); err != nil {
@@ -173,13 +259,18 @@ func (s *Session) Prompt(text string) error {
 	return s.provider.Prompt(text)
 }
 
-// unpaid is why the conversation may not take its next turn: its lease was refused, and a voice
-// model replies to every turn with nothing else to stop it. Money that ran out closes the
-// session, and every turn after answers the same refusal. Money that could not be checked (holds
-// not shared, a balance unread) refuses the turn and keeps the session, which takes turns again
-// once a renewal lands.
+// unpaid is why the conversation may not take its next turn: its lease was refused, or its
+// replies spent the caller's day, and a voice model replies to every turn with nothing else to
+// stop it. Money that ran out, or a day spent, closes the session, and every turn after answers
+// the same refusal. Money that could not be checked (holds not shared, a balance unread) refuses
+// the turn and keeps the session, which takes turns again once a renewal lands.
 func (s *Session) unpaid() error {
 	err := s.lease.Err()
+	if err == nil {
+		s.mu.Lock()
+		err = s.spent
+		s.mu.Unlock()
+	}
 	if err == nil {
 		return nil
 	}
@@ -262,17 +353,121 @@ func (s *Session) Close() error {
 	return err
 }
 
-// forward relays provider events, recording statistics and dropping stale audio as they
-// pass.
+// forward relays provider events, recording statistics, assembling standardized transcripts,
+// and dropping stale audio and output transcripts as they pass.
 func (s *Session) forward() {
 	defer close(s.events)
 
 	for event := range s.provider.Events() {
+		s.relay(event)
+	}
+	s.recordTrailing()
+	s.logTiming()
+}
+
+// relay enriches, filters, meters, and emits one provider event without slice allocations
+// on the hot audio path.
+func (s *Session) relay(event sts.Event) {
+	switch typed := event.(type) {
+	case sts.Disconnected:
+		if typed.Reason == "resuming" || !typed.Clean {
+			s.assembler.MarkGap()
+		}
+		s.events <- typed
+
+	case sts.SpeechStarted:
+		s.events <- s.assembler.ObserveSpeechStarted(typed)
+
+	case sts.SpeechStopped:
+		s.events <- s.assembler.ObserveSpeechStopped(typed)
+
+	case sts.InputTranscript:
+		if s.suppressInput {
+			return
+		}
+		if enriched, ok := s.assembler.ObserveInput(typed); ok {
+			s.events <- enriched
+		}
+
+	case sts.OutputTranscript:
+		if s.suppressOutput {
+			return
+		}
+		s.mu.Lock()
+		stale := typed.Generation > 0 && typed.Generation <= s.staleBelow
+		s.mu.Unlock()
+		if stale {
+			return
+		}
+		if enriched, ok := s.assembler.ObserveOutput(typed); ok {
+			s.events <- enriched
+		}
+
+	case sts.ResponseComplete:
+		if !s.observe(typed) {
+			return
+		}
+		closing, updated := s.assembler.CompleteResponse(typed)
+		if closing != nil && !s.suppressOutput {
+			s.events <- *closing
+		}
+		s.events <- updated
+
+	default:
 		if s.observe(event) {
 			s.events <- event
 		}
 	}
-	s.recordTrailing()
+}
+
+// logTiming writes the session's one "speech-to-speech timing" line once its last row is
+// recorded: what the caller said and the replies, how long the first reply a caller waited for
+// kept them waiting, and what every row the session recorded cost, the rows of the models it
+// handed work to included. Its operation is the session's id, which its rows carry too. With
+// no reply that answered a wait, nothing was waited for, so the wait is left out rather than
+// logged as zero.
+func (s *Session) logTiming() {
+	costMicros, _, _ := s.owner.Spent.Total()
+	s.mu.Lock()
+	timed := s.timing
+	s.mu.Unlock()
+	logged := append(routing.LoggedCall(s.owner.CallID, s.owner, s.config), "operation", s.id,
+		"audio_ms", int64(timed.tookMs), "input_tokens", timed.inputTokens, "output_tokens", timed.outputTokens,
+		"replies", timed.replies)
+	if timed.firstByteMs > 0 {
+		logged = append(logged, "ttfb_ms", timed.firstByteMs)
+	}
+	logged = append(logged, "duration_ms", milliseconds(time.Since(s.openedAt)), "cost_micros", costMicros,
+		"success", timed.errorCode == "", "error_code", timed.errorCode)
+	if timed.errorMessage != "" {
+		logged = append(logged, "error", store.SafeLogText(timed.errorMessage))
+	}
+	slog.Info("speech-to-speech timing", logged...)
+}
+
+func milliseconds(elapsed time.Duration) float64 { return float64(elapsed.Microseconds()) / 1000 }
+
+// answered counts a reply on the session's timing line, which waits for the first one a caller
+// waited for.
+func (s *Session) answered(complete sts.ResponseComplete) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timing.replies++
+	s.timing.inputTokens += complete.Usage.InputTokens
+	s.timing.outputTokens += complete.Usage.OutputTokens
+	if s.timing.firstByteMs == 0 {
+		s.timing.firstByteMs = complete.TimeToFirstByteMs
+	}
+}
+
+// failed keeps the session's first failure for its timing line.
+func (s *Session) failed(failure sts.Error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.timing.errorCode != "" {
+		return
+	}
+	s.timing.errorCode, s.timing.errorMessage = errorCode(failure), failure.Error()
 }
 
 // recordTrailing records what the session streamed after its last reply settled, which no
@@ -337,6 +532,7 @@ func (s *Session) observe(event sts.Event) bool {
 		if !fresh {
 			return false
 		}
+		s.answered(typed)
 		audioMs := int64(heardMs)
 		carried := false
 		switch {
@@ -351,12 +547,12 @@ func (s *Session) observe(event sts.Event) bool {
 			// A reply cut off before the vendor counted it: the vendor's next count includes
 			// what the caller said meanwhile, and if none comes the session's last row bills
 			// it, so it is carried rather than billed here. The vendor bills the audio it sent
-			// too, so a reply estimated for want of a count carries its own speech, unless a
-			// count since, of a later reply, already took it in.
+			// too, so a reply settled without a count carries its own speech, unless a count
+			// since, of a later reply, already took it in.
 			audioMs, carried = 0, true
 			s.mu.Lock()
 			s.heardMs += heardMs
-			if typed.Usage.Estimated && typed.Generation > s.countedGeneration {
+			if typed.Generation > s.countedGeneration {
 				s.heardMs += typed.AudioDurationMs
 			}
 			s.mu.Unlock()
@@ -394,8 +590,10 @@ func (s *Session) observe(event sts.Event) bool {
 			stat.Estimated()
 		}
 		s.recorder.Record(s.config, stat)
+		s.count(typed.Usage)
 
 	case sts.Error:
+		s.failed(typed)
 		// A failure that names a reply is settled by that reply's completion, so one
 		// reply is still one row. Anything else is a session-level failure.
 		if typed.ResponseID != "" && s.fail(typed.ResponseID, errorCode(typed)) {
@@ -406,6 +604,7 @@ func (s *Session) observe(event sts.Event) bool {
 			StartedAt:   time.Now().UTC(),
 			OperationID: s.id,
 			Success:     false,
+			Fatal:       typed.Fatal && !transportDrop(typed),
 			ErrorCode:   errorCode(typed),
 		})
 
@@ -422,6 +621,21 @@ func (s *Session) observe(event sts.Event) bool {
 		return false
 	}
 	return true
+}
+
+// count charges a reply to the caller's day, the way a text model's response is, and asks
+// whether the day is spent now, so the session takes no turn the day has nothing left for.
+func (s *Session) count(usage sts.Usage) {
+	s.debit(usage.InputTokens + usage.OutputTokens)
+}
+
+func (s *Session) debit(tokens int64) {
+	s.quota.Debit(s.ctx, s.owner.CustomerID, s.owner.Caller, tokens)
+	if _, err := s.quota.Allow(s.ctx, s.owner.CustomerID, s.owner.Caller); err != nil {
+		s.mu.Lock()
+		s.spent = stack.Wrap(err)
+		s.mu.Unlock()
+	}
 }
 
 // billSeconds records the seconds the vendor says the session has been open since its last
@@ -507,6 +721,7 @@ func (s *Session) billBackend(used sts.BackendUsage) {
 		// The voice relays the backend's responses without timing them.
 		Unmeasured: true,
 	}, llm.Response{ID: used.ResponseID, Usage: used.Usage, UsageReported: true})
+	s.countTokens(used.Usage.InputTokens + used.Usage.OutputTokens)
 }
 
 // billTranscription records writing down a caller turn as a row of the transcriber, on this
@@ -533,6 +748,14 @@ func (s *Session) billTranscription(used sts.TranscriptionUsage) {
 		Attributes: map[string]string{parentSession: s.id},
 		Unmeasured: true,
 	}, quantities)
+	s.countTokens(used.Usage.InputTokens + used.Usage.OutputTokens)
+}
+
+func (s *Session) countTokens(tokens int64) {
+	if tokens <= 0 {
+		return
+	}
+	s.debit(tokens)
 }
 
 // first reports whether this is the first time the session bills the work key names.
@@ -629,6 +852,26 @@ func usageAttributes(usage sts.Usage) map[string]string {
 		return nil
 	}
 	return attributes
+}
+
+// transportDrop reports a read or write failure without a vendor refusal close code,
+// matching sttrouter's policy so one dropped socket does not mark a model unavailable
+// globally for the whole health window.
+func transportDrop(failure sts.Error) bool {
+	if failure.Context != "read" && failure.Context != "write" {
+		return false
+	}
+	var closed *websocket.CloseError
+	if !errors.As(failure.Err, &closed) {
+		return true
+	}
+	switch code := closed.Code; {
+	case code == websocket.CloseProtocolError, code == websocket.CloseUnsupportedData,
+		code >= websocket.CloseInvalidFramePayloadData && code <= websocket.CloseMandatoryExtension,
+		code >= 4000 && code <= 4999:
+		return false
+	}
+	return true
 }
 
 func errorCode(failure sts.Error) string {

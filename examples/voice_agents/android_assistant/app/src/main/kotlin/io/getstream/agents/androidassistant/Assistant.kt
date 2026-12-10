@@ -1,5 +1,6 @@
 package io.getstream.agents.androidassistant
 
+import android.content.Context
 import io.getstream.agents.android.core.AgentsException
 import io.getstream.agents.android.core.Sessions
 import io.getstream.agents.android.core.User
@@ -18,10 +19,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 /**
  * Where the router is, where the token backend is, and who this phone is.
  *
- * There is no sign-in. The router runs in the mode where it trusts the customer and user ids it
- * is given, `ROUTER_AUTH_MODE=proxy`, so these are the whole of the configuration. In front of a
- * real deployment the router is reached by the key and the same token, and nothing else here
- * would change.
+ * There is no sign-in. The router runs in the mode where it trusts the unsigned token naming the
+ * app and user it is given, `ROUTER_AUTH_MODE=noauth` with `DEVELOPMENT=true`, so these are the
+ * whole of the configuration. In front of a real deployment the router is reached by the key and
+ * the same token, and nothing else here would change.
  */
 object Assistant {
     /** The router. The addresses and the key come from `local.properties`; see the README. */
@@ -55,20 +56,17 @@ object Assistant {
     const val AGENT_NAME: String = "swift_assistant"
 
     /**
-     * The model a written conversation runs on. Grok streams its reasoning, which is what fills
-     * a reply's thinking panel. A call keeps the agent's faster model. It is sent as a model
-     * overwrite, which the session keeps, so a conversation reopened from the list stays on it.
-     */
-    const val CHAT_MODEL: String = "xai/grok-4.7"
-
-    /**
      * Who this phone is. Every conversation listed is theirs, and they are the same person the
      * iOS app is, so both phones list the same conversations.
      */
     val user: User = User(id = "juno-owner", name = "Alex")
 
+    /** The app, which [AssistantApplication] sets before anything here is used. */
+    lateinit var application: Context
+
+    /** The client, which watches the phone's network and the app's state with [application]. */
     val agents: StreamAgents by lazy {
-        StreamAgents(url = routerUrl, customerId = CUSTOMER_ID, apiKey = streamApiKey).apply {
+        StreamAgents(url = routerUrl, customerId = CUSTOMER_ID, apiKey = streamApiKey, context = application).apply {
             setUser(user) { streamToken() }
         }
     }

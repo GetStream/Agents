@@ -11,6 +11,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -22,8 +23,8 @@ var errToolPinMoved = conflict("a tool's pin or the connection's grant changed w
 
 // ConnectionToolApproval is one tool an approve names, at the digest its caller read.
 type ConnectionToolApproval struct {
-	Name         string `json:"name" minLength:"1" doc:"The tool's name at the provider, as GET .../tools lists it."`
-	SchemaDigest string `json:"schema_digest" minLength:"1" doc:"Its schema_digest as GET .../tools lists it now: what the caller approves."`
+	Name         string `json:"name" minLength:"1" doc:"The tool's name at the provider, as GET .../tools lists it, or (instructions) for a custom connector's server instructions."`
+	SchemaDigest string `json:"schema_digest" minLength:"1" doc:"The schema_digest GET .../tools shows for this tool now. Sending it approves the tool at that schema. For (instructions), send the instructions.digest from GET .../tools."`
 }
 
 // ConnectionToolsApproval is the body of an approve.
@@ -64,11 +65,9 @@ type approvedConnectionToolsResponse struct {
 
 // registerToolApprovals declares the approve, server-side only like every connection
 // operation.
-func (s *Server) registerToolApprovals(api huma.API) {
-	huma.Register(api, huma.Operation{
+func (s *Server) registerToolApprovals(route *apirouting.Router) {
+	route.Post("/agents/connections/{id}/tools/approve", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "approveConnectionTools",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/connections/{id}/tools/approve",
 		Summary:     "Approve a connection's tools again",
 		Description: "Pins tools of the connection at the schema the provider lists now, for the " +
 			"connection's current grant. A session pins a tool granted by name or by pattern the " +
@@ -83,18 +82,21 @@ func (s *Server) registerToolApprovals(api huma.API) {
 			"nothing. The next session offers the tools, and the next validate answers connected " +
 			"when no other tool changed; last_validation keeps what the last validate found until " +
 			"then. One audit row, tool_reapproved, names the tools and their digests. A " +
-			"schema_digest an agent config grants is not a pin: change the config instead. Who " +
+			"schema_digest an agent config grants is not a pin: change the config instead.\n\n" +
+			"A custom connector's server instructions are pinned the same way, under the name " +
+			"(instructions): approve them with that name and the instructions.digest GET .../tools " +
+			"shows, after reading the new text there. Who " +
 			"may approve them is who may read the connection.\n\n" +
 			"Server-side only: it needs a server-side token, so it cannot be reached from an " +
 			"end user's device.",
 		Responses: map[string]*huma.Response{"200": {Description: "The tools approved"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
 			http.StatusNotFound, http.StatusConflict},
-	}, s.approveConnectionTools)
+	}, s.approveConnectionTools))
 }
 
 // approveConnectionTools pins the tools named at the digests the connection's last validate
-// listed, when those are the digests sent, all or none (store.ReapproveConnectorTools).
+// listed, when those are the digests sent, all or none (store.ConnectorToolPins.Reapprove).
 func (s *Server) approveConnectionTools(ctx context.Context, request *approveConnectionToolsRequest) (*approvedConnectionToolsResponse, error) {
 	connection, err := s.reachableConnection(ctx, request.ID)
 	if err != nil {
@@ -106,7 +108,7 @@ func (s *Server) approveConnectionTools(ctx context.Context, request *approveCon
 	for _, tool := range connection.CachedTools {
 		listed[tool.Name] = tool.SchemaDigest
 	}
-	pins, err := s.store.ConnectorToolPins(ctx, connection.ID, connection.ConnectedAt)
+	pins, err := s.store.ConnectorToolPins.Select(ctx, connection.ID, connection.ConnectedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +134,7 @@ func (s *Server) approveConnectionTools(ctx context.Context, request *approveCon
 		return nil, conflict(fmt.Sprintf("the connection lists %s at another schema_digest than the one sent, "+
 			"so nothing was approved: read GET .../tools again", strings.Join(moved, ", ")))
 	}
-	err = s.store.ReapproveConnectorTools(ctx, connection, core.CorrelationOf(ctx).RequestID, approved)
+	err = s.store.ConnectorToolPins.Reapprove(ctx, connection, core.CorrelationOf(ctx).RequestID, approved)
 	if errors.Is(err, store.ErrNoConnectorConnection) {
 		return nil, errNoSuchConnection
 	}

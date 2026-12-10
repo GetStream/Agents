@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strings"
@@ -12,6 +13,8 @@ import (
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/activity"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/node"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
@@ -76,13 +79,16 @@ func (p callParticipant) phone() bool {
 // Every outcome short of something that did not come from Stream is a 200. Stream retries a
 // non-2xx, and none of the reasons this cannot place a call — no worker waiting, a call
 // belonging to nobody — get better on a second delivery, while the caller is on the line for
-// the whole of it. The one exception is a phone's join or leave the database could not take:
-// its minutes are lost unless Stream delivers it again, so it is answered 503.
+// the whole of it. There are three exceptions, each answered 503. A phone's join or leave the
+// database could not take: its minutes are lost unless Stream delivers it again. A call
+// that arrived moments ago which a shard that did not answer may have placed
+// (arrivingCallRetryFor): dispatching it could put a second agent on the call. And a call whose
+// routing policy keeps it in a geography no shard of which took it (errResidencyDown).
 func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	if !s.hooksConfigured() {
 		// Refusing is the only safe answer: without the secret there is no way to tell
 		// Stream from anyone who found the URL, and this path starts agents.
-		writeError(w, notFound("call events are not configured"))
+		writeError(w, notConfigured("call_events", "call events are not configured"))
 		return
 	}
 
@@ -95,6 +101,8 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.noteHook(r.Context(), origin)
+	r = loggedHook(r, origin)
 	// What the event starts here, an ended call's episode summaries, no key started.
 	r = r.WithContext(routing.WithAttribution(r.Context(), routing.Attribution{APIKey: routing.OriginHookVideo}))
 
@@ -111,7 +119,14 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, invalidRequest("could not read that call event"))
 			return
 		}
-		s.dispatchArrivingCall(r, origin, event, payload)
+		// A call this router placed, or one already answered, is the shard's that holds its
+		// legs and lines.
+		if s.handedHome(w, r, origin, event, payload) {
+			return
+		}
+		if !s.dispatchArrivingCall(w, r, origin, event, payload) {
+			return
+		}
 
 	case getstream.EventTypeCallSessionEnded:
 		var event callEvent
@@ -119,18 +134,24 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, invalidRequest("could not read that call event"))
 			return
 		}
+		if s.handedHome(w, r, origin, event, payload) {
+			return
+		}
 		// Asked before the release, which deletes what marks a placed call.
 		ended, phoneCall := s.endedPhoneCall(r, origin, event)
 		s.releaseEndedCall(r, origin, event)
 		s.endCallEpisodes(r, origin, event)
 		if phoneCall {
-			s.logCallSites(ended)
+			s.logCallSites(r.Context(), ended)
 		}
 
 	case getstream.EventTypeCallSessionParticipantJoined, getstream.EventTypeCallSessionParticipantLeft:
 		var event callEvent
 		if err := json.Unmarshal(payload, &event); err != nil {
 			writeError(w, invalidRequest("could not read that call event"))
+			return
+		}
+		if s.handedHome(w, r, origin, event, payload) {
 			return
 		}
 		if !s.phoneJoinedOrLeft(r, origin, eventType, event) {
@@ -140,32 +161,50 @@ func (s *Server) receiveCallEvent(w http.ResponseWriter, r *http.Request) {
 		}
 
 	default:
-		s.logger.Debug("ignoring a call event", "type", eventType)
+		s.logger.DebugContext(r.Context(), "ignoring a call event", "type", eventType)
 	}
 	w.WriteHeader(http.StatusOK)
 }
 
-// dispatchArrivingCall works out whose call it is and hands it to one of their workers.
-func (s *Server) dispatchArrivingCall(r *http.Request, origin hookOrigin, event callEvent, payload []byte) {
+// arrivingCallRetryFor is how long after Stream made a call.session_started a delivery whose
+// call cannot yet be told apart from one the router placed is answered for Stream to deliver
+// again. A caller left ringing rarely holds on past it, so a delivery later than that would
+// put a worker on a call nobody is on. An event whose time cannot be read is not retried.
+const arrivingCallRetryFor = 45 * time.Second
+
+// dispatchArrivingCall works out whose call it is and hands it to one of their workers. A call
+// it refuses is still answered 200, so the refusal's code is noted on w for the activity record.
+// False is a call it could not yet tell what to do with, answered on w for Stream to deliver
+// again.
+func (s *Server) dispatchArrivingCall(w http.ResponseWriter, r *http.Request, origin hookOrigin, event callEvent, payload []byte) bool {
 	callType, callID, split := strings.Cut(event.CallCid, ":")
 	if !split {
 		s.logger.Debug("a call event named no call", "cid", event.CallCid)
-		return
+		return true
 	}
 	if s.store == nil {
-		return
+		return true
 	}
 
 	// A call the router placed has its own worker already. Its leg comes in through the
 	// number's routing rule, which names the number too, so it would look like a call to dial.
-	placed, err := s.store.CallResourcesInApp(r.Context(), origin.scope(), callType, callID)
+	placed, err := s.store.CallResources.Select(r.Context(), origin.scope(), callType, callID)
 	if err != nil {
-		s.logger.Error("could not tell whether the router placed a call", "cid", event.CallCid, "error", err)
-		return
+		// The router may have placed it, and dispatching it would put a second agent on it.
+		// While the caller may still be ringing, Stream is told to deliver it again, and nothing
+		// has been acted on yet. Past that, a delivery that lands once the shard is back would
+		// send a worker to a call its caller has left, so it is dropped as before.
+		if at := eventTime(event.CreatedAt); !at.IsZero() && time.Since(at) <= arrivingCallRetryFor {
+			s.logger.Warn("could not tell whether the router placed a call, asking for it again", "cid", event.CallCid, "error", err)
+			writeError(w, unavailable("could not tell whose call this is"))
+			return false
+		}
+		s.logger.Error("dropped an arriving call: could not tell whether the router placed it", "cid", event.CallCid, "error", err)
+		return true
 	}
 	if len(placed) > 0 {
 		s.logger.Debug("not dispatching a call the router placed", "cid", event.CallCid)
-		return
+		return true
 	}
 
 	// Only a call one of the numbers reaches is a phone call. Every video call in the app
@@ -174,7 +213,7 @@ func (s *Server) dispatchArrivingCall(r *http.Request, origin hookOrigin, event 
 	// another app rings somebody else's phone.
 	// A number attached today names each caller's call for the session answering it and
 	// puts itself on the call; one attached before that names a call of its own.
-	custom := customOf(event.Call.Custom)
+	custom := extractCustomFields(event.Call.Custom)
 	rung, fresh := custom[phone.NumberKey]
 	var number store.PhoneNumber
 	if fresh {
@@ -189,17 +228,58 @@ func (s *Server) dispatchArrivingCall(r *http.Request, origin hookOrigin, event 
 		err = streamapp.ErrReadOnly
 	}
 	if err != nil {
-		s.logger.Debug("no number reaches an arriving call",
-			"call", event.CallCid, "stream_app", origin.app, "error", err)
-		return
+		// Every call in the app arrives here: one no number reaches that is not named for a
+		// number (store.ErrNoNumber) is a video call rather than a caller stuck. A call that
+		// carries a number fails NumberRungInApp with another error, so it warns.
+		level := slog.LevelWarn
+		if errors.Is(err, store.ErrNoNumber) {
+			level = slog.LevelDebug
+		}
+		attributes := []any{"call", event.CallCid, "stream_app", origin.app, "error", err}
+		// Only a hook from the deployment's app finds a customer who may no longer write there
+		// (mayWrite), so the line names that customer, whose caller is stuck, rather than the
+		// deployment's app.
+		if errors.Is(err, streamapp.ErrReadOnly) {
+			attributes = append(attributes, "app_id", number.CustomerID)
+		}
+		s.logger.Log(r.Context(), level, "no number reaches an arriving call", attributes...)
+		return true
+	}
+	// In deployment mode the number is what says whose call it is.
+	activity.NoteCustomer(r.Context(), number.CustomerID, activity.AreaHooksIn)
+	country := cmp.Or(number.Country, phone.Country(number.E164))
+	// The call is answered in the shard of the number's country, or the one its routing policy
+	// places it in, so every delivery for it goes there. Recorded as delivered first, as a hook
+	// carried to a worker's node is: the node it reaches does not record it again. One no shard
+	// of its geography took is forgotten, so Stream's next delivery is placed.
+	place, failure, refused := s.placed(r.Context(), number.CustomerID, number.ConfigID, s.shards.ForCountry(country))
+	if refused {
+		writeError(w, failure)
+		return false
+	}
+	acted := false
+	if len(place.shards) > 0 {
+		if !s.acting(r.Context(), origin, getstream.EventTypeCallSessionStarted, payload) {
+			return true
+		}
+		acted = true
+		elsewhere, _, down := s.handedToShard(r.Context(), s.replayed(r, payload), place, shardWorkCall)
+		if down {
+			s.unrecord(r.Context(), origin, getstream.EventTypeCallSessionStarted, payload)
+			writeError(w, errResidencyDown)
+			return false
+		}
+		if elsewhere {
+			return true
+		}
 	}
 	// The caller is on the line from here, whether an agent answers or the call is refused
 	// and ended below, and the vendor bills every second of it. No key placed it, so its
 	// minutes are the app's, and priced by the country of the number rung. One leg per Stream
 	// session, however often or late this is delivered; a delivery another node handed over
-	// was opened there.
-	if s.phone != nil && !node.Forwarded(r.Context()) {
-		caller := phoneCallerOf(event)
+	// was opened there, unless it was handed to this node's shard before it was opened.
+	if s.phone != nil && (!node.Forwarded(r.Context()) || node.HandedToShard(r.Context())) {
+		caller := extractPhoneCaller(event)
 		s.phone.OpenLeg(r.Context(), routing.Owner{
 			CustomerID:  number.CustomerID,
 			Attribution: routing.Attribution{APIKey: routing.OriginPhoneInbound},
@@ -208,55 +288,63 @@ func (s *Server) dispatchArrivingCall(r *http.Request, origin hookOrigin, event 
 			StreamAppPK: number.StreamAppPK, CallType: callType, CallID: callID,
 			StreamSessionID: event.SessionID, ParticipantSession: caller.UserSessionID, Vendor: number.Vendor,
 			Direction: store.Inbound, LocalNumber: number.E164, RemoteNumber: caller.number,
-			Country:  cmp.Or(number.Country, phone.Country(number.E164)),
+			Country:  country,
 			DialedAt: eventTime(event.CreatedAt),
 		}, true)
 	}
 	// A suspension that cannot be read refuses the call too: it is there to stop fraud that
 	// costs money.
-	if _, err := s.store.TelephonySuspension(r.Context(), number.CustomerID); !errors.Is(err, store.ErrNotSuspended) {
+	if _, err := s.store.TelephonySuspensions.Get(r.Context(), number.CustomerID); !errors.Is(err, store.ErrNotSuspended) {
+		noteRefusal(w, codeTelephonySuspended)
 		s.refuseArrivingCall(r.Context(), number, callType, callID, event.SessionID, "refused an arriving call to a suspended app",
-			"call", event.CallCid, "customer", number.CustomerID, "error", err)
-		return
+			"call", event.CallCid, "app_id", number.CustomerID, "error", err)
+		return true
 	}
 	// The vendor bills the minutes of a call an agent answers, and the agent is billed work,
 	// so an organization that may not pay has nobody answer.
 	if err := s.gate.Admit(r.Context(), number.CustomerID); err != nil {
-		answer, _ := moneyError(err)
+		code := refusedCallCode(err)
+		noteRefusal(w, code)
 		s.refuseArrivingCall(r.Context(), number, callType, callID, event.SessionID, "refused an arriving call to an organization that may not pay for it",
-			"call", event.CallCid, "customer", number.CustomerID, "code", answer.Code)
-		return
+			"call", event.CallCid, "app_id", number.CustomerID, "code", code)
+		return true
 	}
 	// Only a call that rings a number is worth recording as delivered: every video call in
 	// the app arrives here too.
-	if !s.acting(r.Context(), origin, getstream.EventTypeCallSessionStarted, payload) {
-		return
+	if !acted && !s.acting(r.Context(), origin, getstream.EventTypeCallSessionStarted, payload) {
+		return true
 	}
 	// A number with an agent never goes to a worker, even one waiting: the router answers
 	// it on this node.
 	if number.ConfigID != "" {
 		if s.sessions == nil {
+			noteRefusal(w, errNoSessions.Code)
 			s.refuseArrivingCall(r.Context(), number, callType, callID, event.SessionID, "refused an arriving call to a number with an agent on a router that runs no sessions",
-				"call", event.CallCid, "customer", number.CustomerID, "number", number.E164, "config", number.ConfigID)
-			return
+				"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164, "config", number.ConfigID)
+			return true
 		}
 		// The agent joins before it is answering, which can outlast Stream's wait for the
 		// hook: answered late, Stream delivers again while the agent joins.
 		go s.answerWithAgent(context.WithoutCancel(r.Context()), s.sessions, origin, event, number, callType, callID)
-		return
+		return true
 	}
+	// Nobody would answer it: refused like the number with an agent on a router with no
+	// sessions, so it is ended and counted failed rather than left ringing.
 	if s.dispatch == nil {
-		return
+		noteRefusal(w, codeNotConfigured)
+		s.refuseArrivingCall(r.Context(), number, callType, callID, event.SessionID, "refused an arriving call to a number with no agent on a router that runs no dispatch",
+			"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164)
+		return true
 	}
 	if elsewhere, _ := s.forwardedToWorkers(r.Context(), s.replayed(r, payload), number.CustomerID, dispatch.Calls); elsewhere {
-		return
+		return true
 	}
 
 	call := dispatch.Call{
 		CallID:       callID,
 		CallType:     callType,
 		CalledNumber: number.E164,
-		CallerNumber: callerOf(event),
+		CallerNumber: extractCallEventCaller(event),
 		Custom:       custom,
 		At:           time.Now().UTC(),
 	}
@@ -269,36 +357,39 @@ func (s *Server) dispatchArrivingCall(r *http.Request, origin hookOrigin, event 
 		// Somebody is listening to a ringing phone that nothing is going to answer, which
 		// is the most useful error this service can report.
 		s.logger.Error("nobody could answer an arriving call",
-			"call", event.CallCid, "session_id", event.SessionID, "customer", number.CustomerID,
+			"call", event.CallCid, "session_id", event.SessionID, "app_id", number.CustomerID,
 			"number", number.E164, "error", err)
+		noteRefusal(w, unavailable("").Code)
 		s.refuseArrivingCall(r.Context(), number, callType, callID, event.SessionID, "refused an arriving call no worker could take",
-			"call", event.CallCid, "customer", number.CustomerID, "number", number.E164)
-		return
+			"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164)
+		return true
 	}
 	s.pinHook(origin, number.CustomerID, event.CallCid)
 	s.logger.Info("handed an arriving call to a worker",
-		"call", event.CallCid, "session_id", event.SessionID, "customer", number.CustomerID,
+		"call", event.CallCid, "session_id", event.SessionID, "app_id", number.CustomerID,
 		"number", number.E164, "caller", call.CallerNumber, "worker", worker.ID)
 	arrived := []any{"worker", worker.ID, "stream_sip_host", phone.BridgeHost(number.BridgeURI)}
 	if call.SessionID != "" {
 		arrived = append(arrived, "session_id", call.SessionID)
 	}
 	s.logger.Info("arriving call sites", arrived...)
+	return true
 }
 
 // answerWithAgent opens a session of the number's agent on the arriving call. It ends on its
 // own once the caller hangs up, as any phone session does (Session.observe).
 func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager, origin hookOrigin, event callEvent, number store.PhoneNumber, callType, callID string) {
-	config, err := s.configs.AgentConfig(ctx, number.CustomerID, number.ConfigID)
+	config, err := s.store.AgentConfigs.Get(ctx, number.CustomerID, number.ConfigID)
 	if err != nil {
+		s.countLateRefusal(number.CustomerID, refusedCallCode(unknownOr(err, store.ErrNoAgentConfig, errUnknownConfig)))
 		s.refuseArrivingCall(ctx, number, callType, callID, event.SessionID, "refused an arriving call to a number whose agent is gone",
-			"call", event.CallCid, "customer", number.CustomerID, "number", number.E164,
+			"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164,
 			"config", number.ConfigID, "error", err)
 		return
 	}
 	spec := session.FromConfig(config)
 	// The number names each caller's call for the session answering it, as dispatch does.
-	spec.ID = callID
+	spec.ID, spec.MintedID = callID, true
 	spec.CallType, spec.CallID = callType, callID
 	spec.Text = false
 	spec.PersistConversation = true
@@ -313,6 +404,7 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 	spec.Tags = tags
 	// Before Create: the manager picks the Stream app the agent joins in from this pin.
 	s.pinHook(origin, number.CustomerID, event.CallCid)
+	spec.Origin = session.OriginRouter
 	created, err := sessions.Create(ctx, spec)
 	if errors.Is(err, session.ErrSessionExists) {
 		// Delivered again: deployment mode acts on every delivery. Refusing would hang up
@@ -328,15 +420,36 @@ func (s *Server) answerWithAgent(ctx context.Context, sessions *session.Manager,
 			return
 		}
 		s.logger.Error("nobody could answer an arriving call",
-			"call", event.CallCid, "customer", number.CustomerID,
+			"call", event.CallCid, "app_id", number.CustomerID,
 			"number", number.E164, "config", number.ConfigID, "error", err)
+		s.countLateRefusal(number.CustomerID, refusedCallCode(err))
 		s.refuseArrivingCall(ctx, number, callType, callID, event.SessionID, "refused an arriving call its agent could not answer",
-			"call", event.CallCid, "customer", number.CustomerID, "number", number.E164, "config", number.ConfigID)
+			"call", event.CallCid, "app_id", number.CustomerID, "number", number.E164, "config", number.ConfigID)
 		return
 	}
 	s.logger.Info("an agent answered an arriving call",
-		"call", event.CallCid, "customer", number.CustomerID,
+		"call", event.CallCid, "app_id", number.CustomerID,
 		"number", number.E164, "config", number.ConfigID, "session", created.ID())
+}
+
+// countLateRefusal counts a refusal of an arriving call made after Stream was answered 200, on
+// the hook already counted for the number's app: the agent joins only after the answer, so the
+// refusal cannot be noted on the response, and the call stays one request. Stream names no
+// client, so the refusal goes in the API's row, as the hook did (recordActivity).
+func (s *Server) countLateRefusal(appID, code string) {
+	s.activity.RecordRefusal(activity.Request{
+		AppID: appID, Area: activity.AreaHooksIn, Client: store.AuditSourceAPI, At: time.Now(), Refused: true, Code: code,
+	})
+}
+
+// refusedCallCode is the code an arriving call refused for err is counted under. It is the code
+// a session request refused for the same error is answered with, so a failure of our own, such
+// as a database that did not answer, counts as an internal error rather than with no code.
+func refusedCallCode(err error) string {
+	if failure, ok := apierr.Of(refusedRequest(err)); ok {
+		return failure.Code
+	}
+	return internalError().Code
 }
 
 // releaseEndedCall tears down the per-call SIP trunks a placed call or transfer created,
@@ -411,19 +524,19 @@ func (s *Server) endCallEpisodes(r *http.Request, origin hookOrigin, event callE
 	}
 }
 
-// callerOf reads the calling number off the SIP participant the routing rule named.
+// extractCallEventCaller reads the calling number off the SIP participant the routing rule named.
 //
 // It is empty when the caller has not been added to the session yet, which is normal: the
 // call is dispatched the moment it starts, and the agent joining it will see the participant
 // whether or not this did.
-func callerOf(event callEvent) string {
-	return phoneCallerOf(event).number
+func extractCallEventCaller(event callEvent) string {
+	return extractPhoneCaller(event).number
 }
 
-// phoneNumberOf is phone.CallerNumber in E.164, as every other number in the API is, when the
+// parsePhoneNumber is phone.CallerNumber in E.164, as every other number in the API is, when the
 // carrier wrote it with 00 for the plus. One that does not say it is international is kept as
 // it came, since its country cannot be told.
-func phoneNumberOf(participantID string) (string, bool) {
+func parsePhoneNumber(participantID string) (string, bool) {
 	number, ok := phone.CallerNumber(participantID)
 	if person, err := omnichannel.Phone(number); ok && err == nil {
 		return person.Address, true
@@ -437,13 +550,13 @@ type phoneCaller struct {
 	UserSessionID string
 }
 
-// phoneCallerOf is the first phone among the participants an event lists, or nobody.
-func phoneCallerOf(event callEvent) phoneCaller {
+// extractPhoneCaller is the first phone among the participants an event lists, or nobody.
+func extractPhoneCaller(event callEvent) phoneCaller {
 	if event.Call.Session == nil {
 		return phoneCaller{}
 	}
 	for _, participant := range event.Call.Session.Participants {
-		if caller, ok := phoneNumberOf(participant.User.ID); ok {
+		if caller, ok := parsePhoneNumber(participant.User.ID); ok {
 			return phoneCaller{number: caller, UserSessionID: participant.UserSessionID}
 		}
 	}
@@ -474,7 +587,7 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	participant := event.Participant.UserSessionID
 	var err error
 	if eventType == getstream.EventTypeCallSessionParticipantJoined {
-		number, _ := phoneNumberOf(event.Participant.User.ID)
+		number, _ := parsePhoneNumber(event.Participant.User.ID)
 		err = s.phone.Connect(r.Context(), origin.scope(), callType, callID, event.SessionID, participant, number,
 			eventTime(event.CreatedAt))
 	} else {
@@ -488,12 +601,12 @@ func (s *Server) phoneJoinedOrLeft(r *http.Request, origin hookOrigin, eventType
 	return true
 }
 
-// customOf narrows the call's custom data to the strings a worker can read.
+// extractCustomFields narrows the call's custom data to the strings a worker can read.
 //
 // Stream takes arbitrary JSON there, but everything this service puts on a call is a string,
 // and passing nested objects through the socket would make the field's type depend on who
 // set it.
-func customOf(custom map[string]any) map[string]string {
+func extractCustomFields(custom map[string]any) map[string]string {
 	if len(custom) == 0 {
 		return nil
 	}

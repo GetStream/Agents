@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/mail"
 	"slices"
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dlc"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -17,14 +19,7 @@ import (
 )
 
 // errNoDLC is what the 10DLC paths say on a deployment with nowhere to keep a registration.
-var errNoDLC = notConfigured("10DLC registration is not available: no database configured")
-
-// opsKeyHeader carries the key Stream's own staff tools review use cases with.
-const opsKeyHeader = "X-Ops-Key"
-
-// opsSecurity marks an operation as Stream staff's, reached with the ops key and no
-// customer at all.
-var opsSecurity = []map[string][]string{{"OpsKey": {}}}
+var errNoDLC = notConfigured("dlc", "10DLC registration is not available: no database configured")
 
 // maxReportBytes caps a registrar's report, which is a few hundred bytes of JSON.
 const maxReportBytes = 64 << 10
@@ -33,7 +28,7 @@ const maxReportBytes = 64 << 10
 func dlcError(err error) error {
 	switch {
 	case errors.Is(err, dlc.ErrInvalid):
-		return invalidRequest(err.Error())
+		return invalidRequest(err.Error()).WithExceptionFields(dlc.InvalidFields(err))
 	case errors.Is(err, dlc.ErrLocked), errors.Is(err, store.ErrUseCaseMoved):
 		return conflict(err.Error())
 	case errors.Is(err, store.ErrUnknownUseCase), errors.Is(err, store.ErrNoBusinessProfile),
@@ -60,7 +55,7 @@ func (s *Server) getBusinessProfile(ctx context.Context, _ *struct{}) (*business
 	if err != nil {
 		return nil, err
 	}
-	profile, err := s.store.BusinessProfile(ctx, customerID)
+	profile, err := s.store.BusinessProfiles.Get(ctx, customerID)
 	if err != nil {
 		return nil, dlcError(err)
 	}
@@ -72,11 +67,8 @@ func (s *Server) saveBusinessProfile(ctx context.Context, request *saveBusinessP
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	profile := profileOf(customerID, *request.Body)
-	if err := s.store.SaveBusinessProfile(ctx, &profile); err != nil {
+	profile := toStoreBusinessProfile(customerID, request.Body)
+	if err := s.store.BusinessProfiles.Upsert(ctx, &profile); err != nil {
 		return nil, err
 	}
 	return &businessProfileResponse{Body: renderedProfile(profile)}, nil
@@ -91,7 +83,7 @@ func (s *Server) listUseCases(ctx context.Context, request *listUseCasesRequest)
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	found, err := s.store.UseCases(ctx, customerID, request.Limit, after)
+	found, err := s.store.UseCases.Select(ctx, customerID, request.Limit, after)
 	if err != nil {
 		return nil, err
 	}
@@ -116,11 +108,8 @@ func (s *Server) createUseCase(ctx context.Context, request *createUseCaseReques
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	useCase := store.UseCase{CustomerID: customerID}
-	writeUseCase(&useCase, *request.Body)
+	writeUseCase(&useCase, request.Body)
 	if err := s.dlc.Create(ctx, &useCase, request.Body.Numbers); err != nil {
 		return nil, dlcError(err)
 	}
@@ -132,7 +121,7 @@ func (s *Server) getUseCase(ctx context.Context, request *useCaseIDRequest) (*us
 	if err != nil {
 		return nil, err
 	}
-	useCase, err := s.store.UseCase(ctx, customerID, request.Id)
+	useCase, err := s.store.UseCases.Get(ctx, customerID, request.Id)
 	if err != nil {
 		return nil, dlcError(err)
 	}
@@ -144,14 +133,11 @@ func (s *Server) updateUseCase(ctx context.Context, request *updateUseCaseReques
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	useCase, err := s.store.UseCase(ctx, customerID, request.Id)
+	useCase, err := s.store.UseCases.Get(ctx, customerID, request.Id)
 	if err != nil {
 		return nil, dlcError(err)
 	}
-	writeUseCase(&useCase, *request.Body)
+	writeUseCase(&useCase, request.Body)
 	if err := s.dlc.Update(ctx, &useCase, request.Body.Numbers); err != nil {
 		return nil, dlcError(err)
 	}
@@ -186,14 +172,14 @@ func (s *Server) listUseCaseReviews(ctx context.Context, request *listUseCaseRev
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.store.UseCase(ctx, customerID, request.Id); err != nil {
+	if _, err := s.store.UseCases.Get(ctx, customerID, request.Id); err != nil {
 		return nil, dlcError(err)
 	}
 	after, err := decodeCursor[store.CreatedPosition](&request.Cursor)
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	found, err := s.store.ReviewLogs(ctx, customerID, request.Id, request.Limit, after)
+	found, err := s.store.ReviewLogs.Select(ctx, customerID, request.Id, request.Limit, after)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +204,7 @@ func (s *Server) listOptOuts(ctx context.Context, request *listOptOutsRequest) (
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
-	found, err := s.store.OptOuts(ctx, customerID, request.Limit, after)
+	found, err := s.store.OptOuts.Select(ctx, customerID, request.Limit, after)
 	if err != nil {
 		return nil, err
 	}
@@ -239,22 +225,43 @@ func (s *Server) createOptOut(ctx context.Context, request *createOptOutRequest)
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	optOut := store.OptOut{
 		CustomerID: customerID,
 		Recipient:  strings.TrimSpace(request.Body.Recipient),
 		Channel:    string(request.Body.Channel),
 		Source:     "api",
 	}
+	if err := optOutRecipient(optOut.Recipient, optOut.Channel); err != nil {
+		return nil, err
+	}
 	if request.Body.Source != nil {
 		optOut.Source = *request.Body.Source
 	}
-	if err := s.store.OptOut(ctx, &optOut); err != nil {
+	if err := s.store.OptOuts.Insert(ctx, &optOut); err != nil {
 		return nil, err
 	}
 	return &optOutResponse{Body: renderedOptOut(optOut)}, nil
+}
+
+// errOptOutRecipient is a recipient an opt-out would never match: one is matched against the
+// recipient of a text or call as it is written, a number in E.164 or, on iMessage, the email
+// address of a handle (the Linq bridge writes such a STOP).
+var errOptOutRecipient = APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+	Message: "recipient must be a number in E.164, such as +15550001111, or for channel imessage or all an email address"}
+
+// optOutRecipient refuses a recipient channel could never be reached at.
+func optOutRecipient(recipient, channel string) error {
+	if store.IsE164(recipient) {
+		return nil
+	}
+	if channel != dlc.IMessage && channel != store.OptOutAll {
+		return errOptOutRecipient
+	}
+	address, err := mail.ParseAddress(recipient)
+	if err != nil || address.Address != recipient {
+		return errOptOutRecipient
+	}
+	return nil
 }
 
 func (s *Server) revokeOptOut(ctx context.Context, request *revokeOptOutRequest) (*struct{}, error) {
@@ -262,7 +269,7 @@ func (s *Server) revokeOptOut(ctx context.Context, request *revokeOptOutRequest)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.store.RevokeOptOut(ctx, customerID, request.Id); err != nil {
+	if err := s.store.OptOuts.Revoke(ctx, customerID, request.Id); err != nil {
 		return nil, dlcError(err)
 	}
 	return nil, nil
@@ -294,9 +301,6 @@ func (s *Server) setSandboxRecipients(ctx context.Context, request *setSandboxRe
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	if s.gate == nil {
 		return nil, invalidRequest("this deployment has no sandbox")
 	}
@@ -322,7 +326,7 @@ func (s *Server) listUseCasesForReview(ctx context.Context, request *listUseCase
 	if request.Status != "" {
 		status = string(request.Status)
 	}
-	found, err := s.store.UseCasesInStatus(ctx, status, request.Limit, after)
+	found, err := s.store.UseCases.SelectInStatus(ctx, status, request.Limit, after)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +350,7 @@ func (s *Server) getUseCaseForReview(ctx context.Context, request *useCaseIDRequ
 	if s.dlc == nil {
 		return nil, errNoDLC
 	}
-	useCase, err := s.store.UseCaseByID(ctx, request.Id)
+	useCase, err := s.store.UseCases.GetByID(ctx, request.Id)
 	if err != nil {
 		return nil, dlcError(err)
 	}
@@ -361,13 +365,7 @@ func (s *Server) reviewUseCase(ctx context.Context, request *reviewUseCaseReques
 	if s.dlc == nil {
 		return nil, errNoDLC
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	body := *request.Body
-	if body.Decision != dlc.Approve && strings.TrimSpace(body.Notes) == "" {
-		return nil, invalidRequest("say what is wrong in notes: the app reads them to fix it")
-	}
+	body := request.Body
 	useCase, err := s.dlc.Review(ctx, request.Id, string(body.Decision), body.Notes, body.Reviewer)
 	if err != nil {
 		return nil, dlcError(err)
@@ -389,7 +387,7 @@ func (s *Server) receiveDLCReport(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxReportBytes+1))
 	if err != nil {
-		writeError(w, invalidRequest(err.Error()))
+		writeError(w, invalidRequest("could not read that report"))
 		return
 	}
 	if len(body) > maxReportBytes {
@@ -397,7 +395,9 @@ func (s *Server) receiveDLCReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.dlc.Hook(r.Context(), r.Header, body); errors.Is(err, dlc.ErrRefused) {
-		writeError(w, unauthenticated(err.Error()))
+		// The reason can name the deployment's settings, which are the operator's to read.
+		s.logger.Warn("refused a 10DLC report", "error", store.SafeLogText(err.Error()))
+		writeError(w, unauthenticated("that is not a report from the registrar"))
 		return
 	} else if err != nil {
 		writeFailure(w, r, err)
@@ -415,7 +415,7 @@ func (s *Server) useCaseResponse(ctx context.Context, useCase store.UseCase) (*u
 }
 
 func (s *Server) renderedUseCase(ctx context.Context, useCase store.UseCase) (UseCase, error) {
-	numbers, err := s.store.AssignedNumbers(ctx, useCase.CustomerID, useCase.ID)
+	numbers, err := s.store.UseCases.AssignedNumbers(ctx, useCase.CustomerID, useCase.ID)
 	if err != nil {
 		return UseCase{}, err
 	}
@@ -458,7 +458,7 @@ func (s *Server) useCaseForReview(ctx context.Context, useCase store.UseCase, wi
 		return UseCaseForReview{}, err
 	}
 	forReview := UseCaseForReview{UseCase: rendered, CustomerId: useCase.CustomerID}
-	profile, err := s.store.BusinessProfile(ctx, useCase.CustomerID)
+	profile, err := s.store.BusinessProfiles.Get(ctx, useCase.CustomerID)
 	if err == nil {
 		shown := renderedProfile(profile)
 		forReview.BusinessProfile = &shown
@@ -468,7 +468,7 @@ func (s *Server) useCaseForReview(ctx context.Context, useCase store.UseCase, wi
 	if !withReviews {
 		return forReview, nil
 	}
-	logs, err := s.store.ReviewLogs(ctx, useCase.CustomerID, useCase.ID, store.DLCLimit(maxReviewsShown), nil)
+	logs, err := s.store.ReviewLogs.Select(ctx, useCase.CustomerID, useCase.ID, store.DLCLimit(maxReviewsShown), nil)
 	if err != nil {
 		return UseCaseForReview{}, err
 	}
@@ -502,7 +502,7 @@ func writeUseCase(useCase *store.UseCase, body UseCaseRequest) {
 	}
 }
 
-func profileOf(customerID string, body BusinessProfileRequest) store.BusinessProfile {
+func toStoreBusinessProfile(customerID string, body BusinessProfileRequest) store.BusinessProfile {
 	profile := store.BusinessProfile{
 		CustomerID:            customerID,
 		LegalBusinessName:     body.LegalBusinessName,
@@ -638,7 +638,7 @@ func (*BusinessProfile) TransformSchema(_ huma.Registry, schema *huma.Schema) *h
 }
 
 type saveBusinessProfileRequest struct {
-	Body *BusinessProfileRequest
+	Body BusinessProfileRequest
 }
 
 type businessProfileResponse struct {
@@ -779,6 +779,14 @@ type ReviewUseCaseRequest struct {
 	Reviewer string         `json:"reviewer,omitempty" maxLength:"255" doc:"Who decided, as the app's timeline shows it."`
 }
 
+// Resolve requires notes unless the use case is approved, since the app reads them to fix it.
+func (r *ReviewUseCaseRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	if r.Decision != dlc.Approve {
+		return problems(blankProblem(prefix, "notes", r.Notes, "say what is wrong in notes: the app reads them to fix it"))
+	}
+	return nil
+}
+
 // OptOutChannel is what a recipient opted out of.
 type OptOutChannel string
 
@@ -790,7 +798,7 @@ func (OptOutChannel) Schema(registry huma.Registry) *huma.Schema {
 // OptOut is somebody who asked not to be reached.
 type OptOut struct {
 	Id        string        `json:"id"`
-	Recipient string        `json:"recipient" doc:"The number, in E.164."`
+	Recipient string        `json:"recipient" doc:"The number in E.164, or an iMessage handle's email address."`
 	Channel   OptOutChannel `json:"channel"`
 	Source    string        `json:"source" doc:"keyword when they texted STOP, campaign when they asked a campaign call not to call again, otherwise api or dashboard."`
 	CreatedAt time.Time     `json:"created_at"`
@@ -811,7 +819,7 @@ type OptOutPage struct {
 
 // CreateOptOutRequest records an opt-out the app heard about another way.
 type CreateOptOutRequest struct {
-	Recipient string        `json:"recipient" minLength:"2" maxLength:"20" doc:"The number, in E.164."`
+	Recipient string        `json:"recipient" minLength:"2" maxLength:"254" doc:"The number in E.164, or an iMessage handle's email address, for channel imessage or all."`
 	Channel   OptOutChannel `json:"channel"`
 	Source    *string       `json:"source,omitempty" enum:"api,dashboard" doc:"Omitted is api."`
 }
@@ -848,12 +856,12 @@ type useCasePageResponse struct {
 }
 
 type createUseCaseRequest struct {
-	Body *UseCaseRequest
+	Body UseCaseRequest
 }
 
 type updateUseCaseRequest struct {
 	Id   string `path:"id"`
-	Body *UseCaseRequest
+	Body UseCaseRequest
 }
 
 type useCaseIDRequest struct {
@@ -884,7 +892,7 @@ type optOutPageResponse struct {
 }
 
 type createOptOutRequest struct {
-	Body *CreateOptOutRequest
+	Body CreateOptOutRequest
 }
 
 type optOutResponse struct {
@@ -900,7 +908,7 @@ type phoneSandboxResponse struct {
 }
 
 type setSandboxRecipientsRequest struct {
-	Body *SetSandboxRecipientsRequest
+	Body SetSandboxRecipientsRequest
 }
 
 type listUseCasesForReviewRequest struct {
@@ -919,189 +927,159 @@ type useCaseForReviewResponse struct {
 
 type reviewUseCaseRequest struct {
 	Id   string `path:"id"`
-	Body *ReviewUseCaseRequest
+	Body ReviewUseCaseRequest
 }
 
 // registerDLC declares the 10DLC operations: an app's profile, use cases, opt-outs and
 // sandbox, which are server-side only, and Stream staff's review, which takes the ops key.
-func (s *Server) registerDLC(api huma.API) {
+func (s *Server) registerDLC(route *apirouting.Router) {
 	customerErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden}
 	withNotFound := append(slices.Clone(customerErrors), http.StatusNotFound)
 	withConflict := append(slices.Clone(withNotFound), http.StatusConflict)
 
-	huma.Register(api, huma.Operation{
+	route.Get("/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getBusinessProfile",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/business-profile",
 		Summary:     "Get the business profile",
 		Description: "Who the app said it is, and the brand a vendor registered it as.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The profile"}},
 		Errors:      withNotFound,
-	}, s.getBusinessProfile)
-	huma.Register(api, huma.Operation{
+	}, s.getBusinessProfile))
+	route.Put("/phone/business-profile", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "saveBusinessProfile",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/business-profile",
 		Summary:     "Save the business profile",
 		Description: "Replaces who the app says it is. Every use case is registered under it, so " +
 			"submitting one checks it is complete.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The profile as saved"}},
 		Errors:    customerErrors,
-	}, s.saveBusinessProfile)
-	huma.Register(api, huma.Operation{
+	}, s.saveBusinessProfile))
+	route.Get("/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCases",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/use-cases",
 		Summary:     "List 10DLC use cases",
 		Description: "The app's use cases, newest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:      customerErrors,
-	}, s.listUseCases)
-	huma.Register(api, huma.Operation{
+	}, s.listUseCases))
+	route.Post("/phone/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createUseCase",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/use-cases",
 		Summary:     "Create a 10DLC use case",
 		Description: "Saves a draft use case. Nothing is checked beyond its shape until it is " +
 			"submitted.\n\nServer-side only.",
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The draft"}},
 		Errors:        customerErrors,
-	}, s.createUseCase)
-	huma.Register(api, huma.Operation{
+	}, s.createUseCase))
+	route.Get("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUseCase",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/use-cases/{id}",
 		Summary:     "Get a 10DLC use case",
 		Description: "Server-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      withNotFound,
-	}, s.getUseCase)
-	huma.Register(api, huma.Operation{
+	}, s.getUseCase))
+	route.Put("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateUseCase",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/use-cases/{id}",
 		Summary:     "Update a 10DLC use case",
 		Description: "Replaces what the app wrote. Only a draft, or one handed back by Stream or " +
 			"the vendor, can be edited.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:    withConflict,
-	}, s.updateUseCase)
-	huma.Register(api, huma.Operation{
+	}, s.updateUseCase))
+	route.Delete("/phone/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteUseCase",
-		Method:        http.MethodDelete,
-		Path:          "/v1/phone/use-cases/{id}",
 		Summary:       "Delete a 10DLC use case",
 		Description:   "Refused once the vendor holds it.\n\nServer-side only.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "Deleted"}},
 		Errors:        withConflict,
-	}, s.deleteUseCase)
-	huma.Register(api, huma.Operation{
+	}, s.deleteUseCase))
+	route.Post("/phone/use-cases/{id}/submit", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "submitUseCase",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/use-cases/{id}/submit",
 		Summary:     "Submit a 10DLC use case for review",
 		Description: "Sends a use case to Stream's review, once it and the business profile have " +
-			"everything the registry asks for; a 400 says what is missing. Stream approving it " +
+			"everything the registry asks for; a 400 says what is missing. Its `exception_fields` " +
+			"names each field of the stored business profile or use case that is missing, as " +
+			"`business_profile.<field>` or `use_case.<field>`. Stream approving it " +
 			"registers it with the vendor.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The submitted use case"}},
 		Errors:    withConflict,
-	}, s.submitUseCase)
-	huma.Register(api, huma.Operation{
+	}, s.submitUseCase))
+	route.Get("/phone/use-cases/{id}/reviews", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCaseReviews",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/use-cases/{id}/reviews",
 		Summary:     "List a use case's review history",
 		Description: "Every move the use case made and who made it, oldest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of moves"}},
 		Errors:      withNotFound,
-	}, s.listUseCaseReviews)
-	huma.Register(api, huma.Operation{
+	}, s.listUseCaseReviews))
+	route.Get("/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listOptOuts",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/opt-outs",
 		Summary:     "List opt-outs",
 		Description: "The people who asked not to be reached, newest first.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "A page of opt-outs"}},
 		Errors:      customerErrors,
-	}, s.listOptOuts)
-	huma.Register(api, huma.Operation{
+	}, s.listOptOuts))
+	route.Post("/phone/opt-outs", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createOptOut",
-		Method:      http.MethodPost,
-		Path:        "/v1/phone/opt-outs",
 		Summary:     "Record an opt-out",
 		Description: "Stops every text and call to a recipient on a channel, or on all of them. " +
 			"Somebody texting STOP is recorded without this.\n\nServer-side only.",
 		DefaultStatus: http.StatusCreated,
 		Responses:     map[string]*huma.Response{"201": {Description: "The opt-out, or the one already recorded"}},
 		Errors:        customerErrors,
-	}, s.createOptOut)
-	huma.Register(api, huma.Operation{
+	}, s.createOptOut))
+	route.Delete("/phone/opt-outs/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "revokeOptOut",
-		Method:        http.MethodDelete,
-		Path:          "/v1/phone/opt-outs/{id}",
 		Summary:       "Revoke an opt-out",
 		Description:   "Lifts an opt-out. The record of it is kept.\n\nServer-side only.",
 		DefaultStatus: http.StatusNoContent,
 		Responses:     map[string]*huma.Response{"204": {Description: "Revoked"}},
 		Errors:        withNotFound,
-	}, s.revokeOptOut)
-	huma.Register(api, huma.Operation{
+	}, s.revokeOptOut))
+	route.Get("/phone/sandbox", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getPhoneSandbox",
-		Method:      http.MethodGet,
-		Path:        "/v1/phone/sandbox",
 		Summary:     "Get the sandbox",
 		Description: "What the app may text and call before a use case is approved, and how much " +
 			"of today's allowance it used.\n\nServer-side only.",
 		Responses: map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:    customerErrors,
-	}, s.getPhoneSandbox)
-	huma.Register(api, huma.Operation{
+	}, s.getPhoneSandbox))
+	route.Put("/phone/sandbox/recipients", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "setSandboxRecipients",
-		Method:      http.MethodPut,
-		Path:        "/v1/phone/sandbox/recipients",
 		Summary:     "Set the sandbox recipients",
 		Description: "Replaces the numbers a sandboxed app may text and call.\n\nServer-side only.",
 		Responses:   map[string]*huma.Response{"200": {Description: "The sandbox"}},
 		Errors:      customerErrors,
-	}, s.setSandboxRecipients)
+	}, s.setSandboxRecipients))
+}
 
-	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusNotFound, http.StatusConflict}
-	huma.Register(api, huma.Operation{
+func (s *Server) registerManageDLC(route *apirouting.Router) {
+	staffErrors := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict}
+	route.Get("/use-cases", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listUseCasesForReview",
-		Method:      http.MethodGet,
-		Path:        "/v1/ops/use-cases",
 		Summary:     "List use cases waiting on Stream",
 		Description: "Every app's use cases in one status, longest waiting first, with the profile " +
-			"each was submitted on.\n\nStream staff only: it needs the ops key.",
+			"each was submitted on.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "A page of use cases"}},
 		Errors:    staffErrors,
-	}, s.listUseCasesForReview)
-	huma.Register(api, huma.Operation{
+	}, s.listUseCasesForReview))
+	route.Get("/use-cases/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getUseCaseForReview",
-		Method:      http.MethodGet,
-		Path:        "/v1/ops/use-cases/{id}",
 		Summary:     "Get a use case to review",
-		Description: "A use case with its app, profile and history.\n\nStream staff only: it needs the ops key.",
+		Description: "A use case with its app, profile and history.\n\nStream staff only: requires a management JWT with scope `manage`.",
 		Tags:        []string{staffTag},
-		Security:    opsSecurity,
+		Security:    manageSecurity,
 		Responses:   map[string]*huma.Response{"200": {Description: "The use case"}},
 		Errors:      staffErrors,
-	}, s.getUseCaseForReview)
-	huma.Register(api, huma.Operation{
+	}, s.getUseCaseForReview))
+	route.Post("/use-cases/{id}/review", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "reviewUseCase",
-		Method:      http.MethodPost,
-		Path:        "/v1/ops/use-cases/{id}/review",
 		Summary:     "Review a submitted use case",
 		Description: "Approves, rejects or hands back a submitted use case. Approving registers the " +
 			"brand and the campaign with the vendor, which approves it in turn.\n\nStream staff " +
-			"only: it needs the ops key.",
+			"only: requires a management JWT with scope `manage`.",
 		Tags:      []string{staffTag},
-		Security:  opsSecurity,
+		Security:  manageSecurity,
 		Responses: map[string]*huma.Response{"200": {Description: "The use case as reviewed"}},
 		Errors:    staffErrors,
-	}, s.reviewUseCase)
+	}, s.reviewUseCase))
 }

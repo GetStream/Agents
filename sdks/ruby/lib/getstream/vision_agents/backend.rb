@@ -2,6 +2,7 @@
 
 require "json"
 require "openssl"
+require "uri"
 
 module GetStream
   module VisionAgents
@@ -19,18 +20,17 @@ module GetStream
       API_KEY_ENV = "STREAM_API_KEY"
       API_SECRET_ENV = "STREAM_API_SECRET"
       AUTHENTICATE_ENV = "STREAM_ACCELERATION_AUTHENTICATE"
-      # Stream's hosted router, which is where a client goes when nothing says otherwise.
-      DEFAULT_URL = "https://accelerate-us-east4.gcp.stream-io-api.com"
-      CUSTOMER_HEADER = "X-Customer-Id"
+      # Stream's hosted router in the nearest healthy region, which is where a client goes when
+      # nothing says otherwise.
+      DEFAULT_URL = "https://accelerate.gcp.stream-io-api.com"
+      API_KEY_PARAM = "api_key"
+      WS_PROTOCOL = "stream-agents.v1"
+      WS_AUTH_PROTOCOL_PREFIX = "stream-auth."
       # The shape of a region name, such as us-east4 or europe-west4. Only the shape is
       # checked: which regions are served is the hosted router's to say, so offering another
       # needs no release of this SDK.
       REGION = /\A[a-z]+-[a-z]+[0-9]+\z/
-      # Where a caller the proxy is not in front of names its usage categories, its team among
-      # them as team:<name>, joined with commas. Behind the proxy they are claims on the token
-      # instead, and the proxy deletes this header.
-      USAGE_CATEGORIES_HEADER = "X-Stream-Usage-Categories"
-      # The rule the router and the proxy hold usage categories to. A team is a category of its
+      # The rule the router holds usage categories to. A team is a category of its
       # own, team:<name>, which is why its name is shorter and has no ':'.
       TEAM_PREFIX = "team:"
       MAX_CATEGORIES = 10
@@ -65,8 +65,7 @@ module GetStream
       # @param usage_categories [Array<String>] the customer's own groupings the work is
       #   counted against, such as project:onboarding: each 1 to 64 of A-Za-z0-9_.:-, none
       #   starting team:, and at most 10 with the team. Kept sorted, each once. The team and
-      #   the categories are signed into every token minted here, and sent in
-      #   X-Stream-Usage-Categories to a router with no proxy in front of it. A token handed in
+      #   the categories are signed into every token minted here. A token handed in
       #   carries the ones it was signed with, so neither can be passed with one.
       def initialize(url: nil, customer_id: nil, api_key: nil, api_secret: nil, token: nil,
                      user_id: nil, authenticate: nil, user: nil, acting_for: nil, region: nil,
@@ -122,8 +121,20 @@ module GetStream
       #
       # Unlike #as_user no token is minted for the user, in any mode: the request is still the
       # server's, so what it writes is answered by the model rather than handed to a dispatch
-      # worker. The user is named in X-Stream-User-Id.
+      # worker. The user is named in the token's user_id claim.
+      #
+      # @deprecated Pass the user to the call instead, as the user_id: keyword of Client#get,
+      #   #post, #put, #patch, #delete and #socket, and of Client#connections: one client
+      #   serves every user, and each request names its own.
       def acting_for(user_id)
+        acting(user_id)
+      end
+
+      # #acting_for, for Dispatch#answer: the response it creates, and the items read from it,
+      # stay the writer's.
+      #
+      # @api private
+      def acting(user_id)
         Backend.new(url: @url, customer_id: @customer_id, api_key: @api_key, api_secret: @api_secret,
                     token: @token, user_id: @user_id, authenticate: @authenticate, user: @user,
                     acting_for: user_id, team: @team, usage_categories: @usage_categories)
@@ -131,13 +142,39 @@ module GetStream
 
       # What every request and socket handshake carries. Minted per read, so a client left
       # idle longer than a token lasts does not wake up holding an expired one.
-      def headers
-        said = credentials
-        said["X-Stream-User-Id"] = @acting_for unless @acting_for.empty?
-        categories = named_categories
-        said[USAGE_CATEGORIES_HEADER] = categories.join(",") unless @authenticate || categories.empty?
-        said
+      #
+      # @param acting_for [String] the end user this one request speaks for, with this
+      #   backend's own credential, as the acting_for: option does for every request. nil
+      #   keeps that option's user; empty drops it.
+      def headers(acting_for: nil)
+        acting = acting_for.nil? ? @acting_for : acting_for.to_s
+        { "Authorization" => "Bearer #{request_token(acting)}" }
       end
+
+      # The JWT sent in Authorization: Bearer <jwt> (HTTP) and Sec-WebSocket-Protocol (WS).
+      def request_token(acting = "")
+        if @api_key.empty?
+          claims = user_claims(acting).merge(app_id: @customer_id)
+          claims[:team] = @team if @team
+          claims[:usage_categories] = @usage_categories unless @usage_categories.empty?
+          return Backend.unsigned(claims)
+        end
+
+        return @token unless @token.empty?
+
+        sign(user_claims(acting))
+      end
+
+      # The kind and user a request is made as: the app acting for a user is a server naming the
+      # user, a backend built for a user is that user, and neither is the app. The router hands an
+      # end user's message to the app's dispatch worker and answers a server's with the model.
+      def user_claims(acting)
+        return { kind: "server", user_id: acting } unless acting.empty?
+        return { kind: "authenticated", user_id: @user_id } unless @user_id.empty?
+
+        { kind: "server" }
+      end
+      private :user_claims
 
       # The team, or ConfigurationError naming why the router would refuse it.
       def self.check_team(team)
@@ -180,9 +217,42 @@ module GetStream
         kept
       end
 
-      # The WebSocket URL for a path on the router. Credentials travel as headers.
+      # The WebSocket URL for a path on the router, including ?api_key= when using an API key.
       def socket_url(path)
-        @url.sub(/\Ahttp/, "ws") + path
+        base = @url.sub(/\Ahttp/, "ws") + path
+        return base if @api_key.empty?
+
+        sep = base.include?("?") ? "&" : "?"
+        "#{base}#{sep}#{URI.encode_www_form(API_KEY_PARAM => @api_key)}"
+      end
+
+      # A token for one end user to hold, naming their team and usage categories.
+      #
+      # The claims are fixed when it is signed, so a device holding it cannot move its own
+      # work to another team or category. Needs the secret.
+      def user_token(user_id, team: nil, usage_categories: [], validity: TOKEN_VALIDITY)
+        if @api_secret.empty?
+          raise ConfigurationError,
+                "a user token is signed with the app's secret, which only a backend holds"
+        end
+        raise ConfigurationError, "a user token needs the user's id" if user_id.to_s.empty?
+        unless validity.is_a?(Numeric) && validity >= 1
+          raise ConfigurationError, "a user token has to be valid for at least one second"
+        end
+
+        checked_team = present(team)
+        categories = Backend.checked_categories(checked_team, usage_categories)
+        claims = { kind: "authenticated", user_id: user_id.to_s }
+        claims[:team] = checked_team if checked_team
+        claims[:usage_categories] = categories unless categories.empty?
+        Backend.sign(claims, @api_secret, validity: validity.to_i)
+      end
+
+      # Builds an unsigned noauth JWT with alg unset ({"typ":"JWT"}) and an empty signature.
+      def self.unsigned(claims)
+        header = encode(JSON.generate({ typ: "JWT" }))
+        payload = encode(JSON.generate(claims))
+        "#{header}.#{payload}."
       end
 
       # Signs a Stream token: HS256 out of OpenSSL rather than a JWT gem, since issuing one
@@ -225,9 +295,11 @@ module GetStream
         region ? Backend.region_url(region) : DEFAULT_URL
       end
 
-      # Whether url is the hosted router in some region, which is always behind the
+      # Whether url is the hosted router, nearest or in some region, which is always behind the
       # proxy.
       def hosted?(url)
+        return true if url == DEFAULT_URL
+
         name = url.delete_prefix("https://accelerate-")
         return false if name == url
 
@@ -235,32 +307,13 @@ module GetStream
         trimmed != name && REGION.match?(trimmed)
       end
 
-      def credentials
-        return { CUSTOMER_HEADER => @customer_id } if @api_key.empty?
-
-        if @authenticate
-          # jwt whoever the token is for: the proxy works out the caller from the token and
-          # refuses a request claiming to be the server.
-          return { "api_key" => @api_key, "stream-auth-type" => "jwt",
-                   "Authorization" => "Bearer #{proxy_token}" }
-        end
-
-        headers = { "X-Api-Key" => @api_key }
-        if @api_secret.empty?
-          headers["Authorization"] = "Bearer #{@token}"
-          headers["Stream-Auth-Type"] = "jwt"
-        else
-          headers["Authorization"] = "Bearer #{sign(server: true)}"
-          headers["Stream-Auth-Type"] = "server"
-          headers["X-Stream-User-Id"] = @user_id unless @user_id.empty?
-        end
-        headers
-      end
-
       def validate
         if @authenticate && @api_key.empty?
-          raise ConfigurationError,
-                "a router behind the proxy is reached with a credential; pass api_key or set #{API_KEY_ENV}"
+          if @customer_id.empty? || ENV.fetch(API_KEY_ENV, "").empty?
+            raise ConfigurationError,
+                  "#{API_KEY_ENV} is not set: pass api_key or set the #{API_KEY_ENV} environment variable"
+          end
+          raise ConfigurationError, "#{API_KEY_ENV} is not read when a customer id is set: pass api_key"
         end
         if @api_key.empty? && @customer_id.empty?
           raise ConfigurationError,
@@ -274,14 +327,16 @@ module GetStream
         end
         return unless !@api_key.empty? && @api_secret.empty? && @token.empty?
 
-        raise ConfigurationError, "api_key needs the secret it belongs to, or a token minted with it"
+        raise ConfigurationError,
+              "#{API_SECRET_ENV} is not set: pass api_secret or set the #{API_SECRET_ENV} environment variable, " \
+              "or pass a token minted with api_key"
       end
 
       # The token the proxy is given, which names a user where there is one: the proxy has no
       # header to read a backend's choice of user from. Acting for a user keeps the server's.
-      def proxy_token
+      def proxy_token(acting)
         return @token unless @token.empty?
-        return sign(user_id: @user_id) unless @user_id.empty? || !@acting_for.empty?
+        return sign(user_id: @user_id) unless @user_id.empty? || !acting.empty?
 
         sign(server: true)
       end

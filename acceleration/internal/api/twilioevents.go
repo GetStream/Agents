@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,13 +14,14 @@ import (
 
 	"github.com/redis/rueidis"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routes"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/twiliosig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/vendorevent"
 )
 
 // twilioEventsHookPath is where the Twilio account sends its Monitor alerts (the Console
 // Debugger webhook) and its usage triggers' callbacks.
-const twilioEventsHookPath = "/v1/phone/hooks/twilio/events"
+const twilioEventsHookPath = routes.Version + routes.TwilioEventsHookPath
 
 // twilioEventLimit is the largest event read. Twilio documents no size, and an alert's Payload
 // carries the request and response of the webhook that failed
@@ -63,11 +65,10 @@ type twilioAlertPayload struct {
 // is answered as the first was and not counted again. A usage trigger fires at most once per
 // interval (https://www.twilio.com/docs/usage/api/usage-trigger), so each callback is counted.
 func (s *Server) receiveTwilioEvent(w http.ResponseWriter, r *http.Request) {
-	public := strings.TrimRight(s.publicURL, "/")
-	if s.twilioAuthToken == "" || public == "" {
+	if !s.twilioConfigured() {
 		// Without the token anyone could raise the counter a monitor pages on, and without the
 		// public URL no signature Twilio made over it can match.
-		writeError(w, notFound("Twilio events are not configured"))
+		writeError(w, notConfigured("twilio", "Twilio events are not configured"))
 		return
 	}
 
@@ -86,13 +87,7 @@ func (s *Server) receiveTwilioEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, invalidRequest("that is not a form"))
 		return
 	}
-	// The router is behind a proxy, so the URL Twilio called and signed is the public one.
-	called := public + twilioEventsHookPath
-	if r.URL.RawQuery != "" {
-		called += "?" + r.URL.RawQuery
-	}
-	err = twiliosig.Verify(s.twilioAuthToken, called, form, r.Header.Get(twiliosig.SignatureHeader))
-	if err != nil {
+	if err := s.twilioSigned(r, twilioEventsHookPath, form); err != nil {
 		s.logger.Warn("refused a twilio account event", "reason", err.Error())
 		writeError(w, unauthenticated("that is not an event from Twilio"))
 		return
@@ -127,6 +122,34 @@ func (s *Server) receiveTwilioEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// twilioConfigured reports whether the router can check a Twilio signature: it needs the
+// account's Auth Token, and the URL Twilio signs over.
+func (s *Server) twilioConfigured() bool {
+	return s.twilioAuthToken != "" && s.twilioURL() != ""
+}
+
+// twilioURL is the URL a Twilio number attached in this region is given.
+func (s *Server) twilioURL() string {
+	return cmp.Or(s.callbackURL, strings.TrimRight(s.publicURL, "/"))
+}
+
+// twilioSigned checks the X-Twilio-Signature of a form Twilio posted to path. Twilio signs the
+// URL it was given, and the router is behind a proxy, so the check uses the URLs the router
+// hands out rather than the request's. A number attached in this region was given the region's
+// own URL. A number attached before the region had one, or the account's alerts, can still be
+// on the public URL, so a signature over that is taken too.
+func (s *Server) twilioSigned(r *http.Request, path string, form url.Values) error {
+	if r.URL.RawQuery != "" {
+		path += "?" + r.URL.RawQuery
+	}
+	signature := r.Header.Get(twiliosig.SignatureHeader)
+	err := twiliosig.Verify(s.twilioAuthToken, s.twilioURL()+path, form, signature)
+	if err != nil {
+		err = twiliosig.Verify(s.twilioAuthToken, strings.TrimRight(s.publicURL, "/")+path, form, signature)
+	}
+	return err
 }
 
 // firstTwilioAlert marks the alert sid as counted for twilioAlertRepeatsFor, and reports

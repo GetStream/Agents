@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -24,7 +23,9 @@ class SkillRequest:
             have one each, so editing either leaves the other alone.
         description (str): The one line the fast model sees.
         instructions (str): The full prompt, which only the subagent sees.
-        name (str): How the config names it, which is unique among that config's own skills.
+        name (str): How the config names it, which is unique among that config's own skills. At most 255 characters,
+            none of them / or \\ or a control character, and not starting with . or -, since it names the skill's folder in
+            the sandbox.
         capture_video (bool | Unset): Capture task-scoped visual evidence before reasoning.
         deadline_ms (int | Unset): How long the work may run before it is abandoned. Zero is the default.
         files (SkillRequestFiles | Unset): The rest of the skill's folder beside SKILL.md, each file's text by its path

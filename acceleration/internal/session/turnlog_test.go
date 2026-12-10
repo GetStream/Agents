@@ -313,7 +313,7 @@ func (s *SessionSuite) TestATypedTurnIsLoggedWithWhoAskedAndWhereFrom() {
 	s.manager.turnLogger, s.manager.turnGrace = slog.New(slog.NewJSONHandler(lines, nil)), time.Millisecond
 
 	opened := routing.WithClient(s.ctx, routing.Client{Address: "198.51.100.4", UserAgent: "dashboard"})
-	created, err := s.manager.Create(opened, Spec{CustomerID: "1234", Text: true, LLMTarget: "en-low-latency",
+	created, err := s.manager.Create(opened, Spec{Origin: OriginBackend, CustomerID: "1234", Text: true, LLMTarget: "en-low-latency",
 		Attribution: routing.Attribution{OrganizationID: "5678", OrganizationTier: "free", APIKey: "key-1", CallerKind: "server"}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = created.Close() })

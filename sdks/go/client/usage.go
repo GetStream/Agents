@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+
+	"github.com/GetStream/agents-go/stream"
 )
 
 // What the router answers a backend with about money: what the request cost, and what its
@@ -72,8 +74,9 @@ func WithBalanceWarning(warned func(BalanceWarning)) Option {
 	return func(w *watcher) { w.warned = warned }
 }
 
-// WithLogger is where the client logs a balance warning nobody asked to be called for. Nil, as
-// without it, is slog.Default().
+// WithLogger is where the client logs: a balance warning nobody asked to be called for, and
+// what RunDispatch does with the app's tools. Nil, as without it, is slog.Default();
+// WithLogger(slog.New(slog.DiscardHandler)) logs nothing.
 func WithLogger(logger *slog.Logger) Option {
 	return func(w *watcher) { w.logger = logger }
 }
@@ -98,7 +101,7 @@ func (w *watcher) transport(base *http.Client) *http.Client {
 	}
 	next := wrapped.Transport
 	if next == nil {
-		next = http.DefaultTransport
+		next = stream.DefaultTransport()
 	}
 	wrapped.Transport = watched{next: next, watcher: w}
 	return wrapped

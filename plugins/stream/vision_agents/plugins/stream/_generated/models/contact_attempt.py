@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.call_outcome import CallOutcome
 from ..types import UNSET, Unset
@@ -20,9 +19,9 @@ class ContactAttempt:
     Attributes:
         attempt (int): Which attempt of the sequence, from 1.
         dial (int): 1, or 2 for the second call of a double dial.
-        result (str): Why the dial placed no call: invalid_number, refused, deferred, paused or not_placed (the router
-            stopped before the call went out). voicemail for a call an answering machine took. Empty for any other call,
-            whose end call_outcome says.
+        result (str): Why the dial placed no call: invalid_number, refused, deferred, paused, not_placed (the router
+            stopped before the call went out) or dial_failed (it failed before anything rang, and is tried again shortly).
+            voicemail for a call an answering machine took. Empty for any other call, whose end call_outcome says.
         started_at (datetime.datetime):
         call_id (str | Unset):
         call_outcome (CallOutcome | Unset): How a placed call ended.

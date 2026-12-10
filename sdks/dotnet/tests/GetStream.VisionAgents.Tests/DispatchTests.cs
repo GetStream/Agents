@@ -53,6 +53,30 @@ public sealed class DispatchTests
     }
 
     [Fact]
+    public async Task TheWorkersSocketCarriesItsTokenInTheSubprotocolAndItsKeyInTheQuery()
+    {
+        await using var router = await TestRouter.StartAsync();
+        router.OnSocket("/v1/dispatch", async peer =>
+        {
+            await peer.SendAsync(new { type = "ready", worker_id = "worker-1" });
+            await peer.CloseAsync();
+        });
+        using var client = new VisionAgentsClient(new VisionAgentsOptions { Url = router.Url, ApiKey = "key", ApiSecret = Fixtures.Secret });
+        var dispatch = new Dispatch(new DispatchOptions { Client = client });
+        dispatch.WaitForCall(_ => Task.CompletedTask);
+
+        await dispatch.RunAsync(TestContext.Current.CancellationToken);
+
+        var seen = router.Only("GET", "/v1/dispatch");
+        Assert.Equal("key", seen.Query["api_key"]);
+        var offered = seen.Headers["Sec-WebSocket-Protocol"].Split(',', StringSplitOptions.TrimEntries);
+        Assert.Equal("stream-agents.v1", offered[0]);
+        Assert.StartsWith("stream-auth.", offered[1]);
+        var claims = Fixtures.Claims("Bearer " + offered[1]["stream-auth.".Length..]);
+        Assert.Equal("server", claims.Text("kind"));
+    }
+
+    [Fact]
     public async Task AMessageNoHandlerAnswersIsDoneWithAnError()
     {
         await using var router = await TestRouter.StartAsync();
@@ -122,8 +146,9 @@ public sealed class DispatchTests
         Assert.Equal("r1", response.Id);
         var seen = router.Only("POST", "/v1/agents/sessions/s1/responses");
         Assert.Equal(("what does it cost?", "req-1"), (seen.Body.Text("text"), seen.Body.Text("request_id")));
-        Assert.Equal(("ada", "server"), (seen.Headers["X-Stream-User-Id"], seen.Headers["Stream-Auth-Type"]));
-        Assert.True(Fixtures.Claims(seen.Headers["Authorization"])["server"]!.GetValue<bool>());
+        var claims = Fixtures.Claims(seen.Headers["Authorization"]);
+        Assert.Equal(("ada", "server"), (claims.Text("user_id"), claims.Text("kind")));
+        Assert.Equal("key", seen.Query["api_key"]);
     }
 
     [Fact]
@@ -242,10 +267,10 @@ public sealed class DispatchTests
 
         var seen = router.Only("POST", "/v1/agents/sessions/s1/responses");
         Assert.Matches("^[0-9a-f]{32}$", seen.Body.Text("request_id"));
-        Assert.Equal("ada", seen.Headers["X-Stream-User-Id"]);
         var claims = Fixtures.Claims(seen.Headers["Authorization"]);
-        Assert.True(claims["server"]!.GetValue<bool>());
-        Assert.Null(claims["user_id"]);
+        Assert.Equal("server", claims.Text("kind"));
+        Assert.Equal("ada", claims.Text("user_id"));
+        Assert.Equal("key", seen.Query["api_key"]);
     }
 
     [Fact]
@@ -425,28 +450,54 @@ public sealed class DispatchTests
         {
             await peer.SendAsync(new { type = "ready", worker_id = "worker-1" });
             declared = await peer.ReceiveAsync("host_tools");
-            await peer.SendAsync(new { type = "hosting", agent_id = "stream-support" });
+            await peer.SendAsync(new { type = "hosting", every_agent = true });
             await peer.SendAsync(new { type = "tool_call", id = "call-1", session_id = "s", name = "investigate_sdk", arguments = """{"sdk":"android"}""" });
             answered.Add(await peer.ReceiveAsync("tool_result"));
             await peer.SendAsync(new { type = "tool_call", id = "call-2", session_id = "s", name = "delete_everything", arguments = "{}" });
             answered.Add(await peer.ReceiveAsync("tool_result"));
         });
         using var client = Fixtures.Client(router);
-        var agent = client.Agent("stream-support");
-        agent.Tools.Register<Investigation, string>("investigate_sdk", "Read SDK source",
+        client.Tools.Register<Investigation, string>("investigate_sdk", "Read SDK source",
             (investigation, _) => Task.FromResult("read " + investigation.Sdk));
-        var dispatch = new Dispatch(new DispatchOptions { Client = client }).Host(agent, TimeSpan.FromMinutes(1));
+        var dispatch = new Dispatch(new DispatchOptions { Client = client }).Host(client, TimeSpan.FromMinutes(1));
 
         await dispatch.RunAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal("", router.Only("GET", "/v1/dispatch").Query["handles"]);
-        Assert.Equal(("stream-support", 60000), (declared.Text("agent_id"), declared!["timeout_ms"]!.GetValue<int>()));
+        Assert.True(declared!["every_agent"]!.GetValue<bool>());
+        Assert.False(declared.ContainsKey("agent_id"));
+        Assert.Equal(60000, declared["timeout_ms"]!.GetValue<int>());
         var tool = Assert.Single(declared["tools"]!.AsArray())!;
         Assert.Equal(("investigate_sdk", "Read SDK source"), (tool["name"]!.GetValue<string>(), tool["description"]!.GetValue<string>()));
         Assert.NotNull(tool["parameters"]!["properties"]!["sdk"]);
         Assert.Equal(("call-1", "read android"), (answered[0].Text("id"), answered[0].Text("output")));
         Assert.Equal(("call-2", "this worker does not run delete_everything"), (answered[1].Text("id"), answered[1].Text("error")));
         Assert.Equal(0, dispatch.Active);
+    }
+
+    [Fact]
+    public async Task RunDispatchHostsTheClientsToolsForEveryAgent()
+    {
+        await using var router = await TestRouter.StartAsync();
+        JsonObject? declared = null;
+        JsonObject? answered = null;
+        router.OnSocket("/v1/dispatch", async peer =>
+        {
+            await peer.SendAsync(new { type = "ready", worker_id = "worker-1" });
+            declared = await peer.ReceiveAsync("host_tools");
+            await peer.SendAsync(new { type = "tool_call", id = "call-1", session_id = "s", name = "investigate_sdk", arguments = """{"sdk":"ios"}""" });
+            answered = await peer.ReceiveAsync("tool_result");
+        });
+        using var client = Fixtures.Client(router);
+        client.Tools.Register<Investigation, string>("investigate_sdk", "Read SDK source",
+            (investigation, _) => Task.FromResult("read " + investigation.Sdk));
+
+        await client.RunDispatchAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("", router.Only("GET", "/v1/dispatch").Query["handles"]);
+        Assert.True(declared!["every_agent"]!.GetValue<bool>());
+        Assert.Equal("investigate_sdk", Assert.Single(declared["tools"]!.AsArray())!["name"]!.GetValue<string>());
+        Assert.Equal(("call-1", "read ios"), (answered.Text("id"), answered.Text("output")));
     }
 
     [Fact]
@@ -479,10 +530,9 @@ public sealed class DispatchTests
             }
         });
         using var client = Fixtures.Client(router);
-        var agent = client.Agent("stream-support");
-        agent.Tools.Register<Investigation, string>("investigate_sdk", "Read SDK source", (_, _) => Task.FromResult(""));
+        client.Tools.Register<Investigation, string>("investigate_sdk", "Read SDK source", (_, _) => Task.FromResult(""));
         var dispatch = new Dispatch(new DispatchOptions { Client = client }) { FirstRetry = TimeSpan.FromMilliseconds(10) }
-            .Host(agent);
+            .Host(client);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
         var running = dispatch.RunAsync(stop.Token);
@@ -491,7 +541,7 @@ public sealed class DispatchTests
         await running.WaitAsync(TestRouter.Patience, TestContext.Current.CancellationToken);
 
         Assert.Equal("worker-3", dispatch.WorkerId);
-        Assert.Equal(["stream-support", "stream-support", "stream-support"], hosted.Select(frame => frame.Text("agent_id")));
+        Assert.Equal([true, true, true], hosted.Select(frame => frame["every_agent"]!.GetValue<bool>()));
         Assert.Equal(0, hosted.First()["timeout_ms"]!.GetValue<int>());
     }
 
@@ -503,16 +553,15 @@ public sealed class DispatchTests
         {
             await peer.SendAsync(new { type = "ready", worker_id = "worker-1" });
             await peer.ReceiveAsync("host_tools");
-            await peer.SendAsync(new { type = "hosting_refused", agent_id = "stream-support", reason = "hosting no tools is not hosting" });
+            await peer.SendAsync(new { type = "hosting_refused", reason = "hosting no tools is not hosting" });
             await peer.Closed;
         });
         using var client = Fixtures.Client(router);
-        var dispatch = new Dispatch(new DispatchOptions { Client = client }).Host(client.Agent("stream-support"));
+        var dispatch = new Dispatch(new DispatchOptions { Client = client }).Host(client);
 
         var refused = await Assert.ThrowsAsync<InvalidOperationException>(
             () => dispatch.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TestRouter.Patience, TestContext.Current.CancellationToken));
 
-        Assert.Contains("stream-support", refused.Message);
         Assert.Contains("hosting no tools is not hosting", refused.Message);
     }
 

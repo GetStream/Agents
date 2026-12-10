@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.knowledge_document_state import KnowledgeDocumentState
 from ..types import UNSET, Unset
@@ -29,20 +28,28 @@ class IndexedKnowledgeDocument:
             spreadsheet.
         passages (int): How many passages it was last cut into. A file uploaded again keeps its old passages, which are
             still looked up, until the new file has been read. A document that is pending or failed can also count the
-            passages of the version before, so that deleting it removes every passage either version wrote.
+            passages of the version before, so that deleting it removes every passage either version wrote. An indexed one
+            whose file was still being read when newer text or a newer file replaced it can count more than it was cut into,
+            for the same reason, until it is written again.
         source (str): What the document was posted as, and what its passages are keyed by. Example: pricing.md.
         state (KnowledgeDocumentState): Where the document has got to. Pending is an uploaded file waiting to be read or
             being read, or posted text whose passages are being written; text that stays pending was cut off and is fixed by
-            posting it again. Failed is a file that could not be read, or posted text whose write stopped part way, and
-            error says why: the passages written before the failure can still be looked up, and posting the document again
-            or deleting it fixes it.
+            posting it again. Failed is a file that could not be read, posted text whose write stopped part way, a document
+            whose removal did not finish, or one whose passages a read of a removed document of its source may have written
+            over, and error says why: the passages still stored can be looked up, and posting or uploading the document
+            again or deleting it fixes it.
         updated_at (datetime.datetime): When it was last written.
-        error (str | Unset): Why the uploaded file could not be read, or why the passages of posted text could not all
-            be written, written for whoever sent it. Set while a read that failed is tried again, and once it has failed for
-            good.
+        error (str | Unset): Why the uploaded file could not be read, why the passages of posted text could not all be
+            written, that the document's removal did not finish, or that a read of a removed document of its source may have
+            written over its passages, written for whoever sent it. Set while a read that failed is tried again or the
+            file's passages are written again because another write or a removal met them, and once it has failed for good.
         text (str | Unset): The document as it was last posted, or as its file was read: Markdown, each page of a file
             opening with an <!-- page N --> comment. Only reading one document fills it in, and one written before its text
             was kept has none.
+        error_code (str | Unset): The code of the error. A caller can use it to select an action. It is a code of the
+            error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable.
+            unavailable means that the router could not read the document. The router reads it again. The field is absent
+            when error is absent. An older document can have error and no error_code.
     """
 
     bytes_: int
@@ -57,6 +64,7 @@ class IndexedKnowledgeDocument:
     updated_at: datetime.datetime
     error: str | Unset = UNSET
     text: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -84,6 +92,8 @@ class IndexedKnowledgeDocument:
 
         text = self.text
 
+        error_code = self.error_code
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -104,6 +114,8 @@ class IndexedKnowledgeDocument:
             field_dict["error"] = error
         if text is not UNSET:
             field_dict["text"] = text
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
 
         return field_dict
 
@@ -134,6 +146,8 @@ class IndexedKnowledgeDocument:
 
         text = d.pop("text", UNSET)
 
+        error_code = d.pop("error_code", UNSET)
+
         indexed_knowledge_document = cls(
             bytes_=bytes_,
             content_type=content_type,
@@ -147,6 +161,7 @@ class IndexedKnowledgeDocument:
             updated_at=updated_at,
             error=error,
             text=text,
+            error_code=error_code,
         )
 
         indexed_knowledge_document.additional_properties = d

@@ -79,7 +79,7 @@ func (s *ChannelSuite) variant(old, new string) error {
 func (s *ChannelSuite) TestAManifestWithOnlyAChannelBlockLoads() {
 	for _, id := range []string{"telegram", "linq"} {
 		m := s.load(id)
-		s.Empty(m.Sources, id)
+		s.Empty(m.ToolSources, id)
 		s.NotNil(m.Channel, id)
 	}
 	_, err := ParseManifest(minimal(baseChannel))
@@ -89,7 +89,7 @@ func (s *ChannelSuite) TestAManifestWithOnlyAChannelBlockLoads() {
 func (s *ChannelSuite) TestAManifestWithSourcesAndAChannelLoads() {
 	for _, id := range []string{"slack_bot", "whatsapp"} {
 		m := s.load(id)
-		s.NotEmpty(m.Sources, id)
+		s.NotEmpty(m.ToolSources, id)
 		s.NotNil(m.Channel, id)
 	}
 }
@@ -189,6 +189,24 @@ func (s *ChannelSuite) TestAReplyMayNameAnInput() {
 	s.Require().NoError(err)
 }
 
+func (s *ChannelSuite) TestAReplyURLCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n    optional: true\n" +
+		strings.Replace(baseChannel, "/messages", "/{workspace}/messages", 1)))
+	s.ErrorContains(err, "channel.reply.url: {workspace} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ChannelSuite) TestAReplyBodyCannotNameAnOptionalInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n    optional: true\n" +
+		strings.Replace(baseChannel, `      text: "{text}"`, `      text: "{text} {workspace}"`, 1)))
+	s.ErrorContains(err, "channel.reply.body.text: {workspace} is an optional input, and a connection made without it has no value here: remove optional or the placeholder")
+}
+
+func (s *ChannelSuite) TestAReplyBodyMayNameARequiredInput() {
+	_, err := ParseManifest(minimal("inputs:\n  - name: workspace\n    pattern: \"[a-z]+\"\n" +
+		strings.Replace(baseChannel, `      text: "{text}"`, `      text: "{text} {workspace}"`, 1)))
+	s.NoError(err)
+}
+
 func (s *ChannelSuite) TestTheReplyTextIsNotInTheURL() {
 	err := s.variant("/messages", "/{text}")
 	s.ErrorContains(err, "channel.reply.url: {text} goes in the body, not the URL")
@@ -209,6 +227,26 @@ func (s *ChannelSuite) TestAnInputCannotShareAReplyValuesName() {
 func (s *ChannelSuite) TestAReplyBodyHoldsOnlyStringsObjectsAndLists() {
 	err := s.variant(`text: "{text}"`, "text: \"{text}\"\n      silent: true")
 	s.ErrorContains(err, "channel.reply.body.silent: is bool; a body holds strings, objects and lists")
+}
+
+// A reply's flags are JSON booleans at the top of the body, over a key of the same name. They
+// are the ones the reply is given (the latest revision's), not the pinned manifest's own.
+func (s *ChannelSuite) TestAReplySetsTheFlagsItIsGivenAtTheTopOfTheBody() {
+	m, err := ParseManifest(minimal(strings.Replace(baseChannel, `      text: "{text}"`,
+		"      text: \"{text}\"\n      preview: \"yes\"\n    flags:\n      pinned_only: true", 1)))
+	s.Require().NoError(err)
+	resolved, err := m.Resolve("oauth2_code", nil, nil)
+	s.Require().NoError(err)
+	values := ReplyValues{Text: "hi https://example.com", ThreadParts: map[string]string{"chat": "c1"}}
+
+	_, pinned, err := resolved.Reply(values)
+	s.Require().NoError(err)
+	values.Flags = map[string]bool{"preview": false, "silent": true}
+	_, latest, err := resolved.Reply(values)
+	s.Require().NoError(err)
+
+	s.JSONEq(`{"text":"hi https://example.com","preview":"yes"}`, string(pinned))
+	s.JSONEq(`{"text":"hi https://example.com","preview":false,"silent":true}`, string(latest))
 }
 
 func (s *ChannelSuite) TestAVerifierParameterItsKindDoesNotReadIsRefused() {
@@ -281,9 +319,72 @@ func (s *ChannelSuite) TestAHandshakeNeedsAProviderAppSecret() {
 	s.ErrorContains(err, "channel.handshake: needs a provider_app secret")
 }
 
+// AI-2915: provider_app names the fields of the customer's own provider app, which only a
+// channel verified with a provider_app secret has: each of its four fields is refused on a
+// manifest with no channel and on one verified with the operator's secret.
+func (s *ChannelSuite) TestProviderAppTextNeedsAProviderAppSecret() {
+	s.Require().NoError(s.variant("channel:\n", "provider_app:\n  id_label: App ID\n  secret_label: App Secret\nchannel:\n"))
+	operator := "client:\n  env: EXAMPLE\n" + strings.Replace(baseChannel, "secret: provider_app", "secret: operator", 1)
+	s.Require().NoError(func() error { _, err := ParseManifest(minimal(operator)); return err }())
+
+	for _, field := range []string{"id_label", "id_description", "secret_label", "secret_description"} {
+		text := "provider_app:\n  " + field + ": Some text\n"
+		for name, rest := range map[string]string{"no channel": "", "an operator's secret": operator} {
+			_, err := ParseManifest(minimal(text + rest))
+			s.ErrorContains(err, "provider_app: names a provider app, which only a channel.verifier.secret provider_app has", field+", "+name)
+		}
+	}
+}
+
 // hubQuery is a hub_challenge handshake's query (PubSubHubbub 0.3, 6.2.1; Meta's webhooks).
 func hubQuery(mode, token, challenge string) url.Values {
 	return url.Values{"hub.mode": {mode}, "hub.verify_token": {token}, "hub.challenge": {challenge}}
+}
+
+func (s *ChannelSuite) TestAChannelVerifiedWithTheProviderAppsSecretReadsItsEvents() {
+	s.True(s.load("slack_bot").ReadsProviderAppEvents())
+}
+
+// The WhatsApp fixture is verified with the operator's secret and lists only the operator's
+// client, so no customer's app has events for it.
+func (s *ChannelSuite) TestAChannelOnTheOperatorsSecretReadsNoProviderAppsEvents() {
+	s.False(s.load("whatsapp").ReadsProviderAppEvents())
+}
+
+func (s *ChannelSuite) TestAChannelOnTheOperatorsSecretReadsAProviderAppsEventsWhenACustomerMayRegisterItsClient() {
+	m := s.load("whatsapp")
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientCustomer}
+
+	s.True(m.ReadsProviderAppEvents())
+	s.True(ResolvedManifest{Channel: m.Channel, Client: m.Client}.ReadsProviderAppEvents(), "a resolved manifest reads as the one it came from")
+}
+
+// A managed app needs a channel on the provider app's secret (whyNotManaged in internal/api
+// checks it), so setting managed changes nothing here.
+func (s *ChannelSuite) TestAChannelOnTheOperatorsSecretReadsNoProviderAppsEventsForAManagedClientAlone() {
+	m := s.load("whatsapp")
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientManaged}
+
+	s.False(m.ReadsProviderAppEvents())
+}
+
+func (s *ChannelSuite) TestAManifestWithoutAChannelReadsNoProviderAppsEvents() {
+	m := s.load("github")
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientCustomer}
+
+	s.Nil(m.Channel)
+	s.False(m.ReadsProviderAppEvents())
+	s.False(ResolvedManifest{Client: m.Client}.ReadsProviderAppEvents())
+}
+
+// A stored revision is read without Validate, so a secret source a later build added reaches
+// this code; it reads no provider app's events.
+func (s *ChannelSuite) TestAnUnknownSecretSourceReadsNoProviderAppsEvents() {
+	m := s.load("whatsapp")
+	m.Channel.Verifier.Secret = "a_later_source"
+	m.Client.Registration = []ClientRegistrationMethod{ClientOperator, ClientCustomer}
+
+	s.False(m.ReadsProviderAppEvents())
 }
 
 // AI-879: the challenge is echoed only for subscribe, the URL's own verify token, and digits.
@@ -619,6 +720,29 @@ func (s *ChannelSuite) TestAlsoReadsAnotherKindByItsOwnText() {
 	}
 }
 
+// A message skipped only for its kind, such as a voice note or a photo with no caption, is in
+// Unread with who wrote it and where, since the bridge moves the reply window on it. Defects
+// caught: such a message lost, so the window stays closed; one with no author, one skip_if_present
+// leaves out, or one whose author cannot be read counted as the person writing; and an author
+// that cannot be read failing the delivery.
+func (s *ChannelSuite) TestAMessageSkippedForItsKindIsUnreadWithWhoWroteIt() {
+	m, err := ParseManifest(minimal(strings.Replace(baseChannel, "text: $.text", captioned+"\n    skip_if_present:\n      - $.echo", 1)))
+	s.Require().NoError(err)
+	person := InboundMessage{ConnectorID: m.ID, ThreadKey: "c", AuthorID: "u", ProviderMessageID: "1"}
+	for message, unread := range map[string][]InboundMessage{
+		`"from":"u","type":"audio","audio":{"id":"9"}`:            {person},
+		`"from":"u","type":"image","image":{"id":"9"}`:            {person},
+		`"from":"u","type":"text","text":"hi"`:                    nil,
+		`"type":"audio"`:                                          nil,
+		`"from":"u","type":"audio","echo":true`:                   nil,
+		`"from":{"number":"u"},"type":"audio","audio":{"id":"9"}`: nil,
+	} {
+		read, err := m.Channel.Read(m.ID, []byte(`{"chat":"c","id":"1",`+message+`}`))
+		s.Require().NoError(err, message)
+		s.Equal(unread, read.Unread, message)
+	}
+}
+
 // The first also entry whose match a message has reads it; one after it is not tried, even
 // when the first finds no text.
 func (s *ChannelSuite) TestTheFirstAlsoEntryThatMatchesReadsTheMessage() {
@@ -717,6 +841,33 @@ func (s *ChannelSuite) TestAlsoIsCheckedWhenTheManifestIsParsed() {
 	s.ErrorContains(err, `channel.messages.also[0].text: "$.other[*].image.caption"`, "a text outside the message each binds")
 	_, err = ParseManifest(minimal(in("$.messages[*].image.caption")))
 	s.NoError(err)
+}
+
+// A kind that requires an input is read on every connection, and says which input it requires,
+// so only a connection with a value for it takes the message; a text message, read by match,
+// requires none. A requires that names no input of the manifest is refused when it is parsed.
+// Defect caught: a tap on a template's button taken on a line that sends no templates.
+func (s *ChannelSuite) TestAnAlsoKindThatRequiresAnInputIsTakenOnlyByAConnectionWithIt() {
+	inputs := "inputs:\n  - name: account\n    pattern: \"[0-9]+\"\n    optional: true\n"
+	m, err := ParseManifest(minimal(inputs + strings.Replace(baseChannel, "text: $.text", captioned+"\n        requires: account", 1)))
+	s.Require().NoError(err)
+
+	read, err := m.Channel.Read(m.ID, []byte(`{"chat":"c","from":"u","id":"1","type":"image","image":{"caption":"Is this chipped?"}}`))
+	s.Require().NoError(err)
+	s.Require().Len(read.Messages, 1)
+	photo := read.Messages[0]
+	s.Equal("Is this chipped?", photo.Text)
+	s.True(photo.TakenBy(map[string]string{"account": "1"}))
+	s.False(photo.TakenBy(map[string]string{}))
+	s.False(photo.TakenBy(map[string]string{"account": ""}))
+
+	read, err = m.Channel.Read(m.ID, []byte(`{"chat":"c","from":"u","id":"2","type":"text","text":"hi"}`))
+	s.Require().NoError(err)
+	s.Require().Len(read.Messages, 1)
+	s.True(read.Messages[0].TakenBy(map[string]string{}))
+
+	_, err = ParseManifest(minimal(inputs + strings.Replace(baseChannel, "text: $.text", captioned+"\n        requires: other", 1)))
+	s.ErrorContains(err, `channel.messages.also[0].requires: "other" is not one of the manifest's inputs`)
 }
 
 func (s *ChannelSuite) TestABlockWithOnlyAlsoIsNotZero() {

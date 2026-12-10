@@ -52,6 +52,7 @@ type ConnectorLoginSuite struct {
 }
 
 func TestConnectorLoginSuite(t *testing.T) {
+	t.Parallel()
 	suite.Run(t, new(ConnectorLoginSuite))
 }
 
@@ -177,6 +178,21 @@ func (s *ConnectorLoginSuite) TestALoginOpensTheBindingOnlyForTheConsentItBegan(
 	s.Error(ungranted, "a tool the grant does not name")
 }
 
+// TestACallWaitingForALoginIsReportedAsRefused: until the person logs in, the router answers the
+// call with the login and sends nothing. The agent's line must log it as refused, not as a call
+// that worked, and with the answer's status only, since its message is for the model.
+func (s *ConnectorLoginSuite) TestACallWaitingForALoginIsReportedAsRefused() {
+	s.begun = Consent{ConnectionID: s.pending("alice", "primary"), AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+
+	said, report, err := s.reported(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Contains(said, `"status":"authorization_required"`)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: authorizationRequired, Refused: true}, report)
+}
+
 // TestALoginTheConversationCannotShowIsNotAskedFor: with no reply to show it on, the model is
 // told the binding is not available rather than that a button was shown.
 func (s *ConnectorLoginSuite) TestALoginTheConversationCannotShowIsNotAskedFor() {
@@ -236,6 +252,58 @@ func (s *ConnectorLoginSuite) TestALoginWithNoneChosenOpensOnAnAccountConnectedO
 	s.Empty(s.shown, "no button shown")
 }
 
+func (s *ConnectorLoginSuite) TestACallToolWithoutAToolsNameIsToldToTheModelInItsWords() {
+	s.begun = Consent{ConnectionID: "unused", AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	s.connection("alice", "primary")
+
+	_, err = s.call(d, "crm__call_tool", `{"arguments":{}}`)
+
+	s.Equal("session: crm__call_tool needs the name of the tool to run", harness.ToolFailure(err))
+}
+
+func (s *ConnectorLoginSuite) TestALoginWhoseEndpointIsRefusedLogsWhy() {
+	manager := s.managerWith(fixtureRequestTimeout)
+	var logged bytes.Buffer
+	manager.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	d, _, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.consents = func(context.Context, ConsentRequest) (Consent, error) {
+		return Consent{}, &core.EndpointError{Endpoint: "https://crm.example/token", Err: errors.New("the test's reason")}
+	}
+
+	said, _ := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.NotContains(said, "the test's reason")
+	s.Contains(logged.String(), "that resolves: the test's reason")
+}
+
+// refusedWithReason is an error whose message quotes the provider and whose log text is the
+// router's own, as an api.APIError with a reason is.
+type refusedWithReason struct{}
+
+func (refusedWithReason) Error() string      { return "the provider said: secret-from-the-provider" }
+func (refusedWithReason) LoggedText() string { return "the router's own reason" }
+
+func (s *ConnectorLoginSuite) TestAChatConsentRefusedWithAReasonLogsTheReasonNotTheMessage() {
+	manager := s.managerWith(fixtureRequestTimeout)
+	var logged bytes.Buffer
+	manager.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	d, _, _, err := s.attachWithConsentsOn(manager, s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+	d.logins.consents = func(context.Context, ConsentRequest) (Consent, error) {
+		return Consent{}, refusedWithReason{}
+	}
+
+	s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Contains(logged.String(), "could not begin a consent in the conversation")
+	s.Contains(logged.String(), "connector=crm")
+	s.Contains(logged.String(), "the router's own reason")
+	s.NotContains(logged.String(), "secret-from-the-provider")
+}
+
 // TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts: with two connected, which one
 // the session uses is the person's to say, so the login asks rather than picks.
 func (s *ConnectorLoginSuite) TestALoginWithNoneChosenStillAsksWhenTheCallerHasTwoAccounts() {
@@ -264,7 +332,9 @@ func (s *ConnectorLoginSuite) TestAReconnectFinishedWithoutAHandBackIsPickedUpOn
 	s.Require().NoError(err)
 	s.Require().Contains(asked, `"status":"authorization_required"`)
 
-	s.setState(stale, func(state *core.CredentialState) { state.Status = store.ConnectionConnected })
+	s.setState(stale, func(state *core.CredentialState) {
+		state.Status, state.ConnectedAt = store.ConnectionConnected, time.Now().UTC()
+	})
 	said, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
 
 	s.Require().NoError(err)
@@ -436,7 +506,7 @@ func (s *ConnectorLoginSuite) TestAConnectionOnAnOutdatedRevisionStillOpens() {
 // seedCRM seeds the test's connector as a built-in at revision, with more manifest YAML in
 // extra, as a router start with that file does.
 func (s *ConnectorLoginSuite) seedCRM(revision int, extra string) {
-	s.Require().NoError(s.store.SeedConnectorDefinitions(s.ctx,
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx,
 		fstest.MapFS{s.connectorID + ".yaml": {Data: []byte(s.crmManifest(s.connectorID, revision) + extra)}}))
 }
 
@@ -628,7 +698,7 @@ func (s *ConnectorLoginSuite) TestABindingALoginOpensAuditsWithTheSession() {
 	s.False(opened, "the provider refused the token")
 	var rows []store.ConnectorAuditEvent
 	s.Require().Eventually(func() bool {
-		rows, err = s.store.ConnectorAuditEvents(s.ctx, s.customerID, store.AuditFilter{ConnectionID: mine})
+		rows, err = s.store.ConnectorAuditEvents.Select(s.ctx, s.customerID, store.AuditFilter{ConnectionID: mine})
 		return err == nil && len(rows) == 1
 	}, 5*time.Second, 20*time.Millisecond)
 	s.Equal(store.AuditGrantRevoked, rows[0].Action)
@@ -657,7 +727,7 @@ func (s *ConnectorLoginSuite) TestAnIncognitoSessionIsOfferedNoLogin() {
 // invocations is connection's call log, once it holds count rows and a moment more.
 func (s *ConnectorLoginSuite) invocations(connection string, count int) []store.ConnectorInvocation {
 	fetch := func() ([]store.ConnectorInvocation, error) {
-		return s.store.ConnectorInvocations(s.ctx, s.customerID, connection, 0, nil)
+		return s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: connection, Limit: 0, After: nil})
 	}
 	read := func() []store.ConnectorInvocation {
 		rows, err := fetch()
@@ -684,7 +754,7 @@ func (s *connectorFixture) pending(user, account string) string {
 		CustomerID: s.customerID, ConnectorID: s.connectorID, DefinitionRevision: s.revision,
 		OwnerType: store.OwnerUser, OwnerID: user, AuthScheme: bearer.Name, Inputs: map[string]string{"account": account},
 	}
-	s.Require().NoError(s.store.CreateConnectorConnection(s.ctx, s.registry, connection))
+	s.Require().NoError(s.store.ConnectorConnections.Insert(s.ctx, s.registry, connection))
 	return connection.ID
 }
 
@@ -694,7 +764,7 @@ func (s *ConnectorLoginSuite) noneConnection(user, account string) string {
 		CustomerID: s.customerID, ConnectorID: s.connectorID, DefinitionRevision: s.revision,
 		OwnerType: store.OwnerUser, OwnerID: user, AuthScheme: none.Name, Inputs: map[string]string{"account": account},
 	}
-	s.Require().NoError(s.store.CreateConnectorConnection(s.ctx, s.registry, connection))
+	s.Require().NoError(s.store.ConnectorConnections.Insert(s.ctx, s.registry, connection))
 	stored, _, err := none.New().Complete(s.ctx, core.CompleteInput{})
 	s.Require().NoError(err)
 	s.setState(connection.ID, func(state *core.CredentialState) {
@@ -703,12 +773,13 @@ func (s *ConnectorLoginSuite) noneConnection(user, account string) string {
 	return connection.ID
 }
 
-// connect is a consent finishing on id: account's token stored, the connection connected.
+// connect is a consent finishing on id: account's token stored, the connection connected, the
+// grant begun now (api/authorizations.go names it; the credential store stamps nothing).
 func (s *connectorFixture) connect(id, account string) {
 	stored, _, err := bearer.New().Complete(s.ctx, core.CompleteInput{Supplied: map[string]string{bearer.SuppliedToken: tokenOf(account)}})
 	s.Require().NoError(err)
 	s.setState(id, func(state *core.CredentialState) {
-		state.Credentials, state.Status = stored, store.ConnectionConnected
+		state.Credentials, state.Status, state.ConnectedAt = stored, store.ConnectionConnected, time.Now().UTC()
 	})
 }
 
@@ -751,12 +822,19 @@ func (s *ConnectorLoginSuite) persisted(spec Spec) Spec {
 
 // The consent is shown on the call's own step and the call waits. Once the person connects, it
 // runs on their account and answers as though they had been connected all along.
+//
+// This is the hand-back of a consent finished on this router. The waiting call also reads its
+// connection every LoginPoll, and a read between connect and loginFinished would open the
+// binding first and leave loginFinished nothing to hand, so the poll is set past the test. The
+// poll's own path is TestALoginFinishedOnAnotherRouterIsPickedUpWhileTheCallWaits.
 func (s *ConnectorLoginSuite) TestACallWaitsForTheLoginOnItsStepAndRunsOnceConnected() {
 	mine := s.pending("alice", "primary")
 	expires := time.Now().Add(10 * time.Minute).UTC()
 	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", LaunchURL: "https://router.example/launch/attempt-alice",
 		HandoffToken: "handoff-alice", Name: "CRM", ExpiresAt: expires}
-	d := s.held()
+	manager := s.managerWith(fixtureRequestTimeout)
+	manager.options.Connectors.LoginPoll = time.Hour
+	d := s.heldOn(manager, s.config(s.chosen("crm", "whoami")))
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
@@ -794,9 +872,26 @@ func (s *ConnectorLoginSuite) TestADeclinedLoginEndsTheCallWithoutRunningIt() {
 	s.Contains(got.said, `"status":"declined"`)
 	s.Equal(persistent.AuthorizationDeclined, s.endedOf("call-1"))
 	never(s.T(), func() bool {
-		rows, err := s.store.ConnectorInvocations(s.ctx, s.customerID, mine, 0, nil)
+		rows, err := s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: mine, Limit: 0, After: nil})
 		return err != nil || len(rows) > 0
 	}, 300*time.Millisecond, 50*time.Millisecond, "nothing reached the provider")
+}
+
+// TestADeclinedLoginIsReportedWithItsStatusOnly: the line of a call the person declined says
+// "declined", not the message the model reads.
+func (s *ConnectorLoginSuite) TestADeclinedLoginIsReportedWithItsStatusOnly() {
+	mine := s.pending("alice", "primary")
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM", ExpiresAt: time.Now().Add(10 * time.Minute)}
+	d := s.held()
+	ctx, report := agent.WithToolReport(s.ctx)
+
+	answer := s.callInBackground(ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.True(d.declineLogin("call-1"))
+	got := s.answerOf(answer)
+
+	s.Require().NoError(got.err)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: persistent.AuthorizationDeclined, Refused: true}, *report)
 }
 
 // The provider refused, or the person came back as another account. The attempt is spent, so
@@ -888,7 +983,7 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolOpensWithTheOtherTools() {
 	s.connect(mine, "primary")
 	_, finished, handed := d.loginFinished(s.ctx, "attempt-alice", mine)
 	got := s.answerOf(answer)
-	drifted, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	drifted, report, err := s.reported(d, "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().NoError(err)
 	listed, err := s.call(d, "crm__list_tools", `{}`)
 	s.Require().NoError(err)
@@ -900,6 +995,8 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolOpensWithTheOtherTools() {
 	s.Equal("you said hi", got.said)
 	s.Equal(persistent.AuthorizationConnected, s.endedOf("call-1"))
 	s.JSONEq(configWhoami, drifted)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report,
+		"the left-out tool's call is logged as refused")
 	s.JSONEq(`{"tools":[{"name":"echo","description":"Answers with the note it was sent.",`+
 		`"input_schema":{"type":"object","properties":{"note":{"type":"string"}}}}],`+
 		`"left_out":[{"name":"whoami","message":"`+configWhy+`"}]}`, listed)
@@ -922,9 +1019,10 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolPickedUpWhileTheCallWaitsS
 
 	answer := s.callInBackground(s.ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.Require().Equal(3*time.Second, loginPoll)
 	s.connect(mine, "primary")
 	got := s.answerOf(answer)
-	time.Sleep(loginPoll + time.Second)
+	time.Sleep(testLoginPoll + 150*time.Millisecond)
 
 	s.Require().NoError(got.err)
 	s.JSONEq(configWhoami, got.said)
@@ -974,7 +1072,7 @@ func (s *ConnectorLoginSuite) TestAStoppedReplysCallNeverRunsOnALaterLogin() {
 	s.Require().NoError(got.err)
 	s.Contains(got.said, `"status":"stopped"`)
 	never(s.T(), func() bool {
-		rows, err := s.store.ConnectorInvocations(s.ctx, s.customerID, mine, 0, nil)
+		rows, err := s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: mine, Limit: 0, After: nil})
 		return err != nil || len(rows) > 0
 	}, 300*time.Millisecond, 50*time.Millisecond, "the stopped request never reached the provider")
 }

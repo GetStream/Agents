@@ -3,6 +3,10 @@
 // An agent here is configuration and function calling. The conversation itself — joining
 // the call, hearing the caller, answering and speaking — happens in the backend, and what
 // arrives here are the events saying so.
+//
+// Types written acceleration.* in this package's signatures come from the generated package
+// github.com/GetStream/agents-go/acceleration, which is part of this module.
+// Import that path to name or build them; there is no sdks/go/generated/... package.
 package agents
 
 import (
@@ -14,11 +18,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/client"
-	"github.com/GetStream/Vision-Agents/sdks/go/edge"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/acceleration"
+	"github.com/GetStream/agents-go/client"
+	"github.com/GetStream/agents-go/edge"
+	"github.com/GetStream/agents-go/stream"
+	"github.com/GetStream/agents-go/tools"
 )
 
 // UserKey is the memory filter key naming who the memories are about. Everything else in
@@ -183,7 +187,7 @@ type SessionOptions struct {
 	// are searched, so the opening question makes a reasonable title.
 	Title       string
 	Description string
-	// ProjectID groups conversations, and is carried as a cost label too.
+	// ProjectID groups conversations, and is a cost label too when a backend names it.
 	ProjectID string
 	// Custom is anything of the caller's own worth remembering about the conversation, which
 	// a later query can match on.
@@ -374,8 +378,10 @@ func memoryOf(filter map[string]string) *acceleration.SessionMemory {
 	narrowing := map[string]string{}
 	for key, value := range filter {
 		if key == UserKey {
-			user := value
-			memory.UserId = &user
+			if value != "" {
+				user := value
+				memory.UserId, memory.Enabled = &user, true
+			}
 			continue
 		}
 		narrowing[key] = value

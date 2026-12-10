@@ -9,6 +9,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy/policytest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 )
@@ -38,7 +39,7 @@ func sandboxSpec(owner routing.Owner, config sandbox.Config) Spec {
 	id := "runtime-" + uuid.NewString()
 	attribution := owner.Attribution
 	attribution.SessionID = id
-	return Spec{ID: id, CustomerID: owner.CustomerID, Sandbox: daytonaProvider, SandboxOptions: config, Attribution: attribution}
+	return Spec{Origin: OriginBackend, ID: id, CustomerID: owner.CustomerID, Sandbox: daytonaProvider, SandboxOptions: config, Attribution: attribution}
 }
 
 func (s *RuntimeSuite) TestASessionsSandboxBeyondItsTierIsNotMade() {
@@ -67,8 +68,9 @@ func (s *RuntimeSuite) TestASessionsSandboxIsMadeWhileItsLimitsAreSlowToBeRead()
 	s.manager.options.SandboxLimits = money.Enforcer
 	stamp := uuid.NewString()
 	owner := routing.Owner{CustomerID: "app-" + stamp, Attribution: routing.Attribution{OrganizationID: "org-" + stamp}}
-	s.Require().NoError(money.Store.JoinOrganization(s.ctx, owner.CustomerID, owner.Attribution.OrganizationID))
-	money.Enforcer.Join(owner.CustomerID, owner.Attribution.OrganizationID, usage.DefaultTier)
+	s.Require().NoError(money.Store.Organizations.Ensure(s.ctx, owner.Attribution.OrganizationID))
+	s.Require().NoError(money.Store.Apps.Upsert(s.ctx, &store.App{ID: owner.CustomerID, OrganizationID: owner.Attribution.OrganizationID, Name: owner.CustomerID}))
+	money.Enforcer.Join(s.T().Context(), owner.CustomerID, owner.Attribution.OrganizationID)
 
 	box, err := s.manager.box(s.ctx, sandboxSpec(owner, sandbox.Config{}), nil)
 

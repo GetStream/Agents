@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 // RequestIDHeader names the request the router answered, which is what to quote to support
@@ -33,9 +33,9 @@ type RouterError struct {
 	// internal, unavailable and a few more. Empty when what answered was not the router, such
 	// as a proxy.
 	Type string
-	// Code is what went wrong, for a program to branch on: not_configured,
-	// validation_failed, server_side_only, session_not_found and others. More are added, so
-	// expect one this SDK has never heard of.
+	// Code is what went wrong. A program branches on it: not_configured, validation_failed,
+	// server_side_only, not_found and others. The router adds more codes, so expect a code
+	// that this SDK does not know.
 	Code string
 	// Message is what went wrong, for a person to read. When the answer was not the
 	// router's envelope it is the body as it arrived, or the status when there was none.
@@ -51,7 +51,8 @@ type RouterError struct {
 	// RetryAfter is how long the router asked to be given before the same request is sent
 	// again, read off its Retry-After, and zero when it sent none. A 429 for an end user's
 	// spent limit (user_limit_reached) or for too many runs at once (concurrency_limited)
-	// and a 503 spend_check_unavailable carry one. The SDK retries nothing itself.
+	// and a 503 spend_check_unavailable carry one. The SDK retries nothing itself, except a
+	// 403 wrong_region on DefaultURL, which it sends once more to the region the router names.
 	RetryAfter time.Duration
 
 	// opening is what Error says ahead of the operation: the package that asked, which is
@@ -142,6 +143,7 @@ func (e *RouterError) Unwrap() error { return e.cause }
 // refusedSocket is a WebSocket upgrade the router answered with a failure instead. The
 // dialler has already read the body, so this cannot block.
 func refusedSocket(response *http.Response, cause error) *RouterError {
+	defer func() { _ = response.Body.Close() }()
 	body, _ := io.ReadAll(response.Body)
 	refused := NewRouterError(response, body, "stream: the router refused the socket with "+response.Status,
 		"", cause.Error())

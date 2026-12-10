@@ -16,7 +16,6 @@ package urls
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -26,17 +25,24 @@ import (
 
 	"github.com/hibiken/asynq"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/urls/tasks"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/metered"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/search"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tasks/asynqbackend"
 )
 
 // TaskIndex is the task that reads one page into its knowledge base.
-const TaskIndex = "knowledge:url:index"
+const TaskIndex = urlstasks.TypeIndexURL
 
 const (
 	// defaultQueue keeps crawls off whatever else shares the broker.
@@ -44,12 +50,6 @@ const (
 	// againSuffix names the one read queued behind a read already under way, which may have
 	// fetched the page before the read was asked for again.
 	againSuffix = ":again"
-	// indexTimeout is past the crawler's own timeout, so a slow read fails as the
-	// crawler's error rather than as the task being cut off.
-	indexTimeout = 2 * time.Minute
-	// maxRetry is how many more times a read that failed is tried before the page is
-	// marked failed.
-	maxRetry = 3
 	// concurrency is how many pages are read at once.
 	concurrency = 4
 	// sweep is how often pages are looked over for one due a refresh, unless
@@ -60,14 +60,19 @@ const (
 	sweepBatch = 100
 )
 
-// Options configures a Service. All four dependencies are required: a page needs somewhere
-// to be recorded, a queue to be read from, somebody to read it and somewhere to put what
-// was read.
+// Options configures a Service. Either Tasks (preferred, shared internal/tasks runtime)
+// or Redis (standalone asynq backend for legacy integration tests) must be provided.
 type Options struct {
 	Store *store.Store
-	// Redis is the broker the reads are queued on.
+	// Tasks is the shared task manager (preferred). When set, Service registers no private
+	// worker or ticker; the caller wires urlstasks.Register onto the shared tasks.Registry.
+	Tasks tasks.Manager
+	// Redis is the broker used only when Tasks is nil (legacy standalone test setup).
 	Redis  asynq.RedisConnOpt
 	Reader search.Reader
+	// PublicURL checks a page's url when it is added and before each read. Nil is
+	// egress.ValidatePublicPageURL.
+	PublicURL func(ctx context.Context, raw string) error
 	// Knowledge is where what was read is written, each call recorded for the customer: under
 	// the key that asked for a read, or as the crawler's own work for a refresh.
 	Knowledge *metered.Knowledge
@@ -76,45 +81,39 @@ type Options struct {
 	// Limits bound how much larger a page's passages can be than the page, as the router's
 	// settings name them.
 	Limits ingest.Limits
-	// CheckInterval is how often the worker looks for reads that are due, and how long a
-	// failed one waits before it is tried again. Zero is asynq's defaults: a second between
-	// checks and exponential backoff between retries.
+	// CheckInterval is how often a standalone test worker looks for reads that are due.
 	CheckInterval time.Duration
-	// RefreshInterval is how often pages are looked over for one due a refresh. Zero is a
-	// minute.
+	// RefreshInterval is how often a standalone test worker looks for due refreshes.
 	RefreshInterval time.Duration
-	// Queue is the asynq queue the reads go through, "knowledge" when empty. Services
-	// sharing one Redis are kept apart by naming theirs differently.
+	// Queue overrides the queue prefix in standalone tests.
 	Queue  string
 	Logger *slog.Logger
 }
 
-// Service is the control plane for the pages a knowledge base is kept filled from, and the
-// worker that reads them.
+// Service is the control plane for the pages a knowledge base is kept filled from.
 type Service struct {
 	store     *store.Store
-	queue     *asynq.Client
-	tasks     *asynq.Inspector
-	queueName string
-	worker    *asynq.Server
+	tasks     tasks.Manager
+	owned     *asynqbackend.Backend
 	reader    search.Reader
+	publicURL func(ctx context.Context, raw string) error
 	knowledge *metered.Knowledge
 	chunkSize int
 	limits    ingest.Limits
 	sweep     time.Duration
 	logger    *slog.Logger
-	// stop ends the sweep, and swept is closed once it has. Both are nil until Start.
+	// stop ends the standalone refresh ticker when owned != nil.
 	stop  chan struct{}
 	swept chan struct{}
 }
 
-// New validates the options and returns a Service. Nothing is read until Start.
+// New validates the options and returns a Service.
 func New(options Options) (*Service, error) {
 	if options.Store == nil {
 		return nil, errors.New("urls: a store is required")
 	}
-	if options.Redis == nil {
-		return nil, errors.New("urls: a redis to queue the reads on is required")
+	if options.Tasks == nil && options.Redis == nil {
+		return nil, errors.New("urls: a task manager or redis to queue the reads on is required")
 	}
 	if options.Reader == nil {
 		return nil, errors.New("urls: something has to read the pages")
@@ -128,47 +127,67 @@ func New(options Options) (*Service, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	if options.Queue == "" {
-		options.Queue = defaultQueue
+	if options.PublicURL == nil {
+		options.PublicURL = egress.ValidatePublicPageURL
 	}
 
 	every := sweep
 	if options.RefreshInterval > 0 {
 		every = options.RefreshInterval
 	}
-	config := asynq.Config{
-		Concurrency: concurrency,
-		Queues:      map[string]int{options.Queue: 1},
-		LogLevel:    asynq.WarnLevel,
-	}
-	if interval := options.CheckInterval; interval > 0 {
-		config.TaskCheckInterval = interval
-		config.DelayedTaskCheckInterval = interval
-		config.RetryDelayFunc = func(int, error, *asynq.Task) time.Duration { return interval }
-	}
 
-	return &Service{
+	s := &Service{
 		store:     options.Store,
-		queue:     asynq.NewClient(options.Redis),
-		tasks:     asynq.NewInspector(options.Redis),
-		queueName: options.Queue,
-		worker:    asynq.NewServer(options.Redis, config),
+		tasks:     options.Tasks,
 		reader:    options.Reader,
+		publicURL: options.PublicURL,
 		knowledge: options.Knowledge,
 		chunkSize: options.ChunkSize,
 		limits:    options.Limits,
 		sweep:     every,
 		logger:    options.Logger,
-	}, nil
+	}
+
+	if s.tasks == nil {
+		reg := tasks.NewRegistry()
+		_ = urlstasks.Register(reg, urlstasks.Deps{Indexer: s})
+		cfg := config.Defaults().Async
+		cfg.Backend = config.AsyncBackendAsynq
+		cfg.Scope = config.AsyncScopeGlobal
+		cfg.Worker.Enabled = true
+		cfg.Worker.Queues = []string{string(tasks.QueueKnowledge)}
+		cfg.Worker.Concurrency = concurrency
+		cfg.Scheduler.Enabled = false
+		prefix := ""
+		if options.Queue != "" && options.Queue != defaultQueue {
+			prefix = options.Queue + ":"
+		}
+		backend, err := asynqbackend.New(asynqbackend.Options{
+			Config:        cfg,
+			Registry:      reg,
+			GlobalRedis:   options.Redis,
+			QueuePrefix:   prefix,
+			CheckInterval: options.CheckInterval,
+			Metrics:       tasks.NewMetrics(nil),
+			Logger:        options.Logger,
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.owned = backend
+		s.tasks = tasks.NewManager(backend)
+	}
+	return s, nil
 }
 
-// Start begins reading the pages that are queued, including any left from before a
-// restart: the queue is in Redis, so nothing asked for is lost with the process. It also
-// starts queuing the pages due a refresh.
+// Start starts the standalone worker if Service owns one. When wired onto the shared
+// asynqbackend.Runtime via Options.Tasks, Start is a no-op because the shared runtime owns
+// worker startup and periodic refresh scheduling.
 func (s *Service) Start() error {
-	mux := asynq.NewServeMux()
-	mux.HandleFunc(TaskIndex, s.process)
-	if err := s.worker.Start(mux); err != nil {
+	if s.owned == nil {
+		return nil
+	}
+	if err := s.owned.Start(context.Background()); err != nil {
 		return err
 	}
 	s.stop, s.swept = make(chan struct{}), make(chan struct{})
@@ -176,15 +195,16 @@ func (s *Service) Start() error {
 	return nil
 }
 
-// Close stops queuing refreshes, lets the reads in flight finish, then stops the worker and
-// the queue.
+// Close stops any standalone worker owned by Service.
 func (s *Service) Close() error {
 	if s.stop != nil {
 		close(s.stop)
 		<-s.swept
 	}
-	s.worker.Shutdown()
-	return errors.Join(s.tasks.Close(), s.queue.Close())
+	if s.owned != nil {
+		return s.owned.Close()
+	}
+	return nil
 }
 
 // Subscription is a page a knowledge base is to be kept filled from: the url, and what the
@@ -210,28 +230,36 @@ type Subscription struct {
 // subscription is the url and both would write the same passages anyway. That is what lets
 // a declaration of what an agent reads be applied again as it stands, without the caller
 // first working out which pages are new.
+//
+// A subscription the caller has to correct is refused with ErrRefused; any other error is
+// the store's or the queue's.
 func (s *Service) Add(ctx context.Context, customerID string, wanted Subscription) (store.KnowledgeURL, error) {
 	namespace := strings.TrimSpace(wanted.Namespace)
 	if namespace == "" {
-		return store.KnowledgeURL{}, stack.Wrap(errors.New("urls: a namespace is required, knowledge is never shared"))
+		return store.KnowledgeURL{}, stack.Wrap(refused{errors.New("urls: a namespace is required, knowledge is never shared")})
 	}
 	address, err := clean(wanted.URL)
 	if err != nil {
-		return store.KnowledgeURL{}, err
+		return store.KnowledgeURL{}, refused{err}
+	}
+	// Why the check failed is not told: it would say what a name resolves to inside the router.
+	if s.publicURL(ctx, address) != nil {
+		return store.KnowledgeURL{}, stack.Wrap(refused{fmt.Errorf("urls: %s is not a public page that can be fetched", address)})
 	}
 	if wanted.RefreshHours < 0 {
-		return store.KnowledgeURL{}, stack.Wrap(fmt.Errorf("urls: refresh_hours cannot be negative, got %d", wanted.RefreshHours))
+		return store.KnowledgeURL{}, stack.Wrap(refused{fmt.Errorf("urls: refresh_hours cannot be negative, got %d", wanted.RefreshHours)})
 	}
 
-	page, subscribed, err := s.store.SubscribedKnowledgeURL(ctx, customerID, namespace, address)
-	if err != nil {
+	page, err := s.store.KnowledgeURLs.GetByURL(ctx, customerID, namespace, address)
+	subscribed := err == nil
+	if err != nil && !errors.Is(err, store.ErrNoKnowledgeURL) {
 		return store.KnowledgeURL{}, err
 	}
 	page.DeclaredTitle = wanted.Title
 	page.Description = wanted.Description
 	page.RefreshHours = wanted.RefreshHours
 	if subscribed {
-		if err := s.store.SaveKnowledgeURL(ctx, &page); err != nil {
+		if err := s.store.KnowledgeURLs.Update(ctx, &page); err != nil {
 			return store.KnowledgeURL{}, err
 		}
 	} else {
@@ -239,7 +267,7 @@ func (s *Service) Add(ctx context.Context, customerID string, wanted Subscriptio
 		page.Namespace = namespace
 		page.URL = address
 		page.State = store.KnowledgeURLPending
-		if err := s.store.CreateKnowledgeURL(ctx, &page); err != nil {
+		if err := s.store.KnowledgeURLs.Insert(ctx, &page); err != nil {
 			return store.KnowledgeURL{}, err
 		}
 	}
@@ -249,12 +277,12 @@ func (s *Service) Add(ctx context.Context, customerID string, wanted Subscriptio
 // List returns the pages a knowledge base is filled from, newest first. An empty namespace
 // lists every one the customer has.
 func (s *Service) List(ctx context.Context, customerID, namespace string) ([]store.KnowledgeURL, error) {
-	return s.store.CustomerKnowledgeURLs(ctx, customerID, strings.TrimSpace(namespace))
+	return s.store.KnowledgeURLs.Select(ctx, customerID, store.KnowledgeURLFilter{Namespace: strings.TrimSpace(namespace)})
 }
 
 // Get returns one page.
 func (s *Service) Get(ctx context.Context, customerID, id string) (store.KnowledgeURL, error) {
-	return s.store.KnowledgeURL(ctx, customerID, id)
+	return s.store.KnowledgeURLs.Get(ctx, customerID, id)
 }
 
 // Remove takes a page out of the knowledge base, passages and all.
@@ -263,7 +291,7 @@ func (s *Service) Get(ctx context.Context, customerID, id string) (store.Knowled
 // before its row is deleted: a page we have forgotten we subscribe to but are still
 // answering out of is the failure worth avoiding.
 func (s *Service) Remove(ctx context.Context, customerID, id string) error {
-	page, err := s.store.KnowledgeURL(ctx, customerID, id)
+	page, err := s.store.KnowledgeURLs.Get(ctx, customerID, id)
 	if err != nil {
 		return err
 	}
@@ -272,21 +300,36 @@ func (s *Service) Remove(ctx context.Context, customerID, id string) error {
 	if err := s.knowledge.For(owner).Delete(ctx, page.Namespace, ingest.IDs(page.URL, 0, page.Passages)); err != nil {
 		return err
 	}
-	return s.store.DeleteKnowledgeURL(ctx, customerID, page.ID)
+	return s.store.KnowledgeURLs.Delete(ctx, customerID, page.ID)
 }
 
 // Reindex queues a page to be read again, replacing what it wrote last time. The row comes
 // back as it is now; the read lands on it when the worker gets to it.
 func (s *Service) Reindex(ctx context.Context, customerID, id string) (store.KnowledgeURL, error) {
-	page, err := s.store.KnowledgeURL(ctx, customerID, id)
+	page, err := s.store.KnowledgeURLs.Get(ctx, customerID, id)
 	if err != nil {
 		return store.KnowledgeURL{}, err
 	}
 	return page, s.readAgain(ctx, page)
 }
 
-// refresh queues a read of every page due one, each sweep, until Close. Every router runs
-// it, and a page queued by two of them is read once: the task id is the page.
+// SweepDue queues a read of every page due for a periodic refresh. Invoked by
+// urlstasks.RefreshDue on the shared async scheduler.
+func (s *Service) SweepDue(ctx context.Context) error {
+	due, err := s.store.KnowledgeURLs.SelectDue(ctx, time.Now().UTC(), sweepBatch)
+	if err != nil {
+		s.logger.Warn("could not look for pages due a refresh", "error", err)
+		return err
+	}
+	for _, page := range due {
+		if err := s.enqueue(ctx, page); err != nil {
+			s.logger.Warn("could not queue a refresh", "url", page.URL, "error", err)
+		}
+	}
+	return nil
+}
+
+// refresh queues a read of every page due one, each sweep, until Close (standalone test mode).
 func (s *Service) refresh() {
 	defer close(s.swept)
 	ticker := time.NewTicker(s.sweep)
@@ -298,15 +341,7 @@ func (s *Service) refresh() {
 		case <-ticker.C:
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), s.sweep)
-		due, err := s.store.DueKnowledgeURLs(ctx, time.Now().UTC(), sweepBatch)
-		if err != nil {
-			s.logger.Warn("could not look for pages due a refresh", "error", err)
-		}
-		for _, page := range due {
-			if err := s.enqueue(ctx, page); err != nil {
-				s.logger.Warn("could not queue a refresh", "url", page.URL, "error", err)
-			}
-		}
+		_ = s.SweepDue(ctx)
 		cancel()
 	}
 }
@@ -315,20 +350,11 @@ func (s *Service) refresh() {
 // queued before the asker was kept on it.
 var crawlerOrigin = routing.JobOrigin("crawler")
 
-// indexPayload names the page a task reads. The customer is in it so the worker looks the
-// row up the same way a request does, rather than by id alone. Attribution is who asked for
-// the read, which its writes are recorded under; a refresh has none.
-type indexPayload struct {
-	CustomerID  string               `json:"customer_id"`
-	ID          string               `json:"id"`
-	Attribution *routing.Attribution `json:"attribution,omitempty"`
-}
-
-// owner is who the read's writes are recorded for.
-func (p indexPayload) owner() routing.Owner {
-	owner := routing.Owner{CustomerID: p.CustomerID}
-	if p.Attribution != nil {
-		owner.Attribution = *p.Attribution
+// ownerOf is who the read's writes are recorded for.
+func ownerOf(task urlstasks.IndexURL) routing.Owner {
+	owner := routing.Owner{CustomerID: task.CustomerID}
+	if task.Attribution != nil {
+		owner.Attribution = *task.Attribution
 	}
 	if owner.APIKey == "" {
 		owner.APIKey = crawlerOrigin
@@ -340,53 +366,39 @@ func (p indexPayload) owner() routing.Owner {
 // or under way is enough: the task id is the page, so asking twice before the worker gets to
 // it reads it once. That is what a scheduled refresh wants: the page read, by any read.
 func (s *Service) enqueue(ctx context.Context, page store.KnowledgeURL) error {
-	if err := s.enqueueAs(ctx, page, page.ID); err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+	if err := s.enqueueAs(ctx, page, page.ID); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
 	return nil
 }
 
 // readAgain queues a read someone asked for, by adding the page or adding it again, or by
-// reindexing it, after whatever the page last showed. A read of it still waiting is enough. A read already under way is not: it may have fetched the page
-// before this was asked, and it holds the page's id until asynq lets go of it, after the page
-// shows it read. One more read is queued behind it, under an id of its own so that asking
-// again meanwhile still reads the page once more rather than once per ask.
+// reindexing it, after whatever the page last showed. A read of it still waiting is enough.
+// A read already under way is not: one more read is queued behind it under :again.
 func (s *Service) readAgain(ctx context.Context, page store.KnowledgeURL) error {
 	err := s.enqueueAs(ctx, page, page.ID)
-	if !errors.Is(err, asynq.ErrTaskIDConflict) {
+	if !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
-	if running, inspectErr := s.tasks.GetTaskInfo(s.queueName, page.ID); inspectErr != nil ||
-		running.State != asynq.TaskStateActive {
-		// Waiting, or gone between the two calls, in which case the read just finished and
-		// whoever asked can ask again: either way nothing is lost by stopping here.
+	state, inspectErr := s.tasks.State(ctx, urlstasks.TypeIndexURL, page.ID)
+	if inspectErr != nil || state != tasks.StateActive {
 		return nil
 	}
-	if err := s.enqueueAs(ctx, page, page.ID+againSuffix); err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
+	if err := s.enqueueAs(ctx, page, page.ID+againSuffix); err != nil && !errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
 	return nil
 }
 
-// enqueueAs queues a read of the page under id, and returns asynq.ErrTaskIDConflict when a
+// enqueueAs queues a read of the page under id, and returns tasks.ErrTaskIDConflict when a
 // task holds that id already.
 func (s *Service) enqueueAs(ctx context.Context, page store.KnowledgeURL, id string) error {
-	queued := indexPayload{CustomerID: page.CustomerID, ID: page.ID}
+	queued := urlstasks.IndexURL{CustomerID: page.CustomerID, ID: page.ID}
 	if asked := routing.AttributionFrom(ctx); asked.APIKey != "" {
 		queued.Attribution = &asked
 	}
-	payload, err := json.Marshal(queued)
-	if err != nil {
-		return stack.Wrap(fmt.Errorf("urls: queue a read of %s: %w", page.URL, err))
-	}
-
-	_, err = s.queue.EnqueueContext(ctx, asynq.NewTask(TaskIndex, payload),
-		asynq.Queue(s.queueName),
-		asynq.TaskID(id),
-		asynq.MaxRetry(maxRetry),
-		asynq.Timeout(indexTimeout),
-	)
-	if errors.Is(err, asynq.ErrTaskIDConflict) {
+	_, err := s.tasks.Publish(ctx, queued, tasks.WithTaskID(id))
+	if errors.Is(err, tasks.ErrTaskIDConflict) {
 		return err
 	}
 	if err != nil {
@@ -395,20 +407,10 @@ func (s *Service) enqueueAs(ctx context.Context, page store.KnowledgeURL, id str
 	return nil
 }
 
-// process is the worker's half of a read: it reads the page, writes its passages and
-// records what happened.
-//
-// A read that failed is returned to asynq to be tried again, with the reason kept on the
-// row meanwhile. Only the last attempt marks the page failed, so a crawl that failed once
-// for a reason that passed is not reported as broken. A page removed since it was queued,
-// or while it was read, has nothing left to read into.
-func (s *Service) process(ctx context.Context, task *asynq.Task) error {
-	var payload indexPayload
-	if err := json.Unmarshal(task.Payload(), &payload); err != nil {
-		return fmt.Errorf("urls: read the task: %v: %w", err, asynq.SkipRetry)
-	}
-
-	page, err := s.store.KnowledgeURL(ctx, payload.CustomerID, payload.ID)
+// ProcessIndex is the worker's half of a read: it reads the page, writes its passages and
+// records what happened. Implements urlstasks.Indexer.
+func (s *Service) ProcessIndex(ctx context.Context, payload urlstasks.IndexURL) error {
+	page, err := s.store.KnowledgeURLs.Get(ctx, payload.CustomerID, payload.ID)
 	if errors.Is(err, store.ErrNoKnowledgeURL) {
 		return nil
 	}
@@ -417,10 +419,18 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 	}
 
 	written := page.Passages
-	owned := s.knowledge.For(payload.owner())
+	owned := s.knowledge.For(ownerOf(payload))
 	// A read is paid for, so a customer whose write would be refused is not read for.
 	var read search.Page
-	err = owned.Admit(ctx)
+	// Checked again at each read: a name public when the page was added can resolve to a
+	// private address since, and a row stored before the check existed never passed it.
+	err = s.publicURL(ctx, page.URL)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", errUnreachable, err)
+	}
+	if err == nil {
+		err = owned.Admit(ctx)
+	}
 	if err == nil {
 		read, err = s.reader.Read(ctx, page.URL)
 	}
@@ -432,18 +442,18 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 	}
 	last := false
 	if err != nil {
-		retried, _ := asynq.GetRetryCount(ctx)
-		limit, _ := asynq.GetMaxRetry(ctx)
+		retried, _ := tasks.RetryCount(ctx)
+		limit, _ := tasks.MaxRetry(ctx)
 		last = retried >= limit
 		s.logger.Warn("could not read a page into a knowledge base",
 			"url", page.URL, "namespace", page.Namespace, "attempt", retried+1, "error", err)
-		page.Error = err.Error()
+		page.Error, page.ErrorCode = reason(err)
 		if last {
 			page.State = store.KnowledgeURLFailed
 		}
 	}
 
-	if saveErr := s.store.SaveKnowledgeURL(ctx, &page); saveErr != nil {
+	if saveErr := s.store.KnowledgeURLs.Update(ctx, &page); saveErr != nil {
 		return errors.Join(err, saveErr)
 	}
 	// The last failure is on the row, so the task ends there rather than being archived:
@@ -457,6 +467,7 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 	s.logger.Info("read a page into a knowledge base",
 		"url", page.URL, "namespace", page.Namespace,
 		"passages", page.Passages, "replaced", written)
+	tasks.RecordResult(ctx, page)
 	return nil
 }
 
@@ -466,7 +477,7 @@ func (s *Service) process(ctx context.Context, task *asynq.Task) error {
 func (s *Service) write(ctx context.Context, writer knowledge.Writer, page *store.KnowledgeURL, read search.Page) error {
 	passages := ingest.Split(page.URL, read.Text, s.chunkSize, s.limits)
 	if len(passages) == 0 {
-		return fmt.Errorf("urls: there is nothing to read at %s", page.URL)
+		return stack.Wrap(errEmpty)
 	}
 	// A read takes long enough for the page, or its whole knowledge base, to be removed
 	// meanwhile, and passages written for it then would bring both back. The page is looked
@@ -495,7 +506,7 @@ func (s *Service) write(ctx context.Context, writer knowledge.Writer, page *stor
 	indexed := time.Now().UTC()
 	page.Title = read.Title
 	page.State = store.KnowledgeURLIndexed
-	page.Error = ""
+	page.Error, page.ErrorCode = "", ""
 	page.Passages = len(passages)
 	page.LastIndexedAt = &indexed
 	return nil
@@ -505,9 +516,52 @@ func (s *Service) write(ctx context.Context, writer knowledge.Writer, page *stor
 // record it on.
 var errRemoved = errors.New("urls: the page was removed while it was read")
 
+// ErrRefused marks a subscription Add refused for the caller to correct: its text is theirs
+// to read.
+var ErrRefused = errors.New("urls: the subscription was refused")
+
+// refused marks err as ErrRefused without changing what it says.
+type refused struct{ err error }
+
+func (r refused) Error() string   { return r.err.Error() }
+func (r refused) Unwrap() []error { return []error{r.err, ErrRefused} }
+
+// errEmpty is a page read whole with no text on it.
+var errEmpty = errors.New("urls: there is nothing to read at the page")
+
+// errUnreachable is a page whose URL the check refused when the router read it. The text does
+// not tell the address or the reason, because these tell what a name resolves to in the router.
+var errUnreachable = errors.New("urls: could not reach the page")
+
+// spendRefusals are the refusals of an admission that are the customer's own to read and to
+// fix. A spend check that could not be made is the router's, and reads as any other error.
+var spendRefusals = []error{
+	policy.ErrSuspended, policy.ErrNoCredits, policy.ErrSystemLimit, policy.ErrBudgetSpent, policy.ErrUserLimit,
+}
+
+// reason returns the text and the code of a failed read for the row. An answer of a crawler or
+// a store contains hosts and bodies, so reason returns only the texts that this package or a
+// spend refusal wrote. After any other failure, the router tries again. After the last try, it
+// reads the page again at the next refresh. When refresh_hours is 0, it does not read the page
+// again.
+func reason(err error) (text, code string) {
+	if errors.Is(err, errEmpty) {
+		return errEmpty.Error(), errcode.DocumentUnreadable
+	}
+	if errors.Is(err, errUnreachable) {
+		return errUnreachable.Error(), errcode.InvalidRequest
+	}
+	for _, refusal := range spendRefusals {
+		if errors.Is(err, refusal) {
+			return refusal.Error(), policy.Code(refusal)
+		}
+	}
+	return "urls: the page could not be read", errcode.Unavailable
+}
+
 // kept is errRemoved once the page is no longer subscribed to.
 func (s *Service) kept(ctx context.Context, page *store.KnowledgeURL) error {
-	_, err := s.store.KnowledgeURL(ctx, page.CustomerID, page.ID)
+	_, err := s.store.KnowledgeURLs.Get(ctx, page.CustomerID, page.ID)
 	if errors.Is(err, store.ErrNoKnowledgeURL) {
 		return errRemoved
 	}

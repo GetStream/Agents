@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar, cast
+from typing import Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -17,15 +16,25 @@ class ConnectorInput:
     """
     Attributes:
         name (str):
-        default (str | Unset): Used when the connection gives no value. An input without one is required.
+        default (str | Unset): Used when the connection gives no value. An input without a default is required, unless
+            optional is true.
         enum (list[str] | None | Unset): The values it may take. Absent when a pattern decides.
         pattern (str | Unset): A regular expression the whole value must match.
+        optional (bool | Unset): If true, a connection can be created without this input. Such a connection has no value
+            for it.
+        description (str | Unset): Where a person finds the value at the provider. Absent when the manifest says
+            nothing.
+        label (str | Unset): How a form names the input, such as Phone number ID. Absent when the manifest says nothing:
+            then name is shown.
     """
 
     name: str
     default: str | Unset = UNSET
     enum: list[str] | None | Unset = UNSET
     pattern: str | Unset = UNSET
+    optional: bool | Unset = UNSET
+    description: str | Unset = UNSET
+    label: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -44,6 +53,12 @@ class ConnectorInput:
 
         pattern = self.pattern
 
+        optional = self.optional
+
+        description = self.description
+
+        label = self.label
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -57,6 +72,12 @@ class ConnectorInput:
             field_dict["enum"] = enum
         if pattern is not UNSET:
             field_dict["pattern"] = pattern
+        if optional is not UNSET:
+            field_dict["optional"] = optional
+        if description is not UNSET:
+            field_dict["description"] = description
+        if label is not UNSET:
+            field_dict["label"] = label
 
         return field_dict
 
@@ -86,11 +107,20 @@ class ConnectorInput:
 
         pattern = d.pop("pattern", UNSET)
 
+        optional = d.pop("optional", UNSET)
+
+        description = d.pop("description", UNSET)
+
+        label = d.pop("label", UNSET)
+
         connector_input = cls(
             name=name,
             default=default,
             enum=enum,
             pattern=pattern,
+            optional=optional,
+            description=description,
+            label=label,
         )
 
         connector_input.additional_properties = d

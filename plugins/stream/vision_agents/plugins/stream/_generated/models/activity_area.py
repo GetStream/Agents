@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 T = TypeVar("T", bound="ActivityArea")
 
@@ -16,7 +15,9 @@ class ActivityArea:
     """
     Attributes:
         area (str): The area of the API, such as agent_setup or conversations.
-        client (str): The client the requests named themselves as: dashboard, cli, sdk or api.
+        client (str): Who sent the requests: dashboard, cli, sdk or api, the client each request named itself as, or
+            router for work the router did for the app on its own, such as a scheduled task's run, a campaign's call, a
+            simulation run or a forward to the app's endpoint.
         first_at (datetime.datetime): When the first request arrived.
         last_at (datetime.datetime): When the last request arrived.
         last_refusal_code (str): The error code of the latest refusal, empty when there was none.

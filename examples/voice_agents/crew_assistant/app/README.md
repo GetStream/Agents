@@ -1,9 +1,10 @@
 # Crew assistant (Expo)
 
-An AI assistant for a restaurant's team members, built on the AI components and the Vision-Agents
-router. A team member opens it before, during or after a shift. The home screen lists what it
-helps with, and each flow starts a conversation with the agent: `AIConversation` for the chat,
-A2UI for checklists, quizzes and forms, and approval cards for what the agent does in your name.
+An AI assistant for a restaurant's team members, built on `@stream-io/stream-agents-react-native`
+and the Vision-Agents router. A team member opens it before, during or after a shift. The home
+screen lists what it helps with, and each flow starts a conversation with the agent: `MessageList`
+and `MessageComposer` for the chat, A2UI for checklists, quizzes and forms, and approval cards for
+what the agent does in your name.
 
 The backend is [crew_assistant](..), the folder above this one, forked from
 [swift_assistant](../../swift_assistant). It stands in for the restaurant's schedule, handbook, equipment and leaders'
@@ -13,22 +14,27 @@ user's Stream token, and the backend acts for that user alone.
 
 ## What it shows
 
-| Flow                   | How it starts                 | What to look at                                                                                                                                                     |
-| ---------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Clock in**           | the agent speaks first        | A fit-check checklist and the focus for the shift, as interactive UI. Tick the boxes and tap "I'm ready".                                                           |
-| **Call out sick**      | a question                    | Schedule and call-out policy as tool steps. With a cold it offers cover, the swap asks you first, and the shift leader gets a note. With a fever it says stay home. |
-| **Ask the handbook**   | a question                    | The answer comes from `search_handbook`, and the passages show as **Sources** under the reply.                                                                      |
-| **Equipment problem**  | a question, a photo or a scan | The quick fix for the asset and code. "Still broken" drafts a repair ticket, which asks you first. Send a photo with "+" to have it look first.                     |
-| **Back from time off** | the agent speaks first        | What you missed since your time off started, grouped.                                                                                                               |
-| **I'm new here**       | the agent speaks first        | Who's who, a menu quiz as interactive UI, and booking a check-in with the trainer.                                                                                  |
-| **Interview practice** | a question                    | A mock shift leader interview, one question at a time, with feedback. Try it in voice mode (the button beside the composer).                                        |
-| **Clock out**          | the agent speaks first        | An end-of-shift reflection form. What it saves shows in the team lead view, without your name.                                                                      |
+| Flow                   | How it starts                 | What to look at                                                                                                                                                           |
+| ---------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Clock in**           | the agent speaks first        | A fit-check checklist and the focus for the shift, as interactive UI. Tick the boxes and tap "I'm ready".                                                                 |
+| **Call out sick**      | a question                    | Schedule and call-out policy as tool steps. With a cold it offers cover, the swap asks you first, and the shift leader gets a note. With a fever it says stay home.       |
+| **Ask the handbook**   | a question                    | The answer comes from `search_handbook`, and the passages show as **Sources** under the reply.                                                                            |
+| **Equipment problem**  | a question, a photo or a scan | The quick fix for the asset and code. "Still broken" drafts a repair ticket, which asks you first, for the owner to approve. Send a photo with "+" to have it look first. |
+| **Back from time off** | the agent speaks first        | What you missed since your time off started, grouped.                                                                                                                     |
+| **I'm new here**       | the agent speaks first        | Who's who, a menu quiz as interactive UI, and booking a check-in with the trainer.                                                                                        |
+| **Interview practice** | a question                    | A mock shift leader interview, one question at a time, with feedback. Try it in voice mode (the button beside the composer).                                              |
+| **Clock out**          | the agent speaks first        | An end-of-shift reflection form. What it saves shows in the team lead view, without your name.                                                                            |
 
 **Team lead** (top right) is what the shift leaders and the owner see: call-out notes, swap
 requests, drafted tickets, booked check-ins and the team's pulse from reflections. It signs in as
-a leader (`EXPO_PUBLIC_AGENT_LEADER_ID`, Maya by default), since the backend answers the leaders'
-inbox only to a user whose Stream user has `crew_role: "leader"`. It refreshes every few seconds,
-so keep it open next to a flow.
+a leader (`EXPO_PUBLIC_AGENT_LEADER_ID`, Taylor, the owner, by default), since the backend answers
+the leaders' inbox only to a user whose Stream user has `crew_role: "leader"`. It refreshes every
+few seconds, so keep it open next to a flow.
+
+**Approving a ticket.** A repair ticket the team member drafts waits for the owner. In the team
+lead view, signed in as the owner, it shows **Approve and submit** and **Reject**. Approving submits
+it to repairs; either way the agent tells the team member in the conversation they drafted it in,
+however much later that is. Nothing waits in between: the call that drafted it has already ended.
 
 **Scanning a machine.** A QR code on a machine holds a link such as
 `crewassistant://equipment?asset=FRY-02&code=E-41`. Opening it starts a conversation about that
@@ -61,20 +67,28 @@ The agent runs on Stream's hosted Agents.
 
    ```bash
    cd examples/voice_agents/crew_assistant/app
-   npm install
-   npx expo run:android   # or: npx expo run:ios
+   yarn install
+   yarn sdk:build
+   yarn expo run:android  # or: yarn expo run:ios
    ```
 
-   `expo run` generates the native `ios` and `android` folders, which git ignores. `npm test`
-   runs the tests and `npm run typecheck` checks the types. The app needs `stream-chat-expo`
-   10.1.0 or newer, whose `ai-components` entry has the AI components.
+   `yarn install` links the app to the SDK in `sdks/js` and its views in `sdks/react-native` (it
+   is a workspace of the repository's Yarn workspace), which `yarn sdk:build` builds;
+   `yarn sdk:dev` rebuilds the SDK on every change. Metro reads the views from their TypeScript
+   source.
+   The app's own packages stay in its own `node_modules` (`installConfig` in `package.json`).
+
+   `expo run` generates the native `ios` and `android` folders, which git ignores. `yarn test`
+   runs the tests and `yarn typecheck` checks the types. The views' native code (dictation) and
+   Expo config plugin (`app.json`) come with `@stream-io/stream-agents-react-native`;
+   `stream-chat-expo` is still the Stream Chat client, its providers and the voice memo recorder.
 
    On an Android emulator, `adb reverse tcp:8097 tcp:8097` lets the app reach the backend on
    `localhost`. To use a router of your own instead of the hosted one, set
    `EXPO_PUBLIC_AGENT_ROUTER_URL`, as `.env.example` shows.
 
    To run it against a local checkout of the chat SDK, start Metro with `STREAM_CHAT_RN_DIR` set
-   to that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native npx expo start`.
+   to that checkout: `STREAM_CHAT_RN_DIR=~/Projects/stream-chat-react-native yarn expo start`.
    Metro then reads `stream-chat-expo` and `stream-chat-react-native-core` from its source, and
    SDK changes reload in the app. Native changes to the SDK still need an install and a rebuild.
 
@@ -82,10 +96,11 @@ The agent runs on Stream's hosted Agents.
 
 - `contexts/AppContext.tsx` opens conversations: new ones, ones from the drawer, ones that start
   with a question (`startConversationWith`), and ones the agent opens about an event
-  (`startConversationAbout`), which asks the backend's `POST /events`.
+  (`startConversationAbout`), which asks the backend's `POST /events`. Each is the SDK's
+  `AgentSessionState` (`agent/conversation.ts`), and `screens/ChatContent.tsx` shows it.
 - `agent/crewTools.ts` declares the phone's tools: its clock (`get_local_context`), and
-  `request_shift_swap`, `create_support_ticket` and `book_check_in`, which ask first with the AI
-  components' approval card, then call the backend. The router asks for a yes only on a tool the
+  `request_shift_swap`, `create_support_ticket` and `book_check_in`, which ask first with the
+  SDK's approval card, then call the backend. The router asks for a yes only on a tool the
   phone declares, so those stay here; the restaurant's other tools run on the backend.
   `DISPLAY_TITLES` titles every tool's step, the backend's too (`agent/conversation.ts`).
 - `agent/agents.ts` signs in with the backend and asks it with the user's Stream token
@@ -98,7 +113,7 @@ The agent runs on Stream's hosted Agents.
 
 **Your calendar.** Booking a check-in ("Book a check-in with Priya on Thursday afternoon when I'm
 free") first reads your own Cal.com. The first time, the reply asks you to **Connect Cal.com**, the
-same sign-in the AI components show for any connector: Connect opens Cal.com's sign-in, and the
+same sign-in the SDK's views show for any connector: Connect opens Cal.com's sign-in, and the
 booking carries on once you're connected. Not now books the time you asked for without it.
 
 **Voice memos.** The red mic beside the composer records a memo with the chat SDK's own recorder

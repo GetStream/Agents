@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -19,7 +20,9 @@ import (
 	interfacesv2 "github.com/deepgram/deepgram-go-sdk/v3/pkg/client/interfaces/v2"
 	listenv2 "github.com/deepgram/deepgram-go-sdk/v3/pkg/client/listen/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 )
@@ -44,6 +47,8 @@ const keepAlivePeriod = 20 * time.Second
 type Options struct {
 	APIKey string
 	Model  string
+	// BaseURL overrides the host (e.g. https://api.eu.deepgram.com for EU residency).
+	BaseURL string
 	// LanguageHints is only valid with MultilingualModel.
 	LanguageHints     []string
 	EagerEotThreshold float64
@@ -57,6 +62,8 @@ type Options struct {
 	MipOptOut bool
 	Logger    *slog.Logger
 }
+
+const closeSendWait = 250 * time.Millisecond
 
 // STT is a Deepgram Flux speech-to-text session.
 type STT struct {
@@ -78,12 +85,31 @@ type STT struct {
 	// lastAudioAt is when audio was last handed to Deepgram, so latency can be
 	// reported as the delay between sending audio and hearing about it.
 	lastAudioAt time.Time
-	// utterance counts the runs of speech seen so far, and ended marks that the current
-	// one is over so the next transcript starts a new one.
+	// utterance counts the runs of speech seen so far, ended marks that the current one is
+	// over so the next transcript starts a new one, and turnIndex/hasTurn track Flux's own
+	// turn_index so an Update followed by StartOfTurn for the same turn stays one utterance.
 	utterance int64
 	ended     bool
+	turnIndex int
+	hasTurn   bool
 	started   bool
 	closed    bool
+	cancel    context.CancelFunc
+}
+
+// deepgramHost extracts the host (and optional port) from a BaseURL such as
+// "https://api.eu.deepgram.com" or "api.eu.deepgram.com" for Deepgram's ClientOptionsV2.Host.
+func deepgramHost(rawURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return ""
+	}
+	if strings.Contains(rawURL, "://") {
+		if parsed, err := url.Parse(rawURL); err == nil && parsed.Host != "" {
+			return parsed.Host
+		}
+	}
+	return strings.Trim(rawURL, "/")
 }
 
 // New validates the options and returns an unstarted provider.
@@ -117,11 +143,17 @@ func New(options Options) (*STT, error) {
 // Start opens the Flux WebSocket. It returns once the connection is established.
 func (s *STT) Start(ctx context.Context) error {
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return stack.Wrap(errors.New("deepgram: session closed"))
+	}
 	if s.started {
 		s.mu.Unlock()
 		return stack.Wrap(errors.New("deepgram: already started"))
 	}
 	s.started = true
+	clientCtx, cancel := context.WithCancel(ctx)
+	s.cancel = cancel
 	s.mu.Unlock()
 
 	transcription := &interfacesv2.FluxTranscriptionOptions{
@@ -136,25 +168,38 @@ func (s *STT) Start(ctx context.Context) error {
 		MipOptOut:         s.options.MipOptOut,
 	}
 
+	clientOpts := &clientinterfaces.ClientOptionsV2{}
+	if host := deepgramHost(s.options.BaseURL); host != "" {
+		clientOpts.Host = host
+	}
+
 	client, err := listenv2.NewWSUsingCallback(
-		ctx,
+		clientCtx,
 		s.options.APIKey,
-		&clientinterfaces.ClientOptionsV2{},
+		clientOpts,
 		transcription,
 		&callbacks{stt: s},
 	)
 	if err != nil {
+		cancel()
 		return stack.Wrap(fmt.Errorf("deepgram: create client: %w", err))
 	}
 	if !client.Connect() {
+		cancel()
 		return stack.Wrap(errors.New("deepgram: connect failed"))
 	}
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		client.Stop()
+		return stack.Wrap(errors.New("deepgram: session closed"))
+	}
 	s.client = client
-	s.mu.Unlock()
+	// Add to pinging under s.mu before Close can observe s.closed so Add cannot race Wait.
 	s.pinging.Add(1)
-	go s.keepAlive(client)
+	s.mu.Unlock()
+	goroutine.Go(ctx, func() { s.keepAlive(client) })
 	return nil
 }
 
@@ -214,8 +259,13 @@ func (s *STT) Close() error {
 	}
 	s.closed = true
 	client := s.client
+	cancel := s.cancel
 	s.mu.Unlock()
 
+	// Cancel clientCtx before waiting on keepAlive so any SDK redial inside WritePing aborts.
+	if cancel != nil {
+		cancel()
+	}
 	close(s.done)
 	s.pinging.Wait()
 
@@ -256,7 +306,11 @@ func (s *STT) Metering() stt.Metering { return stt.MeteredByRouter }
 
 // Client exposes the underlying Deepgram client so callers can use Flux features this
 // abstraction deliberately does not cover, such as mid-session Configure.
-func (s *STT) Client() *listenv2.WSCallback { return s.client }
+func (s *STT) Client() *listenv2.WSCallback {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.client
+}
 
 // isClosing reports whether Close has started, so teardown noise can be ignored.
 func (s *STT) isClosing() bool {
@@ -290,7 +344,8 @@ func (s *STT) handleTurnInfo(turn *msginterfaces.TurnInfoResponse) {
 		s.sendTranscript(participant, turn, text, stt.ModeFinal, latencyMs)
 		s.endUtterance()
 	case msginterfaces.TurnEventStartOfTurn:
-		s.endUtterance()
+		// Flux can emit Update before StartOfTurn with the same turn_index; utteranceID
+		// advances only when EndOfTurn closed the previous turn or turn_index moved on.
 		s.sendTranscript(participant, turn, text, stt.ModeReplacement, latencyMs)
 	case msginterfaces.TurnEventTurnResumed:
 		// A resumed turn is the same run of speech carrying on after Flux thought it had
@@ -315,7 +370,7 @@ func (s *STT) sendTranscript(
 	s.emitter.Send(stt.Transcript{
 		Participant:      participant,
 		Mode:             mode,
-		Utterance:        s.utteranceID(),
+		Utterance:        s.utteranceID(turn.TurnIndex),
 		Text:             text,
 		Confidence:       turn.EndOfTurnConfidence,
 		Language:         firstLanguage(turn.Languages),
@@ -338,14 +393,16 @@ func (s *STT) endUtterance() {
 }
 
 // utteranceID numbers the run of speech the next transcript belongs to.
-func (s *STT) utteranceID() int64 {
+func (s *STT) utteranceID(turnIndex int) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.utterance == 0 || s.ended {
+	if s.utterance == 0 || s.ended || (s.hasTurn && turnIndex != s.turnIndex) {
 		s.utterance++
 		s.ended = false
 	}
+	s.turnIndex = turnIndex
+	s.hasTurn = true
 	return s.utterance
 }
 
@@ -394,7 +451,7 @@ func (c *callbacks) ConfigureFailure(*msginterfaces.ConfigureFailureResponse) er
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      errors.New("configure rejected"),
+		Err:      providerfailure.Wrap(errors.New("configure rejected")),
 		Context:  "configure",
 	})
 	return nil
@@ -404,7 +461,7 @@ func (c *callbacks) FatalError(response *msginterfaces.FatalErrorResponse) error
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      fmt.Errorf("%s: %s", response.Code, response.Description),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.Code, response.Description)),
 		Context:  "fatal",
 		Fatal:    true,
 	})
@@ -412,12 +469,24 @@ func (c *callbacks) FatalError(response *msginterfaces.FatalErrorResponse) error
 }
 
 func (c *callbacks) Close(*msginterfaces.CloseResponse) error {
-	c.stt.emitter.Send(stt.Disconnected{
+	clean := c.stt.isClosing()
+	c.stt.mu.Lock()
+	c.stt.ended = true
+	c.stt.hasTurn = false
+	c.stt.mu.Unlock()
+	event := stt.Disconnected{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Clean:    true,
+		Clean:    clean,
 		At:       time.Now(),
-	})
+	}
+	if clean {
+		// client.Stop invokes this callback before Close reaches emitter.Close, so bound the
+		// send to avoid deadlocking Close on a full Events buffer.
+		_ = c.stt.emitter.SendWithin(event, closeSendWait)
+		return nil
+	}
+	c.stt.emitter.Send(event)
 	return nil
 }
 
@@ -429,10 +498,14 @@ func (c *callbacks) Error(response *msginterfaces.ErrorResponse) error {
 		return nil
 	}
 
+	detail := response.ErrMsg
+	if detail == "" {
+		detail = response.Description
+	}
 	c.stt.emitter.Send(stt.Error{
 		Provider: ProviderName,
 		Model:    c.stt.options.Model,
-		Err:      fmt.Errorf("%s: %s", response.ErrCode, response.ErrMsg),
+		Err:      providerfailure.Wrap(fmt.Errorf("%s: %s", response.ErrCode, detail)),
 		Context:  "transport",
 	})
 	return nil

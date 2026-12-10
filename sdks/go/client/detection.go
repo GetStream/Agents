@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 // Detect finds things in one image and returns their boxes, as fractions of the image.

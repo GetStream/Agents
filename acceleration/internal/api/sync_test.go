@@ -8,15 +8,42 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/uptrace/bun"
+
+	simulationpayload "github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations/payload"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 type SyncSuite struct {
 	RouterSuite
+	// between runs a test's step in the middle of a sync, before a query of its choosing.
+	between *beforeQuery
 }
+
+// beforeQuery runs a test's step once, just before the first query that holds its marker, as
+// another writer's save landing in the middle of a request.
+type beforeQuery struct{ step atomic.Pointer[queryStep] }
+
+type queryStep struct {
+	marker string
+	run    func()
+}
+
+func (b *beforeQuery) BeforeQuery(ctx context.Context, event *bun.QueryEvent) context.Context {
+	if step := b.step.Load(); step != nil && strings.Contains(event.Query, step.marker) && b.step.CompareAndSwap(step, nil) {
+		step.run()
+	}
+	return ctx
+}
+
+func (*beforeQuery) AfterQuery(context.Context, *bun.QueryEvent) {}
 
 func TestSyncSuite(t *testing.T) {
 	runSuite(t, new(SyncSuite))
@@ -25,8 +52,12 @@ func TestSyncSuite(t *testing.T) {
 // SetupSuite seeds the built-in connectors as a router start does, so a directory can bind
 // one. Seeding is idempotent, so suites running beside this one see the same rows.
 func (s *SyncSuite) SetupSuite() {
+	s.speechToSpeech = true
+	s.withKnowledgeURLs = true
+	s.between = &beforeQuery{}
+	s.queryHooks = append(s.queryHooks, s.between)
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), providers.FS))
+	s.seedConnectors()
 }
 
 // SetupTest gives every test an app of its own, because a sync is named by what the agent
@@ -118,12 +149,128 @@ func (s *SyncSuite) TestASyncNamingTheAgentTypeOrATypeTwiceIsRefused() {
 	s.Empty(s.configsNamed("rota"))
 }
 
-func (s *SyncSuite) TestSyncingAnAgentStoresWhetherItsToolsAreOfferedProgressively() {
-	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": map[string]any{"progressive": true}})
-	s.True(value(result.Config.Tools.Progressive))
+func (s *SyncSuite) TestSyncingAnAgentStoresItsToolGroups() {
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{
+		map[string]any{"name": "booking", "loading": "summary", "tools": []any{"lookup_booking"}},
+	}})
+	s.Require().NotNil(result.Config.Tools)
+	s.Equal(ToolLoadingSummary, value((*result.Config.Tools)[0].Loading))
 
 	again := s.sync(map[string]any{"name": "concierge", "hash": "v2"})
-	s.True(value(again.Config.Tools.Progressive), "a directory that says nothing leaves what is stored")
+	s.Require().NotNil(again.Config.Tools, "a directory that says nothing leaves what is stored")
+	s.Equal([]string{"lookup_booking"}, (*again.Config.Tools)[0].Tools)
+}
+
+func (s *SyncSuite) TestSyncingAnAgentStoresTheDefinitionsOfItsToolGroups() {
+	device := map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
+		map[string]any{"name": "get_location", "description": "Where the person is.",
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}}},
+			"approval":   map[string]any{"title": "Share your location?"}},
+	}}
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{device}})
+
+	s.Require().NotNil(result.Config.Tools)
+	definitions := value((*result.Config.Tools)[0].Definitions)
+	s.Require().Len(definitions, 1)
+	s.Equal("Where the person is.", definitions[0].Description)
+	s.Equal("Share your location?", definitions[0].Approval.Title)
+	s.Equal(map[string]any{"type": "object", "properties": map[string]any{"purpose": map[string]any{"type": "string"}}},
+		value(definitions[0].Parameters))
+}
+
+func (s *SyncSuite) TestSyncingADefinitionOfAFunctionTheGroupDoesNotNameIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "send_email", "description": "Sends an email."}}}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the group's tools"},
+		failure.ExceptionFields)
+	s.Empty(s.configsNamed("concierge"))
+}
+
+func (s *SyncSuite) TestSyncingAGroupWithoutDefinitionsTakesTheStoredOnesAway() {
+	s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location"}, "definitions": []any{map[string]any{"name": "get_location", "description": "Where."}}}}})
+
+	again := s.sync(map[string]any{"name": "concierge", "hash": "v2", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}}}})
+
+	s.Nil((*again.Config.Tools)[0].Definitions)
+}
+
+func (s *SyncSuite) TestSyncingAnEmptyParametersObjectStoresIt() {
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device",
+		"tools": []any{"get_location"}, "definitions": []any{map[string]any{"name": "get_location", "description": "Where.",
+			"parameters": map[string]any{}}}}}})
+
+	definitions := value((*result.Config.Tools)[0].Definitions)
+	s.Require().Len(definitions, 1)
+	s.Equal(&map[string]any{}, definitions[0].Parameters)
+}
+
+func (s *SyncSuite) TestTheSameSyncWritesTheDefinitionsAStoredGroupLacks() {
+	declaration := map[string]any{"name": "concierge", "hash": "v1", "tools": []any{
+		map[string]any{"name": "device", "tools": []any{"get_location"}, "definitions": []any{
+			map[string]any{"name": "get_location", "description": "Where."}}},
+		map[string]any{"name": "calendar", "tools": []any{"list_events"}, "definitions": []any{
+			map[string]any{"name": "list_events", "description": "The events."}}},
+		map[string]any{"name": "plain", "tools": []any{"lookup_booking"}},
+	}}
+	first := s.sync(declaration)
+	s.Require().False(first.Unchanged)
+	s.True(s.sync(declaration).Unchanged, "the same sync changes nothing while every definition is stored")
+
+	// Only the second group lost its definitions, as an older router that dropped them leaves it.
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
+	s.Require().NoError(err)
+	stored.ToolGroups[1].Definitions = nil
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &stored))
+
+	again := s.sync(declaration)
+
+	s.False(again.Unchanged, "a router that dropped the definitions stored the hash all the same")
+	read, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), first.Config.Id)
+	s.Require().NoError(err)
+	s.Require().Len(read.ToolGroups, 3)
+	s.Len(read.ToolGroups[0].Definitions, 1)
+	s.Len(read.ToolGroups[1].Definitions, 1)
+	s.Empty(read.ToolGroups[2].Definitions)
+	s.True(s.sync(declaration).Unchanged, "with the definitions back, the same sync changes nothing")
+}
+
+func (s *SyncSuite) TestSyncingParametersThatNestTooDeepIsRefused() {
+	status, failure := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "concierge", "hash": "v1", "tools": []any{map[string]any{"name": "device", "tools": []any{"get_location"},
+			"definitions": []any{map[string]any{"name": "get_location", "description": "Where.",
+				"parameters": map[string]any{"a": nested(32, false)}}}}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(map[string]string{"tools.0.definitions.0.parameters": "must nest at most 32 levels"}, failure.ExceptionFields)
+	s.Empty(s.configsNamed("concierge"))
+}
+
+func (s *SyncSuite) TestSyncingTheToolSettingsOfBeforeGroupsIsRefused() {
+	status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "concierge", "hash": "v1", "tools": map[string]any{"progressive": true}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Empty(s.configsNamed("concierge"))
+}
+
+// TestASyncLeavingToolsOutNamesTheStoredToolGroup: a sync that leaves tools out keeps the stored
+// groups, so a binding naming one of their tools is refused saying so, as an update's is.
+func (s *SyncSuite) TestASyncLeavingToolsOutNamesTheStoredToolGroup() {
+	name := "weather-" + s.utils.uuid()
+	s.sync(map[string]any{"name": name, "hash": "v1", "tools": weatherGroup})
+
+	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": name, "hash": "v2", "connectors": []map[string]any{workerToolBinding()}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(answered.Message, `"weather_lookup" is a tool of tool group "weather"`)
 }
 
 func (s *SyncSuite) TestSyncingAnAgentStoresItsScheduling() {
@@ -211,8 +358,8 @@ func (s *SyncSuite) TestASyncPinningABatchTranscriberIsRefused() {
 
 func (s *SyncSuite) TestASyncLeavingAStoredBatchTranscriberAsItWasIsStored() {
 	pinned := "batch/" + batchModel
-	config := store.AgentConfig{CustomerID: s.customerID(), Name: "support", Mode: store.AgentModeVoice, STT: pinned}
-	s.Require().NoError(s.store.CreateAgentConfig(context.Background(), &config))
+	config := store.AgentConfig{CustomerID: s.customerID(), Name: "support", Mode: store.AgentModeVoice, Models: store.AgentModels{STT: pinned}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 
 	result := s.sync(map[string]any{"name": "support", "hash": "v1", "stt": pinned, "instructions": "Be brief."})
 
@@ -236,7 +383,7 @@ func (s *SyncSuite) TestASyncAllowingAnIPAddressAsADomainIsRefused() {
 				"sandbox_options": map[string]any{"allowed_domains": []string{"api.example.com", address}}})
 
 		s.Equal(http.StatusBadRequest, status, address)
-		s.Contains(failure, fmt.Sprintf("sandbox_options.allowed_domains: %q is not a domain", address), address)
+		s.Contains(failure, fmt.Sprintf("sandbox_options.allowed_domains has %q, which is not a domain", address), address)
 	}
 }
 
@@ -314,6 +461,194 @@ func (s *SyncSuite) TestASyncedDirectorysPagesAreReadIntoItsKnowledge() {
 	s.Equal(24, value(listed[0].RefreshHours))
 }
 
+func (s *SyncSuite) TestASyncForgetsThePagesItsDirectoryNoLongerDeclares() {
+	kept, dropped := "https://example.com/pricing", "https://example.com/refunds"
+	first := s.sync(map[string]any{"name": "librarian", "hash": "v1", "knowledge_urls": []map[string]any{{"url": kept}, {"url": dropped}}})
+	// Subscribed outside the sync, in the base the sync owns: still not in the directory.
+	added := s.subscribePage("librarian", "https://example.com/added")
+	before := s.indexedPages("librarian", 3)
+
+	s.sync(map[string]any{"name": "librarian", "hash": "v2", "knowledge_urls": []map[string]any{{"url": kept}}})
+
+	var removed []string
+	for _, entry := range s.auditOf(first.Config.Id) {
+		if entry.ResourceType == AuditResourceType(store.AuditKnowledgeURL) && entry.Action == AuditAction(store.AuditDeleted) {
+			s.Equal(first.Config.Id, entry.AgentID)
+			removed = append(removed, entry.ResourceName)
+		}
+	}
+	s.ElementsMatch([]string{dropped, added.Url}, removed, "each page the sync removed is on the agent's history")
+
+	listed := s.pagesOf("librarian")
+	s.Require().Len(listed, 1)
+	s.Equal(kept, listed[0].Url)
+	s.Equal(before[kept].Id, listed[0].Id, "a page still declared is the same subscription")
+	s.Positive(s.pagePassages("librarian", kept))
+	s.Zero(s.pagePassages("librarian", dropped), "a page taken out is no longer answered from")
+	s.Zero(s.pagePassages("librarian", added.Url))
+}
+
+func (s *SyncSuite) TestASyncThatDeclaresNoPagesKeepsTheOnesStored() {
+	s.sync(map[string]any{"name": "librarian", "hash": "v1",
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}}})
+	s.indexedPages("librarian", 1)
+
+	s.sync(map[string]any{"name": "librarian", "hash": "v2", "instructions": "Be brief."})
+	s.sync(map[string]any{"name": "librarian", "hash": "v3", "knowledge_urls": []map[string]any{}})
+
+	s.Len(s.pagesOf("librarian"), 1, "left out or empty, the pages stored stay")
+	s.Positive(s.pagePassages("librarian", "https://example.com/pricing"))
+}
+
+func (s *SyncSuite) TestAPageDeletedSinceTheLastSyncDoesNotRefuseACheckedSync() {
+	s.sync(map[string]any{"name": "librarian", "hash": "v1",
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}}})
+	gone := s.subscribePage("librarian", "https://example.com/gone")
+	s.Require().Equal(http.StatusNoContent,
+		s.serverClient.do(http.MethodDelete, "/v1/agents/knowledge/urls/"+gone.Id, nil, nil))
+
+	synced := s.sync(map[string]any{"name": "librarian", "hash": "v2", "check_changes": true,
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}}})
+
+	s.False(synced.Unchanged, "a page nobody stores any more is nothing the sync would take away")
+}
+
+func (s *SyncSuite) TestASyncLeavesThePagesOfAnotherKnowledgeBaseAlone() {
+	other := s.subscribePage("docs", "https://example.com/elsewhere")
+	s.indexedPages("docs", 1)
+
+	s.sync(map[string]any{"name": "librarian", "hash": "v1",
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}}})
+
+	listed := s.pagesOf("docs")
+	s.Require().Len(listed, 1)
+	s.Equal(other.Id, listed[0].Id)
+	s.Positive(s.pagePassages("docs", other.Url))
+}
+
+func (s *SyncSuite) TestAPageAddedSinceTheLastSyncRefusesACheckedSyncThatWouldRemoveIt() {
+	s.sync(map[string]any{"name": "librarian", "hash": "v1",
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}}})
+	s.subscribePage("librarian", "https://example.com/added")
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "librarian", "hash": "v2", "check_changes": true,
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}},
+	})
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(failure, "knowledge url https://example.com/added, which this directory no longer has")
+	s.Len(s.pagesOf("librarian"), 2)
+}
+
+func (s *SyncSuite) TestASyncWhosePageCannotBeStoredIsAnInternalError() {
+	s.failQueries("knowledge_urls")
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "librarian", "hash": "v1",
+		"knowledge_urls": []map[string]any{{"url": "https://example.com/pricing"}},
+	})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Contains(string(body), `"code":"internal_error"`)
+	s.NotContains(string(body), "store:")
+	s.NotContains(string(body), "deadline")
+}
+
+// The hash was stored with the config, before the skills: a sync whose skills then failed was
+// found unchanged when sent again, and its skills were never written.
+func (s *SyncSuite) TestASyncWhoseSkillsFailedOnceWritesThemWhenSentAgain() {
+	declaration := map[string]any{"name": "support", "hash": "v1", "skills": []map[string]string{
+		{"config_id": "", "name": "refund", "description": "work out a refund", "instructions": "Read the policy."},
+	}}
+	s.failQueries(`INSERT INTO "skills"`)
+	status, _ := s.serverClient.call(http.MethodPost, "/v1/agents/sync", declaration)
+	s.Require().Equal(http.StatusInternalServerError, status)
+	s.failing.value.Store(nil)
+
+	again := s.sync(declaration)
+
+	s.False(again.Unchanged, "the first sync did not finish, so this one has work to do")
+	s.Equal("Read the policy.", s.skillNamed(again.Config.Id, "refund").Instructions)
+	s.Equal("v1", value(again.Config.SyncHash))
+}
+
+// A sync wrote every setting from the copy of the config it read, which can come from the
+// cache, so a model saved since that the directory does not declare went back to what the copy
+// held. The update below goes past the store, as a save the cache has not heard of yet.
+func (s *SyncSuite) TestASyncKeepsAModelSavedSinceItReadTheConfigThatItsDirectoryDoesNotDeclare() {
+	declaration := map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief.", "llm": "llm-flow"}
+	synced := s.sync(declaration)
+	s.Require().True(s.sync(declaration).Unchanged, "read, and so cached, by name")
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.AgentConfig)(nil)).
+		Set("llm = ?", "llm-thinking").Set("updated_at = now()").
+		Where("id = ?", synced.Config.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	result := s.sync(map[string]any{"name": "support", "hash": "v2", "instructions": "Be briefer."})
+
+	s.Equal("Be briefer.", value(result.Config.Instructions))
+	s.Equal("llm-thinking", value(result.Config.Llm), "the directory says nothing of the model")
+}
+
+// A sync whose copy of the config, read through the cache, missed a dashboard save kept the
+// dashboard's wording of a setting its directory declares, and still wrote its hash: every later
+// sync of the directory found nothing changed. The save goes past the store, as one the cache has
+// not heard of yet.
+func (s *SyncSuite) TestASyncWritesWhatItsDirectoryDeclaresOverASaveItsCachedCopyMissed() {
+	declaration := map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief."}
+	synced := s.sync(declaration)
+	s.Require().True(s.sync(declaration).Unchanged, "read, and so cached, by name")
+	_, err := s.store.GlobalDB().NewUpdate().Model((*store.AgentConfig)(nil)).
+		Set("instructions = ?", "Dashboard wording.").Set("sync_hash = ''").Set("updated_at = now()").
+		Where("id = ?", synced.Config.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	result := s.sync(map[string]any{"name": "support", "hash": "v2", "instructions": "Be brief."})
+
+	s.Equal("Be brief.", value(result.Config.Instructions))
+	s.Equal("v2", value(result.Config.SyncHash))
+	s.Equal("Be brief.", value(s.configsNamed("support")[0].Instructions))
+}
+
+// The hash said the config held the directory although a save landed between the sync's write
+// of the config and of its hash, so every later sync of the directory found nothing changed and
+// never wrote it again. The save goes past the store, as one the cache has not heard of yet.
+func (s *SyncSuite) TestASyncLeavesItsHashOffAConfigSavedWhileItWroteItsSkills() {
+	declaration := map[string]any{"name": "support", "hash": "v1", "instructions": "Be brief.",
+		"skills": []map[string]string{
+			{"config_id": "", "name": "refund", "description": "work out a refund", "instructions": "Read the policy."},
+		}}
+	saved := make(chan error, 1)
+	s.between.step.Store(&queryStep{marker: `INSERT INTO "skills"`, run: func() {
+		_, err := s.store.GlobalDB().NewUpdate().Model((*store.AgentConfig)(nil)).
+			Set("instructions = ?", "Dashboard wording.").Set("sync_hash = ''").Set("updated_at = now()").
+			Where("customer_id = ?", s.customerID()).Where("name = ?", "support").Exec(context.Background())
+		saved <- err
+	}})
+	s.T().Cleanup(func() { s.between.step.Store(nil) })
+
+	s.sync(declaration)
+	s.Require().Len(saved, 1, "the save landed in the middle of the sync")
+	s.Require().NoError(<-saved)
+	s.Empty(value(s.configsNamed("support")[0].SyncHash), "the config no longer holds the directory")
+
+	again := s.sync(declaration)
+
+	s.False(again.Unchanged)
+	s.Equal("Be brief.", value(again.Config.Instructions))
+}
+
+func (s *SyncSuite) TestASyncDeclaringAPageThatIsNotAFetchablePageIsRefusedInItsWords() {
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "librarian", "hash": "v1",
+		"knowledge_urls": []map[string]any{{"url": "mailto:sales@example.com"}},
+	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(failure, "mailto:sales@example.com is not a page that can be fetched")
+}
+
 func (s *SyncSuite) TestASyncDeclaringAPageWithAUrlLongerThan2048CharactersIsRefused() {
 	page := "https://example.com/"
 	page += strings.Repeat("a", 2049-len(page))
@@ -339,7 +674,7 @@ func (s *SyncSuite) TestASyncedDirectorysSimulationsAreFoundByNameAndForgottenWh
 	s.Require().Len(stored, 2)
 	changed := stored["change of order"]
 	s.Equal(3, changed.Variations)
-	s.Equal(SimulationModeText, changed.Mode)
+	s.Equal(simulationpayload.SimulationModeText, changed.Mode)
 
 	s.sync(map[string]any{
 		"name": "deli", "hash": "v2",
@@ -351,7 +686,7 @@ func (s *SyncSuite) TestASyncedDirectorysSimulationsAreFoundByNameAndForgottenWh
 	s.Require().Len(stored, 1, "a simulation no longer declared is deleted")
 	s.Equal(changed.Id, stored["change of order"].Id, "found by name, so its runs stay attached")
 	s.Equal("One wrap, no fries.", stored["change of order"].Assertion)
-	s.Equal(SimulationModeAudio, stored["change of order"].Mode)
+	s.Equal(simulationpayload.SimulationModeAudio, stored["change of order"].Mode)
 
 	s.sync(map[string]any{"name": "deli", "hash": "v3"})
 	s.Len(s.simulations(first.Config.Id), 1, "a directory with no simulations/ leaves them alone")
@@ -674,11 +1009,11 @@ func (s *SyncSuite) sync(declaration map[string]any) SyncAgentResult {
 }
 
 // simulations are the app's simulations of one config, by name.
-func (s *SyncSuite) simulations(configID string) map[string]Simulation {
-	var listed []Simulation
+func (s *SyncSuite) simulations(configID string) map[string]simulationpayload.Simulation {
+	var listed []simulationpayload.Simulation
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/simulations", nil, &listed))
-	named := map[string]Simulation{}
+	named := map[string]simulationpayload.Simulation{}
 	for _, simulation := range listed {
 		if simulation.ConfigId == configID {
 			named[simulation.Name] = simulation
@@ -688,11 +1023,55 @@ func (s *SyncSuite) simulations(configID string) map[string]Simulation {
 }
 
 // configsNamed lists the app's configs called name.
-func (s *SyncSuite) configsNamed(name string) []AgentConfig {
+func (s *RouterSuite) configsNamed(name string) []AgentConfig {
 	var listed []AgentConfig
 	s.Require().Equal(http.StatusOK,
 		s.serverClient.do(http.MethodGet, "/v1/agents/configs?name="+name, nil, &listed))
 	return listed
+}
+
+// pagesOf lists the pages one of the app's knowledge bases is kept filled from.
+func (s *SyncSuite) pagesOf(namespace string) []KnowledgeUrl {
+	var listed []KnowledgeUrl
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet,
+		"/v1/agents/knowledge/urls?namespace="+namespace, nil, &listed))
+	return listed
+}
+
+// subscribePage subscribes a knowledge base to a page through the API, as the dashboard does.
+func (s *SyncSuite) subscribePage(namespace, url string) KnowledgeUrl {
+	var created KnowledgeUrl
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/knowledge/urls",
+		map[string]any{"namespace": namespace, "url": url}, &created))
+	return created
+}
+
+// indexedPages waits for n pages of the base to have been read, and returns them by url.
+func (s *SyncSuite) indexedPages(namespace string, n int) map[string]KnowledgeUrl {
+	byURL := map[string]KnowledgeUrl{}
+	s.Require().Eventually(func() bool {
+		clear(byURL)
+		for _, page := range s.pagesOf(namespace) {
+			if page.State == KnowledgeUrlStateIndexed && s.pagePassages(namespace, page.Url) > 0 {
+				byURL[page.Url] = page
+			}
+		}
+		return len(byURL) == n
+	}, settleFor, 10*time.Millisecond, "the pages were never read")
+	return byURL
+}
+
+// pagePassages is how many passages the page reader holds for url in the base.
+func (s *SyncSuite) pagePassages(namespace, url string) int {
+	s.pageKnowledge.mu.Lock()
+	defer s.pageKnowledge.mu.Unlock()
+	count := 0
+	for _, passage := range s.pageKnowledge.passages[knowledge.Scoped(s.customerID(), namespace)] {
+		if passage.Source == url || strings.HasPrefix(passage.Source, url+" > ") {
+			count++
+		}
+	}
+	return count
 }
 
 // documents lists what one of the app's knowledge bases holds.
@@ -821,6 +1200,20 @@ func (s *SyncSuite) TestASkillWithOnlyReferencesNeedsNoSandbox() {
 	s.Equal([]string{"reference/forms.md"}, value(s.skillNamed(result.Config.Id, "pdf").FilePaths))
 }
 
+func (s *SyncSuite) TestASkillWithOnlyReferencesMayHaveLongFileNames() {
+	long, deep := strings.Repeat("返", 86)+".md", strings.Repeat("reference/", 104)+"a.md"
+	s.Require().Len(deep, 1044)
+	result := s.sync(map[string]any{
+		"name": "forms", "hash": "v1",
+		"skills": []map[string]any{{
+			"config_id": "", "name": "pdf", "description": "fill PDF forms", "instructions": "Fill the form.",
+			"files": map[string]string{long: "# Forms", deep: "# Forms"},
+		}},
+	})
+
+	s.ElementsMatch([]string{long, deep}, value(s.skillNamed(result.Config.Id, "pdf").FilePaths))
+}
+
 func (s *SyncSuite) TestASkillFileOutsideItsFolderIsRefused() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
 		"name": "forms", "hash": "v1", "sandbox": "daytona",
@@ -832,6 +1225,32 @@ func (s *SyncSuite) TestASkillFileOutsideItsFolderIsRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "not a path inside the skill's folder")
+}
+
+func (s *SyncSuite) TestASyncRefusedForASkillLeavesItsConfigAsItWas() {
+	kept := s.sync(map[string]any{"name": "forms", "hash": "v1", "sandbox": "daytona", "instructions": "Be kind.", "skills": pdfSkill()})
+	refused := func(change func(skill map[string]any)) {
+		extra := map[string]any{"config_id": "", "name": "extra", "description": "d", "instructions": "i"}
+		change(extra)
+		for _, name := range []string{"forms", "fresh"} {
+			status, _ := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
+				"name": name, "hash": "v2", "sandbox": "daytona", "instructions": "Be brief.", "skills": append(pdfSkill(), extra)})
+			s.Equal(http.StatusBadRequest, status)
+		}
+	}
+	refused(func(skill map[string]any) { skill["files"] = map[string]string{"../a.py": "x"} })
+	refused(func(skill map[string]any) { skill["instructions"] = " " })
+	refused(func(skill map[string]any) { skill["name"] = "a/b" })
+
+	config := s.configsNamed("forms")[0]
+	s.Equal("Be kind.", value(config.Instructions))
+	s.Equal([]string{"pdf"}, value(config.Skills))
+	s.Equal(value(kept.Config.SyncHash), value(config.SyncHash))
+	s.Equal("v1", value(config.SyncHash))
+	var skills []Skill
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/skills?config_id="+config.Id, nil, &skills))
+	s.Len(skills, 1)
+	s.Empty(s.configsNamed("fresh"))
 }
 
 func (s *SyncSuite) TestASkillWithScriptsCannotBeAddedToAnAgentWithoutASandbox() {
@@ -853,10 +1272,10 @@ func (s *SyncSuite) TestASessionFromAnAgentWhoseSkillRunsScriptsWithoutASandboxD
 		"name": "forms", "hash": "v1", "mode": "text", "llm": "en-low-latency",
 		"sandbox": "daytona", "skills": pdfSkill(),
 	})
-	config, err := s.configs.AgentConfig(context.Background(), s.customerID(), result.Config.Id)
+	config, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), result.Config.Id)
 	s.Require().NoError(err)
-	config.Sandbox = ""
-	s.Require().NoError(s.configs.UpdateAgentConfig(context.Background(), &config))
+	config.Sandbox.Provider = ""
+	s.Require().NoError(s.store.AgentConfigs.Update(context.Background(), &config))
 
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions",
 		CreateSessionRequest{ConfigId: &config.ID})
@@ -887,17 +1306,17 @@ func (s *SyncSuite) TestASyncedSandboxBindingToAConnectorWithoutASandboxBlockIsR
 	s.Empty(s.configsNamed("builder"))
 }
 
-// A sync stores a config as a save does, so it too refuses nessy beside an outbound tool.
-func (s *SyncSuite) TestASyncedNessyBesideANetworkedSandboxIsRefusedAndStoresNothing() {
+// A sync stores a config as a save does, so it too refuses the sensitive connector beside an outbound tool.
+func (s *SyncSuite) TestASyncedSensitiveConnectorBesideANetworkedSandboxIsRefusedAndStoresNothing() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
-		"name": "athena", "hash": "v1", "connectors": []map[string]any{sessionNessy("customers")},
+		"name": "athena", "hash": "v1", "connectors": []map[string]any{sessionInternal("customers")},
 		"sandbox": "daytona", "sandbox_options": map[string]any{"network": true},
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, `connector binding "customers" binds "nessy", whose tools read private data, `+
+	s.Contains(failure, `connector binding "customers" binds "`+internaltest.ID+`", whose tools read private data, `+
 		`and the sandbox's network access can send data out`)
 	s.Empty(s.configsNamed("athena"))
 }
@@ -923,16 +1342,97 @@ func (s *SyncSuite) TestTwoSyncedSandboxBindingsGivingTheSandboxOneEnvVarAreRefu
 	s.Empty(s.configsNamed("builder"))
 }
 
-func (s *SyncSuite) TestSyncingAnAgentStoresHowLongItKeepsToolOutput() {
-	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": map[string]any{"output_retention": "30d"}})
-	s.Equal("30d", value(result.Config.Tools.OutputRetention))
-
-	again := s.sync(map[string]any{"name": "concierge", "hash": "v2"})
-	s.Equal("30d", value(again.Config.Tools.OutputRetention), "a directory that says nothing leaves what is stored")
+func (s *SyncSuite) TestSyncingAnAgentStoresHowLongEachGroupKeepsToolOutput() {
+	result := s.sync(map[string]any{"name": "concierge", "hash": "v1", "tools": []any{
+		map[string]any{"name": "cards", "output_retention": "30d", "tools": []any{"charge_card"}},
+	}})
+	s.Require().NotNil(result.Config.Tools)
+	s.Equal("30d", value((*result.Config.Tools)[0].OutputRetention))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
-		"name": "concierge", "hash": "v3", "tools": map[string]any{"output_retention": "3651d"},
+		"name": "concierge", "hash": "v3", "tools": []any{
+			map[string]any{"name": "cards", "output_retention": "3651d", "tools": []any{"charge_card"}},
+		},
 	})
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "tools.output_retention")
+	s.Contains(failure, "tools[0].output_retention")
+}
+
+func (s *SyncSuite) TestSyncingANewVoiceAgentDefaultsToSTSFast() {
+	result := s.sync(map[string]any{"name": "live-sync", "hash": "v1", "instructions": "Be brief."})
+	s.Equal(stsDefaultTarget, value(result.Config.Sts))
+}
+
+func (s *SyncSuite) TestSyncingAnExistingCascadedAgentKeepsItCascaded() {
+	created := s.sync(map[string]any{"name": "legacy-cascade", "hash": "v1", "sts": "", "instructions": "Be brief."})
+	s.Nil(created.Config.Sts)
+
+	updated := s.sync(map[string]any{"name": "legacy-cascade", "hash": "v2", "instructions": "Be briefer."})
+	s.Nil(updated.Config.Sts, "updating an existing cascaded config without naming sts must keep it cascaded")
+}
+
+func (s *SyncSuite) TestSyncingANewVoiceAgentWithEmptySTSOrCascadeSettingsStaysCascaded() {
+	explicit := s.sync(map[string]any{"name": "sync-cascade", "hash": "v1", "sts": ""})
+	s.Nil(explicit.Config.Sts)
+
+	withSTT := s.sync(map[string]any{"name": "sync-stt", "hash": "v1", "stt": "stub/stub-model"})
+	s.Nil(withSTT.Config.Sts)
+
+	withGuardrail := s.sync(map[string]any{
+		"name": "sync-guardrail", "hash": "v1", "guardrail": webhookGuardrail("https://example.com/check"),
+	})
+	s.Nil(withGuardrail.Config.Sts)
+
+	text := s.sync(map[string]any{"name": "sync-text", "hash": "v1", "mode": "text"})
+	s.Nil(text.Config.Sts)
+}
+
+// ProxiedSyncSuite syncs behind Stream's proxy, whose token names the organization and the app.
+type ProxiedSyncSuite struct {
+	RouterSuite
+}
+
+func TestProxiedSyncSuite(t *testing.T) {
+	proxied := new(ProxiedSyncSuite)
+	proxied.proxied = true
+	runSuite(t, proxied)
+}
+
+func (s *ProxiedSyncSuite) SetupTest() {
+	s.useApp(s.data.createApp())
+}
+
+func (s *ProxiedSyncSuite) TestASyncSavesTheOrganizationAndTheAppTheProxyNamed() {
+	ctx := context.Background()
+	org := s.app.organization
+	org.Tier = "enterprise"
+	s.Require().NoError(s.store.Organizations.Upsert(ctx, &org))
+
+	s.syncNamed("v1", "Łódź & Co", "Acme Prod")
+
+	saved, err := s.store.Organizations.Get(ctx, org.ID)
+	s.Require().NoError(err)
+	s.Equal("Łódź & Co", saved.Name)
+	s.Equal("enterprise", saved.Tier, "the organization keeps its tier")
+	app, err := s.store.Apps.Get(ctx, s.customerID())
+	s.Require().NoError(err)
+	s.Equal("Acme Prod", app.Name)
+	s.Equal(org.ID, app.OrganizationID)
+
+	s.syncNamed("v2", "", "")
+	saved, err = s.store.Organizations.Get(ctx, org.ID)
+	s.Require().NoError(err)
+	s.Equal("Łódź & Co", saved.Name, "a proxy that names none leaves the names")
+}
+
+// syncNamed syncs an agent as the app's backend, with the organization's and the app's names
+// in the proxy's token.
+func (s *ProxiedSyncSuite) syncNamed(hash, organizationName, appName string) {
+	tok := s.proxiedToken(auth.TokenClaims{
+		Kind: auth.KindServer, APIKey: s.app.key, OrganizationName: organizationName, AppName: appName,
+	})
+	backend := &testClient{suite: &s.RouterSuite, header: http.Header{"Authorization": {"Bearer " + tok}}, kind: server, token: tok}
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "support", "hash": hash, "instructions": "Be brief."}, &result))
 }

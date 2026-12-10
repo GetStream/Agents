@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
-from typing_extensions import Self
 
 from ..models.connection_owner_type import ConnectionOwnerType
 from ..types import UNSET, Unset
@@ -18,8 +17,8 @@ class ConnectionOwner:
 
     Attributes:
         type_ (ConnectionOwnerType): app is the app's own account, user one user's.
-        user_id (str | Unset): The user, for a user-owned connection only. It must be the user the backend acts for,
-            named by X-Stream-User-Id.
+        user_id (str | Unset): The user, for a user-owned connection only. It must match the user_id claim in the
+            backend's JWT.
     """
 
     type_: ConnectionOwnerType

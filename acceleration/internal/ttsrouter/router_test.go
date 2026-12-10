@@ -6,15 +6,19 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voiceid"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/voices"
 )
 
@@ -32,6 +36,8 @@ type stubTTS struct {
 	perSentence bool
 	// refuse, when set, is what Synthesize answers instead of taking the text.
 	refuse error
+	// refuseText is refuse for a request with text alone.
+	refuseText error
 }
 
 func newStubTTS() *stubTTS {
@@ -43,6 +49,9 @@ func (s *stubTTS) Start(context.Context) error { return nil }
 func (s *stubTTS) Synthesize(request tts.Request) error {
 	if s.refuse != nil {
 		return s.refuse
+	}
+	if s.refuseText != nil && request.Text != "" {
+		return s.refuseText
 	}
 	s.said = append(s.said, request)
 	return nil
@@ -108,7 +117,7 @@ func (s *TTSRouterSuite) newStubbedRouterResolving(built *[]routing.Spec, resolv
 		registry.Register(provider.Provider, func(spec routing.Spec) (tts.TTS, error) {
 			*built = append(*built, spec)
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry, Voices: resolver})
@@ -136,10 +145,36 @@ func (s *TTSRouterSuite) newRouterOverRealElevenLabs(built *[]string) *Router {
 				}
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+	return router
+}
+
+// newRouterOverRealCartesia is newRouterOverRealElevenLabs for Cartesia, resolving voices as the
+// deployment does.
+func (s *TTSRouterSuite) newRouterOverRealCartesia() *Router {
+	s.T().Setenv("CARTESIA_API_KEY", "test-key")
+	config, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+
+	vendor := DefaultRegistry()
+	registry := routing.NewRegistry[tts.TTS]()
+	for _, provider := range config[routing.TTS].Providers {
+		registry.Register(provider.Provider, func(spec routing.Spec) (tts.TTS, error) {
+			if provider.Provider == "cartesia" {
+				if _, err := vendor.Build("cartesia", spec); err != nil {
+					return nil, err
+				}
+			}
+			return newStubTTS(), nil
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	}
+
+	router, err := New(Options{Config: config[routing.TTS], Registry: registry, Voices: voices.NewResolver(nil, nil)})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
 	return router
@@ -164,7 +199,7 @@ func (s *TTSRouterSuite) sessionOver(provider *stubTTS, config routing.ProviderC
 	prices, err := routing.Prices(routing.Config{routing.TTS: {Providers: []routing.ProviderConfig{config}}}, slog.Default())
 	s.Require().NoError(err)
 	recorder := routing.NewRecorder(routing.TTS, nil, nil, prices, slog.Default())
-	session := newSession(provider, config, routing.Owner{CustomerID: "acme"}, recorder, slog.Default())
+	session := newSession(context.Background(), provider, config, routing.Owner{CustomerID: "acme"}, recorder, slog.Default())
 
 	s.T().Cleanup(func() {
 		_ = session.Close()
@@ -518,7 +553,8 @@ func (s *TTSRouterSuite) TestAVoiceNoCandidateCanLookUpGoesWhereItAlwaysWent() {
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = session.Close() })
 
-	s.Equal("cartesia", session.Provider())
+	// Cartesia refuses it as the caller's, being no Cartesia id (voiceid), and nobody looks it up.
+	s.Equal("inworld", session.Provider())
 	s.Equal(0, lookups)
 }
 
@@ -562,11 +598,11 @@ func checkingVoices(lookups *int) routing.VoiceResolver {
 
 func (s *TTSRouterSuite) TestAVoiceOneVendorDoesNotHaveIsSpokenByTheNextInThePriorityList() {
 	var built []routing.Spec
-	router := s.newStubbedRouterResolving(&built, vendorVoices(sarahOnly{}, listed{{ID: "Sara"}}, listed{}))
+	router := s.newStubbedRouterResolving(&built, vendorVoices(sarahOnly{}, stockVoices[0], listed{}))
 
 	session, err := router.Start(s.ctx, Request{
 		CustomerID: "acme",
-		Voice:      "Sara",
+		Voice:      cartesiaVoice,
 		Options:    options.TTS{Providers: []string{"elevenlabs", "cartesia"}},
 	})
 	s.Require().NoError(err)
@@ -1022,7 +1058,7 @@ func (s *TTSRouterSuite) newStubbedRouterWithDownVendor(built *[]routing.Spec, d
 				return nil, errors.New(down + " is down")
 			}
 			return newStubTTS(), nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 
 	router, err := New(Options{Config: config[routing.TTS], Registry: registry})
@@ -1282,4 +1318,232 @@ func (s *TTSRouterSuite) TestSessionExposesThePriceItWillBeBilledAt() {
 
 	s.EqualValues(50_000, session.Quote(routing.Usage{Characters: 1_000}).CostMicros,
 		"a thousand characters is five cents")
+}
+
+// An id that could leave the URL path ElevenLabs speaks it from is refused before the
+// ownership check and moves on, as any refusal does, to a vendor that puts it in a body.
+func (s *TTSRouterSuite) TestAVoiceThatIsNoElevenLabsIdIsNotHandedToElevenLabs() {
+	for _, voice := range []string{"a/../../v1/user", "abc?x=1", "abc#x", "a b", ".."} {
+		var built []routing.Spec
+		router := s.newStubbedRouterResolving(&built, voices.NewResolver(nil, nil))
+
+		session, err := router.Start(s.ctx, Request{
+			CustomerID: "acme",
+			Voice:      voice,
+			Options:    options.TTS{Providers: []string{"elevenlabs", "inworld"}},
+		})
+		s.Require().NoError(err, voice)
+		s.T().Cleanup(func() { _ = session.Close() })
+
+		s.Equal("inworld", session.Provider(), voice)
+		s.Len(built, 1, "nothing was built for ElevenLabs")
+		s.Equal(voice, built[0].Voice, "inworld is handed the voice as asked")
+
+		// With nobody else to ask, the caller hears it as their own mistake.
+		_, err = router.Start(s.ctx, Request{
+			CustomerID: "acme",
+			Voice:      voice,
+			Options:    options.TTS{Providers: []string{"elevenlabs"}},
+		})
+		s.ErrorIs(err, routing.ErrRequest, voice)
+		s.ErrorIs(err, voiceid.ErrInvalid, voice)
+	}
+}
+
+// A voice ElevenLabs is not handed, because its overwrites name the one it speaks, is not
+// held to ElevenLabs' ids: it may be another vendor's name.
+func (s *TTSRouterSuite) TestAVoiceAnElevenLabsOverwriteReplacesIsNotHeldToItsIds() {
+	var built []routing.Spec
+	router := s.newStubbedRouterResolving(&built, voices.NewResolver(nil, nil))
+
+	session, err := router.Start(s.ctx, Request{
+		CustomerID: "acme",
+		Voice:      "Ashley Smith",
+		Options: options.TTS{
+			Providers:  []string{"elevenlabs"},
+			Overwrites: map[string]json.RawMessage{"elevenlabs": json.RawMessage(`{"voice_id":"EXAVITQu4vr4xnSDxMaL"}`)},
+		},
+	})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = session.Close() })
+
+	s.Equal("elevenlabs", session.Provider())
+}
+
+// The voice ElevenLabs' own factory is handed, an overwrite's or the request's, is refused
+// there as the caller's when it is no ElevenLabs id, so it never reaches a URL.
+func (s *TTSRouterSuite) TestElevenLabsRefusesAnIdThatIsNotItsOwnAsTheCallers() {
+	for _, request := range []Request{
+		{CustomerID: "acme", Voice: "a/../../v1/user"},
+		{CustomerID: "acme", Options: options.TTS{
+			Overwrites: map[string]json.RawMessage{"elevenlabs": json.RawMessage(`{"voice_id":"a?b=1"}`)},
+		}},
+	} {
+		var built []string
+		request.Options.Providers = []string{"elevenlabs"}
+
+		_, err := s.newRouterOverRealElevenLabs(&built).Start(s.ctx, request)
+
+		s.ErrorIs(err, routing.ErrRequest)
+		s.ErrorIs(err, voiceid.ErrInvalid)
+	}
+}
+
+// An overwrite's voice_id makes the resolver skip its shape refusal, so Cartesia's own factory
+// refuses a spelling of an id it does not take, wherever the voice came from: the id the
+// ownership check compared is then the one it was handed.
+func (s *TTSRouterSuite) TestCartesiaRefusesAnIdThatIsNotItsOwnAsTheCallersWhateverReplacesTheVoice() {
+	other := `{"voice_id":"` + cartesiaVoice + `"}`
+	for _, voice := range []string{
+		strings.ReplaceAll(cartesiaVoice, "-", ""), "{" + cartesiaVoice + "}", "urn:uuid:" + cartesiaVoice,
+	} {
+		for name, request := range map[string]Request{
+			"top level beside an overwrite": {CustomerID: "globex", Voice: voice,
+				Options: options.TTS{Overwrites: map[string]json.RawMessage{"cartesia": json.RawMessage(other)}}},
+			"only in the overwrite": {CustomerID: "globex",
+				Options: options.TTS{Overwrites: map[string]json.RawMessage{
+					"cartesia": json.RawMessage(`{"voice_id":"` + voice + `"}`)}}},
+		} {
+			request.Options.Providers = []string{"cartesia"}
+
+			_, err := s.newRouterOverRealCartesia().Start(s.ctx, request)
+
+			s.ErrorIs(err, routing.ErrRequest, name+" "+voice)
+			s.ErrorIs(err, voiceid.ErrInvalid, name+" "+voice)
+		}
+	}
+}
+
+func (s *TTSRouterSuite) TestCartesiaRecorderRefusesAnIdThatIsNotItsOwnAsTheCallers() {
+	s.T().Setenv("CARTESIA_API_KEY", "test-key")
+	for _, voice := range []string{strings.ReplaceAll(cartesiaVoice, "-", ""), "{" + cartesiaVoice + "}"} {
+		_, err := DefaultRecorderRegistry().Build("cartesia", routing.Spec{Model: "sonic-preview", Voice: voice})
+
+		s.ErrorIs(err, routing.ErrRequest, voice)
+		s.ErrorIs(err, voiceid.ErrInvalid, voice)
+	}
+}
+
+type blockingReserver struct {
+	mu       sync.Mutex
+	in       chan struct{}
+	release  chan struct{}
+	hold     bool
+	reserved map[uuid.UUID]int64
+	released []uuid.UUID
+}
+
+func (r *blockingReserver) Admit(context.Context, routing.Owner) (routing.Admission, error) {
+	return routing.Admission{}, nil
+}
+
+func (r *blockingReserver) Reserve(_ routing.Owner, usageID uuid.UUID, micros int64, _ time.Duration) error {
+	r.mu.Lock()
+	if r.reserved == nil {
+		r.reserved = map[uuid.UUID]int64{}
+	}
+	r.reserved[usageID] = micros
+	hold, in, rel := r.hold, r.in, r.release
+	r.mu.Unlock()
+	if hold {
+		select {
+		case in <- struct{}{}:
+		default:
+		}
+		<-rel
+	}
+	return nil
+}
+
+func (r *blockingReserver) Release(usageID uuid.UUID) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.reserved, usageID)
+	r.released = append(r.released, usageID)
+}
+
+func (s *TTSRouterSuite) TestInterruptDuringReserveAbortsStreamingSynthesisWithoutCallingProvider() {
+	// If Interrupt runs while Synthesize is blocked in reserve(), Synthesize must abort with
+	// ErrInterrupted without calling provider.Synthesize, release the unused reservation, and
+	// for a second chunk on an already-started utterance keep ended=true and roll back to chunk 1.
+	config := routing.ProviderConfig{
+		Provider: "stub",
+		Model:    "stub-model",
+		Price:    routing.Price{PerMillionChars: 1_000_000},
+	}
+	prices, err := routing.Prices(routing.Config{routing.TTS: {Providers: []routing.ProviderConfig{config}}}, slog.New(slog.DiscardHandler))
+	s.Require().NoError(err)
+
+	gate := &blockingReserver{in: make(chan struct{}, 1), release: make(chan struct{}), hold: true}
+	writer := routing.NewWriter(routing.WriterOptions{Store: new(store.Store), Gate: gate, Logger: slog.New(slog.DiscardHandler)})
+	s.T().Cleanup(func() { writer.Close(context.Background()) })
+	recorder := routing.NewRecorderOn(routing.TTS, writer, prices, slog.New(slog.DiscardHandler))
+	provider := newStubTTS()
+	session := newSession(context.Background(), provider, config, routing.Owner{CustomerID: "acme"}, recorder, slog.New(slog.DiscardHandler))
+	s.T().Cleanup(func() { _ = session.Close() })
+
+	// Case 1: first chunk interrupted while in reserve() -> provider never called, pending forgotten.
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- session.Synthesize(tts.Request{ID: "u1", Text: "Hello there."})
+	}()
+	select {
+	case <-gate.in:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("Synthesize never entered Reserve")
+	}
+	s.Require().NoError(session.Interrupt())
+	close(gate.release)
+
+	select {
+	case synthErr := <-errCh:
+		s.ErrorIs(synthErr, ErrInterrupted)
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("Synthesize did not return")
+	}
+	s.Empty(provider.said, "interrupted first chunk must never be sent to provider")
+	session.mu.Lock()
+	s.Empty(session.sentences["u1"], "interrupted first chunk must be removed from pending sentences")
+	session.mu.Unlock()
+	gate.mu.Lock()
+	s.Empty(gate.reserved, "unused reservation must be released")
+	gate.mu.Unlock()
+
+	// Case 2: chunk 1 already sent, chunk 2 interrupted while in reserve() -> chunk 1 stays ended=true
+	// with only chunk 1's characters reserved, and chunk 2 is never sent.
+	gate.mu.Lock()
+	gate.hold = false
+	gate.in = make(chan struct{}, 2)
+	gate.release = make(chan struct{})
+	gate.mu.Unlock()
+	s.Require().NoError(session.Synthesize(tts.Request{ID: "u2", Text: "First."}))
+	s.Require().Len(provider.said, 1)
+
+	gate.mu.Lock()
+	gate.hold = true
+	gate.mu.Unlock()
+	go func() {
+		errCh <- session.Synthesize(tts.Request{ID: "u2", Text: "Second."})
+	}()
+	select {
+	case <-gate.in:
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("second chunk never entered Reserve")
+	}
+	s.Require().NoError(session.Interrupt())
+	close(gate.release)
+
+	select {
+	case synthErr := <-errCh:
+		s.ErrorIs(synthErr, ErrInterrupted)
+	case <-time.After(2 * time.Second):
+		s.Require().Fail("second chunk did not return")
+	}
+	s.Len(provider.said, 1, "interrupted second chunk must never be sent to provider")
+	session.mu.Lock()
+	queue := session.sentences["u2"]
+	s.Require().Len(queue, 1)
+	s.True(queue[0].ended, "Interrupt must keep chunk 1 marked ended=true")
+	s.Equal(int64(len("First.")), queue[0].characters, "characters must roll back to chunk 1 only")
+	session.mu.Unlock()
 }

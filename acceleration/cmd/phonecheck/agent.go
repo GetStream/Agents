@@ -8,9 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
+	"github.com/GetStream/agents-go/acceleration"
+	"github.com/GetStream/agents-go/agents"
+	"github.com/GetStream/agents-go/stream"
 )
 
 // router is everything the tool asks of the router.
@@ -128,7 +128,7 @@ func (r *sdkRouter) LogRows(ctx context.Context, sessionID string) ([]accelerati
 }
 
 func (r *sdkRouter) LogRow(ctx context.Context, id string) (acceleration.AgentLog, error) {
-	resp, err := r.client.GetAgentLogWithResponse(ctx, id)
+	resp, err := r.client.GetAgentLogWithResponse(ctx, id, nil)
 	if err != nil {
 		return acceleration.AgentLog{}, err
 	}

@@ -15,23 +15,31 @@
 //	    fmt.Println(item.Kind, item.Text)
 //	}
 //
+// A backend mints the token a user's device holds with CreateUserToken.
+//
 // Nothing here does inference or touches media. The conversation is held in the backend and
 // what arrives here are the events saying so.
+//
+// Types written acceleration.* in this package's signatures come from the generated package
+// github.com/GetStream/agents-go/acceleration, which is part of this module.
+// Import that path to name or build them; there is no sdks/go/generated/... package.
 package client
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
+	"time"
 
 	getstream "github.com/GetStream/getstream-go/v5"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/acceleration"
+	"github.com/GetStream/agents-go/stream"
+	"github.com/GetStream/agents-go/tools"
 )
 
 // Client is the backend held once: where the router is, and who is calling it.
@@ -39,6 +47,10 @@ type Client struct {
 	backend stream.Backend
 	// watcher reads what every answer says about money (WithUsage, WithBalanceWarning).
 	watcher *watcher
+	// tools are the app's, registered once for every agent and run by RunDispatch.
+	tools *tools.Registry
+	// logger is where RunDispatch logs (WithLogger), nil for slog.Default().
+	logger *slog.Logger
 
 	// mu guards the Stream client, which is built on the first conversation that asks for
 	// chat or video and shared by every one after it.
@@ -70,10 +82,10 @@ func New(backend stream.Backend, options ...Option) (*Client, error) {
 	// Only the transport the first client set is recognised: one wrapped again around it,
 	// for tracing say, is read twice.
 	if heard := heardBy(resolved.HTTPClient); heard != nil && watching.usage == nil && watching.warned == nil {
-		return &Client{backend: resolved, watcher: heard}, nil
+		return &Client{backend: resolved, watcher: heard, tools: tools.NewRegistry(), logger: watching.logger}, nil
 	}
 	resolved.HTTPClient = watching.transport(resolved.HTTPClient)
-	return &Client{backend: resolved, watcher: watching}, nil
+	return &Client{backend: resolved, watcher: watching, tools: tools.NewRegistry(), logger: watching.logger}, nil
 }
 
 // SetUser says who this client is acting for, and hands over the token that proves it.
@@ -99,7 +111,19 @@ func (c *Client) SetUser(userID, token string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{backend: resolved, watcher: c.watcher}, nil
+	return &Client{backend: resolved, watcher: c.watcher, tools: c.tools, logger: c.logger}, nil
+}
+
+// UserTokenOptions are the optional claims and lifetime on a token minted by CreateUserToken.
+type UserTokenOptions = stream.UserTokenOptions
+
+// CreateUserToken mints an HS256 JWT for one end user's device to hold, naming their team and
+// usage categories.
+//
+// The claims are fixed when it is signed, so a device holding it cannot move its own work to
+// another team or category. Server side only, because it is signed with the app's secret.
+func (c *Client) CreateUserToken(userID string, options UserTokenOptions) (string, error) {
+	return c.backend.UserToken(userID, options)
 }
 
 // ServerSide says whether this client speaks for the app itself rather than for one user.
@@ -114,13 +138,38 @@ func (c *Client) ServerSide() bool { return c.backend.UserID == "" }
 // No request is made: this is the name in a wrapper, and a name that matches nothing
 // configured is refused when a conversation is opened rather than here.
 func (c *Client) Agent(name string) *Agent {
-	agent := &Agent{client: c, name: name, tools: tools.NewRegistry()}
+	agent := &Agent{client: c, name: name}
 	agent.Sessions = &Sessions{client: c, agent: agent}
 	return agent
 }
 
 // Backend is where this client points, for the parts of the SDK that take one directly.
 func (c *Client) Backend() stream.Backend { return c.backend }
+
+// Tools are the app's tools, registered once for every agent. An agent is offered one only
+// when a tool group of its agent.yaml names it, and its calls run wherever RunDispatch is
+// running:
+//
+//	api.Tools().Add(GetWeather{})
+//	err := api.RunDispatch(ctx)
+func (c *Client) Tools() *tools.Registry { return c.tools }
+
+// RunDispatch runs the app's tools for every session they are offered to, whoever opened it,
+// until ctx is done. A tool's own timeout (tools.Timeout) is how long the router waits for
+// one of its calls; without one it waits 30 seconds.
+//
+// It logs to the client's logger (WithLogger, slog.Default() without it) which tools it runs,
+// each call that fails and, every minute it has answered any, how many calls it has handled,
+// how long they took and how many failed. WithLogger(slog.New(slog.DiscardHandler)) turns
+// that off.
+func (c *Client) RunDispatch(ctx context.Context) error {
+	dispatch, err := stream.NewDispatch(stream.DispatchOptions{Backend: c.backend, Logger: c.logger})
+	if err != nil {
+		return err
+	}
+	dispatch.Host(c, 0)
+	return dispatch.Run(ctx)
+}
 
 // api is the generated client, carrying this client's credentials.
 func (c *Client) api() (*acceleration.ClientWithResponses, error) {
@@ -167,21 +216,10 @@ type Agent struct {
 
 	client *Client
 	name   string
-	// tools are the caller's own, offered by every conversation this agent opens. Held on
-	// the agent rather than per session because a tool added once should not have to be
-	// added again for the next conversation.
-	tools *tools.Registry
 }
 
 // Name is what the agent is called, which is what a caller knows it as.
 func (a *Agent) Name() string { return a.name }
-
-// Tools are the ones this agent's conversations offer the model, to add to, and what a
-// dispatch worker runs for every session of this agent once it hosts them with
-// dispatch.Host(agent, timeout):
-//
-//	agent.Tools().Add(GetWeather{})
-func (a *Agent) Tools() *tools.Registry { return a.tools }
 
 // Config is how the agent is configured, as the backend has it, or nil for a name nothing is
 // stored under.
@@ -235,6 +273,35 @@ func (a *Agent) UpdateConfig(ctx context.Context, patch acceleration.AgentConfig
 		return nil, failure("updating the agent "+a.name, patched.HTTPResponse, patched.Body)
 	}
 	return patched.JSON200, nil
+}
+
+// Stats is how the agent's sessions used their tools from from up to to: how many sessions
+// took a turn and how many turns, and per tool its calls, failures, latency, share of
+// sessions, turns before its first use and what its definition costs every turn.
+//
+// Server side only, like the config it reads the agent's id from.
+func (a *Agent) Stats(ctx context.Context, from, to time.Time) (*acceleration.AgentStats, error) {
+	config, err := a.Config(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if config == nil {
+		return nil, fmt.Errorf("client: there is no agent called %s to read the stats of", a.name)
+	}
+
+	api, err := a.client.api()
+	if err != nil {
+		return nil, err
+	}
+	read, err := api.GetAgentStatsWithResponse(ctx,
+		&acceleration.GetAgentStatsParams{From: from, To: to, Agent: &config.Id})
+	if err != nil {
+		return nil, fmt.Errorf("client: reading the stats of the agent %s: %w", a.name, err)
+	}
+	if read.JSON200 == nil {
+		return nil, failure("reading the stats of the agent "+a.name, read.HTTPResponse, read.Body)
+	}
+	return read.JSON200, nil
 }
 
 // failure is what the router said went wrong with what was being done, read off the answer

@@ -10,6 +10,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
@@ -62,7 +63,7 @@ func (s *STTRouterSuite) TestLowLatencyShortcutPrefersTheEnglishFluxModel() {
 	s.Equal("deepgram/flux-general-en", candidates[0].Config.Name())
 }
 
-func (s *STTRouterSuite) TestAnEnglishCallGoesToTheFourTrustedModelsAndNowhereElse() {
+func (s *STTRouterSuite) TestAnEnglishCallGoesToTheFiveTrustedModelsAndNowhereElse() {
 	// Every live model is realtime, low-latency and speaks English, so this shortcut is
 	// the ones the deployment trusts an English call to rather than everything that could
 	// serve one. The rest stay reachable by name and through the other shortcuts.
@@ -71,11 +72,15 @@ func (s *STTRouterSuite) TestAnEnglishCallGoesToTheFourTrustedModelsAndNowhereEl
 
 	var names []string
 	for _, candidate := range candidates {
+		if candidate.Config.Region != pricing.RegionUS {
+			continue
+		}
 		names = append(names, candidate.Config.Name())
 	}
 	s.ElementsMatch([]string{
 		"deepgram/flux-general-en",
 		"deepgram/flux-general-multi",
+		"assemblyai/assemblyai-stt-3-7-realtime-agent",
 		"grok/grok-stt",
 		"muse/muse-voice-transcribe-1.0",
 	}, names)
@@ -90,13 +95,17 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 		"cartesia/ink-2",
 		"inworld/inworld-stt-1",
 		"elevenlabs/scribe_v2_realtime",
+		"elevenlabs/scribe_v3_live",
 		"assemblyai/universal-3-6-pro",
 		"fish/transcribe-stream-1",
+		"fish/transcribe-stream-2",
 	} {
 		candidates, err := router.Resolve(s.ctx, name, nil)
 		s.Require().NoErrorf(err, "target %s", name)
-		s.Require().Lenf(candidates, 1, "target %s", name)
-		s.Equal(name, candidates[0].Config.Name())
+		s.Require().NotEmptyf(candidates, "target %s", name)
+		for _, c := range candidates {
+			s.Equal(name, c.Config.Name())
+		}
 	}
 }
 
@@ -496,7 +505,7 @@ func (s *STTRouterSuite) TestKeytermsReachTheProviderTheRouterBuilt() {
 	registry.Register("deepgram", func(spec routing.Spec) (stt.STT, error) {
 		built = spec
 		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	router, err := New(Options{Config: config[routing.STT], Registry: registry})
 	s.Require().NoError(err)
@@ -555,7 +564,7 @@ func (s *STTRouterSuite) dialled() (*Router, *[]string) {
 		registry.Register(vendor, func(spec routing.Spec) (stt.STT, error) {
 			built = append(built, spec.Model)
 			return &pinnedSTT{quietSTT: quietSTT{emitter: stt.NewEmitter(1)}, model: spec.Model}, nil
-		})
+		}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	}
 	router, err := New(Options{Config: config[routing.STT], Registry: registry})
 	s.Require().NoError(err)
@@ -678,6 +687,13 @@ func (s *STTRouterSuite) TestTheAudioFloorIsStreamedAtByNameAndReachedByNoShortc
 		s.Require().NoErrorf(err, "hints %v", hints)
 		s.Equal(audiofloor.DefaultModel, served)
 	}
+	var listed []string
+	for _, provider := range router.Providers(s.ctx) {
+		if provider.Config.Name() == "stream/chorus-asr" {
+			listed = provider.Config.Languages
+		}
+	}
+	s.Equal([]string{"en"}, listed, "stream/chorus-asr is listed for English in the provider catalog")
 	for alias := range router.Config().Aliases {
 		candidates, err := router.Resolve(s.ctx, alias, nil)
 		s.Require().NoErrorf(err, "alias %s", alias)

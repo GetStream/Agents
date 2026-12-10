@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { CallNotHeldError, ConfigurationError, ToolCallContext, ToolOutput, Tools, render } from "../src/index.js";
+import { CallNotHeldError, ConfigurationError, ToolCallContext, ToolOutput, Tools } from "../src/index.js";
+import { render } from "../src/tools.js";
 
 describe("Tools", () => {
   const nothing = new AbortController().signal;
@@ -220,6 +221,22 @@ describe("render", () => {
     await assert.rejects(() => tools.call("stuck", "{}", new AbortController().signal), /stuck took longer than 20 ms/);
   });
 
+  it("aborts the signal a function was handed once it outlasts its timeout", async () => {
+    let handed: AbortSignal | undefined;
+    const tools = new Tools().register({
+      name: "stuck",
+      description: "Never finishes",
+      timeoutMs: 20,
+      run: (_input, context) => {
+        handed = context.signal;
+        return new Promise(() => undefined);
+      },
+    });
+
+    await assert.rejects(() => tools.call("stuck", "{}", new AbortController().signal), /took longer/);
+    assert.equal(handed?.aborted, true);
+  });
+
   it("hands a function the call it runs for, which does nothing without a line", async () => {
     let seen: ToolCallContext | undefined;
     const tools = new Tools().register({
@@ -227,8 +244,6 @@ describe("render", () => {
       description: "Who asked",
       run: async (_input, toolCallContext) => {
         seen = toolCallContext;
-        toolCallContext.update("checking");
-        toolCallContext.say("One moment.");
         await toolCallContext.disallowInterruptions();
         return "kept";
       },
@@ -272,22 +287,10 @@ describe("render", () => {
     await assert.rejects(answer, /slow was cancelled/);
   });
 
-  it("reports how a call is going on its line, and a call stopped before it was held", async () => {
-    const sent: [string, string, boolean][] = [];
-    const line = (holds: boolean) => ({
-      update: (id: string, text: string, verbatim: boolean) => void sent.push([id, text, verbatim]),
-      hold: async () => holds,
-    });
-    const toolCallContext = new ToolCallContext({ id: "call_1" }, line(true));
+  it("holds a call on its line, and rejects for a call stopped before it was held", async () => {
+    const line = (holds: boolean) => ({ hold: async () => holds, update: () => undefined });
 
-    toolCallContext.update("checking");
-    toolCallContext.say("One moment.");
-    await toolCallContext.disallowInterruptions();
-
-    assert.deepEqual(sent, [
-      ["call_1", "checking", false],
-      ["call_1", "One moment.", true],
-    ]);
+    await new ToolCallContext({ id: "call_1" }, line(true)).disallowInterruptions();
     await assert.rejects(
       new ToolCallContext({ id: "call_2" }, line(false)).disallowInterruptions(),
       CallNotHeldError,

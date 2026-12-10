@@ -20,8 +20,8 @@ agents_base: http://localhost:8080 # the local router
 # agents_base: https://appkey@accelerate-us-east4.gcp.stream-io-api.com # the hosted one
 ```
 
-- A bare URL names the app by its id in trusted headers (`X-Customer-Id` and `X-Stream-App-Id`), which a local router with no auth reads. The customer id is the app id from the project's `.stream/creds.yaml`.
-- `appkey@` before the host signs as the app with its key and secret, the way the hosted proxy wants it.
+- A bare URL authenticates to a local `noauth` (`DEVELOPMENT=true`) router with an unsigned JWT (`alg` unset, `app_id` from `.stream/creds.yaml`).
+- `appkey@` before the host authenticates with `?api_key=` and an HS256 JWT signed with the app's secret.
 - Left out, it is the hosted router.
 
 There is no flag or env var for it. To run one command elsewhere without editing your config, give it a home of its own:
@@ -32,7 +32,7 @@ echo 'agents_base: https://appkey@accelerate-staging.gcp.stream-io-api.com' > /t
 HOME=/tmp/clihome getstream agents test my-agent
 ```
 
-The hosted router is deployed less often than `accelerate` moves, so test new router behaviour against the local one (rebuild it first, see `AGENTS.md`). The SDKs pick their router separately, from `STREAM_ACCELERATION_URL` and `STREAM_ACCELERATION_CUSTOMER_ID`; set the customer id to the app id to reach the same agents the CLI does locally.
+The hosted router is deployed less often than `main` moves, so test new router behaviour against the local one (rebuild it first, see `AGENTS.md`). The SDKs pick their router separately, from `STREAM_ACCELERATION_URL` and `STREAM_ACCELERATION_CUSTOMER_ID`; set the customer id to the app id to reach the same agents the CLI does locally.
 
 ## Projects
 

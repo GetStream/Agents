@@ -18,7 +18,7 @@
 //
 // Admit is asked before every routed session and every LLM response, an in-process agent's
 // speech included, so it answers from memory. What an app's policies say is its decision,
-// read through appconfig and refreshed in the background once older than Settings.Fresh.
+// read through the store's cache and refreshed in the background once older than Settings.Fresh.
 // What its organization may do with money is its account, read by two loops per Enforcer, for
 // every organization in use at once: its standing from the usage service every Fresh, and its
 // limits every Fresh with what their subjects spent, from the usage service's counters every
@@ -38,9 +38,9 @@ import (
 
 	"github.com/redis/rueidis"
 
-	"github.com/GetStream/Vision-Agents/acceleration/internal/appconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/publish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quota"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -51,13 +51,12 @@ import (
 
 var tracer = tracing.Tracer("policy")
 
-// joinTimeout bounds recording which organization an app belongs to, and every read of an
-// app's policies: in the background, and the one a request with no decision yet waits on.
+// joinTimeout bounds every read of an app's policies: in the background, and the one a request
+// with no decision yet waits on.
 const joinTimeout = 2 * time.Second
 
-// tierTTL is how long an organization's tier is believed without a request naming it before
-// organization_tiers is read again, so a tier another router was sent reaches this one's work,
-// a running session's included, within it.
+// tierTTL is how long an organization's tier is cached in memory before organizations.tier
+// is read again from Postgres.
 const tierTTL = 10 * time.Second
 
 // Settings are how an Enforcer reads money. Production passes Mode and Usage; the rest have
@@ -107,14 +106,14 @@ type Settings struct {
 	// Now says which UTC day and month the spend hard limit and budgets are counted in;
 	// time.Now.
 	Now func() time.Time
-	// Notified is called once a warning that an organization's credit is running out has been
-	// queued for its stream destinations, so whatever sends them looks at once. Nil leaves them
-	// to its next look.
-	Notified func()
-	// LimitHit is told of every refusal of an organization at its credit, Stream's spend hard
+	// BalanceNotices takes the warnings that an organization's credit is running out
+	// (NewBalanceNotices). Nil warns nobody, which only tests do: cmd/router sets it whenever
+	// there is a store, and New refuses to run without one.
+	BalanceNotices publish.Enqueuer[BalanceWarning]
+	// LimitHits is told of every refusal of an organization at its credit, Stream's spend hard
 	// limit or its own spend limits, and in shadow of every one that would have been, on the
 	// admission's goroutine: it must not block. Nil tells nobody.
-	LimitHit func(LimitHit)
+	LimitHits publish.Publisher[LimitHit]
 }
 
 // LimitHit is an organization refused at a money limit, or one that would have been in shadow.
@@ -191,24 +190,23 @@ func (s Settings) withDefaults() Settings {
 // become an outage of everything the policies were protecting. Money fails as the
 // organization's tier says, once its account has gone unread for MaxStale.
 type Enforcer struct {
-	config   *appconfig.Store
+	config   *store.Store
 	logger   *slog.Logger
 	settings Settings
 
 	mu        sync.Mutex
 	decisions map[string]decision
-	// generation numbers each decision as it is made, so a background read that finishes after
-	// the decision was dropped or replaced does not put back what it read. forgotten counts the
-	// times Save dropped decisions, so a read under way when a policy was saved keeps nothing.
-	generation uint64
-	forgotten  uint64
+	// asked numbers each read of a decision as it is asked, so of two reads under way at once
+	// the one asked later is kept, whichever lands first. forgotten counts the times Save dropped
+	// decisions, so a read under way when a policy was saved keeps nothing.
+	asked     uint64
+	forgotten uint64
 	// warming is the apps whose decision is being read in the background on their behalf.
 	warming sync.Map
-	// members is which organization each app has already been recorded under by this
-	// process, so a membership is written once rather than on every request.
+	// members remembers the organization each app was last seen under in this process,
+	// so money and policy checks still know it during a Postgres blip.
 	members sync.Map
-	// tiers is each organization's tier as this process last knew it, from a request or from
-	// organization_tiers, and what it last wrote there.
+	// tiers is each organization's tier cached from organizations.tier.
 	tiersMu sync.Mutex
 	tiers   map[string]tierSeen
 	// now is the clock the tiers are kept by.
@@ -221,22 +219,21 @@ type Enforcer struct {
 	localBookings localBookings
 }
 
-// tierSeen is an organization's tier, empty when none is known, and when it was last known to
-// be so; and the tier this process last wrote to organization_tiers, and when.
+// tierSeen is an organization's tier, empty when none is known, and when it was last read.
 type tierSeen struct {
-	tier      string
-	at        time.Time
-	written   string
-	writtenAt time.Time
+	tier string
+	at   time.Time
 }
 
-// decision is what an app's policies say. Read through appconfig, so from process memory once
+// decision is what an app's policies say. Read through the store's cache, so from process memory once
 // read, and refreshed in the background once older than Fresh.
 type decision struct {
 	floor  options.DataPolicy
 	models []string
 	tags   routing.Tags
 	screen bool
+	// failClosed refuses a response the screen could not check, the same way as a flagged one.
+	failClosed bool
 	// ownApp is a customer that must act in a Stream app of its own.
 	ownApp bool
 	// toolOutput is the longest a session keeps what its tools were given and gave back.
@@ -259,12 +256,13 @@ type decision struct {
 	read       time.Time
 	used       time.Time
 	refreshing bool
-	generation uint64
+	// asked is the number of the read it was made from (Enforcer.asked).
+	asked uint64
 }
 
 // New returns an Enforcer reading policies from the configuration store and money as the
 // settings say, and starts its money loop, which Close stops. With Mode off no money is read.
-func New(config *appconfig.Store, settings Settings, logger *slog.Logger) (*Enforcer, error) {
+func New(config *store.Store, settings Settings, logger *slog.Logger) (*Enforcer, error) {
 	if config == nil {
 		return nil, errors.New("policy: a configuration store is required")
 	}
@@ -291,9 +289,23 @@ func (e *Enforcer) Close() {
 // owner's work may spend no money when it may not, and says what every one of the customer's
 // requests is held to. The owner's key, user and categories are the subjects the customer's
 // limits are checked for, beside its organization and app. It answers from memory: a customer
-// it has no decision for has its policies read now, through appconfig, and its money left to
+// it has no decision for has its policies read now, through the store's cache, and its money left to
 // the loops, which admit until they land.
 func (e *Enforcer) Admit(ctx context.Context, owner routing.Owner) (routing.Admission, error) {
+	return e.admit(ctx, owner, false)
+}
+
+// AdmitRunning is Admit for work already running, such as a sandbox, which a refusal stops: its
+// Spend counts what was spent, not what is set aside, so no reservation refuses it, its own
+// lease included. A suspended organization, a balance spent as a warning reads it, and a spend
+// hard limit or a customer's limit whose ledger is reached still do, and what could not be
+// checked is answered as Admit answers it.
+func (e *Enforcer) AdmitRunning(ctx context.Context, owner routing.Owner) (routing.Admission, error) {
+	return e.admit(ctx, owner, true)
+}
+
+// admit is Admit, or with spent AdmitRunning.
+func (e *Enforcer) admit(ctx context.Context, owner routing.Owner, spent bool) (routing.Admission, error) {
 	customerID := owner.CustomerID
 	if e == nil || customerID == "" {
 		return routing.Admission{}, nil
@@ -301,7 +313,7 @@ func (e *Enforcer) Admit(ctx context.Context, owner routing.Owner) (routing.Admi
 	ctx, span := tracer.Start(ctx, "policy.admit")
 	defer span.End()
 	decided := e.decide(ctx, customerID)
-	refusal, spend, grants := e.spendable(ctx, owner, decided)
+	refusal, spend, grants := e.spendable(ctx, owner, decided, spent)
 	limits, tier := e.money.inForce(decided.organization)
 	return routing.Admission{
 		DataPolicy: decided.floor, Models: decided.models, Tags: decided.tags, OrganizationID: decided.organization,
@@ -336,7 +348,7 @@ func (e *Enforcer) Attribute(ctx context.Context, customerID string) (routing.Ad
 // is then marked Unread, so a debit still counts what they spend.
 //
 // The app's and the organization's numbers come from the app's decision in memory. Whether
-// any of the app's users has a policy of their own is read through appconfig, not the
+// any of the app's users has a policy of their own is read through the store's cache, not the
 // decision, which another router's write does not drop: the next request after one is saved
 // is held to it. Only a user of such an app is looked up.
 func (e *Enforcer) Quota(ctx context.Context, customerID, userID string, defaults quota.Limits) quota.Quota {
@@ -354,14 +366,14 @@ func (e *Enforcer) Quota(ctx context.Context, customerID, userID string, default
 	defer cancel()
 	// An app whose users cannot be told apart is taken to have some with a policy, so each is
 	// looked up, and one that fails holds them to the app's quota.
-	if some, err := e.config.HasUserPolicies(reading, customerID); err == nil && !some {
+	if some, err := e.config.Policies.HasUsers(reading, customerID); err == nil && !some {
 		return held
 	}
-	own, err := e.config.Policy(reading, store.ScopeUser, store.UserScopeID(customerID, userID))
+	own, err := e.config.Policies.Get(reading, store.ScopeUser, store.UserScopeID(customerID, userID))
 	if err != nil {
 		if e.userQuotaLogs.Due(customerID, time.Minute) {
 			e.logger.Error("could not read a user's own quota, holding them to their app's",
-				"customer", customerID, "error", err)
+				"app_id", customerID, "error", err)
 		}
 		held.Unread = true
 		return held
@@ -383,41 +395,41 @@ func layered(held quota.Quota, set *store.Quota, by quota.Setter) quota.Quota {
 	return held
 }
 
-// Join records that an app was seen under an organization, which is what an organization's
-// budget and policy are applied through, and the organization's tier as the request named it,
-// which work no request carries is recorded under. It also starts reading the app's decision
-// and its organization's account if this process has neither, so by the time the caller's
-// work is admitted both are in memory. It returns at once and does all of it in the
-// background.
-func (e *Enforcer) Join(appID, organizationID, tier string) {
+// Join starts reading an app's decision and its organization's account in the background if
+// this process has neither, so by the time the caller's work is admitted both are in memory.
+func (e *Enforcer) Join(ctx context.Context, appID, organizationID string) {
 	if e == nil || appID == "" {
 		return
 	}
-	e.warm(appID)
+	e.warm(ctx, appID)
 	if organizationID == "" {
 		return
 	}
-	e.money.want(organizationID)
-	e.seeTier(organizationID, tier)
-	if known, ok := e.members.Load(appID); ok && known == organizationID {
-		return
-	}
 	e.members.Store(appID, organizationID)
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
-		defer cancel()
-		if err := e.config.JoinOrganization(ctx, appID, organizationID); err != nil {
-			e.members.Delete(appID)
-			e.logger.Error("could not record which organization an app belongs to",
-				"app", appID, "organization", organizationID, "error", err)
-			return
-		}
-		e.refresh(appID)
-	}()
+	e.money.want(organizationID)
 }
 
-// warm starts reading an app's decision in the background when this process has none.
-func (e *Enforcer) warm(appID string) {
+// DropOrganization drops cached tier and decisions for an organization (and optionally an app)
+// after an upsert through the management API.
+func (e *Enforcer) DropOrganization(organizationID, appID string) {
+	if e == nil {
+		return
+	}
+	if organizationID != "" {
+		e.tiersMu.Lock()
+		delete(e.tiers, organizationID)
+		e.tiersMu.Unlock()
+		e.changed(store.ScopeOrganization, organizationID)
+	}
+	if appID != "" {
+		e.members.Delete(appID)
+		e.changed(store.ScopeApp, appID)
+	}
+}
+
+// warm starts reading an app's decision in the background when this process has none. It
+// lands as a decision's read does (keep), over one made meanwhile from a read asked before it.
+func (e *Enforcer) warm(ctx context.Context, appID string) {
 	e.mu.Lock()
 	_, known := e.decisions[appID]
 	e.mu.Unlock()
@@ -430,9 +442,9 @@ func (e *Enforcer) warm(appID string) {
 	go func() {
 		defer e.warming.Delete(appID)
 		e.mu.Lock()
-		forgotten := e.forgotten
+		asked, forgotten := e.ask(), e.forgotten
 		e.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), joinTimeout)
 		defer cancel()
 		decided, err := e.configuration(ctx, appID)
 		if err != nil {
@@ -442,65 +454,15 @@ func (e *Enforcer) warm(appID string) {
 		now := time.Now()
 		decided.read, decided.used = now, now
 		e.mu.Lock()
-		if _, raced := e.decisions[appID]; !raced && e.forgotten == forgotten {
-			e.generation++
-			decided.generation = e.generation
-			e.decisions[appID] = decided
+		if e.forgotten == forgotten {
+			e.keep(appID, decided, asked)
 		}
 		e.mu.Unlock()
 		e.money.want(decided.organization)
 	}()
 }
 
-// seeTier keeps the tier a request named for an organization, and records it in the background
-// when it is not the one this process last wrote. It writes at most once per organization per
-// tierTTL, so requests from proxies that disagree for a moment, as one whose cache has not
-// caught up does, are no stream of writes; a tier left unwritten is written by the first
-// request naming it after that, or by tier once tierTTL has passed. Empty names none.
-func (e *Enforcer) seeTier(organizationID, tier string) {
-	if tier == "" {
-		return
-	}
-	now := e.now()
-	e.tiersMu.Lock()
-	seen := e.tiers[organizationID]
-	seen.tier, seen.at = tier, now
-	due := seen.written != tier && now.Sub(seen.writtenAt) >= tierTTL
-	if due {
-		seen.written, seen.writtenAt = tier, now
-	}
-	e.tiers[organizationID] = seen
-	e.tiersMu.Unlock()
-	if due {
-		e.writeTier(organizationID, tier, now, now)
-	}
-}
-
-// writeTier records in the background that a request named the tier at seenAt, the write
-// marked as made at writtenAt. A write that fails is forgotten, so it is made again.
-func (e *Enforcer) writeTier(organizationID, tier string, seenAt, writtenAt time.Time) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
-		defer cancel()
-		if err := e.config.DB().SetOrganizationTier(ctx, organizationID, tier, seenAt); err != nil {
-			e.tiersMu.Lock()
-			if current := e.tiers[organizationID]; current.written == tier && current.writtenAt.Equal(writtenAt) {
-				current.written, current.writtenAt = "", time.Time{}
-				e.tiers[organizationID] = current
-			}
-			e.tiersMu.Unlock()
-			e.logger.Error("could not record an organization's tier", "organization", organizationID, "tier", tier, "error", err)
-		}
-	}()
-}
-
-// tier is an organization's tier: the one a request last named here, else the one recorded in
-// organization_tiers, read again once tierTTL has passed without a request. Empty when neither
-// is known, or the organization is not, and the row keeps the tier it was opened with. What a
-// read found, nothing included, and a read that failed, are each believed for tierTTL, so an
-// organization no request names costs one read per tierTTL rather than one per row. A tier a
-// request named that was never written, as one named within tierTTL of the last write before
-// the organization went quiet, is written then rather than read over.
+// tier returns an organization's tier from organizations.tier, cached in memory for tierTTL.
 func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	if organizationID == "" {
 		return ""
@@ -509,33 +471,16 @@ func (e *Enforcer) tier(ctx context.Context, organizationID string) string {
 	e.tiersMu.Lock()
 	seen, known := e.tiers[organizationID]
 	fresh := known && now.Sub(seen.at) < tierTTL
-	unwritten := known && !fresh && seen.tier != "" && seen.tier != seen.written
-	if unwritten {
-		current := seen
-		current.at, current.written, current.writtenAt = now, seen.tier, now
-		e.tiers[organizationID] = current
-	}
 	e.tiersMu.Unlock()
 	if fresh {
 		return seen.tier
 	}
-	if unwritten {
-		// Named at seen.at, so a newer tier another router wrote meanwhile is kept.
-		e.writeTier(organizationID, seen.tier, seen.at, now)
-		return seen.tier
-	}
-	recorded, err := e.config.DB().TierOf(ctx, organizationID)
+	recorded, err := e.config.Organizations.Tier(ctx, organizationID)
 	e.tiersMu.Lock()
 	defer e.tiersMu.Unlock()
 	current := e.tiers[organizationID]
-	if current.at.After(seen.at) {
-		// A request named a tier while it was read, which is the newer.
-		return current.tier
-	}
-	// A read that failed, or found none, keeps the tier last known: the tier is a label on the
-	// row, and a Postgres blip is no reason to relabel it.
-	if err == nil && recorded != "" {
-		current.tier, current.written = recorded, recorded
+	if err == nil {
+		current.tier = recorded
 	}
 	current.at = e.now()
 	e.tiers[organizationID] = current
@@ -574,13 +519,18 @@ func (e *Enforcer) ToolOutputRetention(ctx context.Context, customerID string) (
 
 // ResumeHistory is how a customer's sessions are handed back a conversation they carry on,
 // as its app's and organization's policies set it; an agent config and a session may say
-// otherwise. A policy that could not be read is the router's default: this changes what a
-// model is sent, never what is kept or who may see it, so failing open withholds nothing.
+// otherwise. A policy that could not be read is the router's default, except that it sets
+// include_tools to false. The app or organization may have turned the tool calls off, and a
+// thread session would otherwise get them by default.
 func (e *Enforcer) ResumeHistory(ctx context.Context, customerID string) store.ResumeHistory {
 	if e == nil || customerID == "" {
 		return store.ResumeHistory{}
 	}
-	return e.decide(ctx, customerID).resumeHistory
+	decided := e.decide(ctx, customerID)
+	if decided.unread != nil {
+		return store.ResumeHistory{IncludeTools: new(false)}
+	}
+	return decided.resumeHistory
 }
 
 func resumeHistoryOf(document store.PolicyDocument) store.ResumeHistory {
@@ -593,7 +543,7 @@ func resumeHistoryOf(document store.PolicyDocument) store.ResumeHistory {
 // Save replaces a scope's policy and drops the decisions it may have changed, so the next
 // request of this process reads them again.
 func (e *Enforcer) Save(ctx context.Context, scope store.PolicyScope, id string, document store.PolicyDocument) error {
-	if err := e.config.SavePolicy(ctx, scope, id, document); err != nil {
+	if err := e.config.Policies.Upsert(ctx, &store.Policy{Scope: scope, ScopeID: id, Document: document}); err != nil {
 		return err
 	}
 	e.changed(scope, id)
@@ -603,12 +553,12 @@ func (e *Enforcer) Save(ctx context.Context, scope store.PolicyScope, id string,
 // Delete removes a scope's policy, drops the decisions it may have changed, and reports
 // whether there was one.
 func (e *Enforcer) Delete(ctx context.Context, scope store.PolicyScope, id string) (bool, error) {
-	deleted, err := e.config.DeletePolicy(ctx, scope, id)
-	if err != nil {
+	err := e.config.Policies.Delete(ctx, scope, id)
+	if err != nil && !errors.Is(err, store.ErrNoPolicy) {
 		return false, err
 	}
 	e.changed(scope, id)
-	return deleted, nil
+	return err == nil, nil
 }
 
 // changed drops the decisions a write of one scope's policy may have changed: the app's, for
@@ -632,7 +582,7 @@ func (e *Enforcer) changed(scope store.PolicyScope, id string) {
 
 // decide answers from the customer's decision whatever its age and starts a background
 // refresh when it is older than Fresh. With no decision at all, the policies are read now,
-// through appconfig, so a data policy or a model allow-list is never skipped; the money is
+// through the store's cache, so a data policy or a model allow-list is never skipped; the money is
 // left to the loop, which admits until it lands.
 func (e *Enforcer) decide(ctx context.Context, customerID string) decision {
 	now := time.Now()
@@ -647,11 +597,11 @@ func (e *Enforcer) decide(ctx context.Context, customerID string) decision {
 		e.decisions[customerID] = cached
 		e.mu.Unlock()
 		if due {
-			go e.refresh(customerID)
+			go e.refresh(context.WithoutCancel(ctx), customerID)
 		}
 		return cached
 	}
-	forgotten := e.forgotten
+	asked, forgotten := e.ask(), e.forgotten
 	e.mu.Unlock()
 
 	// The request waits on this read, so it is bounded on its own as the background ones are.
@@ -663,38 +613,42 @@ func (e *Enforcer) decide(ctx context.Context, customerID string) decision {
 		// afford; its money is read apart. Nothing is kept, so the next request reads again,
 		// and a read in the background keeps the decision when it lands.
 		e.logger.Error("could not read a customer's policies, allowing the request",
-			"customer", customerID, "error", err)
+			"app_id", customerID, "error", err)
 		decided.unread = err
-		e.warm(customerID)
+		e.warm(ctx, customerID)
 		return decided
 	}
 	decided.read, decided.used = now, now
 	e.mu.Lock()
 	// A policy saved while this was read answers this request, and the next reads it again.
 	if e.forgotten == forgotten {
-		e.generation++
-		decided.generation = e.generation
-		e.decisions[customerID] = decided
+		e.keep(customerID, decided, asked)
 	}
 	e.mu.Unlock()
 	e.money.want(decided.organization)
 	return decided
 }
 
-// refresh reads a customer's decision again in the background and replaces the one in memory
-// with it. A read that fails keeps the decision there, and tries again after Fresh.
-func (e *Enforcer) refresh(customerID string) {
+// refresh reads a customer's decision again in the background and puts it in memory, unless the
+// one there was made from a read asked after this one. A read that fails keeps the decision
+// there, and tries again after Fresh.
+func (e *Enforcer) refresh(ctx context.Context, customerID string) {
 	e.mu.Lock()
-	generation := e.decisions[customerID].generation
+	asked, forgotten := e.ask(), e.forgotten
 	e.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), joinTimeout)
 	defer cancel()
 	decided, err := e.configuration(ctx, customerID)
 	now := time.Now()
 	e.mu.Lock()
 	current, ok := e.decisions[customerID]
-	if !ok || current.generation != generation {
-		// Dropped or replaced while it was read: what was read may be older than what is there.
+	if e.forgotten != forgotten || ok && current.asked > asked {
+		// A policy saved while it was read, or replaced by a read asked after this one.
+		e.mu.Unlock()
+		return
+	}
+	if err != nil && !ok {
+		// Nothing to answer with: the next request reads it again.
 		e.mu.Unlock()
 		return
 	}
@@ -702,34 +656,50 @@ func (e *Enforcer) refresh(customerID string) {
 		current.read, current.refreshing = now, false
 		e.decisions[customerID] = current
 		e.mu.Unlock()
-		e.money.failedRead("could not read a customer's policies again, answering with the last ones read", err, "customer", customerID)
+		e.money.failedRead("could not read a customer's policies again, answering with the last ones read", err, "app_id", customerID)
 		return
 	}
-	decided.read, decided.used = now, current.used
-	e.generation++
-	decided.generation = e.generation
-	e.decisions[customerID] = decided
+	decided.read, decided.used = now, now
+	if ok {
+		decided.used = current.used
+	}
+	e.keep(customerID, decided, asked)
 	e.mu.Unlock()
 	e.money.want(decided.organization)
 }
 
+// ask numbers a read of a decision about to start, under e.mu.
+func (e *Enforcer) ask() uint64 {
+	e.asked++
+	return e.asked
+}
+
+// keep puts a decision made from the read numbered asked in memory, under e.mu. A read asked
+// before the one the decision there was made from is older, and changes nothing.
+func (e *Enforcer) keep(customerID string, decided decision, asked uint64) {
+	if current, ok := e.decisions[customerID]; ok && current.asked > asked {
+		return
+	}
+	decided.asked = asked
+	e.decisions[customerID] = decided
+}
+
 // policies reads the app's policy, the organization it is in and the organization's policy.
 func (e *Enforcer) policies(ctx context.Context, appID string) (app, organization store.PolicyDocument, organizationID string, err error) {
-	if app, err = e.config.Policy(ctx, store.ScopeApp, appID); err != nil {
+	read, err := e.config.Policies.OfApp(ctx, appID)
+	if err != nil {
 		return app, organization, "", err
 	}
-	if organizationID, err = e.config.OrganizationOf(ctx, appID); err != nil {
-		return app, organization, "", err
-	}
-	// An app seen for the first time is recorded under its organization in the background.
-	// Until that lands, the organization it came in under is the one whose floor applies:
-	// an app's first requests are not the ones to escape it.
+	app, organization, organizationID = read.App, read.Organization, read.OrganizationID
+	// An app with no row in apps yet has no organization there. The organization it joined
+	// under (Join) is the one whose floor applies: an app's first requests are not the ones
+	// to escape it.
 	if pending, ok := e.members.Load(appID); ok && organizationID == "" {
 		organizationID, _ = pending.(string)
-	}
-	if organizationID != "" {
-		if organization, err = e.config.Policy(ctx, store.ScopeOrganization, organizationID); err != nil {
-			return app, organization, "", err
+		if organizationID != "" {
+			if organization, err = e.config.Policies.Get(ctx, store.ScopeOrganization, organizationID); err != nil {
+				return app, organization, "", err
+			}
 		}
 	}
 	return app, organization, organizationID, nil
@@ -754,6 +724,8 @@ func (e *Enforcer) configuration(ctx context.Context, appID string) (decision, e
 		models: allowedByBoth(organization.AllowedModels, app.AllowedModels),
 		tags:   labelled(organization, app),
 		screen: enabled(organization.PromptInjection) || enabled(app.PromptInjection),
+		// Either scope asking for it is enough, so an app cannot loosen what its organization set.
+		failClosed: enabled(organization.PromptInjectionFailClosed) || enabled(app.PromptInjectionFailClosed),
 		// Either scope requiring it requires it: an app can ask for it and cannot opt out.
 		ownApp:         enabled(organization.RequireOwnStreamApp) || enabled(app.RequireOwnStreamApp),
 		resumeHistory:  resumeHistoryOf(app).Over(resumeHistoryOf(organization)),

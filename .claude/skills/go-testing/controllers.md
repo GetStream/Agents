@@ -4,7 +4,7 @@ HTTP operations in `internal/api`, tested through the router: HTTP in, status an
 
 ## Rules
 
-- Put a test next to the controller it tests: `session_create.go` is tested in `session_create_test.go`.
+- The HTTP integration test lives in `internal/api` as `<resource>_<operation>_test.go` (`session_create_test.go` tests `sessions/controller/create_session.go`): `RouterSuite` is in `package api` and cannot be embedded from a subpackage.
 - One suite per controller: `SessionCreateSuite`, `SessionListSuite`.
 - A provider is a stub registered in its router's registry. They all live in `stubs_test.go` (`scriptedLLM`, `quietSTT`, `recordingTTS`, `silentEdge`) and are wired in `RouterSuite.routers`.
 - Every test in `internal/api` is an integration test on `RouterSuite`. There are no in-memory server tests: a controller asserted against a router with no database is a controller asserted against a deployment nobody runs.
@@ -23,7 +23,7 @@ func (s *SessionCreateSuite) SetupTest() {
 Each test then has:
 
 - One client per sort of caller: `s.unauthenticatedClient` (no credentials), `s.anonymousClient` (the app's key, going by a name nothing proves), `s.guestClient`, `s.client` (a signed-in end user) and `s.serverClient` (the app's own backend).
-- `s.serverClient.actingFor(owner)`: the backend naming the user it acts for, with `X-Stream-User-Id`.
+- `s.serverClient.actingFor(owner)`: the backend naming the user it acts for in the JWT `user_id` claim.
 - `s.utils.uuid()`: a fresh UUIDv7.
 - `s.data.createUser()`, `createGuest()`, `createAnonymous()`: a client for a new caller of that sort.
 - `s.data.createApp()`: a new organization and app with a key, for `s.useApp`.
@@ -104,13 +104,14 @@ func TestSessionCreateSuite(t *testing.T) {
 }
 ```
 
-- Suites run in parallel; the tests inside one run in order, because they share the suite's clients. Ten suites at once is what the setup is sized for: `go test -tags integration -parallel 10 ./internal/api`.
-- Each suite has its own router, sessions and connection pool, capped at `suiteConnections` (5), so ten stay inside the hundred connections Postgres allows.
-- Migrations run once per run (`migrated`), not once per suite: they set goose's globals and attach triggers.
-- Fixtures load once behind a lock, so a suite asking for one another suite is loading waits for it.
-- Each suite has its own Redis database, handed out in order, so one suite's keys are not another's.
-- A suite that reads the change feed (`/v1/data/changes`) starts with `suite.Run`, on its own: the feed waits for every transaction open on the Postgres server, in any database, and other suites hold a row lock for seconds. Locally, `go test -tags integration ./...` runs packages in parallel on one server, so run it with `-p 1` for these suites.
-- Nothing may be shared but Postgres and fixtures. No package-level state a test writes, and no fixed ids: another suite is making rows in the same app at the same time.
+- Suites run in parallel; the tests inside one run in order, because they share the suite's clients. CI runs all packages with `go test -tags integration -p 4 -parallel 12 ./...` against Postgres `max_connections=500`.
+- Each suite has its own router, sessions and connection pool, capped at `suiteConnections` (5, with `MaxIdleConns == MaxOpenConns` to avoid TCP `TIME_WAIT` churn).
+- A suite whose tests act on rows other tests made sets `database` (`router_suite_test.go`): the scheduled-task worker, the channel bridge's inbound worker and the guest memory move sweep each claim every due row in a database.
+- Migrations run once per schema hash in a shared Postgres template database (`storetest`), not once per suite.
+- Fixtures load once behind a lock, so a suite asking for one another suite is loading waits for it. (For non-HTTP store tests that want immutable baseline org/app/agent/user rows enforced by Postgres triggers, embed `storetest.SeededSuite` — see [store.md](store.md).)
+- Every suite stays on Redis database `0` and isolates its keys via `store.Redis.KeyPrefix` (and unique Asynq queue names per suite/process). Never select a non-zero Redis DB number or call `FLUSHDB`/`FLUSHALL` — `internal/testenv/conventions_test.go` fails the build if you do.
+- A suite that reads the change feed (`/v1/data/changes`) starts with `suite.Run`, on its own within its package: the feed waits for every transaction open on the Postgres server, in any database, and other suites hold a row lock for seconds.
+- Nothing may be shared but Postgres and immutable fixtures. No package-level mutable state (`slog.SetDefault`, package globals) and no fixed ids: another suite is making rows in the same app at the same time.
 - A stub is shared by every test in its suite and keeps what it was asked for. Name your own prompt, state or instructions with a UUID and read back that one, rather than resetting the stub between tests. A stub that has to answer something particular is a provider of its own in `routers`, built fresh per session: `echo` answers with the session's instructions, `tooling` reaches for the caller's tool, `slow` is a while in the writing.
 - Run with `-race` when you touch the harness. Every race report must come from the code under test, never from the suite.
 

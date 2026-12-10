@@ -98,7 +98,9 @@ def sync_detailed(
     """Submit a 10DLC use case for review
 
      Sends a use case to Stream's review, once it and the business profile have everything the registry
-    asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+    asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business
+    profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream
+    approving it registers it with the vendor.
 
     Server-side only.
 
@@ -132,7 +134,9 @@ def sync(
     """Submit a 10DLC use case for review
 
      Sends a use case to Stream's review, once it and the business profile have everything the registry
-    asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+    asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business
+    profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream
+    approving it registers it with the vendor.
 
     Server-side only.
 
@@ -161,7 +165,9 @@ async def asyncio_detailed(
     """Submit a 10DLC use case for review
 
      Sends a use case to Stream's review, once it and the business profile have everything the registry
-    asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+    asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business
+    profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream
+    approving it registers it with the vendor.
 
     Server-side only.
 
@@ -193,7 +199,9 @@ async def asyncio(
     """Submit a 10DLC use case for review
 
      Sends a use case to Stream's review, once it and the business profile have everything the registry
-    asks for; a 400 says what is missing. Stream approving it registers it with the vendor.
+    asks for; a 400 says what is missing. Its `exception_fields` names each field of the stored business
+    profile or use case that is missing, as `business_profile.<field>` or `use_case.<field>`. Stream
+    approving it registers it with the vendor.
 
     Server-side only.
 

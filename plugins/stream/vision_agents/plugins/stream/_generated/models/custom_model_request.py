@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar, cast
+from typing import Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.custom_model_request_trains_on_data import CustomModelRequestTrainsOnData
 from ..types import UNSET, Unset
@@ -25,7 +24,7 @@ class CustomModelRequest:
         api_key (str | Unset): Sent as a bearer token. Stored sealed and never returned. Left out of an update keeps the
             one stored; empty removes it.
         context_window (int | Unset): Tokens the model accepts, so the router can refuse a conversation that would not
-            fit. Omitted is unknown.
+            fit and keep its default reply cap within it. Omitted is unknown.
         input_modalities (list[str] | Unset): Input kinds beyond text the model accepts, e.g. image.
         per_million_input_tokens (float | Unset): What the host bills per million input tokens in USD, so usage can say
             what a conversation cost. Omitted is free.

@@ -17,8 +17,11 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool/keypooltest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/testenv/parallel"
 	"github.com/GetStream/Vision-Agents/acceleration/prices"
 )
 
@@ -46,10 +49,28 @@ type OpenAICompatSuite struct {
 	// with 429.
 	keys       []string
 	refusedKey string
+	// contentType and body replace the event stream with a 200 of that type and body.
+	contentType string
+	body        string
+	// silent answers with event stream headers and then ends without a single frame, not
+	// even [DONE].
+	silent bool
+	// holdHeaders blocks before any header is sent, as a hung server does, and headersAfter
+	// delays them, as a server that sends none before its first token does.
+	holdHeaders  chan struct{}
+	headersAfter time.Duration
 }
 
 func TestOpenAICompatSuite(t *testing.T) {
-	suite.Run(t, new(OpenAICompatSuite))
+	parallel.RunParallelSuite(t, 4, func(int) *OpenAICompatSuite { return new(OpenAICompatSuite) })
+}
+
+func (s *OpenAICompatSuite) SequentialTests() map[string]bool {
+	return map[string]bool{
+		"TestAKeylessEndpointIsSentNoAuthorization":               true,
+		"TestARateLimitSentMidStreamIsCountedOnTheKeyItWasSentOn": true,
+		"TestWhatTheResponseHoldsStaysNearTheLimit":               true,
+	}
 }
 
 func (s *OpenAICompatSuite) SetupTest() {
@@ -61,6 +82,11 @@ func (s *OpenAICompatSuite) SetupTest() {
 	s.errorBody = ""
 	s.keys = nil
 	s.refusedKey = ""
+	s.contentType = ""
+	s.body = ""
+	s.silent = false
+	s.holdHeaders = nil
+	s.headersAfter = 0
 
 	s.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, err := io.ReadAll(r.Body)
@@ -91,9 +117,32 @@ func (s *OpenAICompatSuite) SetupTest() {
 			return
 		}
 
+		if s.holdHeaders != nil {
+			select {
+			case <-s.holdHeaders:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if s.body != "" {
+			// A nil value sends no Content-Type and stops Go from sniffing one.
+			w.Header()["Content-Type"] = nil
+			if s.contentType != "" {
+				w.Header().Set("Content-Type", s.contentType)
+			}
+			fmt.Fprint(w, s.body)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, ok := w.(http.Flusher)
 		s.Require().True(ok)
+		if s.silent {
+			flusher.Flush()
+			return
+		}
+		if s.headersAfter > 0 {
+			time.Sleep(s.headersAfter)
+		}
 
 		for _, frame := range s.frames {
 			fmt.Fprintf(w, "data: %s\n\n", frame)
@@ -270,6 +319,33 @@ func (s *OpenAICompatSuite) TestAnErrorSentMidStreamAboutTheRequestIsNotTransien
 		failure, ok := errors.AsType[*llm.ProviderFailure](s.failedWith(frame))
 		s.Require().True(ok, frame)
 		s.False(failure.Transient, frame)
+	}
+}
+
+// A rate limit sent in the stream after a 200, by its code or as the status 429, is counted on
+// the key the request went out on, as a 429 before the stream began is; a server error is not.
+func (s *OpenAICompatSuite) TestARateLimitSentMidStreamIsCountedOnTheKeyItWasSentOn() {
+	for _, tc := range []struct {
+		frame   string
+		counted float64
+	}{
+		{`{"error":{"code":"rate_limit_exceeded","message":"slow down"}}`, 1},
+		{`{"error":{"code":429,"message":"slow down"}}`, 1},
+		{`{"error":{"code":503,"message":"try later"}}`, 0},
+		{`{"error":{"code":"server_error","message":"fell over"}}`, 0},
+	} {
+		keyVar := "COMPAT_STREAM_" + rand.Text() + "_API_KEY"
+		s.T().Setenv(keyVar, "compat-"+rand.Text())
+		s.frames = []string{textFrame("Hel"), tc.frame}
+		provider, err := New(Options{Provider: "test", Model: "test-model", APIKey: keypool.Getenv(keyVar), BaseURL: s.server.URL})
+		s.Require().NoError(err)
+		stream, err := provider.Create(s.T().Context(), hello())
+		s.Require().NoError(err)
+		s.Equal(llm.StatusFailed, drain(stream).Status, tc.frame)
+		s.Require().NoError(provider.Close())
+
+		s.Equal(tc.counted, keypooltest.Refused(s.T(), keyVar, "429"), tc.frame)
+		s.Equal(tc.counted, keypooltest.RateLimited(s.T(), keyVar, "0"), tc.frame)
 	}
 }
 
@@ -770,7 +846,7 @@ func (s *OpenAICompatSuite) TestAToolNamedInASentenceIsSpokenNotMade() {
 		},
 		"bare calls one after another": {
 			frames: []string{"One moment. check_stock{} ", "send_note{to: \"ana\"}"},
-			spoken: "One moment.  ",
+			spoken: "One moment. ",
 			made:   []string{"check_stock", "send_note"},
 		},
 		"marked call followed by words": {
@@ -1632,7 +1708,7 @@ func (s *OpenAICompatSuite) TestAnImagePartIsSentAsAnImageURL() {
 		Role: llm.User,
 		Parts: []llm.ContentPart{
 			{Text: "what flower"},
-			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8}, Detail: "low"}},
+			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}, Detail: "low"}},
 		},
 	}}})
 
@@ -1666,7 +1742,7 @@ func (s *OpenAICompatSuite) TestAToolResultImageRidesAsAFollowUpUserTurn() {
 		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "look"}}},
 		{Role: llm.ToolResult, ToolCallID: "call-1", Parts: []llm.ContentPart{
 			{Text: "2 roses"},
-			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff}}},
+			{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}},
 		}},
 	}})
 
@@ -1687,7 +1763,7 @@ func (s *OpenAICompatSuite) TestAnImageIsRefusedWhenTheModelCannotSee() {
 
 	_, err := provider.Create(context.Background(), llm.ResponseParams{Input: []llm.Message{{
 		Role:  llm.User,
-		Parts: []llm.ContentPart{{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{1}}}},
+		Parts: []llm.ContentPart{{Image: &llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff}}}},
 	}}})
 
 	s.Require().Error(err)

@@ -9,15 +9,18 @@ namespace GetStream\VisionAgents\Generated;
 use GetStream\VisionAgents\Json;
 
 /**
- * Who a management call is recorded as made by: the actor and the name the call named, as the
- * audit log keeps them.
+ * Who a management call is recorded as made by, as verified from its management JWT.
  */
 final readonly class ManageStatus
 {
     public function __construct(
-        // The X-Stream-Actor-Id the call named.
-        public string $actor,
-        // The X-Stream-Actor-Name it named, decoded from percent-encoding. Absent when it named none.
+        // The signing key id (kid) that verified the management JWT.
+        public string $kid,
+        // The scope claim carried by the management JWT.
+        public string $scope,
+        // The actor_id claim the management JWT named.
+        public ?string $actor = null,
+        // The actor_name claim the management JWT named.
         public ?string $name = null,
     ) {
     }
@@ -28,7 +31,9 @@ final readonly class ManageStatus
     public static function fromArray(array $data): self
     {
         return new self(
-            actor: Json::string($data, 'actor'),
+            kid: Json::string($data, 'kid'),
+            scope: Json::string($data, 'scope'),
+            actor: array_key_exists('actor', $data) && $data['actor'] !== null ? Json::string($data, 'actor') : null,
             name: array_key_exists('name', $data) && $data['name'] !== null ? Json::string($data, 'name') : null,
         );
     }
@@ -41,7 +46,11 @@ final readonly class ManageStatus
     public function toArray(): array
     {
         $out = [];
-        $out['actor'] = $this->actor;
+        $out['kid'] = $this->kid;
+        $out['scope'] = $this->scope;
+        if ($this->actor !== null) {
+            $out['actor'] = $this->actor;
+        }
         if ($this->name !== null) {
             $out['name'] = $this->name;
         }

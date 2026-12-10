@@ -94,7 +94,7 @@ class PostureTest {
         }
         val sessions = agents.sessions
 
-        sessions.create()
+        sessions.create(SessionOptions(watch = false))
         sessions.query()
         sessions.search("billing")
         sessions.get("s1")
@@ -106,6 +106,9 @@ class PostureTest {
         sessions.responses("s1").list()
         sessions.responses("s1").items()
         sessions.responses("s1").rewind("r1")
+        val held = AgentSession(agents.backend, sessions.get("s1"), emptyList())
+        held.addTools(listOf(AgentTool("lookup_order", "Look up an order.") { "" }))
+        held.removeTool("lookup_order")
         sessions.close("s1")
         sessions.delete("s1")
         agents.scheduledTasks.list()
@@ -125,7 +128,8 @@ class PostureTest {
             accessible.none { (method, path) -> method == arrived.method && path.matches(arrived.path) }
         }
         assertEquals(emptyList(), refused.map { "${it.method} ${it.path}" }, "server-side only")
-        assertTrue(router.requests.all { it.header("Stream-Auth-Type") == "jwt" })
+        assertTrue(router.requests.all { it.header("Stream-Auth-Type") == null })
+        assertTrue(router.requests.all { it.header("Authorization")?.startsWith("Bearer ") == true })
     }
 }
 
@@ -141,7 +145,7 @@ class KeyedRouterPostureTest {
     private val secret = System.getenv("INTEGRATION_ROUTER_SECRET").orEmpty()
     private val agents = StreamAgents(url = url, apiKey = key).apply {
         val id = "kotlin-device-${UUID.randomUUID()}"
-        setUser(User(id), sign("""{"user_id":"$id","exp":${System.currentTimeMillis() / 1000 + 3600}}"""))
+        setUser(User(id), sign("""{"kind":"authenticated","user_id":"$id","exp":${System.currentTimeMillis() / 1000 + 3600}}"""))
     }
 
     @AfterTest

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
+
+from ..models.routing_policy import RoutingPolicy
 
 if TYPE_CHECKING:
     from ..models.stream_settings import StreamSettings
@@ -21,19 +22,26 @@ class AppSettings:
     Attributes:
         stream (StreamSettings): Which Stream app the router writes the calling app's conversations, transcripts, calls
             and phone lines into, and whether that app holds the types they need.
+        routing_policy (RoutingPolicy): Where work runs: closest and us_east use the region the request reached, while
+            us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty
+            means the app's policy on an agent config, and closest on the app.
     """
 
     stream: StreamSettings
+    routing_policy: RoutingPolicy
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         stream = self.stream.to_dict()
+
+        routing_policy = self.routing_policy.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "stream": stream,
+                "routing_policy": routing_policy,
             }
         )
 
@@ -46,8 +54,11 @@ class AppSettings:
         d = dict(src_dict)
         stream = StreamSettings.from_dict(d.pop("stream"))
 
+        routing_policy = RoutingPolicy._decode(d.pop("routing_policy"))
+
         app_settings = cls(
             stream=stream,
+            routing_policy=routing_policy,
         )
 
         app_settings.additional_properties = d

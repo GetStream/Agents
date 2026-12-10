@@ -37,6 +37,23 @@ type AudioChunk struct {
 
 func (AudioChunk) isTTSEvent() {}
 
+// WordTiming is when one word of a synthesis is spoken, measured from the start of the
+// synthesis's audio in milliseconds.
+type WordTiming struct {
+	Word    string
+	StartMs float64
+	EndMs   float64
+}
+
+// WordTimings carries provider-reported word alignment for a synthesis. Providers that do
+// not report word alignment emit none.
+type WordTimings struct {
+	SynthesisID string
+	Words       []WordTiming
+}
+
+func (WordTimings) isTTSEvent() {}
+
 // SynthesisComplete settles one utterance. It carries everything a stat row needs, since
 // this is the natural unit of billable work.
 type SynthesisComplete struct {

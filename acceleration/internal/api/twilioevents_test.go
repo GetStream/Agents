@@ -239,6 +239,31 @@ func (s *TwilioEventsSuite) TestTheQueryStringIsPartOfTheSignedURL() {
 	s.Equal(2.0, accountEvents("twilio", "usage_trigger.calls", "warn")-before)
 }
 
+// A region with its own URL takes an event Twilio signed over that URL and this route's path,
+// with the query it was sent with. A signature over the region's URL and the call webhook's path
+// is not one for this route, and neither is one that leaves out the query sent.
+func (s *TwilioEventsSuite) TestAnEventSignedOverTheRegionsOwnURLIsCheckedAgainstThisRoute() {
+	region := s.router.callbackURL
+	s.T().Cleanup(func() { s.router.callbackURL = region })
+	s.router.callbackURL = "https://region-1.localhost:8080"
+	before := accountEvents("twilio", "usage_trigger.calls", "warn")
+
+	signed, _ := s.deliver(twilioUsageTrigger("UT"+rand.Text(), "calls"), "",
+		s.signed("https://region-1.localhost:8080"+twilioEventsHookPath))
+	withQuery, _ := s.deliver(twilioUsageTrigger("UT"+rand.Text(), "calls"), "source=console",
+		s.signed("https://region-1.localhost:8080"+twilioEventsHookPath+"?source=console"))
+	callHook, _ := s.deliver(twilioUsageTrigger("UT"+rand.Text(), "calls"), "",
+		s.signed("https://region-1.localhost:8080"+twilioCallHookPath))
+	queryLeftOut, _ := s.deliver(twilioUsageTrigger("UT"+rand.Text(), "calls"), "source=console",
+		s.signed("https://region-1.localhost:8080"+twilioEventsHookPath))
+
+	s.Equal(http.StatusNoContent, signed)
+	s.Equal(http.StatusNoContent, withQuery)
+	s.Equal(http.StatusUnauthorized, callHook)
+	s.Equal(http.StatusUnauthorized, queryLeftOut)
+	s.Equal(2.0, accountEvents("twilio", "usage_trigger.calls", "warn")-before)
+}
+
 // Signed or not, a form that is neither an alert nor a usage trigger names nothing to count.
 // Each refusal is logged, so a Twilio shape the router does not read shows up, and the form,
 // which may hold numbers, is not.
@@ -434,8 +459,8 @@ func (s *TwilioEventsSuite) TestOnlyASidUpToTheLimitIsMarked() {
 	s.Zero(found)
 }
 
-// Without the public URL no signature Twilio made can match, so the route is not there rather
-// than refusing every alert as unsigned.
+// Without the public URL, no signature that Twilio made can match. The router answers that
+// Twilio events are not configured. It does not refuse each alert as unsigned.
 func (s *TwilioEventsSuite) TestWithoutAPublicURLNoEventIsCounted() {
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
@@ -444,7 +469,8 @@ func (s *TwilioEventsSuite) TestWithoutAPublicURLNoEventIsCounted() {
 
 	status, answer := s.deliver(twilioAlert(rand.Text(), `{"error_code":"10001"}`), "", s.signed(twilioEventsHookPath))
 
-	s.Equal(http.StatusNotFound, status)
+	s.Equal(http.StatusBadRequest, status)
+	s.Contains(answer, `"code":"not_configured"`)
 	s.Contains(answer, "Twilio events are not configured")
 	s.Zero(accountEvents("twilio", "error.10001", "page") - before)
 }
@@ -575,9 +601,9 @@ func (s *TwilioEventsUnconfiguredSuite) TestWithoutATokenNoEventIsCounted() {
 	unsigned, answer := postTwilioEvent(&s.RouterSuite, form.Encode(), "", "")
 	signed, _ := postTwilioEvent(&s.RouterSuite, form.Encode(), "", twiliosig.Sign(twilioTestToken, twilioSignedURL, form))
 
-	s.Equal(http.StatusNotFound, unsigned)
-	s.Equal(http.StatusNotFound, signed)
-	s.Contains(answer, `"type":"not_found"`)
+	s.Equal(http.StatusBadRequest, unsigned)
+	s.Equal(http.StatusBadRequest, signed)
+	s.Contains(answer, `"code":"not_configured"`)
 	s.Contains(answer, "Twilio events are not configured")
 	s.Zero(accountEvents("twilio", "error.20003", "warn") - before)
 }

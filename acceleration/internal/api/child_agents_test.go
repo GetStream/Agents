@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +16,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/harness"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llmrouter"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox/daytona/daytonatest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -39,6 +40,10 @@ type ChildAgentsSuite struct {
 	// offeredMu guards offered, the tools each request of offering was offered, by name.
 	offeredMu sync.Mutex
 	offered   [][]string
+	// logged is what the router logs, for the tests about what a refused delegation logs.
+	logged *lockedLog
+	// retire deletes the parent that retiring's first reply comes from.
+	retire func()
 }
 
 func TestChildAgentsSuite(t *testing.T) {
@@ -55,6 +60,8 @@ func (s *ChildAgentsSuite) SetupSuite() {
 		{Provider: "parked", Model: "parked-model", Languages: []string{"la"}},
 		{Provider: "offering", Model: "offering-model", Languages: []string{"la"}},
 		{Provider: "chaining", Model: "chaining-model", Languages: []string{"la"}},
+		{Provider: "retiring", Model: "retiring-model", Languages: []string{"la"}, Region: pricing.RegionEU},
+		{Provider: "answering", Model: "answering-model", Languages: []string{"la"}, Region: pricing.RegionEU},
 	}
 	s.llmFactories = func(registry *llmrouter.Registry) {
 		// Calls all three tools in its first reply, then recites what came back.
@@ -77,11 +84,25 @@ func (s *ChildAgentsSuite) SetupSuite() {
 				ID: store.NewID(), Name: harness.LoadSkillTool, Arguments: `{"name":"policy"}`,
 			}}}, offered: s.offer}, nil
 		})
+		// Calls one tool, ask, after the test has deleted the config it runs under.
+		registry.Register("retiring", func(routing.Spec) (llmrouter.Provider, error) {
+			return &retiringLLM{retire: s.retire, scriptedLLM: scriptedLLM{recites: true, calls: []llm.ToolCall{{
+				ID: store.NewID(), Name: "ask", Arguments: `{"input":"review"}`,
+			}}}}, nil
+		}, routing.OverrideRegion)
+		registry.Register("answering", func(routing.Spec) (llmrouter.Provider, error) {
+			return &scriptedLLM{reply: "answered in the eu"}, nil
+		}, routing.OverrideRegion)
 		registry.Register("chaining", func(routing.Spec) (llmrouter.Provider, error) {
 			return &chainingLLM{}, nil
 		})
 	}
+	s.logged = &lockedLog{}
+	s.logs = s.logged
+	s.daytona = daytonatest.Start(s.T())
 	s.RouterSuite.SetupSuite()
+	// The catalog, for the children that bind its connectors (child_agents_sensitive_test.go).
+	s.seedConnectors()
 }
 
 func (s *ChildAgentsSuite) SetupTest() {
@@ -127,8 +148,9 @@ func (s *ChildAgentsSuite) TestAChildThatFailsOrRunsOutOfTimeIsAFailedToolCallAn
 
 	s.Less(time.Since(started), 30*time.Second, "the stuck child was given up on at its own timeout")
 	s.Contains(run.FinalText, "be brief", "the child that answered is read")
-	s.Contains(run.FinalText, "tool: That did not work: failing: the provider is down", "the failed child is a failed tool call")
-	s.Contains(run.FinalText, "tool: That did not work: ask_c did not finish in the time it had", "so is the one that ran out of time")
+	s.Equal(2, strings.Count(run.FinalText, "tool: That did not work: the tool failed"),
+		"the failed child is a failed tool call, and so is the one that ran out of time")
+	s.NotContains(run.FinalText, "the provider is down", "what failed inside is the log's")
 }
 
 func (s *ChildAgentsSuite) TestTheParentsDeadlineCutsItsChildrenShort() {
@@ -160,13 +182,14 @@ func (s *ChildAgentsSuite) TestAChildThatChangedSinceItsParentWasSavedIsAFailedT
 	s.change(gained.Id, func(config *store.AgentConfig) {
 		config.Agents = []store.ChildAgent{{Config: voiced.Name, Tool: "deeper"}}
 	})
-	s.Require().NoError(s.configs.DeleteAgentConfig(ctx, s.customerID(), deleted.Id))
+	s.Require().NoError(s.store.AgentConfigs.Delete(ctx, s.customerID(), deleted.Id))
 
 	run := s.run(CreateRunRequest{ConfigId: parent, Input: "review this"})
 
-	s.Contains(run.FinalText, "tool: That did not work: the agent "+strconv.Quote(voiced.Name)+" behind ask_a is no text agent")
-	s.Contains(run.FinalText, "tool: That did not work: the agent "+strconv.Quote(gained.Name)+" behind ask_b calls agents of its own")
-	s.Contains(run.FinalText, "tool: That did not work: the agent "+strconv.Quote(deleted.Name)+" behind ask_c no longer exists")
+	s.Equal(3, strings.Count(run.FinalText, "tool: That did not work: the tool failed"))
+	for _, name := range []string{voiced.Name, gained.Name, deleted.Name} {
+		s.NotContains(run.FinalText, name, "the end user reads no agent config of the app")
+	}
 }
 
 func (s *ChildAgentsSuite) TestAChildsMaxToolRoundsDecidesHowLongItIsOfferedTools() {
@@ -372,10 +395,10 @@ func (s *ChildAgentsSuite) TestTwoChildrenCannotShareATool() {
 // change writes a change to a config through the config store, past the API.
 func (s *ChildAgentsSuite) change(id string, edit func(*store.AgentConfig)) {
 	ctx := s.T().Context()
-	config, err := s.configs.AgentConfig(ctx, s.customerID(), id)
+	config, err := s.store.AgentConfigs.Get(ctx, s.customerID(), id)
 	s.Require().NoError(err)
 	edit(&config)
-	s.Require().NoError(s.configs.UpdateAgentConfig(ctx, &config))
+	s.Require().NoError(s.store.AgentConfigs.Update(ctx, &config))
 }
 
 // text is the id of a text agent config of the app answered by model.
@@ -567,6 +590,19 @@ type offeringLLM struct {
 func (o *offeringLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 	o.offered(params.Tools)
 	return o.scriptedLLM.Create(ctx, params)
+}
+
+// retiringLLM is scriptedLLM that has the test delete the config it runs under before it first
+// answers.
+type retiringLLM struct {
+	scriptedLLM
+	retire func()
+	once   sync.Once
+}
+
+func (r *retiringLLM) Create(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
+	r.once.Do(r.retire)
+	return r.scriptedLLM.Create(ctx, params)
 }
 
 // chainedRounds is how many tool results chainingLLM reads before it answers of its own accord.

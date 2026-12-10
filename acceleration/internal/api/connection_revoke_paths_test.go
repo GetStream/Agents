@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -67,6 +68,43 @@ func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsEndsEachOfTheirGrants
 	s.assertRefusedAtTheProvider(secondStored, secondManifest)
 }
 
+// A grant whose tokens cannot be opened does not stop the user delete, as it stops a forced
+// delete of a connector: it is logged, and the grant that was read is still revoked.
+func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsRevokesTheGrantItCouldRead() {
+	alice := s.data.createUser()
+	first := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	firstStored, firstManifest := s.held(first)
+	s.sealUnderUnknownKey(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil))
+
+	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+second, nil, nil))
+	s.Contains(s.logged.String(), "read the tokens of connection "+second)
+}
+
+// A store that fails after it read a grant's tokens still read them, so the user delete
+// revokes that grant too.
+func (s *AuthorizationsSuite) TestDeletingAUsersConnectionsRevokesAGrantWhoseStoreFailsAfterTheRead() {
+	alice := s.data.createUser()
+	first := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.usersConnection(alice, s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	firstStored, firstManifest := s.held(first)
+	secondStored, secondManifest := s.held(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(second)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/users/"+alice.userID+"/connections", nil, nil))
+
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.assertRefusedAtTheProvider(secondStored, secondManifest)
+	s.Contains(s.logged.String(), "read the tokens of connection "+second)
+}
+
 // A revoke the provider refuses is logged, and the user's connections are deleted all the same.
 func (s *AuthorizationsSuite) TestARevokeTheProviderRefusesStillDeletesTheUsersConnections() {
 	alice := s.data.createUser()
@@ -84,10 +122,10 @@ func (s *AuthorizationsSuite) TestARevokeTheProviderRefusesStillDeletesTheUsersC
 // the refresh token.
 func (s *AuthorizationsSuite) TestARefusedFirstConsentEndsTheTokensItGotAtTheProvider() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"+optInRevoke), alice, "alice@fake.example")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"+optInRevoke), alice)
 	before, revoked := s.provider.Hits(fakeprovider.PathRevoke), len(s.provider.Revoked())
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 	s.Equal([]string{"refresh_token"}, s.provider.Revoked()[revoked:])
@@ -99,10 +137,10 @@ func (s *AuthorizationsSuite) TestARefusedFirstConsentEndsTheTokensItGotAtThePro
 // (2c083b25b, probed there), the refused tokens are dropped and left to expire.
 func (s *AuthorizationsSuite) TestARefusedFirstConsentWithoutTheOptInRevokesNothing() {
 	alice := s.data.createUser()
-	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice, "alice@fake.example")
+	id := s.ownersConnection(s.ownerChecked("owner_email: true\n"), alice)
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 
 	s.Equal(before, s.provider.Hits(fakeprovider.PathRevoke))
 	s.assertNothingStored(id)
@@ -113,11 +151,11 @@ func (s *AuthorizationsSuite) TestARefusedFirstConsentWithoutTheOptInRevokesNoth
 func (s *AuthorizationsSuite) TestARefusedConsentReadsTheOptInFromTheRevisionItRanOn() {
 	alice := s.data.createUser()
 	connector := s.ownerChecked("owner_email: true\n")
-	id := s.ownersConnection(connector, alice, "alice@fake.example")
+	id := s.ownersConnection(connector, alice)
 	s.revise(connector, func(m *core.Manifest) { m.RevokeOnDelete = true })
 	before := s.provider.Hits(fakeprovider.PathRevoke)
 
-	s.Equal(s.landing(id, consentAccountMismatch), s.finishAs(alice, id))
+	s.Equal(s.landing(id, consentAccountMismatch), s.finishAsWithEmail(alice, id, "alice@fake.example"))
 
 	s.Equal(before+1, s.provider.Hits(fakeprovider.PathRevoke))
 }
@@ -184,17 +222,34 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientEndsEachGrantIssuedToIt()
 	s.assertRefusedAtTheProvider(secondStored, secondManifest)
 }
 
+// A store that fails after it read a grant's tokens still read them, so the client removal
+// revokes that grant too.
+func (s *AuthorizationsSuite) TestRemovingTheAppsClientRevokesAGrantWhoseStoreFailsAfterTheRead() {
+	connector, first := s.clientConnection(s.provider.URL+fakeprovider.PathRevoke, optInRevoke)
+	second := s.clientUsersConnection(connector)
+	firstStored, firstManifest := s.held(first)
+	secondStored, secondManifest := s.held(second)
+	before := s.provider.Hits(fakeprovider.PathRevoke)
+	s.failAfterTheRead(second)
+
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil))
+
+	s.Equal(before+2, s.provider.Hits(fakeprovider.PathRevoke))
+	s.putClient(connector, s.provider.ClientSecret)
+	s.assertRefusedAtTheProvider(firstStored, firstManifest)
+	s.assertRefusedAtTheProvider(secondStored, secondManifest)
+}
+
 // The client's connections of one revision read it once, not once each (R1.3): a client delete
 // reads every connection the client issued, opted in or not.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientReadsEachRevisionOnce() {
 	connector, _ := s.clientConnection(s.provider.URL+fakeprovider.PathRevoke, "")
 	s.clientUsersConnection(connector)
-	reads := &definitionReads{connector: connector}
-	s.store.DB().AddQueryHook(reads)
+	reads := s.definitionReads
 
-	reads.on.Store(true)
+	reads.connector.Store(&connector)
 	status := s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"/oauth-client", nil, nil)
-	reads.on.Store(false)
+	reads.connector.Store(nil)
 
 	s.Require().Equal(http.StatusNoContent, status)
 	s.Equal(int64(1), reads.reads.Load())
@@ -237,7 +292,7 @@ func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutTheOptInRevokesNot
 // to needs_reauthorization.
 func (s *AuthorizationsSuite) TestRemovingTheAppsClientWithoutTheOptInLeavesItsConnectionsAsTheyWere() {
 	connector, id := s.clientConnection(s.provider.URL+fakeprovider.PathRevoke, "")
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		"UPDATE connector_connections SET credentials_sealed = 'not a sealed blob' WHERE id = ?", id)
 	s.Require().NoError(err)
 
@@ -268,7 +323,7 @@ func (s *AuthorizationsSuite) TestARevokeTheProviderRefusesStillRemovesTheClient
 // usersConnection is owner's connected connection to a connector at the fake with its revoke
 // endpoint at revoke; extra is more manifest YAML.
 func (s *AuthorizationsSuite) usersConnection(owner *testClient, revoke, extra string) string {
-	id := s.ownersConnection(s.revokingConnector("operator", revoke, extra), owner, "")
+	id := s.ownersConnection(s.withFakeClient(s.revokingConnector("customer", revoke, extra)), owner)
 	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(owner, id))
 	return id
 }
@@ -277,7 +332,7 @@ func (s *AuthorizationsSuite) usersConnection(owner *testClient, revoke, extra s
 // client clientConnection put.
 func (s *AuthorizationsSuite) clientUsersConnection(connector string) string {
 	bob := s.data.createUser()
-	id := s.ownersConnection(connector, bob, "")
+	id := s.ownersConnection(connector, bob)
 	s.Require().Equal(s.landing(id, consentConnected), s.finishAs(bob, id))
 	return id
 }
@@ -290,10 +345,10 @@ func (s *AuthorizationsSuite) assertRefusedAtTheProvider(stored core.StoredCrede
 	s.Equal(core.OutcomeInvalidGrant, refused.Outcome.Kind)
 }
 
-// definitionReads counts the reads of connector's definitions a pool sends while on.
+// definitionReads counts the queries that read the definitions of one connector, from the
+// moment its connector field is set.
 type definitionReads struct {
-	connector string
-	on        atomic.Bool
+	connector atomic.Pointer[string]
 	reads     atomic.Int64
 }
 
@@ -302,7 +357,8 @@ func (*definitionReads) BeforeQuery(ctx context.Context, _ *bun.QueryEvent) cont
 }
 
 func (r *definitionReads) AfterQuery(_ context.Context, event *bun.QueryEvent) {
-	if r.on.Load() && strings.Contains(event.Query, "connector_definitions") && strings.Contains(event.Query, r.connector) {
+	if connector := r.connector.Load(); connector != nil && strings.Contains(event.Query, "connector_definitions") &&
+		strings.Contains(event.Query, *connector) {
 		r.reads.Add(1)
 	}
 }
@@ -316,4 +372,28 @@ func (s *AuthorizationsSuite) clientConnection(revoke, extra string) (connector,
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
 	s.connect(created.ID)
 	return connector, created.ID
+}
+
+// failingAfterTheRead is a credential store whose Update of the connections in ids runs as the
+// store's does, then fails, as a store does whose unlock fails after it read the tokens.
+type failingAfterTheRead struct {
+	core.CredentialStore
+	ids []string
+}
+
+func (f failingAfterTheRead) Update(ctx context.Context, ref core.ConnectionRef,
+	fn func(*core.CredentialState, func() error) (bool, error)) error {
+	err := f.CredentialStore.Update(ctx, ref, fn)
+	if err == nil && slices.Contains(f.ids, ref.ConnectionID) {
+		return errors.New("test: the store failed after the read")
+	}
+	return err
+}
+
+// failAfterTheRead makes the router's credential store fail after it read the tokens of each of
+// ids, until the test ends.
+func (s *AuthorizationsSuite) failAfterTheRead(ids ...string) {
+	credentials := s.router.credentials
+	s.router.credentials = failingAfterTheRead{CredentialStore: credentials, ids: ids}
+	s.T().Cleanup(func() { s.router.credentials = credentials })
 }

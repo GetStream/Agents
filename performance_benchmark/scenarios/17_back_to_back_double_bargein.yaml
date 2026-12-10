@@ -1,0 +1,55 @@
+name: back-to-back-double-bargein
+description: "Rapid back-to-back barge-ins across three consecutive topic pivots in one call. Verifies clean reply cancellation without stale audio leaking or dropped turns."
+agent:
+  instructions: "You are a concise, direct voice assistant. Never delegate or pause to look anything up; answer directly right away."
+  greeting: "Hi! Ready whenever you are."
+  stt: "en-high-accuracy"
+  llm: "deepseek/DeepSeek-V4.1-Flash"
+  tts: "en-low-latency"
+steps:
+  - id: start_ocean_facts
+    speak: "Tell me five detailed facts about the Pacific Ocean."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      heard_any_of: ["pacific", "ocean"]
+      responded: true
+
+  - id: first_bargein_mars
+    after_agent_speech_ms: 900
+    speak: "Wait, forget the ocean, tell me five detailed facts about Mars instead."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_contains: ["mars"]
+      responded: true
+
+  - id: second_bargein_japan
+    after_agent_speech_ms: 900
+    speak: "Actually skip Mars too, tell me five detailed facts about Japan."
+    voice: caller_male
+    wait_response_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_contains: ["japan"]
+      responded: true
+
+  - id: third_bargein_france_capital
+    after_agent_speech_ms: 900
+    speak: "Sorry last change, just tell me the capital of France in one word."
+    voice: caller_male
+    wait_response_after: true
+    wait_quiet_after: true
+    expect:
+      must_interrupt: true
+      max_interrupt_ms: 2500
+      max_audio_cut_ms: 3000
+      heard_contains: ["france"]
+      responded: true
+      response_contains: ["paris"]
+      floor_active: true

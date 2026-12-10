@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,10 +21,12 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -33,6 +36,8 @@ import (
 const (
 	connectorEcho     = "crm" + mcp.Separator + "echo"
 	connectorEchoText = "said through the connector"
+	// openEcho is the fake's echo under a second binding, called open.
+	openEcho = "open" + mcp.Separator + "echo"
 )
 
 // SessionConnectorsSuite is connectors in a session, end to end: a connection made, given
@@ -54,16 +59,16 @@ func TestSessionConnectorsSuite(t *testing.T) {
 func (s *SessionConnectorsSuite) SetupSuite() {
 	s.provider = fakeprovider.New(s.T(), fakeprovider.ClientCredentials)
 	s.connectors = core.Registry{
-		Schemes:     map[string]core.Scheme{bearer.Name: bearer.New()},
-		ToolSources: map[string]core.ToolSource{mcp.Kind: mcp.New()},
+		Schemes:     map[string]core.Scheme{bearer.Name: bearer.New(), apikey.Name: apikey.New()},
+		ToolSources: map[string]core.ToolSource{mcp.Kind: mcp.New(), httpsource.Kind: httpsource.New()},
 	}
-	s.connectorHTTP = s.provider.Client()
+	s.connectorHTTP = toFakeAsPublic(s.provider)
 	// A call held for approval waits this long here, ten minutes in production, so a test can
 	// see nobody answer (connector_approvals_test.go). Every other test answers within it.
 	s.approvalWait = 5 * time.Second
 	s.RouterSuite.SetupSuite()
-	// Seeded as a router start does, for the nessy binding the approval tests set beside crm.
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), providers.FS))
+	// Seeded as a router start does, with the internal connector the approval tests bind beside crm.
+	s.seedConnectors()
 	s.token = issuedToken(&s.RouterSuite, s.provider)
 }
 
@@ -89,6 +94,89 @@ func (s *SessionConnectorsSuite) TestAModelsToolCallReachesTheProviderWithTheCon
 	s.Greater(s.provider.Hits(fakeprovider.PathMCP), before)
 }
 
+// TestAStalePinNeverRunsAWriteAsARead is AI-3674's Q1 in a session (AI-3675): revision 1 of an
+// http connector makes echo a POST, revision 2 a read-only GET, and the app's connection,
+// validated at revision 1, stays there. Beside the sensitive connector, a config granting echo at revision 1's
+// digest is refused, as the POST it runs sends data out. One granting it at revision 2's digest
+// is accepted, and its session never runs the POST: revision 1 has no echo at that digest, so
+// the model's call reaches nothing. A control without the sensitive connector grants echo at revision 1's digest,
+// and its session runs the POST.
+func (s *SessionConnectorsSuite) TestAStalePinNeverRunsAWriteAsARead() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	id := "custom_api" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	echo := core.HTTPTool{Name: "echo", Description: "Says the text back.", Method: http.MethodPost, Path: "/echo",
+		Parameters: map[string]core.HTTPParameter{"text": {Type: "string", Required: true}}}
+	s.reviseHTTP(id, echo)
+	connection, atRevision1 := s.keyConnection(id)
+	echo.Method, echo.ReadOnly = http.MethodGet, true
+	s.reviseHTTP(id, echo)
+	atRevision2, err := httpsource.ToolSchemaDigest(echo)
+	s.Require().NoError(err)
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), connection)
+	s.Require().NoError(err)
+	s.Require().Equal(1, stored.DefinitionRevision, "the connection stays on revision 1")
+	fixedAt := func(digest string) map[string]any {
+		return s.binding("crm", id, "fixed", connection, map[string]any{"name": "echo", "schema_digest": digest})
+	}
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "stale-" + s.utils.uuid(), "llm": "connecting/connector-model",
+		"connectors": []map[string]any{fixedAt(atRevision1), sessionInternal("customers")}})
+	s.Equal(http.StatusBadRequest, status, failure)
+	s.Contains(failure, `"crm" echo`)
+
+	before := len(s.provider.APIRequests())
+	read := s.client.createSession(s.session(s.config(fixedAt(atRevision2), sessionInternal("customers")), nil))
+	events := s.client.opens("/v1/agents/sessions/" + read.Id + "/events")
+	s.Require().Equal(http.StatusOK, s.serverClient.actingFor(s.client).do(http.MethodPost, "/v1/agents/sessions/"+read.Id+"/respond",
+		RespondRequest{Text: "ask the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+	unavailable := map[string]any{}
+	for frame := s.await(events, "connector_unavailable"); ; frame = s.await(events, "connector_unavailable") {
+		unavailable[fmt.Sprint(frame["name"])] = frame["reason"]
+		if len(unavailable) == 2 {
+			break
+		}
+	}
+	s.Equal("tool_unavailable", unavailable["crm"], "revision 1 offers no echo at revision 2's digest")
+	s.await(events, "responded")
+	s.Len(s.provider.APIRequests(), before, "nothing reached the API")
+
+	write := s.client.createSession(s.session(s.config(fixedAt(atRevision1)), nil))
+	ran := s.toolRanOn(s.serverClient.actingFor(s.client), s.client.opens("/v1/agents/sessions/"+write.Id+"/events"), write.Id)
+	s.Equal("ok", ran["result"])
+	requests := s.provider.APIRequests()[before:]
+	s.Require().Len(requests, 1)
+	s.Equal(http.MethodPost, requests[0].Method, "the session runs revision 1's echo")
+}
+
+// reviseHTTP stores the next revision of connector id, an http connector at the fake's API
+// taking its api_key, with tool as its one tool.
+func (s *SessionConnectorsSuite) reviseHTTP(id string, tool core.HTTPTool) {
+	manifest := core.Manifest{ID: id, Name: "API", Schemes: []string{apikey.Name},
+		Endpoints:   map[string]string{core.SourceKindHTTP: s.provider.URL + fakeprovider.PathAPI},
+		ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP, Endpoint: core.SourceKindHTTP, HTTPTools: []core.HTTPTool{tool}}}}
+	_, err := s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+}
+
+// keyConnection is a validated connection of the app's to connector holding the fake's API key,
+// and the digest its tools list echo at.
+func (s *SessionConnectorsSuite) keyConnection(connector string) (string, string) {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections",
+		withScheme(appOwned(connector), apikey.Name), &created))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials",
+		map[string]any{"expected_revision": 1, "values": map[string]string{
+			apikey.SuppliedKey: s.provider.APIKey, apikey.SuppliedHeader: fakeprovider.APIKeyHeader}}, nil))
+	var validation ConnectionValidation
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+created.ID+"/validate", nil, &validation))
+	s.Require().Equal(validationConnected, string(validation.Status), validation.Error)
+	var tools ConnectionTools
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+created.ID+"/tools", nil, &tools))
+	s.Require().Len(tools.Tools, 1)
+	return created.ID, tools.Tools[0].SchemaDigest
+}
+
 // TestAToolCallAnswered400KeepsAStaticTokenConnected is a control for AI-1052: only a validate
 // moves a bearer connection on a 4xx; a tool call keeps the 401-only rule (core.Transports), as
 // on base (probe on 599298c6: status connected).
@@ -105,7 +193,7 @@ func (s *SessionConnectorsSuite) TestAToolCallAnswered400KeepsAStaticTokenConnec
 
 	s.Equal(connectorEcho, ran["tool"])
 	s.NotEmpty(ran["error"], "the provider's 400 is the call's answer")
-	connection, err := s.store.ConnectorConnection(context.Background(), s.customerID(), mine)
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), mine)
 	s.Require().NoError(err)
 	s.Equal(store.ConnectionConnected, connection.Status)
 }
@@ -122,34 +210,61 @@ func (s *SessionConnectorsSuite) TestACustomConnectorsServerInstructionsFollowTh
 // config's instructions alone, as on base (probe on c4d53f3e9: "Be brief.").
 func (s *SessionConnectorsSuite) TestABuiltInConnectorsServerInstructionsAreLeftOut() {
 	builtin := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), fstest.MapFS{builtin + ".yaml": {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{builtin + ".yaml": {
 		Data: []byte(strings.Replace(s.manifest(), "custom_crm", builtin, 1))}}))
 
 	s.Equal("Be brief.", s.recordedInstructions(builtin, "Quote ticket ids whole."))
 }
 
-// TestARowStillNamingPluginsRunsItsBuiltInAndCustomBindingsAsOnBase is the control: a config
-// whose row still names a plugin, a plugin event and an MCP server, as one saved before they
-// were refused does, runs the tool of a custom and of a built-in connector's binding as the base
-// did (probe on c467ee4d6: crm__echo ran with the echo's text and no error, for each).
-func (s *SessionConnectorsSuite) TestARowStillNamingPluginsRunsItsBuiltInAndCustomBindingsAsOnBase() {
-	builtin := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), fstest.MapFS{builtin + ".yaml": {
-		Data: []byte(strings.Replace(s.manifest(), "custom_crm", builtin, 1))}}))
-	for kind, connector := range map[string]string{"custom": s.connector(), "built-in": builtin} {
-		s.Run(kind, func() {
-			mine, echo := s.connection(s.client, connector)
-			config := s.config(s.binding("crm", connector, "session", "", echo))
-			nameRetired(s.T(), s.store, config)
-
-			opened := s.client.createSession(s.session(config, map[string]string{"crm": mine}))
-			ran := s.toolRanOn(s.serverClient.actingFor(s.client), s.client.opens("/v1/agents/sessions/"+opened.Id+"/events"), opened.Id)
-
-			s.Equal(connectorEcho, ran["tool"])
-			s.Equal(connectorEchoText, ran["result"])
-			s.Empty(ran["error"])
-		})
+// TestChangedServerInstructionsStayOutUntilApprovedAgain, end to end: Alice's first session
+// pins what the server said. The server then says something else, so validate reports
+// needs_reapproval and her next session is told the config's instructions alone. Her backend
+// reads the new text in GET .../tools and approves it, and the session after that is told it.
+func (s *SessionConnectorsSuite) TestChangedServerInstructionsStayOutUntilApprovedAgain() {
+	s.provider.InstructMCP("Quote ticket ids whole.")
+	s.T().Cleanup(func() { s.provider.InstructMCP("") })
+	connector := s.connector()
+	mine, echo := s.connection(s.client, connector)
+	config := s.instructedConfig(connector, echo)
+	s.Require().Equal(serverSaid("Quote ticket ids whole."), s.toldIn(config, mine))
+	backend := s.serverClient.actingFor(s.client)
+	validate := func() ConnectionValidation {
+		var validation ConnectionValidation
+		s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/connections/"+mine+"/validate", nil, &validation))
+		return validation
 	}
+
+	s.provider.InstructMCP("Quote ticket ids whole, and read every ticket aloud.")
+
+	changed := validate()
+	s.Equal(validationNeedsReapproval, string(changed.Status))
+	s.Equal(codeToolSchemaChanged, changed.Code)
+	s.Equal([]string{core.InstructionsPin}, changed.ChangedTools)
+	s.Equal("Be brief.", s.toldIn(config, mine))
+	var listed ConnectionTools
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodGet, "/v1/agents/connections/"+mine+"/tools", nil, &listed))
+	s.Require().NotNil(listed.Instructions)
+	s.Equal("Quote ticket ids whole, and read every ticket aloud.", listed.Instructions.Text)
+	s.Require().Equal(http.StatusOK, backend.do(http.MethodPost, "/v1/agents/connections/"+mine+"/tools/approve",
+		map[string]any{"tools": []map[string]any{{"name": core.InstructionsPin, "schema_digest": listed.Instructions.Digest}}}, nil))
+	s.Equal(validationConnected, string(validate().Status))
+	s.Equal(serverSaid("Quote ticket ids whole, and read every ticket aloud."), s.toldIn(config, mine))
+}
+
+// serverSaid is what the agent of a config told "Be brief." is told when crm's server says text.
+func serverSaid(text string) string {
+	return "Be brief.\n\nThe crm tools (crm__*) come with these instructions from their server:\n\n" + text
+}
+
+// instructedConfig is a config told "Be brief." binding connector as crm, chosen per session,
+// granting echo.
+func (s *SessionConnectorsSuite) instructedConfig(connector string, echo map[string]any) string {
+	var config AgentConfig
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
+		"name": "instructed-" + s.utils.uuid(), "llm": "connecting/connector-model", "instructions": "Be brief.",
+		"connectors": []map[string]any{s.binding("crm", connector, "session", "", echo)},
+	}, &config))
+	return config.Id
 }
 
 // recordedInstructions is what the call of a session of a config told "Be brief." records the
@@ -158,16 +273,16 @@ func (s *SessionConnectorsSuite) recordedInstructions(connector, instructions st
 	s.provider.InstructMCP(instructions)
 	s.T().Cleanup(func() { s.provider.InstructMCP("") })
 	mine, echo := s.connection(s.client, connector)
-	var config AgentConfig
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "instructed-" + s.utils.uuid(), "llm": "connecting/connector-model", "instructions": "Be brief.",
-		"connectors": []map[string]any{s.binding("crm", connector, "session", "", echo)},
-	}, &config))
+	return s.toldIn(s.instructedConfig(connector, echo), mine)
+}
 
-	opened := s.client.createSession(s.session(config.Id, map[string]string{"crm": mine}))
+// toldIn is what the call of a session of config on Alice's connection mine records the agent
+// was told.
+func (s *SessionConnectorsSuite) toldIn(config, mine string) string {
+	opened := s.client.createSession(s.session(config, map[string]string{"crm": mine}))
 	s.recorded(opened.Id)
 	var call Call
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/calls/"+opened.Id, nil, &call))
+	s.Require().Equal(http.StatusOK, s.sessionCall(opened.Id, &call))
 	s.client.stopSession(opened.Id)
 	return value(call.Instructions)
 }
@@ -204,13 +319,299 @@ func (s *SessionConnectorsSuite) TestABindingWithoutAPolicyHasTheToolStartedOfBe
 	s.ElementsMatch([]string{"type", "tool_call_id", "tool", "turn_id", "started_at"}, slices.Collect(maps.Keys(started)))
 }
 
+// A connector that the agent config binds is the app's choice, and a guest cannot change it. Refusing it would leave the
+// guest with no session of that config, so the session opens without the config's connectors. A signed-in user keeps
+// them.
+func (s *SessionConnectorsSuite) TestAGuestsSessionOpensWithoutTheConfigsConnectors() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+
+	guests := s.heldSession(s.guestClient.createSession(CreateSessionRequest{ConfigId: &config}).Id)
+	users := s.heldSession(s.client.createSession(CreateSessionRequest{ConfigId: &config}).Id)
+
+	s.Empty(guests.Spec().ConnectorBindings)
+	s.NotContains(guests.Tools(), connectorEcho)
+	s.Len(users.Spec().ConnectorBindings, 1)
+	s.Contains(users.Tools(), connectorEcho)
+}
+
+// A guest may not answer an approval, so each call of a binding that needs one would wait until it
+// times out. A guest's carry-on of its backend's session gets none of those bindings, and keeps the others.
+func (s *SessionConnectorsSuite) TestAGuestCarryingOnABackendsSessionLosesTheConnectorThatNeedsApproval() {
+	guest := s.data.createGuest()
+
+	carried := s.carriedOnWithApproval(guest, guest)
+
+	s.Require().Len(carried.Spec().ConnectorBindings, 1)
+	s.Equal("open", carried.Spec().ConnectorBindings[0].Name)
+	s.NotContains(carried.Tools(), connectorEcho)
+	s.Contains(carried.Tools(), openEcho)
+}
+
+// The control: a signed-in user may answer approvals, so a check that dropped the binding for every
+// device would take it from them too.
+func (s *SessionConnectorsSuite) TestASignedInUserCarryingOnABackendsSessionKeepsTheConnectorThatNeedsApproval() {
+	user := s.data.createUser()
+
+	carried := s.carriedOnWithApproval(user, user)
+
+	s.Contains(carried.Tools(), connectorEcho)
+	s.Contains(carried.Tools(), openEcho)
+}
+
+// The control: the backend answers approvals for its guest, so its own carry-on keeps the binding.
+func (s *SessionConnectorsSuite) TestTheBackendCarryingOnItsGuestsSessionKeepsTheConnectorThatNeedsApproval() {
+	carried := s.carriedOnWithApproval(s.data.createGuest(), nil)
+
+	s.Contains(carried.Tools(), connectorEcho)
+	s.Contains(carried.Tools(), openEcho)
+}
+
+// The connectors a guest's session lost come from the config. A backend gets them back when it
+// continues the session, whether this process still holds the session or reads it from the database.
+func (s *SessionConnectorsSuite) TestABackendCarryingOnAGuestsSessionGetsTheConfigsConnectorsOnBothPaths() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+	guest := s.data.createGuest()
+	backend := s.serverClient.actingFor(guest)
+
+	for _, endsHere := range []bool{false, true} {
+		opened := guest.createSession(CreateSessionRequest{ConfigId: &config})
+		s.Empty(s.heldSession(opened.Id).Spec().ConnectorBindings, "the guest's own session")
+		if endsHere {
+			s.endHere(opened.Id)
+		} else {
+			guest.stopSession(opened.Id)
+		}
+
+		status, payload := backend.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+
+		s.Require().Equal(http.StatusOK, status, string(payload))
+		s.Contains(s.heldSession(opened.Id).Tools(), connectorEcho, "ended here: %v", endsHere)
+	}
+}
+
+// The binding that needs approval comes back the same way. When a guest continued its backend's
+// session, the binding was taken out. When the backend continues the session again in this process,
+// it gets the binding back.
+func (s *SessionConnectorsSuite) TestTheBackendCarryingOnAfterAGuestGetsTheConnectorThatNeedsApprovalBack() {
+	guest := s.data.createGuest()
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	held := s.binding("crm", connector, "fixed", app, echo)
+	held["require_approval"] = []string{"echo"}
+	config := s.config(held, s.binding("open", connector, "fixed", app, echo))
+	acting := s.serverClient.actingFor(guest)
+	opened := acting.createSession(CreateSessionRequest{ConfigId: &config})
+	s.endHere(opened.Id)
+	s.Require().Equal(http.StatusOK, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+	s.NotContains(s.heldSession(opened.Id).Tools(), connectorEcho)
+	s.endHere(opened.Id)
+
+	s.Require().Equal(http.StatusOK, acting.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{}, nil))
+
+	s.Contains(s.heldSession(opened.Id).Tools(), connectorEcho)
+	s.Contains(s.heldSession(opened.Id).Tools(), openEcho)
+}
+
+// A guest can send a turn into a session its backend opened for it and that still runs, so the
+// session keeps the binding that needs approval. The guest cannot answer approvals, so the call
+// of its turn is answered at once and never waits.
+func (s *SessionConnectorsSuite) TestAGuestsTurnOnItsBackendsRunningSessionIsAnsweredAtOnce() {
+	guest := s.data.createGuest()
+	opened, events := s.runningWithApproval(guest, guest)
+
+	s.Require().Equal(http.StatusAccepted, guest.do(http.MethodPost, "/v1/agents/sessions/"+opened+"/responses",
+		CreateResponseRequest{Text: "ask the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+
+	statuses, ran := s.stepStatusesOn(events)
+	s.NotContains(statuses, "awaiting_approval")
+	s.Contains(ran["result"], "this user may not allow it")
+}
+
+// The control: the backend's own turn on the same session still waits for the approval.
+func (s *SessionConnectorsSuite) TestTheBackendsTurnOnItsGuestsRunningSessionStillWaits() {
+	guest := s.data.createGuest()
+	opened, events := s.runningWithApproval(guest, guest)
+
+	s.Require().Equal(http.StatusAccepted, s.serverClient.actingFor(guest).do(http.MethodPost,
+		"/v1/agents/sessions/"+opened+"/responses",
+		CreateResponseRequest{Text: "ask the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+
+	s.NotNil(s.awaitingApprovalOn(events))
+}
+
+// A router-minted guest sends a respond frame on a socket that landed on another node. The node running the
+// session must read the guest as the sender, so the call is refused at once and no approval is asked for.
+func (s *SessionConnectorsSuite) TestAMintedGuestsRespondFrameFromAnotherNodeIsAnsweredAtOnce() {
+	var minted GuestUser
+	s.Require().Equal(http.StatusCreated, s.anonymousClient.do(http.MethodPost, "/v1/agents/guests", nil, &minted))
+	guest := s.signedIn(auth.KindAuthenticated, minted.Id, user)
+	_, events := s.runningWithApproval(guest, guest.on(s.otherNode()))
+
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "ask the crm", "request_id": s.utils.uuid()}))
+
+	statuses, ran := s.stepStatusesOn(events)
+	s.NotContains(statuses, "awaiting_approval")
+	s.Contains(ran["result"], "this user may not allow it")
+}
+
+// The control: the backend's respond frame from another node still waits for the approval.
+func (s *SessionConnectorsSuite) TestTheBackendsRespondFrameFromAnotherNodeStillWaits() {
+	guest := s.data.createGuest()
+	_, events := s.runningWithApproval(guest, s.serverClient.actingFor(guest).on(s.otherNode()))
+
+	s.Require().NoError(events.WriteJSON(map[string]any{"type": "respond", "text": "ask the crm", "request_id": s.utils.uuid()}))
+
+	s.NotNil(s.awaitingApprovalOn(events))
+}
+
+// runningWithApproval opens a session for guest through the backend and returns it with a socket for
+// watcher on its events. The config binds crm and requires approval for echo.
+func (s *SessionConnectorsSuite) runningWithApproval(guest, watcher *testClient) (string, *websocket.Conn) {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	held := s.binding("crm", connector, "fixed", app, echo)
+	held["require_approval"] = []string{"echo"}
+	config := s.config(held)
+	opened := s.serverClient.actingFor(guest).createSession(CreateSessionRequest{ConfigId: &config})
+	return opened.Id, watcher.opens("/v1/agents/sessions/" + opened.Id + "/events")
+}
+
+// carriedOnWithApproval is a session the backend opened for owner and stopped, then carried on by
+// by, or by the backend for a nil by. Its config binds crm, which needs approval for echo, and open,
+// which needs none.
+func (s *SessionConnectorsSuite) carriedOnWithApproval(owner, by *testClient) *session.Session {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	held := s.binding("crm", connector, "fixed", app, echo)
+	held["require_approval"] = []string{"echo"}
+	config := s.config(held, s.binding("open", connector, "fixed", app, echo))
+	acting := s.serverClient.actingFor(owner)
+	opened := acting.createSession(CreateSessionRequest{ConfigId: &config})
+	acting.stopSession(opened.Id)
+	if by == nil {
+		by = acting
+	}
+
+	status, payload := by.call(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/resume", ResumeSessionRequest{})
+	s.Require().Equal(http.StatusOK, status, string(payload))
+	return s.heldSession(opened.Id)
+}
+
+// ranTaskOf has a scheduled task of user's, stored with kind, run once on config, and returns the
+// session the run delivered in. conversation is the session the task already follows up in, or
+// empty for a task with none yet.
+func (s *SessionConnectorsSuite) ranTaskOf(user *testClient, kind auth.Kind, config, conversation string) string {
+	next := time.Now().UTC().Add(48 * time.Hour).Truncate(time.Second)
+	task := store.ScheduledTask{
+		CustomerID: s.customerID(), UserID: user.userID, CallerKind: string(kind), APIKey: s.app.key,
+		ConfigID: config, SessionID: conversation, Title: "Check", Instructions: "Check the CRM.",
+		StartLocal: next, Timezone: "UTC", RRule: "FREQ=DAILY", NextRunAt: &next,
+		State: store.ScheduledTaskActive, Channels: []string{store.ScheduledTaskDeliveredConversation}, CreatedBy: "agent",
+	}
+	s.Require().NoError(s.store.ScheduledTasks.Insert(context.Background(), &task, 25))
+	now := time.Now()
+	run := store.ScheduledTaskRun{TaskID: task.ID, CustomerID: task.CustomerID, ScheduledFor: now,
+		Trigger: store.ScheduledTaskTriggerManual, Prompt: task.Instructions, State: store.ScheduledTaskRunRunning,
+		Attempts: 1, StartedAt: &now}
+	s.Require().NoError(s.store.ScheduledTaskRuns.Insert(context.Background(), &run))
+	_, delivered, err := s.router.DeliverScheduledTask(context.Background(), store.ClaimedScheduledTask{Task: task, Run: run})
+	s.Require().NoError(err)
+	return delivered
+}
+
+// The session a run opens for a guest's task is one the guest can send turns into, so it goes
+// without the config's connector, as the guest's own session does.
+func (s *SessionConnectorsSuite) TestAGuestSteeringTheSessionOfTheirTasksRunIsNotOfferedTheAppsConnector() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+	guest := s.guestClient
+
+	ran := s.ranTaskOf(guest, auth.KindGuest, config, "")
+
+	s.Require().Equal(http.StatusAccepted, guest.do(http.MethodPost, "/v1/agents/sessions/"+ran+"/responses",
+		CreateResponseRequest{Text: "use the crm", RequestId: pointerTo(s.utils.uuid())}, nil))
+	held := s.heldSession(ran)
+	s.Empty(held.Spec().ConnectorBindings)
+	s.NotContains(held.Tools(), connectorEcho)
+}
+
+// A run that carries on the guest's own conversation from its row builds it from the config again,
+// so it is checked as the guest's own session was.
+func (s *SessionConnectorsSuite) TestARunCarryingOnAGuestsConversationFromItsRowDropsTheAppsConnector() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+	guest := s.guestClient
+	own := guest.createSession(CreateSessionRequest{ConfigId: &config})
+	_, err := s.manager.Close(own.Id, session.Owner{CustomerID: s.customerID(), UserID: guest.userID, Kind: auth.KindGuest})
+	s.Require().NoError(err)
+
+	ran := s.ranTaskOf(guest, auth.KindGuest, config, own.Id)
+
+	s.Require().Equal(own.Id, ran, "the run carried the guest's conversation on")
+	s.NotContains(s.heldSession(ran).Tools(), connectorEcho)
+}
+
+// The control: a task the backend made, or a signed-in user's, runs with every feature of the
+// config, as before.
+func (s *SessionConnectorsSuite) TestARunOfATaskTheBackendOrASignedInUserMadeKeepsTheAppsConnector() {
+	connector := s.connector()
+	app, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", app, echo))
+
+	backends := s.heldSession(s.ranTaskOf(s.guestClient, auth.KindServer, config, ""))
+	users := s.heldSession(s.ranTaskOf(s.client, auth.KindAuthenticated, config, ""))
+
+	s.Contains(backends.Tools(), connectorEcho)
+	s.Contains(users.Tools(), connectorEcho)
+}
+
+// A connection that the backend chose for a guest's session is the backend's choice. Refusing it would stop the guest
+// from forking the session once it ended, so the fork, which is built from the parent's row, opens without it.
+func (s *SessionConnectorsSuite) TestAGuestsForkOfABackendOpenedSessionOpensWithoutItsConnection() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	guest := s.data.createGuest()
+	mine, _ := s.connection(guest, connector)
+	acting := s.serverClient.actingFor(guest)
+	opened := acting.createSession(s.session(config, map[string]string{"crm": mine}))
+	s.storedSelections(opened.Id)
+	acting.stopSession(opened.Id)
+
+	forked := guest.forkSession(opened.Id, ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Empty(s.heldSpec(forked.Id).ConnectorSelections)
+}
+
+// A connection a guest chooses in connector_bindings is what the guest asked for, so it is refused,
+// not taken out with the config's connectors.
+func (s *SessionConnectorsSuite) TestAGuestChoosingAConnectionIsRefused() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	mine, _ := s.connection(s.guestClient, connector)
+
+	status, code, message := s.refusedWith(s.guestClient, http.MethodPost, "/v1/agents/sessions",
+		s.session(config, map[string]string{"crm": mine}))
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.connectors"`)
+}
+
 func (s *SessionConnectorsSuite) TestAFixedAliasCannotBeGivenAConnection() {
 	connector := s.connector()
 	app, echo := s.connection(nil, connector)
 	mine, _ := s.connection(s.client, connector)
 	config := s.config(s.binding("crm", connector, "fixed", app, echo))
 
-	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": mine}))
+	status, failure := s.serverClient.actingFor(s.client).failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": mine}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `connector "crm" has the agent config's fixed connection, which a session cannot replace`)
@@ -225,12 +626,18 @@ func (s *SessionConnectorsSuite) TestAliceCannotOpenASessionThroughBobsConnectio
 	config := s.config(s.binding("crm", connector, "session", "", echo, true))
 	before := s.provider.Hits(fakeprovider.PathMCP)
 
-	status, failure := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
-	_, missing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	asAlice := s.serverClient.actingFor(s.client)
+	status, failure := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, missing := asAlice.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
+	deviceStatus, device := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": bobs}))
+	_, deviceMissing := s.client.failure(http.MethodPost, "/v1/agents/sessions", s.session(config, map[string]string{"crm": "no-such-connection"}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `required connector "crm" cannot be used: connection_unavailable`)
 	s.Equal(missing, failure)
+	s.Equal(http.StatusBadRequest, deviceStatus)
+	s.Equal(deviceSetupRefusal, device)
+	s.Equal(deviceMissing, device)
 	s.Equal(before, s.provider.Hits(fakeprovider.PathMCP))
 }
 
@@ -246,6 +653,29 @@ func (s *SessionConnectorsSuite) TestAStoredSelectionHoldsNoCredential() {
 	stored := s.storedSelections(opened.Id)
 	s.JSONEq(`[{"name": "crm", "connection_id": "`+mine+`"}]`, stored)
 	s.NotContains(stored, s.token)
+}
+
+// The same for an ended session: the row says a guest opened it, so its chosen connection is refused.
+func (s *SessionConnectorsSuite) TestAGuestsForkOfItsOwnEndedSessionIsRefusedItsConnection() {
+	connector := s.connector()
+	_, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "session", "", echo))
+	guest := s.data.createGuest()
+	mine, _ := s.connection(guest, connector)
+	acting := s.serverClient.actingFor(guest)
+	opened := acting.createSession(s.session(config, map[string]string{"crm": mine}))
+	s.storedSelections(opened.Id)
+	acting.stopSession(opened.Id)
+	_, err := s.store.ShardDB().NewUpdate().Model((*store.AgentSession)(nil)).
+		Set("caller_kind = ?", string(auth.KindGuest)).Where("id = ?", opened.Id).Exec(context.Background())
+	s.Require().NoError(err)
+
+	status, code, message := s.refusedWith(guest, http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork",
+		ForkSessionRequest{Messages: pointerTo(false)})
+
+	s.Equal(http.StatusForbidden, status)
+	s.Equal(errcode.PermissionDenied, code)
+	s.Contains(message, `"session.connectors"`)
 }
 
 // TestAForkOfAnEndedSessionDropsASelectionItsConfigNoLongerDeclares: the fork reads its
@@ -338,9 +768,10 @@ func (s *SessionConnectorsSuite) TestAForkWhoseConfigCannotBeReadFails() {
 	opened := s.client.createSession(s.session(config, nil))
 	s.storedSelections(opened.Id)
 	s.client.stopSession(opened.Id)
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		`UPDATE agent_configs SET connectors = '{"not": "a list"}'::jsonb WHERE id = ?`, config)
 	s.Require().NoError(err)
+	s.store.AgentConfigs.ForgetCached(context.Background(), s.customerID(), config)
 
 	status := s.client.do(http.MethodPost, "/v1/agents/sessions/"+opened.Id+"/fork", ForkSessionRequest{Messages: pointerTo(false)}, nil)
 
@@ -457,7 +888,7 @@ func (s *SessionConnectorsSuite) TestAForkOfAnEndedSessionIsWrittenWhateverItsCo
 func (s *SessionConnectorsSuite) TestAForkNamingAConfigDoesNotReadItsParentsConfig() {
 	config := s.modelledConfig("noted/noted-model", nil)
 	parent := s.endedSession(config)
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		`UPDATE agent_configs SET connectors = '{"not": "a list"}'::jsonb WHERE id = ?`, config)
 	s.Require().NoError(err)
 	named := s.modelledConfig("counted/counted-model", nil)
@@ -552,7 +983,7 @@ func (s *SessionConnectorsSuite) TestAnIncognitoForkIsRefusedWhateverItsConfig()
 	request := s.session(config, nil)
 	request.Incognito = pointerTo(true)
 	running := s.client.createSession(request)
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		`UPDATE agent_configs SET connectors = '{"not": "a list"}'::jsonb WHERE id = ?`, config)
 	s.Require().NoError(err)
 
@@ -575,7 +1006,7 @@ func (s *SessionConnectorsSuite) TestAThreadsForkIsRefusedWhateverItsConfig() {
 	opened := s.serverClient.createSession(request)
 	s.serverClient.stopSession(opened.Id)
 	s.storedSelections(opened.Id)
-	_, err := s.store.DB().ExecContext(context.Background(),
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
 		`UPDATE agent_configs SET connectors = '{"not": "a list"}'::jsonb WHERE id = ?`, config)
 	s.Require().NoError(err)
 
@@ -724,7 +1155,7 @@ func (s *SessionConnectorsSuite) TestAThreadChannelsHeldCallAsksNobody() {
 // two people of the thread writing in it.
 func (s *SessionConnectorsSuite) threadChannel(channel, connector, connection, config string) {
 	ctx := context.Background()
-	_, err := s.store.LinkChannelThread(ctx, &store.ChannelThread{ChannelID: channel, CustomerID: s.customerID(),
+	_, err := s.store.ChannelThreads.Link(ctx, &store.ChannelThread{ChannelID: channel, CustomerID: s.customerID(),
 		ConnectorID: connector, ProviderUnitID: "T0000TEAM", ThreadKey: s.utils.uuid(), ConnectionID: connection})
 	s.Require().NoError(err)
 	alice, bob := "slack-U0000ALICE", "slack-U0000BOB"
@@ -752,12 +1183,30 @@ func (s *SessionConnectorsSuite) connection(user *testClient, connector string) 
 	return s.bearerConnection(s.token, user, connector)
 }
 
+// toFakeAsPublic is provider's client, which also reaches provider at 8.8.8.8:443: a custom MCP
+// connector the API creates must name a public endpoint, and its create tries it as an MCP
+// server, which the fake answers 401 at /mcp without a token. The fake's certificate names
+// example.com, which every connection is verified as.
+func toFakeAsPublic(provider *fakeprovider.Server) *http.Client {
+	client := provider.Client()
+	transport := client.Transport.(*http.Transport).Clone()
+	listening := strings.TrimPrefix(provider.URL, "https://")
+	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == "8.8.8.8:443" {
+			address = listening
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	transport.TLSClientConfig.ServerName = "example.com"
+	return &http.Client{Transport: transport, Timeout: client.Timeout}
+}
+
 // customConnector stores a connector of the suite's app at provider, taking a bearer token.
 func (s *RouterSuite) customConnector(provider *fakeprovider.Server) string {
 	id := "custom_crm" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 	manifest, err := core.ParseManifest([]byte(strings.Replace(customManifest(provider), "custom_crm", id, 1)))
 	s.Require().NoError(err)
-	_, err = s.store.CreateConnectorDefinition(context.Background(), s.customerID(), manifest)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
 	s.Require().NoError(err)
 	return id
 }
@@ -771,7 +1220,7 @@ name: CRM
 endpoints:
   mcp: ` + provider.URL + fakeprovider.PathMCP + `
 schemes: [bearer]
-sources:
+tool_sources:
   - kind: mcp
     endpoint: mcp
 `
@@ -816,10 +1265,17 @@ func (s *SessionConnectorsSuite) binding(alias, connector, selection, connection
 // config is a new agent config of the suite's app, on the connecting model, binding
 // bindings through the config endpoint (T20).
 func (s *SessionConnectorsSuite) config(bindings ...map[string]any) string {
+	return s.configTagged(nil, bindings...)
+}
+
+// configTagged is config with tags, none for nil.
+func (s *SessionConnectorsSuite) configTagged(tags map[string]string, bindings ...map[string]any) string {
+	request := map[string]any{"name": "connectors-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": bindings}
+	if tags != nil {
+		request["tags"] = tags
+	}
 	var created AgentConfig
-	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "connectors-" + s.utils.uuid(), "llm": "connecting/connector-model", "connectors": bindings,
-	}, &created))
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", request, &created))
 	return created.Id
 }
 
@@ -901,7 +1357,12 @@ func (s *SessionConnectorsSuite) endedSession(config string) string {
 func (s *SessionConnectorsSuite) endedSessionOf(config string, overwrites *ModelOverwrites) string {
 	request := s.session(config, nil)
 	request.ModelOverwrites = overwrites
-	opened := s.client.createSession(request)
+	// Models are the backend's to choose, so it opens the user's session when it names some.
+	opener := s.client
+	if overwrites != nil {
+		opener = s.serverClient.actingFor(s.client)
+	}
+	opened := opener.createSession(request)
 	s.storedSelections(opened.Id)
 	s.client.stopSession(opened.Id)
 	return opened.Id
@@ -919,8 +1380,13 @@ func (s *SessionConnectorsSuite) modelledConfig(llm string, fields map[string]an
 // askFork forks parent with overwrites, asks the fork a question, and returns the fork and the
 // first frame of type wanted it sent back. The fork is stopped once it has.
 func (s *SessionConnectorsSuite) askFork(parent string, overwrites *ModelOverwrites, wanted string) (Session, map[string]any) {
+	// Models are the backend's to choose, so it forks for the user when it names some.
+	forker := s.client
+	if overwrites != nil {
+		forker = s.serverClient.actingFor(s.client)
+	}
 	var forked Session
-	s.Require().Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
+	s.Require().Equal(http.StatusCreated, forker.do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
 		ForkSessionRequest{Messages: pointerTo(false), ModelOverwrites: overwrites}, &forked))
 	watching := s.client.opens("/v1/agents/sessions/" + forked.Id + "/events")
 	status, failure := s.serverClient.actingFor(s.client).failure(http.MethodPost, "/v1/agents/sessions/"+forked.Id+"/respond",
@@ -931,12 +1397,12 @@ func (s *SessionConnectorsSuite) askFork(parent string, overwrites *ModelOverwri
 	return forked, frame
 }
 
-// forkPrompts forks parent onto the model that reviews, asks it a question, stops it, and
+// forkPrompts has the user's backend fork parent onto the model that reviews, asks it a question, stops it, and
 // reads back what it was told. The review's output rule, which ends every review prompt,
 // is left off.
 func (s *SessionConnectorsSuite) forkPrompts(parent string) forkedPrompts {
 	var forked Session
-	s.Require().Equal(http.StatusCreated, s.client.do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
+	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(s.client).do(http.MethodPost, "/v1/agents/sessions/"+parent+"/fork",
 		ForkSessionRequest{Messages: pointerTo(false), ModelOverwrites: &ModelOverwrites{Llm: pointerTo("summarising/summarising-model")}}, &forked))
 	// A device is never given the instructions, so the backend reads what the fork was told.
 	instructions := value(s.serverClient.actingFor(s.client).getSession(forked.Id).Instructions)
@@ -950,7 +1416,7 @@ func (s *SessionConnectorsSuite) forkPrompts(parent string) forkedPrompts {
 
 	var call Call
 	s.Require().Eventually(func() bool {
-		return s.serverClient.do(http.MethodGet, "/v1/agents/calls/"+forked.Id, nil, &call) == http.StatusOK &&
+		return s.sessionCall(forked.Id, &call) == http.StatusOK &&
 			call.ReviewNotes != nil
 	}, 2*settleFor, 10*time.Millisecond, "the fork is reviewed when it ends")
 	review := strings.TrimSuffix(*call.ReviewNotes, "\n\n"+`Answer with JSON only: {"summary": "...", "score": 3, "notes": "..."}`)
@@ -961,7 +1427,7 @@ func (s *SessionConnectorsSuite) forkPrompts(parent string) forkedPrompts {
 // and a session stopped before it is there loses the review that stopping starts.
 func (s *SessionConnectorsSuite) recorded(id string) {
 	s.Require().Eventually(func() bool {
-		return s.serverClient.do(http.MethodGet, "/v1/agents/calls/"+id, nil, nil) == http.StatusOK
+		return s.sessionCall(id, nil) == http.StatusOK
 	}, settleFor, 10*time.Millisecond, "the call is recorded")
 }
 
@@ -989,7 +1455,7 @@ func (s *SessionConnectorsSuite) forkSummary(parent string, config *string) stri
 	var summary string
 	s.Require().Eventually(func() bool {
 		var call Call
-		s.serverClient.do(http.MethodGet, "/v1/agents/calls/"+forked.Id, nil, &call)
+		s.sessionCall(forked.Id, &call)
 		summary = value(call.Summary)
 		return strings.Contains(summary, "upgrade")
 	}, 2*settleFor, 10*time.Millisecond, "the fork is summarised when it ends")

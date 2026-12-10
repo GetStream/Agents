@@ -1,6 +1,4 @@
-import type { ToolApproval } from '@stream-io/stream-agents';
-
-import { type AIClientTool, completedToolResult } from 'stream-chat-expo/ai-components';
+import type { Tool, ToolApproval } from '@stream-io/stream-agents';
 
 import { crewBackend } from './agents';
 
@@ -16,44 +14,47 @@ const text = (description: string): Schema => ({ description, type: 'string' });
 const tool = (
   name: string,
   description: string,
-  inputSchema: Schema,
+  parameters: Schema,
   run: (input: Record<string, unknown>) => Promise<unknown>,
-  summary: string,
-  readOnly = true,
-): AIClientTool => ({
-  definition: {
-    annotations: { readOnlyHint: readOnly },
-    description,
-    inputSchema,
-    name,
-  },
-  run: async (call) =>
-    completedToolResult(await run((call.arguments ?? {}) as Record<string, unknown>), summary),
-});
+): Tool => ({ description, name, parameters, run });
 
-const localContext: AIClientTool = {
-  definition: {
-    annotations: { readOnlyHint: true },
-    description:
-      "The person's current date, local time, timezone and language. Call it before answering anything that depends on today or the time.",
-    inputSchema: { properties: {}, type: 'object' },
-    name: 'get_local_context',
-  },
+const localContext: Tool = {
+  description:
+    "The person's current date, local time, timezone and language. Call it before answering anything that depends on today or the time.",
+  name: 'get_local_context',
+  parameters: { properties: {}, type: 'object' },
   run: () => {
     const now = new Date();
     const { locale, timeZone } = Intl.DateTimeFormat().resolvedOptions();
-    return completedToolResult(
-      { language: locale, local: now.toString(), timeZone, utc: now.toISOString() },
-      'Shared the local time',
-    );
+    return { language: locale, local: now.toString(), timeZone, utc: now.toISOString() };
   },
 };
+
+/**
+ * The phone's IANA timezone, which the agent speaking first needs. Hermes can't always name it, as
+ * on an iOS simulator, so the phone's offset from UTC stands in, as a zone such as `Etc/GMT-1`
+ * (whose sign is the reverse of the offset). No such zone has a half hour, so a phone at one, as
+ * in India, falls back to UTC: the agent then reads its dates in UTC, but still speaks.
+ */
+export const phoneTimezone = () => {
+  const named = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (named) return named;
+  const hours = new Date().getTimezoneOffset() / 60;
+  if (!Number.isInteger(hours)) return 'UTC';
+  return `Etc/GMT${hours < 0 ? '' : '+'}${hours}`;
+};
+
+/**
+ * The conversation open on the phone. A drafted ticket names it, with the phone's timezone, so the
+ * person hears there what the owner decided.
+ */
+export const currentConversation: { sessionId?: string } = {};
 
 /**
  * The phone's tools: its clock, and the three actions the person says yes to here before they
  * run. The restaurant's other tools run on the crew backend, which hosts them on the router.
  */
-export const CREW_TOOLS: AIClientTool[] = [
+export const CREW_TOOLS: Tool[] = [
   localContext,
   tool(
     'request_shift_swap',
@@ -67,12 +68,10 @@ export const CREW_TOOLS: AIClientTool[] = [
       ['shift_id', 'teammate_id'],
     ),
     (body) => crewBackend('crew/swaps', { body }),
-    'Asked for a swap',
-    false,
   ),
   tool(
     'create_support_ticket',
-    'Drafts a repair ticket for the owner to review and submit. The phone asks the person first.',
+    'Drafts a repair ticket for the owner to approve and submit. The phone asks the person first.',
     object(
       {
         asset: text('The asset id'),
@@ -82,9 +81,14 @@ export const CREW_TOOLS: AIClientTool[] = [
       },
       ['summary', 'details'],
     ),
-    (body) => crewBackend('crew/tickets', { body }),
-    'Drafted a ticket',
-    false,
+    (body) =>
+      crewBackend('crew/tickets', {
+        body: {
+          ...body,
+          session_id: currentConversation.sessionId,
+          timezone: phoneTimezone(),
+        },
+      }),
   ),
   tool(
     'book_check_in',
@@ -98,8 +102,6 @@ export const CREW_TOOLS: AIClientTool[] = [
       ['with', 'when'],
     ),
     (body) => crewBackend('crew/check-ins', { body }),
-    'Booked a check-in',
-    false,
   ),
 ];
 
@@ -128,15 +130,17 @@ export const DISPLAY_TITLES: Record<string, string> = {
 
 /** What the person is asked before a call runs, by tool. */
 export const APPROVALS: Record<string, ToolApproval> = {
-  book_check_in: { allowTitle: 'Book it', title: 'Book this check-in?' },
+  book_check_in: { allowTitle: 'Book it', reasonArgument: 'topic', title: 'Book this check-in?' },
   create_support_ticket: {
     allowTitle: 'Send for review',
-    message: 'The owner reviews it before it goes to repairs.',
+    message: 'The owner approves it before it goes to repairs, and you hear back here.',
+    reasonArgument: 'summary',
     title: 'Draft this repair ticket?',
   },
   request_shift_swap: {
     allowTitle: 'Send request',
     message: 'Your teammate and the shift leader see it.',
+    reasonArgument: 'note',
     title: 'Ask a teammate to take your shift?',
   },
 };

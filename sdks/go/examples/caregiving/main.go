@@ -27,8 +27,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/tools"
+	"github.com/GetStream/agents-go/agents"
+	"github.com/GetStream/agents-go/tools"
 )
 
 func main() {
@@ -116,8 +116,6 @@ type bookings struct {
 
 func (b *bookings) book(ctx context.Context, in BookInterview) (any, error) {
 	toolCallContext := tools.ToolCallContextFrom(ctx)
-	toolCallContext.Update(ctx, "Checking the caregiver's calendar")
-
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if confirmation, ok := b.byKey[toolCallContext.ID]; ok {

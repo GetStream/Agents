@@ -99,14 +99,15 @@ func (s *EpisodeReadingSuite) TestAThreadSessionWhoseBoundaryCannotBeReadIsRefus
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { s.Require().NoError(broken.Close()) })
 	s.Require().NoError(broken.Migrate(s.ctx))
-	_, err = broken.DB().ExecContext(s.ctx, "DROP TABLE IF EXISTS user_phone_history")
+	_, err = broken.GlobalDB().ExecContext(s.ctx, "DROP TABLE IF EXISTS user_phone_history")
 	s.Require().NoError(err)
 	reachable := s.store
 	s.store = broken
 	s.T().Cleanup(func() { s.store = reachable })
 	manager := s.managerOver()
 
-	_, err = manager.Create(persistent.RouterOpensThread(s.ctx, thread), Spec{
+	_, err = manager.Create(persistent.RouterOpensThread(s.ctx, thread), Spec{Origin: OriginBackend,
+
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena",
 		Text: true, PersistConversation: true, ConversationID: thread, Thread: true,
 		LLMTarget: "en-low-latency", Instructions: "be brief",

@@ -1,15 +1,11 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 
-import WebSocketWithHeaders from "ws";
-
 import {
   Client,
   RouterError,
   Session,
-  signToken,
   type AgentHandle,
-  type WebSocketConstructor,
 } from "../../src/index.js";
 import {
   close,
@@ -19,21 +15,7 @@ import {
   uniqueId,
   unreachable,
 } from "./target.js";
-
-/**
- * A WebSocket that carries credentials in headers, which the standard one cannot.
- *
- * Only a server can do this, and through the proxy only a server can open a socket at
- * all. `ws` is a dev dependency here rather than one the package ships, so this is the
- * test's own doing and not something a caller inherits.
- */
-function authenticated(headers: Record<string, string>): WebSocketConstructor {
-  return class extends WebSocketWithHeaders {
-    constructor(url: string) {
-      super(url, { headers });
-    }
-  } as unknown as WebSocketConstructor;
-}
+import { signToken } from "../../src/backend.js";
 
 /**
  * The SDK against the deployments a change is shipped to.
@@ -201,14 +183,13 @@ describe(
       const session = await agentOf(page).sessions.create({
         title,
         project_id: "qa",
-        llm: model,
         watch: false,
       });
       opened.push({ api: page, id: session.id });
 
-      assert.equal(session.created.text, true);
-      assert.equal(session.created.state, "live");
-      assert.equal(session.created.title, title);
+      assert.equal(session.state.getLatestValue().session.text, true);
+      assert.equal(session.state.getLatestValue().session.state, "live");
+      assert.equal(session.state.getLatestValue().session.title, title);
       assert.match(session.conversationId, /^agent:support-[0-9a-f-]{36}$/);
 
       const found = await agentOf(page).sessions.search(title, { limit: 50 });
@@ -251,7 +232,7 @@ describe(
 
       // Unwatched, so that when this stops being a todo it reports what it is about. Held as
       // a page it failed on the socket instead, which is a different limitation entirely.
-      const session = await agentOf(mine).sessions.create({ llm: model, watch: false });
+      const session = await agentOf(mine).sessions.create({ watch: false });
       opened.push({ api: mine, id: session.id });
 
       const listed = await agentOf(theirs).sessions.query();
@@ -280,24 +261,18 @@ describe(
       // What Backend.socketURL builds: credentials in the query string, because that is
       // all a browser has.
       const page = await asUser(uniqueId("browser"));
-      const session = await Session.open(page, {
-        agent_id: uniqueId("conv"),
-        llm: model,
-      });
+      const session = await Session.open(page, agentName ? { agent: agentName } : {});
       opened.push({ api: page, id: session.id });
       await session.close();
     });
 
-    it("answers over the session socket when the credentials can go in headers", async (t) => {
-      // A server can send them, which is what makes this reachable at all today. The SDK
-      // takes the WebSocket to use, so supplying one is how a Node caller does it without
-      // the package growing a dependency for everybody.
+    it("answers over the session socket of a backend holding the secret", async (t) => {
+      // Node's own WebSocket carries the credential, as headers and as subprotocols.
       const page = new Client({
         url: acceleration,
         apiKey,
         apiSecret,
         authenticate: true,
-        webSocket: authenticated(await backend.backend.headers()),
       });
       const session = await Session.open(page, {
         agent_id: uniqueId("conv"),
@@ -348,7 +323,6 @@ describe(
         apiKey,
         apiSecret,
         authenticate: true,
-        webSocket: authenticated(await backend.backend.headers()),
       });
 
       const parent = await agentOf(page).sessions.create({
@@ -360,8 +334,8 @@ describe(
       const forked = await parent.fork({ title: "asked again" });
       opened.push({ api: page, id: forked.id });
 
-      assert.equal(forked.created.forked_from, parent.id);
-      assert.equal(forked.created.title, "asked again");
+      assert.equal(forked.state.getLatestValue().session.forked_from, parent.id);
+      assert.equal(forked.state.getLatestValue().session.title, "asked again");
       assert.notEqual(
         forked.conversationId,
         parent.conversationId,

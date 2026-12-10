@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -30,8 +29,9 @@ class GuestUser:
         name (str | Unset):
         refresh_secret (str | Unset): What this guest sends back, with their id, to be given a fresh token once this one
             has expired. Keep it where the token is kept. It works once: every answer to it carries the next one, so store
-            it each time. Absent where the deployment records no guests, and from a refresh made with the guest's own token
-            while they already hold one, which keeps working.
+            it each time. It stops working 30 days after it was handed out, and once an already spent one is presented
+            again, which clears the guest's secrets. Absent where the deployment records no guests, and from a refresh made
+            with the guest's own token while they already hold one, which keeps working.
     """
 
     id: str

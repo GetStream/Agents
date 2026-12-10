@@ -54,6 +54,29 @@ func (s *PricesSuite) TestTheVendorFileIsAValidList() {
 	s.NotEmpty(Vendor().Entries)
 }
 
+// TestEveryClaudeModelPricesAnHourLongCacheWriteAtTwiceItsInput follows Anthropic's list:
+// a one-hour cache write is 2x the input rate, at every context tier.
+func (s *PricesSuite) TestEveryClaudeModelPricesAnHourLongCacheWriteAtTwiceItsInput() {
+	twice := func(name string, rates map[pricing.Meter]pricing.Rate) {
+		hour, ok := rates[pricing.CacheWrite1hInputTokens]
+		s.Require().True(ok, "%s has no rate for an hour-long cache write", name)
+		s.InDelta(2*rates[pricing.InputTokens].USD, hour.USD, 1e-9, name)
+		s.Equal(rates[pricing.InputTokens].Per, hour.Per, name)
+	}
+	checked := 0
+	for _, entry := range Vendor().Entries {
+		if entry.Provider != "anthropic" || entry.Modality != "llm" {
+			continue
+		}
+		checked++
+		twice(Name(entry), entry.Rates)
+		for _, tier := range entry.Tiers {
+			twice(Name(entry)+" above "+strconv.FormatInt(tier.AboveInputTokens, 10), tier.Rates)
+		}
+	}
+	s.Positive(checked)
+}
+
 // TestAnEntryWithoutAPriceIsPricedAtTheFactor: a file sets the vendor's rates, and an entry
 // it gives no price is priced at them times pricing.PriceFactorBps; one it gives a price
 // keeps it, and a free one has none.
@@ -226,9 +249,9 @@ func (s *PricesSuite) TestTheVendorFileHoldsOnlyTheVendorsRates() {
 	}
 }
 
-// TestEveryVendorEntryIsInTheUS: vendor.json is the list prices of the us, and no entry
-// leaves its region out.
-func (s *PricesSuite) TestEveryVendorEntryIsInTheUS() {
+// TestEveryVendorEntryDeclaresAKnownRegion: no entry in vendor.json leaves its region out,
+// and every region it names is one the router knows.
+func (s *PricesSuite) TestEveryVendorEntryDeclaresAKnownRegion() {
 	var raw struct {
 		Entries []struct {
 			Model  string  `json:"model"`
@@ -238,12 +261,17 @@ func (s *PricesSuite) TestEveryVendorEntryIsInTheUS() {
 	s.Require().NoError(json.Unmarshal(vendorJSON, &raw))
 
 	s.NotEmpty(raw.Entries)
+	knownRegions := []string{pricing.RegionUS, pricing.RegionEU}
+	regions := map[string]int{}
 	for _, entry := range raw.Entries {
 		s.Require().NotNil(entry.Region, entry.Model)
-		s.Equal(pricing.RegionUS, *entry.Region, entry.Model)
+		s.Contains(knownRegions, *entry.Region, entry.Model)
+		regions[*entry.Region]++
 	}
+	s.Positive(regions[pricing.RegionUS], "vendor.json has US entries")
+	s.Positive(regions[pricing.RegionEU], "vendor.json has EU entries")
 	for _, entry := range Vendor().Entries {
-		s.Equal(pricing.RegionUS, entry.Region, Name(entry))
+		s.Contains(knownRegions, entry.Region, Name(entry))
 	}
 }
 
@@ -254,7 +282,7 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 	for _, entry := range Vendor().Entries {
 		byName[Name(entry)] = entry
 	}
-	var twins int
+	var twins, expected int
 	for _, entry := range Vendor().Entries {
 		if entry.BYOK {
 			twins++
@@ -267,6 +295,7 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 			s.False(ok, Name(twin))
 			continue
 		}
+		expected++
 		s.Require().True(ok, Name(twin))
 		s.Equal(entry.Rates, found.Rates, Name(twin))
 		s.Equal(entry.Tiers, found.Tiers, Name(twin))
@@ -274,7 +303,8 @@ func (s *PricesSuite) TestEveryLLMKnowledgeAndSandboxVendorEntryHasABYOKTwin() {
 		s.Equal(pricing.Priced(pricing.Entry{Modality: entry.Modality, Provider: entry.Provider, Model: entry.Model,
 			Region: entry.Region, BYOK: true, When: entry.When, Free: entry.Free, Rates: entry.Rates, Tiers: entry.Tiers}), found, Name(twin))
 	}
-	s.Equal(79, twins, "74 llm, 3 knowledge and 2 sandbox entries")
+	s.Equal(expected, twins)
+	s.GreaterOrEqual(twins, 96)
 }
 
 func (s *PricesSuite) TestTheFirstFileWinsForAnItem() {
@@ -408,7 +438,7 @@ func (s *PricesSuite) TestTheEmbeddedListPricesBYOKWorkAtTheFee() {
 
 // TestNoPriceTableIsTruncated: rows of the price list are never changed or deleted, which a
 // trigger enforces, but a trigger on rows does not see TRUNCATE. So nothing the router runs
-// may say it, but for one statement in store.ReloadPrices, which empties a development
+// may say it, but for one statement in store.PriceChanges.Reload, which empties a development
 // database's list (router prices reload, whose command refuses any other database). Test code
 // resets its own databases and is not read.
 func (s *PricesSuite) TestNoPriceTableIsTruncated() {
@@ -425,16 +455,16 @@ func (s *PricesSuite) TestNoPriceTableIsTruncated() {
 		s.False(truncatesPriceTable.MatchString(text), text)
 	}
 	placed := []byte(`package store
-func (s *Store) ReloadPrices() { _ = func() string { return "TRUNCATE price_entries, price_changes" } }
+func (r *PriceChanges) Reload() { _ = func() string { return "TRUNCATE price_entries, price_changes" } }
 const wipe = "TRUNCATE price_changes"
 func other(db *bun.DB) { db.NewTruncateTable() }
 `)
 	allowed, refused := priceTableTruncates("store/prices.go", placed, "store")
-	s.Equal(1, allowed, "the statement inside ReloadPrices")
-	s.Len(refused, 2, "a constant beside ReloadPrices, and bun's truncate")
+	s.Equal(1, allowed, "the statement inside PriceChanges.Reload")
+	s.Len(refused, 2, "a constant beside PriceChanges.Reload, and bun's truncate")
 	allowed, refused = priceTableTruncates("elsewhere/prices.go", placed, "store")
 	s.Zero(allowed)
-	s.Len(refused, 3, "ReloadPrices outside internal/store is no exception")
+	s.Len(refused, 3, "PriceChanges.Reload outside internal/store is no exception")
 
 	root, err := filepath.Abs("..")
 	s.Require().NoError(err)
@@ -460,11 +490,11 @@ func other(db *bun.DB) { db.NewTruncateTable() }
 		}
 		allowed, refused := priceTableTruncates(path, text, storeDir)
 		inReload += allowed
-		s.Emptyf(refused, "%s truncates a price table outside store.ReloadPrices", path)
+		s.Emptyf(refused, "%s truncates a price table outside store.PriceChanges.Reload", path)
 		return nil
 	})
 	s.Require().NoError(err)
-	s.Equal(1, inReload, "store.ReloadPrices truncates the price tables in one statement")
+	s.Equal(1, inReload, "store.PriceChanges.Reload truncates the price tables in one statement")
 }
 
 // truncatesPriceTable is a TRUNCATE of either price table, the entries under the name they have
@@ -480,7 +510,7 @@ var truncatesPriceTable = func() *regexp.Regexp {
 }()
 
 // priceTableTruncates reads a .go or .sql file for truncates of a price table: how many sit in
-// store.ReloadPrices, which may hold them when its file is in storeDir, and what every other
+// store.PriceChanges.Reload, which may hold them when its file is in storeDir, and what every other
 // one says. In Go only string literals are SQL, and any bun NewTruncateTable is refused, since
 // which table it truncates is not in the source. A Go file that does not parse is read as SQL.
 func priceTableTruncates(path string, text []byte, storeDir string) (allowed int, refused []string) {
@@ -516,10 +546,10 @@ func priceTableTruncates(path string, text []byte, storeDir string) (allowed int
 	return allowed, refused
 }
 
-// isReloadPrices is whether a declaration is func (s *Store) ReloadPrices.
+// isReloadPrices is whether a declaration is func (r *PriceChanges) Reload.
 func isReloadPrices(decl ast.Decl) bool {
 	fn, ok := decl.(*ast.FuncDecl)
-	if !ok || fn.Name.Name != "ReloadPrices" || fn.Recv == nil || len(fn.Recv.List) != 1 {
+	if !ok || fn.Name.Name != "Reload" || fn.Recv == nil || len(fn.Recv.List) != 1 {
 		return false
 	}
 	star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
@@ -527,5 +557,5 @@ func isReloadPrices(decl ast.Decl) bool {
 		return false
 	}
 	receiver, ok := star.X.(*ast.Ident)
-	return ok && receiver.Name == "Store"
+	return ok && receiver.Name == "PriceChanges"
 }

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -27,8 +26,9 @@ class ConnectionRequest:
         auth_scheme (str | Unset): One of the connector's schemes. Omitted is its only one, or else its only one that is
             not a static token or key (bearer, api_key), such as oauth2_code for github; a connector with several others
             needs it named.
-        inputs (ConnectionRequestInputs | Unset): Values for the connector's inputs, such as a region. One without a
-            default is required, and each must match the connector's enum or pattern.
+        inputs (ConnectionRequestInputs | Unset): Values for the connector's inputs, such as a region. An input without
+            a default is required, unless the connector marks it optional. Each value must match the input's enum or
+            pattern.
         label (str | Unset): A name to tell connections apart by.
     """
 

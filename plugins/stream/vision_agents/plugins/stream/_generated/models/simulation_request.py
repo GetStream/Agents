@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.simulation_request_mode import SimulationRequestMode
 from ..types import UNSET, Unset
@@ -33,14 +32,14 @@ class SimulationRequest:
         caller_voice (str | Unset): The voice the caller speaks in. Audio simulations only.
         judge_target (str | Unset): The model that rules on the conversations, named the way any other routing target
             is. Empty takes llm-judge, the deployment's quality-tier default, since nobody is waiting for it.
-        max_turns (int | Unset): How many times the caller may speak, up to two hundred. It is what stops a caller that
-            never decides it is finished. Twelve when left out.
+        max_turns (int | Unset): How many times the caller may speak. It is what stops a caller that never decides it is
+            finished. Twelve when left out.
         mode (SimulationRequestMode | Unset): Text hands the agent the words, which tests everything between hearing and
             answering. Audio generates speech and runs the whole pipeline, so what is judged is what a caller would actually
             have heard. Text when left out.
         tags (SimulationRequestTags | Unset):
-        variations (int | Unset): How many ways of asking the same thing one run tries, up to ten. The scenario as
-            written is always the first of them, and one is what left out means.
+        variations (int | Unset): How many ways of asking the same thing one run tries. The scenario as written is
+            always the first of them, and one is what left out means.
     """
 
     assertion: str

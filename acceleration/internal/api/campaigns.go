@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/campaign"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/phone"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
@@ -23,12 +24,9 @@ import (
 // errNoCampaigns is what the campaign paths say on a deployment that cannot run one. A
 // campaign is a phone call, a conversation and a row, so it needs all three.
 var (
-	errNoCampaigns     = notConfigured("campaigns are not available: this deployment has no database, telephony or sessions")
-	errUnknownCampaign = APIError{
-		Type: ErrorTypeNotFound, Code: codeCampaignNotFound,
-		Message: "no such campaign",
-	}
-	errCampaignLocked = APIError{
+	errNoCampaigns     = notConfigured("campaigns", "campaigns are not available: this deployment has no database, telephony or sessions")
+	errUnknownCampaign = notFound("no such campaign")
+	errCampaignLocked  = APIError{
 		Type: ErrorTypeConflict, Code: codeCampaignLocked,
 		Message: "this campaign has been launched; only its name, number and concurrency can change",
 	}
@@ -36,7 +34,6 @@ var (
 		Type: ErrorTypeInvalidRequest, Code: codeConsentRequired,
 		Message: "launching a campaign needs consent: true, saying the people on it agreed to be called",
 	}
-	errAutoEnrollUnavailable = invalidRequest("auto-enroll campaigns are not available yet")
 )
 
 // campaignNotReady is a launch refused for what the campaign still lacks.
@@ -70,12 +67,12 @@ func (s *Server) listCampaigns(ctx context.Context, request *listCampaignsReques
 	}
 
 	limit := cmp.Or(request.Limit, defaultCampaignPage)
-	found, err := s.store.QueryCampaigns(ctx, customerID, store.CampaignFilter{State: string(request.State), Limit: limit + 1, After: after})
+	found, err := s.store.Campaigns.Select(ctx, customerID, store.CampaignFilter{State: string(request.State), Limit: limit + 1, After: after})
 	if err != nil {
 		return nil, err
 	}
 	kept, more := page(found, limit)
-	items, err := s.campaignsOf(ctx, kept)
+	items, err := s.loadCampaigns(ctx, kept)
 	if err != nil {
 		return nil, err
 	}
@@ -97,18 +94,8 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	if s.store == nil {
 		return nil, errNoCampaigns
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	body := request.Body
 	name := strings.TrimSpace(value(body.Name))
-	if name == "" {
-		return nil, invalidRequest("a campaign needs a name")
-	}
-	if body.Type != nil && *body.Type != CampaignTypeStandard {
-		return nil, errAutoEnrollUnavailable
-	}
-
 	if from := value(body.FromNumber); from != "" {
 		if err := s.holdsNumber(ctx, customerID, from); err != nil {
 			return nil, err
@@ -121,7 +108,7 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	if sequence == nil {
 		sequence, _ = json.Marshal(campaign.DefaultSequence(""))
 	}
-	hours, err := callingHoursOf(body.CallingHours)
+	hours, err := parseCallingHours(body.CallingHours)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +121,7 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	created := store.Campaign{
 		CustomerID:      customerID,
 		Name:            name,
-		Type:            store.Standard,
+		Type:            string(cmp.Or(value(body.Type), CampaignTypeStandard)),
 		ConfigID:        value(configID),
 		FromNumber:      value(body.FromNumber),
 		DefaultCountry:  value(body.DefaultCountry),
@@ -148,10 +135,7 @@ func (s *Server) createCampaign(ctx context.Context, request *createCampaignRequ
 	if body.Tags != nil {
 		created.Tags = *body.Tags
 	}
-	if err := routing.Tags(created.Tags).Validate(); err != nil {
-		return nil, invalidRequest(err.Error())
-	}
-	if err := s.store.CreateCampaign(ctx, &created); err != nil {
+	if err := s.store.Campaigns.Insert(ctx, &created); err != nil {
 		return nil, err
 	}
 	return s.campaignAnswer(ctx, created)
@@ -175,7 +159,7 @@ func (s *Server) campaign(ctx context.Context, id string) (string, store.Campaig
 	if s.store == nil {
 		return "", store.Campaign{}, errNoCampaigns
 	}
-	found, err := s.store.Campaign(ctx, customerID, id)
+	found, err := s.store.Campaigns.Get(ctx, customerID, id)
 	if errors.Is(err, store.ErrNoCampaign) {
 		return "", store.Campaign{}, errUnknownCampaign
 	}
@@ -188,10 +172,10 @@ func (s *Server) campaign(ctx context.Context, id string) (string, store.Campaig
 // configAndSequence is the config and the sequence a request leaves a campaign with, nil for
 // one it leaves as it is. The step rings with the campaign's config, so setting either one
 // sets both.
-func (s *Server) configAndSequence(ctx context.Context, customerID string, body *CampaignRequest, configID string, current campaign.Sequence) (*string, json.RawMessage, error) {
+func (s *Server) configAndSequence(ctx context.Context, customerID string, body CampaignRequest, configID string, current campaign.Sequence) (*string, json.RawMessage, error) {
 	var sequence *campaign.Sequence
 	if body.Sequence != nil {
-		parsed, err := sequenceOf(*body.Sequence)
+		parsed, err := parseCampaignSequence(*body.Sequence)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -221,7 +205,7 @@ func (s *Server) configAndSequence(ctx context.Context, customerID string, body 
 	// A campaign that names a config nobody has would fail one call at a time, at whatever
 	// hour it was launched.
 	if *config != "" && *config != configID {
-		_, err := s.configs.AgentConfig(ctx, customerID, *config)
+		_, err := s.store.AgentConfigs.Get(ctx, customerID, *config)
 		if errors.Is(err, store.ErrNoAgentConfig) {
 			return nil, nil, errUnknownConfig
 		}
@@ -236,8 +220,8 @@ func (s *Server) configAndSequence(ctx context.Context, customerID string, body 
 	return config, raw, nil
 }
 
-// sequenceOf reads a sequence sent on the wire as a draft may hold it.
-func sequenceOf(sent CampaignSequence) (campaign.Sequence, error) {
+// parseCampaignSequence reads a sequence sent on the wire as a draft may hold it.
+func parseCampaignSequence(sent CampaignSequence) (campaign.Sequence, error) {
 	raw, err := json.Marshal(sent)
 	if err != nil {
 		return campaign.Sequence{}, stack.Wrap(fmt.Errorf("api: campaign sequence: %w", err))
@@ -252,8 +236,8 @@ func sequenceOf(sent CampaignSequence) (campaign.Sequence, error) {
 	return sequence, nil
 }
 
-// callingHoursOf reads calling hours sent on the wire, nil when none were.
-func callingHoursOf(sent *CallingHours) (json.RawMessage, error) {
+// parseCallingHours reads calling hours sent on the wire, nil when none were.
+func parseCallingHours(sent *CallingHours) (json.RawMessage, error) {
 	if sent == nil {
 		return nil, nil
 	}
@@ -277,31 +261,31 @@ func callingHoursOf(sent *CallingHours) (json.RawMessage, error) {
 
 // campaignAnswer renders one campaign with its counts.
 func (s *Server) campaignAnswer(ctx context.Context, found store.Campaign) (*campaignResponse, error) {
-	rendered, err := s.campaignsOf(ctx, []store.Campaign{found})
+	rendered, err := s.loadCampaigns(ctx, []store.Campaign{found})
 	if err != nil {
 		return nil, err
 	}
 	return &campaignResponse{Body: rendered[0]}, nil
 }
 
-// campaignsOf renders campaigns for the wire, counting the contacts of all of them at once.
-func (s *Server) campaignsOf(ctx context.Context, campaigns []store.Campaign) ([]Campaign, error) {
+// loadCampaigns renders campaigns for the wire, counting the contacts of all of them at once.
+func (s *Server) loadCampaigns(ctx context.Context, campaigns []store.Campaign) ([]Campaign, error) {
 	ids := make([]string, 0, len(campaigns))
 	for _, one := range campaigns {
 		ids = append(ids, one.ID)
 	}
-	stages, err := s.store.ContactStages(ctx, ids)
+	stages, err := s.store.CampaignContacts.Stages(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	totals, err := s.store.CampaignTotals(ctx, ids)
+	totals, err := s.store.Campaigns.Totals(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 
 	rendered := make([]Campaign, 0, len(campaigns))
 	for _, one := range campaigns {
-		item, err := campaignOf(one, stages[one.ID], totals[one.ID])
+		item, err := toCampaign(one, stages[one.ID], totals[one.ID])
 		if err != nil {
 			return nil, err
 		}
@@ -310,8 +294,8 @@ func (s *Server) campaignsOf(ctx context.Context, campaigns []store.Campaign) ([
 	return rendered, nil
 }
 
-// campaignOf renders a campaign with its contacts counted by stage.
-func campaignOf(found store.Campaign, stages map[string]int, totals store.CampaignTotal) (Campaign, error) {
+// toCampaign renders a campaign with its contacts counted by stage.
+func toCampaign(found store.Campaign, stages map[string]int, totals store.CampaignTotal) (Campaign, error) {
 	rendered := Campaign{
 		Id:             found.ID,
 		Name:           found.Name,
@@ -362,9 +346,6 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
 	body := request.Body
 	if body.Type != nil && string(*body.Type) != current.Type {
 		return nil, invalidRequest("a campaign's type never changes")
@@ -375,9 +356,6 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 	}
 	if body.Name != nil {
 		name := strings.TrimSpace(*body.Name)
-		if name == "" {
-			return nil, invalidRequest("a campaign needs a name")
-		}
 		changes.Name = &name
 	}
 	// A launched campaign rings from its number: one it cannot call from refuses every call,
@@ -400,17 +378,14 @@ func (s *Server) updateCampaign(ctx context.Context, request *updateCampaignRequ
 	if err != nil {
 		return nil, err
 	}
-	if changes.CallingHours, err = callingHoursOf(body.CallingHours); err != nil {
+	if changes.CallingHours, err = parseCallingHours(body.CallingHours); err != nil {
 		return nil, err
 	}
 	if body.Tags != nil {
-		if err := routing.Tags(*body.Tags).Validate(); err != nil {
-			return nil, invalidRequest(err.Error())
-		}
 		changes.Tags = *body.Tags
 	}
 
-	updated, err := s.store.UpdateCampaign(ctx, customerID, current.ID, changes)
+	updated, err := s.store.Campaigns.Update(ctx, customerID, current.ID, changes)
 	if errors.Is(err, store.ErrCampaignLocked) {
 		return nil, errCampaignLocked
 	}
@@ -426,7 +401,7 @@ func (s *Server) deleteCampaign(ctx context.Context, request *campaignRequest) (
 	if err != nil {
 		return nil, err
 	}
-	err = s.store.DeleteCampaign(ctx, customerID, current.ID)
+	err = s.store.Campaigns.Delete(ctx, customerID, current.ID)
 	if errors.Is(err, store.ErrCampaignLocked) {
 		return nil, campaignInState(current.State, "deleted")
 	}
@@ -445,9 +420,6 @@ func (s *Server) launchCampaign(ctx context.Context, request *launchCampaignRequ
 	}
 	if s.phone == nil {
 		return nil, errNoCampaigns
-	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
 	}
 	if current.State != store.Draft {
 		return nil, campaignInState(current.State, "launched")
@@ -473,7 +445,7 @@ func (s *Server) launchCampaign(ctx context.Context, request *launchCampaignRequ
 
 	// The calls it places later, by no request, are owned by whoever launched it.
 	launcher := routing.AttributionFrom(ctx)
-	launched, err := s.store.LaunchCampaign(ctx, customerID, current.ID, store.Launch{
+	launched, err := s.store.Campaigns.Launch(ctx, customerID, current.ID, store.Launch{
 		StartAt: start, Now: now,
 		APIKey: launcher.APIKey, UserID: launcher.UserID, UsageCategories: launcher.UsageCategories,
 	})
@@ -489,17 +461,18 @@ func (s *Server) launchCampaign(ctx context.Context, request *launchCampaignRequ
 // readyToLaunch says what a draft still lacks before it can ring anybody, the first thing it
 // finds.
 func (s *Server) readyToLaunch(ctx context.Context, customerID string, draft store.Campaign) error {
-	contacts, err := s.store.QueryContacts(ctx, draft.ID, store.ContactFilter{Limit: 1})
+	contacts, err := s.store.CampaignContacts.Select(ctx, draft.ID, store.ContactFilter{Limit: 1})
 	if err != nil {
 		return err
 	}
-	if len(contacts) == 0 {
+	// An auto-enroll campaign is given its people as they are found, after it launched.
+	if len(contacts) == 0 && draft.Type != store.AutoEnroll {
 		return campaignNotReady("a campaign needs contacts to ring before it can launch")
 	}
 	if draft.FromNumber == "" {
 		return campaignNotReady("a campaign needs one of the app's numbers to call from before it can launch")
 	}
-	_, err = s.store.Number(ctx, customerID, draft.FromNumber)
+	_, err = s.store.PhoneNumbers.GetByE164(ctx, customerID, draft.FromNumber)
 	if isNumberNotHeld(err) {
 		return campaignNotReady(draft.FromNumber + " is not one of this app's numbers, so the campaign cannot call from it")
 	}
@@ -509,7 +482,7 @@ func (s *Server) readyToLaunch(ctx context.Context, customerID string, draft sto
 	if draft.ConfigID == "" {
 		return campaignNotReady("a campaign needs an agent config to make its calls with before it can launch")
 	}
-	config, err := s.configs.AgentConfig(ctx, customerID, draft.ConfigID)
+	config, err := s.store.AgentConfigs.Get(ctx, customerID, draft.ConfigID)
 	if errors.Is(err, store.ErrNoAgentConfig) {
 		return campaignNotReady("the agent config " + draft.ConfigID + " the campaign calls with no longer exists")
 	}
@@ -554,7 +527,7 @@ func (s *Server) mayCall(ctx context.Context, customerID string) error {
 
 // holdsNumber refuses a number the app does not hold, which no call can be placed from.
 func (s *Server) holdsNumber(ctx context.Context, customerID, e164 string) error {
-	_, err := s.store.Number(ctx, customerID, e164)
+	_, err := s.store.PhoneNumbers.GetByE164(ctx, customerID, e164)
 	if isNumberNotHeld(err) {
 		return invalidRequest(e164 + " is not one of this app's numbers")
 	}
@@ -564,7 +537,7 @@ func (s *Server) holdsNumber(ctx context.Context, customerID, e164 string) error
 // pauseCampaign stops ringing anybody new. The calls already happening are left to finish.
 func (s *Server) pauseCampaign(ctx context.Context, request *campaignRequest) (*campaignResponse, error) {
 	return s.moveCampaign(ctx, request.Id, "paused", func(customerID string, current store.Campaign) error {
-		return s.store.PauseCampaign(ctx, customerID, current.ID, "")
+		return s.store.Campaigns.Pause(ctx, customerID, current.ID, "")
 	})
 }
 
@@ -579,7 +552,7 @@ func (s *Server) resumeCampaign(ctx context.Context, request *campaignRequest) (
 		}
 		// A launched campaign's config cannot change, so one deleted since leaves it nothing to
 		// ring with: the dialer would pause it again at its first call.
-		_, err := s.configs.AgentConfig(ctx, customerID, current.ConfigID)
+		_, err := s.store.AgentConfigs.Get(ctx, customerID, current.ConfigID)
 		if errors.Is(err, store.ErrNoAgentConfig) {
 			return campaignNotReady("the agent config " + current.ConfigID + " the campaign calls with was deleted: duplicate the campaign with another")
 		}
@@ -589,14 +562,14 @@ func (s *Server) resumeCampaign(ctx context.Context, request *campaignRequest) (
 		if err := s.mayCall(ctx, customerID); err != nil {
 			return err
 		}
-		return s.store.ResumeCampaign(ctx, customerID, current.ID)
+		return s.store.Campaigns.Resume(ctx, customerID, current.ID)
 	})
 }
 
 // stopCampaign ends a campaign for good. Nobody waiting is rung; calls in progress finish.
 func (s *Server) stopCampaign(ctx context.Context, request *campaignRequest) (*campaignResponse, error) {
 	return s.moveCampaign(ctx, request.Id, "stopped", func(customerID string, current store.Campaign) error {
-		return s.store.StopCampaign(ctx, customerID, current.ID, time.Now().UTC())
+		return s.store.Campaigns.Stop(ctx, customerID, current.ID, time.Now().UTC())
 	})
 }
 
@@ -613,7 +586,7 @@ func (s *Server) moveCampaign(ctx context.Context, id, move string, apply func(c
 	if err != nil {
 		return nil, err
 	}
-	moved, err := s.store.Campaign(ctx, customerID, current.ID)
+	moved, err := s.store.Campaigns.Get(ctx, customerID, current.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -626,10 +599,7 @@ func (s *Server) duplicateCampaign(ctx context.Context, request *duplicateCampai
 	if err != nil {
 		return nil, err
 	}
-	if request.Body == nil {
-		return nil, invalidRequest("a request body is required")
-	}
-	copied, err := s.store.DuplicateCampaign(ctx, customerID, current.ID, request.Body.Contacts)
+	copied, err := s.store.Campaigns.Duplicate(ctx, customerID, current.ID, request.Body.Contacts)
 	if errors.Is(err, store.ErrCampaignLocked) {
 		return nil, APIError{Type: ErrorTypeConflict, Code: codeCampaignLocked,
 			Message: "the contacts never rung are known once a campaign is stopped or completed; this one is " + current.State}
@@ -646,7 +616,7 @@ func (s *Server) getCampaignAnalytics(ctx context.Context, request *campaignRequ
 	if err != nil {
 		return nil, err
 	}
-	counted, err := s.store.CampaignAnalytics(ctx, current.ID)
+	counted, err := s.store.Campaigns.Analytics(ctx, current.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -669,23 +639,19 @@ func (s *Server) getCampaignAnalytics(ctx context.Context, request *campaignRequ
 const serverSideOnly = "Server-side only: it needs a server-side token, so it cannot be reached from an end user's device."
 
 // registerCampaigns declares the operations served in campaigns.go.
-func (s *Server) registerCampaigns(api huma.API) {
+func (s *Server) registerCampaigns(route *apirouting.Router) {
 	failures := []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound}
-	huma.Register(api, huma.Operation{
+	route.Get("/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listCampaigns",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns",
 		Summary:     "The campaigns the calling customer has",
 		Description: "Newest first.\n" + serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "A page of the customer's campaigns"},
 		},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden},
-	}, s.listCampaigns)
-	huma.Register(api, huma.Operation{
+	}, s.listCampaigns))
+	route.Post("/agents/campaigns", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "createCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns",
 		Summary:     "Make a draft campaign",
 		Description: "A campaign rings a list of people with one agent config. It is made a draft, with the " +
 			"default sequence and calling hours for whatever it leaves out: add the people to ring, then " +
@@ -695,22 +661,18 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"201": {Description: "The draft"},
 		},
 		Errors: failures,
-	}, s.createCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.createCampaign))
+	route.Get("/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaign",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}",
 		Summary:     "One campaign, with its contacts counted by stage",
 		Description: serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The campaign"},
 		},
 		Errors: failures,
-	}, s.getCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.getCampaign))
+	route.Patch("/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "updateCampaign",
-		Method:      http.MethodPatch,
-		Path:        "/v1/agents/campaigns/{id}",
 		Summary:     "Change a campaign's settings",
 		Description: "Sets only what it sends. Once a campaign is launched only its name, number and " +
 			"concurrency change: any other field sent must be what it already is, or the change is " +
@@ -719,11 +681,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign as it is now"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.updateCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.updateCampaign))
+	route.Delete("/agents/campaigns/{id}", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "deleteCampaign",
-		Method:        http.MethodDelete,
-		Path:          "/v1/agents/campaigns/{id}",
 		Summary:       "Delete a campaign and its contacts",
 		Description:   "A draft, stopped or completed campaign only. Its calls stay.\n" + serverSideOnly,
 		DefaultStatus: http.StatusNoContent,
@@ -731,14 +691,12 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"204": {Description: "The campaign is gone"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.deleteCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.deleteCampaign))
+	route.Post("/agents/campaigns/{id}/launch", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "launchCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/launch",
 		Summary:     "Launch a draft",
 		Description: "Records the customer's consent and rings the contacts from start_at. A draft missing " +
-			"what it needs (contacts, one of the app's numbers, an agent config, a ready sequence) is refused " +
+			"what it needs (contacts unless it is auto_enroll, one of the app's numbers, an agent config, a ready sequence) is refused " +
 			"with campaign_not_ready, saying what. An organization that may not pay for calls is refused here " +
 			"as a call would be, and a campaign refused midway is paused with paused_reason set. Contacts who " +
 			"opted out of calls are rejected without a call.\n" + serverSideOnly,
@@ -746,11 +704,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign, scheduled or running"},
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
-	}, s.launchCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.launchCampaign))
+	route.Post("/agents/campaigns/{id}/pause", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "pauseCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/pause",
 		Summary:     "Stop ringing anybody new",
 		Description: "A running or scheduled campaign only. The calls already happening are left alone: a campaign is " +
 			"paused to stop ringing people, not to hang up on the ones who answered. A scheduled one paused " +
@@ -759,11 +715,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign is paused"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.pauseCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.pauseCampaign))
+	route.Post("/agents/campaigns/{id}/resume", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "resumeCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/resume",
 		Summary:     "Ring people again",
 		Description: "A paused campaign only. It carries on from whoever is left, and clears paused_reason. " +
 			"A campaign whose start time has not come goes back to scheduled rather than running. " +
@@ -772,22 +726,18 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign is running, or scheduled when its start time has not come"},
 		},
 		Errors: append(failures, http.StatusPaymentRequired, http.StatusConflict, http.StatusTooManyRequests, http.StatusServiceUnavailable),
-	}, s.resumeCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.resumeCampaign))
+	route.Post("/agents/campaigns/{id}/stop", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "stopCampaign",
-		Method:      http.MethodPost,
-		Path:        "/v1/agents/campaigns/{id}/stop",
 		Summary:     "End a campaign for good",
 		Description: "Nobody waiting is rung; calls in progress finish.\n" + serverSideOnly,
 		Responses: map[string]*huma.Response{
 			"200": {Description: "The campaign is stopped"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.stopCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.stopCampaign))
+	route.Post("/agents/campaigns/{id}/duplicate", apirouting.LegacyHumaController(huma.Operation{
 		OperationID:   "duplicateCampaign",
-		Method:        http.MethodPost,
-		Path:          "/v1/agents/campaigns/{id}/duplicate",
 		Summary:       "Make a draft with a campaign's settings",
 		Description:   "Its contacts are copied as asked, starting over with no attempts.\n" + serverSideOnly,
 		DefaultStatus: http.StatusCreated,
@@ -795,11 +745,9 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"201": {Description: "The new draft"},
 		},
 		Errors: append(failures, http.StatusConflict),
-	}, s.duplicateCampaign)
-	huma.Register(api, huma.Operation{
+	}, s.duplicateCampaign))
+	route.Get("/agents/campaigns/{id}/analytics", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "getCampaignAnalytics",
-		Method:      http.MethodGet,
-		Path:        "/v1/agents/campaigns/{id}/analytics",
 		Summary:     "How a campaign's calls went",
 		Description: "A dial is a call placed: answered, unanswered, taken by an answering machine or still happening. dialed, connected and " +
 			"converted count contacts, not dials.\n" + serverSideOnly,
@@ -807,7 +755,7 @@ func (s *Server) registerCampaigns(api huma.API) {
 			"200": {Description: "The campaign's analytics"},
 		},
 		Errors: failures,
-	}, s.getCampaignAnalytics)
+	}, s.getCampaignAnalytics))
 }
 
 type listCampaignsRequest struct {
@@ -821,7 +769,12 @@ type listCampaignsResponse struct {
 }
 
 type createCampaignRequest struct {
-	Body *CampaignRequest `required:"true"`
+	Body CampaignRequest
+}
+
+// Resolve requires a non-blank name when creating a campaign.
+func (r *createCampaignRequest) Resolve(_ huma.Context) []error {
+	return problems(blankProblem(&huma.PathBuffer{}, "body.name", value(r.Body.Name), "a campaign needs a name"))
 }
 
 type campaignRequest struct {
@@ -833,18 +786,18 @@ type campaignResponse struct {
 }
 
 type updateCampaignRequest struct {
-	Id   string           `path:"id" doc:"The resource, as returned when it was created."`
-	Body *CampaignRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body CampaignRequest
 }
 
 type launchCampaignRequest struct {
-	Id   string                 `path:"id" doc:"The resource, as returned when it was created."`
-	Body *LaunchCampaignRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body LaunchCampaignRequest
 }
 
 type duplicateCampaignRequest struct {
-	Id   string                    `path:"id" doc:"The resource, as returned when it was created."`
-	Body *DuplicateCampaignRequest `required:"true"`
+	Id   string `path:"id" doc:"The resource, as returned when it was created."`
+	Body DuplicateCampaignRequest
 }
 
 type campaignAnalyticsResponse struct {
@@ -894,7 +847,7 @@ type Campaign struct {
 	Sequence       CampaignSequence  `json:"sequence"`
 	CallingHours   CallingHours      `json:"calling_hours"`
 	Tags           map[string]string `json:"tags" nullable:"false"`
-	PausedReason   *string           `json:"paused_reason,omitempty" doc:"Why the router paused the campaign itself: the code of what refused its next call, for example telephony_suspended, account_suspended, insufficient_credits, system_limit_reached, spend_limit_reached, user_limit_reached or spend_check_unavailable, config_missing when its agent config was deleted, session_refused when its agent config makes a session that cannot open, or voicemail_needs_exact_words when its step leaves a voicemail message and its agent config became speech-to-speech. The contact that call was for is rung once the campaign is resumed. Absent for a campaign somebody paused, and cleared by resuming it."`
+	PausedReason   *string           `json:"paused_reason,omitempty" doc:"Why the router paused the campaign itself: the code of what refused its next call, for example telephony_suspended, account_suspended, insufficient_credits, system_limit_reached, spend_limit_reached, user_limit_reached or spend_check_unavailable, stream_app_disconnected or stream_app_moved when the app's Stream app was disconnected or moved, config_missing when its agent config was deleted, session_refused when its agent config makes a session that cannot open, or voicemail_needs_exact_words when its step leaves a voicemail message and its agent config became speech-to-speech. The contact that call was for is rung once the campaign is resumed. Absent for a campaign somebody paused, and cleared by resuming it."`
 	StartAt        *time.Time        `json:"start_at,omitempty" doc:"When it was launched to start ringing."`
 	LaunchedAt     *time.Time        `json:"launched_at,omitempty"`
 	StartedAt      *time.Time        `json:"started_at,omitempty" doc:"When it first rang anybody."`
@@ -909,7 +862,8 @@ func (*Campaign) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sch
 	return schema
 }
 
-// CampaignType is what a campaign rings: standard rings the contacts it was given.
+// CampaignType is what a campaign rings: standard rings the contacts it was given, auto_enroll
+// also those added after it launched.
 type CampaignType string
 
 const (
@@ -919,7 +873,9 @@ const (
 
 func (CampaignType) Schema(registry huma.Registry) *huma.Schema {
 	return namedEnum(registry, "CampaignType", "What a campaign rings. standard rings the contacts it was "+
-		"given; auto_enroll is refused for now. Fixed once the campaign is created.",
+		"given before launch, and completes once it is done with them. auto_enroll also takes contacts "+
+		"while scheduled, running or paused, starts each on the first step within calling hours, and runs "+
+		"until it is stopped. Fixed once the campaign is created.",
 		string(CampaignTypeStandard), string(CampaignTypeAutoEnroll))
 }
 
@@ -969,7 +925,7 @@ type CampaignVoicemail struct {
 
 // CampaignAttempt is one try at reaching a contact.
 type CampaignAttempt struct {
-	DelayMinutes int `json:"delay_minutes" doc:"Minutes after the previous attempt started, pushed into the calling hours."`
+	DelayMinutes int `json:"delay_minutes" doc:"Minutes after the previous attempt started, pushed into the calling hours. At most 43200 (30 days)."`
 }
 
 // CampaignOutcome is one way an answered call can end.
@@ -1041,6 +997,18 @@ type CampaignRequest struct {
 func (*CampaignRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
 	schema.Properties["concurrency"].Format = ""
 	return schema
+}
+
+// Resolve checks a non-blank name when sent, calling_hours and tags.
+func (r *CampaignRequest) Resolve(_ huma.Context, prefix *huma.PathBuffer) []error {
+	var name, hours *huma.ErrorDetail
+	if r.Name != nil {
+		name = blankProblem(prefix, "name", *r.Name, "a campaign needs a name")
+	}
+	if _, err := parseCallingHours(r.CallingHours); err != nil {
+		hours = invalid(prefix, "calling_hours", err.Error(), nil)
+	}
+	return problems(name, hours, tagsProblem(prefix, r.Tags))
 }
 
 // CampaignPage is one page of a customer's campaigns.

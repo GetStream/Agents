@@ -79,9 +79,9 @@ describe("the local router", { skip: await unreachable(url) }, () => {
     });
     remember(session);
 
-    assert.equal(session.created.title, title);
-    assert.equal(session.created.project_id, "docs");
-    assert.deepEqual(session.created.custom, { suite: "local" });
+    assert.equal(session.state.getLatestValue().session.title, title);
+    assert.equal(session.state.getLatestValue().session.project_id, "docs");
+    assert.deepEqual(session.state.getLatestValue().session.custom, { suite: "local" });
     assert.match(
       session.conversationId,
       /^agent:support-[0-9a-f-]{36}$/,
@@ -124,7 +124,7 @@ describe("the local router", { skip: await unreachable(url) }, () => {
 
     const title = uniqueId("incognito");
     const session = remember(await agent.sessions.create({ incognito: true, title, llm: model }));
-    assert.equal(session.created.incognito, true);
+    assert.equal(session.state.getLatestValue().session.incognito, true);
     assert.equal(session.conversationId, "", "an incognito session opens no channel");
     await session.close();
 
@@ -187,9 +187,9 @@ describe("the local router", { skip: await unreachable(url) }, () => {
     const forked = remember(await parent.fork({ title: "asked again" }));
 
     assert.notEqual(forked.id, parent.id);
-    assert.equal(forked.created.forked_from, parent.id);
-    assert.equal(forked.created.title, "asked again");
-    assert.equal(forked.created.project_id, "docs", "what the fork did not mention it inherits");
+    assert.equal(forked.state.getLatestValue().session.forked_from, parent.id);
+    assert.equal(forked.state.getLatestValue().session.title, "asked again");
+    assert.equal(forked.state.getLatestValue().session.project_id, "docs", "what the fork did not mention it inherits");
     assert.notEqual(
       forked.conversationId,
       parent.conversationId,
@@ -228,7 +228,7 @@ describe("the local router", { skip: await unreachable(url) }, () => {
     } = await session.responses.list();
     assert.ok(kept, "the first turn was not written down");
     const forked = remember(await session.fork({ response_id: kept.id }));
-    assert.equal(forked.created.forked_from, session.id);
+    assert.equal(forked.state.getLatestValue().session.forked_from, session.id);
 
     const left = await session.responses.list();
     assert.equal(left.items.length, 2, "the parent keeps every turn it had");

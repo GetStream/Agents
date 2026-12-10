@@ -18,6 +18,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 )
@@ -109,11 +110,7 @@ func manageActor(ctx huma.Context) (ledger.Actor, *apiError) {
 		}
 		return r
 	}, name))
-	for len(name) > actorNameLimit {
-		_, size := utf8.DecodeLastRuneInString(name)
-		name = name[:len(name)-size]
-	}
-	return ledger.Actor{ID: id, Name: name}, nil
+	return ledger.Actor{ID: id, Name: quote.CutAtRune(name, actorNameLimit)}, nil
 }
 
 // failed maps a ledger error to its answer. One it does not know is the database failing.

@@ -3,6 +3,7 @@ package ttsrouter
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -17,6 +18,19 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/speechify"
 )
+
+// elevenlabsTTSBaseURL turns an HTTP(S) regional base URL (from router.yaml, e.g.
+// https://api.eu.residency.elevenlabs.io) into ElevenLabs' streaming WebSocket base URL.
+func elevenlabsTTSBaseURL(baseURL string) string {
+	switch {
+	case strings.HasPrefix(baseURL, "https://"):
+		return "wss://" + strings.TrimPrefix(baseURL, "https://")
+	case strings.HasPrefix(baseURL, "http://"):
+		return "ws://" + strings.TrimPrefix(baseURL, "http://")
+	default:
+		return baseURL
+	}
+}
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry { return routing.NewRegistry[tts.TTS]() }
@@ -37,6 +51,8 @@ func DefaultRegistry() *Registry {
 		}
 
 		options := elevenlabs.Options{
+			APIKey:     spec.APIKey,
+			BaseURL:    elevenlabsTTSBaseURL(spec.BaseURL),
 			Model:      spec.Model,
 			VoiceID:    voiceOr(settings.VoiceID, spec.Voice),
 			Language:   firstLanguage(spec.LanguageHints),
@@ -58,7 +74,7 @@ func DefaultRegistry() *Registry {
 			return nil, elevenlabsRefusal(spec.Model, err)
 		}
 		return provider, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	registry.Register(cartesia.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
 		// sonic-preview declares format for its recordings, and a live voice streams raw
@@ -66,12 +82,18 @@ func DefaultRegistry() *Registry {
 		if spec.TTS.Format != "" {
 			return nil, routing.Refused(stack.Wrap(errors.New("a format is taken only when recording, not by a live voice")))
 		}
-		return cartesia.New(cartesia.Options{
+		provider, err := cartesia.New(cartesia.Options{
 			Model:    spec.Model,
 			VoiceID:  spec.Voice,
 			Language: firstLanguage(spec.LanguageHints),
 			Logger:   spec.Logger,
 		})
+		// A voice that is no Cartesia id is the caller's to change, and says nothing about
+		// the model's health.
+		if errors.Is(err, cartesia.ErrRefused) {
+			return nil, routing.Refused(err)
+		}
+		return provider, err
 	})
 
 	registry.Register(fish.ProviderName, func(spec routing.Spec) (tts.TTS, error) {

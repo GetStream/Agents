@@ -1,0 +1,3 @@
+Swift keeps every call by session id on `Sessions`, as JavaScript's `Sessions` does (`sessions.ts`: `responses`, `get`, `update`, `pin`, `unpin`, `startVoice`, `stopVoice`, `close`, `fork`, `delete`, and `resume` for following one): `agents.sessions.attach(_:tools:start:)`, `close(_:)`, `fork(_:_:)` and `responses(_:)`, with rewind as `responses(id).rewind(to:)`. `StreamAgents` no longer has `attach(sessionID:)`, `close(sessionID:)`, `fork(sessionID:_:)`, `responses(sessionID:)` or `rewind(sessionID:to:)`.
+
+Kotlin has `attach`, `close`, `fork` and `responses` on `Sessions` (`Sessions.kt`), and so does Dart (`sessions.dart`, FLU-1408): `StreamAgents.attach` and `Sessions.stop` are gone. The four client SDKs agree.

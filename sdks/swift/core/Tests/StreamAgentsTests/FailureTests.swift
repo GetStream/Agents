@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// What a refusal says, read off a real HTTP peer: the router's envelope, or whatever else was in
 /// front of it.
@@ -9,7 +9,7 @@ import Testing
     /// A status `getSession` documents, the 500 every operation declares, and one it does not
     /// name read the same way.
     @Test(arguments: [
-        (404, "not_found", "session_not_found", "no session s1"),
+        (404, "not_found", "not_found", "no session s1"),
         (500, "internal", "internal_error", "something went wrong"),
         (429, "rate_limited", "rate_limited", "slow down"),
     ])
@@ -57,6 +57,25 @@ import Testing
                 == HTTPFailure(
                     status: status, message: body.trimmingCharacters(in: .whitespacesAndNewlines),
                     requestID: "req-2"))
+    }
+
+    /// A 429 says how many seconds to wait, as when a device mints too many guests. A header that
+    /// is not a number of seconds, such as an HTTP date, or none, says nothing.
+    @Test(arguments: [("30", 30.0), (" 7 ", 7.0), ("Wed, 21 Oct 2026 07:28:00 GMT", nil), (nil, nil)] as [(String?, TimeInterval?)])
+    func aRefusalSaysHowLongToWait(header: String?, wait: TimeInterval?) async throws {
+        var headers = ["Content-Type": "application/json"]
+        headers["Retry-After"] = header
+        let server = try SessionServer(
+            answer: .init(
+                status: 429, headers: headers,
+                body: #"{"error":{"message":"slow down","type":"rate_limited","code":"rate_limited"}}"#))
+        defer { server.listener.cancel() }
+        let agents = StreamAgents(url: try await server.url(), customerID: "acme")
+
+        let failure = try await refusal { _ = try await agents.guestUser() }
+
+        #expect(failure.status == 429)
+        #expect(failure.retryAfter == wait)
     }
 
     @Test func anEmptyBodyIsNamedByItsStatus() async throws {

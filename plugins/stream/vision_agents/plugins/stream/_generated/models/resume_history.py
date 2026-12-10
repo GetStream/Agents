@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -23,7 +22,8 @@ class ResumeHistory:
             conversation's first message is kept. A reply whose calls were not recorded, have been removed with their
             session or redacted under a retention setting is handed back as text. Results are replayed as recorded:
             credentials redacted and any result over 8 KB cut to its first 2048 characters. False turns off what a broader
-            level turned on. Off by default.
+            level turned on. If no level sets it, it is true for a session that offers tools on a thread channel, such as an
+            SMS, WhatsApp, iMessage or Slack thread, and false for any other session.
         max_characters (int | Unset): How many characters are handed back, tool calls and results included: about four
             to a token. The whole of it is sent, and billed, with the first reply after the conversation is resumed, and is
             cached from then on by models that cache, so keep it well inside the model's context window. Omitted is 60000.

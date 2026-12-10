@@ -1,9 +1,9 @@
-import { readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, posix, relative, sep } from "node:path";
 
 import type { ConnectorDeclaration, Declaration, Folder, Skill, SyncStamp } from "./agent.js";
 import type { Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import {
   compileUIPrompt,
   type UIBlueprint,
@@ -82,19 +82,17 @@ export async function loadFolder(path: string): Promise<Folder> {
   if (!info?.isDirectory()) {
     throw new ConfigurationError(`${path} is not an agent directory`);
   }
-  const declaration = await readFile(join(path, AGENT_FILE), "utf8").catch(missing);
+  // What is loaded is what the directory holds: a link out of it is refused wherever it is.
+  const root = await realpath(path);
+  const declaration = await readInside(root, join(path, AGENT_FILE));
   if (declaration === undefined) {
     throw new ConfigurationError(`${path} has no ${AGENT_FILE}, so it is not an agent directory`);
   }
   const settings = parseDeclaration(declaration, join(path, AGENT_FILE));
-  const simulations = await loadSimulations(join(path, SIMULATIONS_DIR));
-  const baseInstructions = (await maybeRead(join(path, INSTRUCTIONS_FILE))).trim();
-  const uiPrompt = settings.ui ? await loadUIPrompt(path, settings.ui) : "";
-  const instructions = uiPrompt
-    ? baseInstructions
-      ? `${baseInstructions}\n\n${uiPrompt}`
-      : uiPrompt
-    : baseInstructions;
+  const simulations = await loadSimulations(join(path, SIMULATIONS_DIR), root);
+  const instructions = ((await readInside(root, join(path, INSTRUCTIONS_FILE))) ?? "").trim();
+  // Kept apart from instructions.md, so a session opened with `ui: false` is not told it.
+  const uiInstructions = settings.ui ? await loadUIPrompt(path, settings.ui) : "";
 
   return {
     path,
@@ -102,11 +100,12 @@ export async function loadFolder(path: string): Promise<Folder> {
     settings,
     stamp: stampAt(join(path, AGENT_STAMP)),
     instructions,
-    guardrail: (await maybeRead(join(path, GUARDRAIL_FILE))).trim(),
-    skills: await loadSkills(join(path, SKILLS_DIR)),
-    knowledge: await loadKnowledge(join(path, KNOWLEDGE_DIR)),
+    ...(uiInstructions ? { uiInstructions } : {}),
+    guardrail: ((await readInside(root, join(path, GUARDRAIL_FILE))) ?? "").trim(),
+    skills: await loadSkills(join(path, SKILLS_DIR), root),
+    knowledge: await loadKnowledge(join(path, KNOWLEDGE_DIR), root),
     knowledgeURLs: parsePages(
-      await maybeRead(join(path, KNOWLEDGE_DIR, KNOWLEDGE_URLS_FILE)),
+      (await readInside(root, join(path, KNOWLEDGE_DIR, KNOWLEDGE_URLS_FILE))) ?? "",
       join(path, KNOWLEDGE_DIR, KNOWLEDGE_URLS_FILE),
     ),
     ...(simulations ? { simulations } : {}),
@@ -122,6 +121,7 @@ export async function loadFolder(path: string): Promise<Folder> {
  */
 async function loadSimulations(
   path: string,
+  root: string,
 ): Promise<Schemas["SimulationDeclaration"][] | undefined> {
   const info = await stat(path).catch(missing);
   if (!info) {
@@ -130,16 +130,22 @@ async function loadSimulations(
   if (!info.isDirectory()) {
     throw new ConfigurationError(`${path} is not a directory`);
   }
+  await insideAgent(root, path);
 
   const simulations: Schemas["SimulationDeclaration"][] = [];
   const named = new Map<string, string>();
   const entries = await readdir(path, { withFileTypes: true });
   for (const entry of entries.sort((one, other) => one.name.localeCompare(other.name))) {
     const extension = extname(entry.name).toLowerCase();
-    if (!entry.isFile() || (extension !== ".yaml" && extension !== ".yml")) {
+    const file = join(path, entry.name);
+    if (
+      skipped(entry.name) ||
+      (!entry.isFile() && !entry.isSymbolicLink()) ||
+      (extension !== ".yaml" && extension !== ".yml") ||
+      !(await syncedFile(root, file, entry))
+    ) {
       continue;
     }
-    const file = join(path, entry.name);
     for (const simulation of parseSimulations(await readFile(file, "utf8"), file)) {
       const first = named.get(simulation.name);
       if (first) {
@@ -158,22 +164,32 @@ async function loadSimulations(
  * Reads skills/: a skill is either a markdown file, or a folder holding a SKILL.md and
  * whatever files it comes with, nested as deep as they are.
  */
-async function loadSkills(path: string): Promise<Skill[]> {
+async function loadSkills(path: string, root: string): Promise<Skill[]> {
+  await insideAgent(root, path);
   const entries = (await readdir(path, { withFileTypes: true }).catch(missing)) ?? [];
   const skills: Skill[] = [];
   const declared = new Map<string, string>();
 
   for (const entry of entries.sort((one, other) => one.name.localeCompare(other.name))) {
+    if (skipped(entry.name)) {
+      continue;
+    }
     let name = entry.name;
     let file = join(path, name);
     if (entry.isDirectory()) {
       file = join(file, SKILL_FILE);
-    } else if (entry.isFile() && extname(name) === ".md") {
+    } else if (
+      (entry.isFile() || entry.isSymbolicLink()) &&
+      extname(name) === ".md" &&
+      (await syncedFile(root, file, entry))
+    ) {
       name = name.replace(/\.md$/, "");
     } else {
       continue;
     }
 
+    // A skill folder's SKILL.md may itself be a link, which a walk of its other files never sees.
+    await insideAgent(root, file);
     const content = await readFile(file, "utf8").catch(missing);
     if (content === undefined) {
       throw new ConfigurationError(
@@ -190,7 +206,7 @@ async function loadSkills(path: string): Promise<Skill[]> {
 
     const skill = parseSkill(name, content, file);
     if (entry.isDirectory()) {
-      const files = await loadSkillFiles(join(path, entry.name));
+      const files = await loadSkillFiles(join(path, entry.name), root);
       if (Object.keys(files).length > 0) {
         skill.files = files;
       }
@@ -200,8 +216,11 @@ async function loadSkills(path: string): Promise<Skill[]> {
   return skills;
 }
 
-/** Reads every file in a skill folder but its SKILL.md, by slash path relative to the folder. */
-async function loadSkillFiles(path: string): Promise<Record<string, string>> {
+/**
+ * Reads every file in a skill folder but its SKILL.md, by slash path relative to the folder.
+ * `root` is the agent directory's real path, which no file read here may be outside of.
+ */
+async function loadSkillFiles(path: string, root: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   const text = new TextDecoder("utf-8", { fatal: true });
 
@@ -214,6 +233,9 @@ async function loadSkillFiles(path: string): Promise<Record<string, string>> {
       }
       if (entry.isDirectory()) {
         await walk(file);
+        continue;
+      }
+      if (!(await syncedFile(root, file, entry))) {
         continue;
       }
       const raw = await readFile(file);
@@ -232,11 +254,63 @@ async function loadSkillFiles(path: string): Promise<Record<string, string>> {
 }
 
 /**
- * Whether a file or folder in a skill folder is left behind: hidden ones such as .DS_Store,
- * and the __pycache__ that running a skill's Python scripts locally leaves.
+ * Whether a file or folder in skills/, a skill folder, knowledge/ or simulations/ is left behind:
+ * hidden ones such as .DS_Store, .git, a .env or an editor's lock file, and what running a
+ * skill's scripts locally leaves, __pycache__ and node_modules.
  */
 function skipped(name: string): boolean {
-  return name.startsWith(".") || name === "__pycache__";
+  return name.startsWith(".") || name === "__pycache__" || name === "node_modules";
+}
+
+/**
+ * Whether an entry a walk found that is not a directory is a file to sync, refusing a symbolic
+ * link that leads out of the agent directory `root`: what is synced is what the directory holds,
+ * never a file elsewhere on the machine a link was left pointing at. A link to a directory is not
+ * followed, so a link back up the tree cannot make a walk go round.
+ */
+async function syncedFile(root: string, file: string, entry: { isSymbolicLink(): boolean }): Promise<boolean> {
+  if (!entry.isSymbolicLink()) {
+    return true;
+  }
+  const target = await insideAgent(root, file);
+  if (target === undefined) {
+    throw new ConfigurationError(`${file} is a link to nothing`);
+  }
+  return !(await stat(target)).isDirectory();
+}
+
+/**
+ * Refuses `path` when it resolves outside the agent directory `root`, as a `skills/` or
+ * `knowledge/` that is itself a link would, taking every file under it along, and hands back
+ * where it really is. A link that goes round in a loop leads nowhere inside it either. A path
+ * that does not exist passes as undefined, for whoever reads it to say so.
+ */
+async function insideAgent(root: string, path: string): Promise<string | undefined> {
+  const target = await realpath(path).catch((cause: unknown) => {
+    if (cause instanceof Error && "code" in cause && cause.code === "ELOOP") {
+      throw new ConfigurationError(`${path} links outside the agent directory`);
+    }
+    return missing(cause);
+  });
+  if (target !== undefined && leaves(root, target)) {
+    throw new ConfigurationError(`${path} links outside the agent directory`);
+  }
+  return target;
+}
+
+/**
+ * Reads `path` from where it really is, once `insideAgent` has let it through; undefined when it
+ * is not there.
+ */
+async function readInside(root: string, path: string): Promise<string | undefined> {
+  const target = await insideAgent(root, path);
+  return target === undefined ? undefined : await readFile(target, "utf8");
+}
+
+/** Whether `target` is outside `root`, both real paths. */
+function leaves(root: string, target: string): boolean {
+  const inside = relative(root, target);
+  return inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside);
 }
 
 /**
@@ -329,7 +403,7 @@ function cutFrontmatter(content: string): [frontmatter: string, body: string] {
   return [rest.slice(0, end), rest.slice(end + 4).replace(/^[-\r\n]+/, "")];
 }
 
-async function loadKnowledge(path: string): Promise<{ source: string; text: string }[]> {
+async function loadKnowledge(path: string, root: string): Promise<{ source: string; text: string }[]> {
   const info = await stat(path).catch(missing);
   if (!info) {
     return [];
@@ -337,6 +411,7 @@ async function loadKnowledge(path: string): Promise<{ source: string; text: stri
   if (!info.isDirectory()) {
     throw new ConfigurationError(`${path} is not a directory`);
   }
+  await insideAgent(root, path);
 
   const documents: { source: string; text: string }[] = [];
   const declaration = join(path, KNOWLEDGE_URLS_FILE);
@@ -345,11 +420,14 @@ async function loadKnowledge(path: string): Promise<{ source: string; text: stri
     const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries.sort((one, other) => one.name.localeCompare(other.name))) {
       const file = join(directory, entry.name);
+      if (skipped(entry.name)) {
+        continue;
+      }
       if (entry.isDirectory()) {
         await walk(file);
         continue;
       }
-      if (!READABLE.has(extname(entry.name).toLowerCase())) {
+      if (!READABLE.has(extname(entry.name).toLowerCase()) || !(await syncedFile(root, file, entry))) {
         continue;
       }
       // Only the declaration at the root is a declaration; deeper, urls.yaml is a document
@@ -579,6 +657,7 @@ const SCALARS = new Set([
   "search",
   "image",
   "sandbox",
+  "prompt_cache_ttl",
 ]);
 const LISTS = new Set(["keyterms"]);
 
@@ -609,7 +688,7 @@ const REPLACED = new Map([
  *   text: enabled
  * greeting:
  *   text: Hello, how can I help?
- *   mode: variation
+ *   mode: exact
  * floor_control:
  *   model: stream/chorus-asr
  *   max_wait_ms: 800
@@ -639,12 +718,18 @@ export function parseDeclaration(content: string, where = AGENT_FILE): Declarati
     const key = entry[1] as string;
     const inline = uncomment(entry[2] ?? "").trim();
 
-    // What is indented under a key with nothing after it is its list or its mapping.
+    // Lines indented under a key with nothing after it belong to that key as its list or mapping.
+    // A blank line inside them is kept, since people leave blank lines between the items of a long list.
     const indented: string[] = [];
-    while (index + 1 < lines.length && /^\s+\S/.test(lines[index + 1] as string)) {
-      indented.push(lines[++index] as string);
+    for (let next = index + 1; next < lines.length && /^(\s+\S|\s*$)/.test(lines[next] as string); next++) {
+      if (uncomment(lines[next] as string).trim()) {
+        for (let kept = index + 1; kept <= next; kept++) {
+          indented.push(lines[kept] as string);
+        }
+        index = next;
+      }
     }
-    const nested = indented.map((one) => one.trim());
+    const nested = indented.map((one) => one.trim()).filter((one) => one);
 
     if (SCALARS.has(key)) {
       if (nested.length > 0 || inline.startsWith("[")) {
@@ -674,9 +759,19 @@ export function parseDeclaration(content: string, where = AGENT_FILE): Declarati
     } else if (key === "dispatch") {
       declared.dispatch = dispatch(mapping(nested, inline, key, where), where);
     } else if (key === "greeting") {
-      declared.greeting = greeting(mapping(nested, inline, key, where), where);
+      // Its text alone, `greeting: Hello`, or a mapping of text and mode.
+      if (inline.startsWith("[") || inline.startsWith("{")) {
+        throw new ConfigurationError(`${where}: greeting is its text, or a mapping of text and mode`);
+      }
+      const text = nested.length === 0 ? scalar(inline) : undefined;
+      declared.greeting = greeting(text !== undefined ? { text } : mapping(nested, inline, key, where), where);
     } else if (key === "connectors") {
       declared.connectors = connectors(indented, inline, where);
+    } else if (key === "tools") {
+      const groups = toolGroups(indented, inline, where);
+      if (groups) {
+        declared.tools = groups;
+      }
     } else if (key === "channels") {
       const lines = channels(indented, inline, where);
       if (lines) {
@@ -744,7 +839,8 @@ function connectors(lines: string[], inline: string, where: string): ConnectorDe
   );
 }
 
-type Written = { inline: string; nested: string[] };
+// lines holds the value's own lines as written, with indent and comments, for the readers of nested blocks.
+type Written = { inline: string; nested: string[]; lines: string[] };
 
 /** A block list whose items are each a scalar alias or a mapping of keys to what they say. */
 function listed(
@@ -756,10 +852,11 @@ function listed(
   const items: { alias?: string; keys: Map<string, Written> }[] = [];
   let itemColumn = -1;
   let keyColumn = -1;
-  let value: { inline: string; nested: string[] } | undefined;
+  let value: Written | undefined;
   for (const line of lines) {
     const trimmed = uncomment(line).trim();
     if (!trimmed || trimmed.startsWith("#")) {
+      value?.lines.push(line);
       continue;
     }
     const column = line.length - line.trimStart().length;
@@ -790,16 +887,229 @@ function listed(
     }
     if (at > keyColumn && value && item.alias === undefined) {
       value.nested.push(body);
+      value.lines.push(line);
       continue;
     }
     const entry = /^([A-Za-z_][\w-]*):(?:\s+(.*))?$/.exec(body);
     if (at !== keyColumn || !entry || item.alias !== undefined) {
       throw new ConfigurationError(`${where}: ${JSON.stringify(trimmed)} belongs to no ${noun}`);
     }
-    value = { inline: (entry[2] ?? "").trim(), nested: [] };
+    value = { inline: (entry[2] ?? "").trim(), nested: [], lines: [] };
     item.keys.set(entry[1] as string, value);
   }
   return items;
+}
+
+const TOOL_GROUP_KEYS = ["name", "loading", "tools", "output_retention", "definitions"];
+const TOOL_DEFINITION_KEYS = ["name", "description", "parameters", "display_title", "approval"];
+const TOOL_APPROVAL_KEYS = ["title", "message", "reason_argument", "allow_title", "decline_title"];
+const TOOL_LOADINGS = ["full", "summary", "deferred"];
+
+/**
+ * Reads `tools:`, the groups of functions this process registers, as the Go SDK reads it. It is
+ * undefined when the key is missing, which keeps the stored groups; `tools: []` removes them.
+ * A function no group names is never offered.
+ */
+function toolGroups(lines: string[], inline: string, where: string): Schemas["ToolGroup"][] | undefined {
+  // The mapping tools was before groups is refused with where each of its settings went.
+  const shape = (): ConfigurationError =>
+    new ConfigurationError(
+      `${where}: tools is a list of groups, each with a name and its tools, such as ` +
+        "- {name: booking, loading: full, tools: [lookup_booking]}; progressive: true is now " +
+        "loading: summary, and output_retention moves onto each group and connector",
+    );
+  if (inline) {
+    const read = scalar(inline) === undefined ? undefined : flow(inline, "tools", where);
+    if (read === undefined) {
+      return undefined;
+    }
+    if (!Array.isArray(read)) {
+      throw shape();
+    }
+    const typed = flow(inline, "tools", where, typedScalar);
+    return read.map((item, index) =>
+      toolGroupOf(item, where, definitionsIn(Array.isArray(typed) ? typed[index] : undefined)),
+    );
+  }
+  const written = lines.map((line) => uncomment(line).trim()).filter((line) => line && !line.startsWith("#"));
+  if (written.length === 0) {
+    return undefined;
+  }
+  if (!(written[0] as string).startsWith("-")) {
+    throw shape();
+  }
+  return listed(lines, "tools", "tool group", where).map(({ alias, keys }) => {
+    if (alias !== undefined) {
+      if (!alias.startsWith("{")) {
+        return toolGroupOf(scalar(alias), where);
+      }
+      return toolGroupOf(flow(alias, "tools", where), where, definitionsIn(flow(alias, "tools", where, typedScalar)));
+    }
+    const definitions = keys.get("definitions");
+    const others = new Map(
+      [...keys].filter(([key]) => key !== "definitions").map(([key, value]) => [key, writtenTree(value, where)]),
+    );
+    return toolGroupOf(others, where, definitions && typedTree(definitions, "definitions", where));
+  });
+}
+
+/** The definitions of a group written in flow style, read with their scalars typed. */
+function definitionsIn(group: Tree<Leaf> | undefined): Tree<Leaf> | undefined {
+  return group instanceof Map ? group.get("definitions") : undefined;
+}
+
+/** Reads the lines under one item as a tree, with scalars typed as YAML types them. */
+function typedTree({ inline, nested, lines }: Written, key: string, where: string): Tree<Leaf> {
+  const said = uncomment(inline).trim();
+  if (said.startsWith("[") || said.startsWith("{")) {
+    return flow([said, ...nested].join(" "), key, where, typedScalar);
+  }
+  if (said) {
+    return typedScalar(said, key, where);
+  }
+  return nested.length > 0 ? blockTree(lines, key, where) : null;
+}
+
+/** What a key of an item written as a block says, as `flow` would read it written inline. */
+function writtenTree({ inline, nested }: Written, where: string): Tree {
+  const said = uncomment(inline).trim();
+  if (said.startsWith("[") || said.startsWith("{")) {
+    // A flow list or mapping may carry on over the lines indented under it.
+    return flow([said, ...nested].join(" "), "tools", where);
+  }
+  if (nested.length > 0) {
+    // A block list under the key. Anything else under it is a mapping, which no key here takes.
+    return nested.every((line) => line.startsWith("-"))
+      ? nested.map((line) => listItem(line, "tools", where))
+      : new Map<string, Tree>();
+  }
+  return scalar(said);
+}
+
+/** One tool group, refused with the reason Go gives when it would have to be guessed at. */
+function toolGroupOf(item: Tree, where: string, definitions?: Tree<Leaf>): Schemas["ToolGroup"] {
+  if (!(item instanceof Map)) {
+    throw new ConfigurationError(`${where}: a tool group is a mapping with a name and its tools`);
+  }
+  knownKeys(item, TOOL_GROUP_KEYS, "a tool group", where);
+  const one = (key: string): string | undefined => {
+    const value = item.get(key);
+    if (value !== undefined && typeof value !== "string") {
+      throw new ConfigurationError(`${where}: a tool group's ${key} is one value, not a list`);
+    }
+    return value;
+  };
+
+  const name = one("name");
+  if (!name) {
+    throw new ConfigurationError(`${where}: a tool group needs a name`);
+  }
+  const listedTools = item.get("tools");
+  if (
+    listedTools !== undefined &&
+    (!Array.isArray(listedTools) || listedTools.some((tool) => tool !== undefined && typeof tool !== "string"))
+  ) {
+    throw new ConfigurationError(`${where}: tool group ${JSON.stringify(name)}: tools should be a list`);
+  }
+  const tools = (listedTools ?? []).filter((tool): tool is string => typeof tool === "string" && tool !== "");
+  if (tools.length === 0) {
+    throw new ConfigurationError(`${where}: tool group ${JSON.stringify(name)} names no tools`);
+  }
+  const loading = one("loading");
+  if (loading !== undefined && !TOOL_LOADINGS.includes(loading)) {
+    throw new ConfigurationError(
+      `${where}: tool group ${JSON.stringify(name)}: loading is ${TOOL_LOADINGS.join(", ")}, not ${JSON.stringify(loading)}`,
+    );
+  }
+  const retention = one("output_retention");
+  const defined = toolDefinitions(definitions, where);
+  return {
+    name,
+    ...(loading ? { loading: loading as Schemas["ToolLoading"] } : {}),
+    tools,
+    ...(retention ? { output_retention: retention } : {}),
+    ...(defined.length > 0 ? { definitions: defined } : {}),
+  };
+}
+
+/** Checks a group's definitions with the same rules as the Go reader. */
+function toolDefinitions(declared: Tree<Leaf> | undefined, where: string): Schemas["ToolDefinition"][] {
+  if (declared === undefined || declared === null) {
+    return [];
+  }
+  if (!Array.isArray(declared)) {
+    throw new ConfigurationError(`${where}: definitions must be a list, one mapping for each function`);
+  }
+  return declared.map((item) => {
+    if (!(item instanceof Map)) {
+      throw new ConfigurationError(`${where}: a tool definition is a mapping with a name and a description`);
+    }
+    knownKeys(item, TOOL_DEFINITION_KEYS, "a tool definition", where);
+    const name = text(item.get("name"), "name", where);
+    if (!name) {
+      throw new ConfigurationError(`${where}: a tool definition needs a name`);
+    }
+    const parameters = item.get("parameters");
+    if (parameters !== undefined && parameters !== null && !(parameters instanceof Map)) {
+      throw new ConfigurationError(`${where}: parameters must be a JSON Schema object, such as {type: object}`);
+    }
+    const approval = item.get("approval");
+    if (approval !== undefined && approval !== null && !(approval instanceof Map)) {
+      throw new ConfigurationError(`${where}: approval must be a mapping with a title`);
+    }
+    const title = text(item.get("display_title"), "display_title", where);
+    return {
+      name,
+      description: text(item.get("description"), "description", where) ?? "",
+      ...(parameters instanceof Map ? { parameters: plain(parameters) as Record<string, unknown> } : {}),
+      ...(title !== undefined ? { display_title: title } : {}),
+      ...(approval instanceof Map ? { approval: toolApproval(approval, where) } : {}),
+    };
+  });
+}
+
+function toolApproval(approval: Map<string, Tree<Leaf>>, where: string): Schemas["SessionToolApproval"] {
+  knownKeys(approval, TOOL_APPROVAL_KEYS, "an approval", where);
+  const read: Record<string, string> = {};
+  for (const key of TOOL_APPROVAL_KEYS) {
+    const value = text(approval.get(key), key, where);
+    if (value !== undefined) {
+      read[key] = value;
+    }
+  }
+  return { title: read["title"] ?? "", ...read };
+}
+
+function knownKeys(item: Map<string, unknown>, keys: string[], what: string, where: string): void {
+  for (const key of item.keys()) {
+    if (!keys.includes(key)) {
+      throw new ConfigurationError(
+        `${where}: ${JSON.stringify(key)} is not something ${what} says; ${keys.join(", ")} are`,
+      );
+    }
+  }
+}
+
+/**
+ * Reads a value that should be text. A number or boolean written there is typed first and then printed, so
+ * `1.50` reads as "1.5", `True` as "true" and `1e3` as "1000". The Go reader keeps the text as it was written.
+ */
+function text(value: Tree<Leaf> | undefined, key: string, where: string): string | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value === "object") {
+    throw new ConfigurationError(`${where}: ${key} is one value, not a list or a mapping`);
+  }
+  return String(value);
+}
+
+/** A typed tree as JSON: a mapping becomes an object. */
+function plain(tree: Tree<Leaf>): unknown {
+  if (tree instanceof Map) {
+    return Object.fromEntries([...tree].map(([key, value]) => [key, plain(value)]));
+  }
+  return Array.isArray(tree) ? tree.map(plain) : tree;
 }
 
 const CHANNEL_LINES = new Set(["whatsapp", "sms", "imessage"]);
@@ -851,7 +1161,7 @@ function channels(
     if (column !== keyColumn || !entry) {
       throw new ConfigurationError(`${where}: ${JSON.stringify(trimmed)} belongs to no channel`);
     }
-    value = { inline: (entry[2] ?? "").trim(), nested: [] };
+    value = { inline: (entry[2] ?? "").trim(), nested: [], lines: [] };
     keys.set(entry[1] as string, value);
   }
   if (keyColumn < 0) {
@@ -970,7 +1280,7 @@ function sandboxOptions(lines: string[], inline: string, where: string): Schemas
     if (column !== keyColumn || !entry) {
       throw new ConfigurationError(`${where}: ${JSON.stringify(trimmed)} belongs to no sandbox_options setting`);
     }
-    value = { inline: (entry[2] ?? "").trim(), nested: [] };
+    value = { inline: (entry[2] ?? "").trim(), nested: [], lines: [] };
     keys.set(entry[1] as string, value);
   }
 
@@ -1016,8 +1326,182 @@ function sandboxOptions(lines: string[], inline: string, where: string): Schemas
   return options;
 }
 
+/** How many lists and mappings may nest in a value read as a tree; a JSON Schema of 32 levels fits in it. */
+const MAX_NESTING = 64;
+
+function tooDeep(where: string, key: string): ConfigurationError {
+  return new ConfigurationError(`${where}: ${key} nests more than ${MAX_NESTING} levels`);
+}
+
 /** A value as agent.yaml writes it: a scalar, undefined for none, a list or a mapping. */
-type Tree = string | undefined | Tree[] | Map<string, Tree>;
+type Tree<L = string | undefined> = L | Tree<L>[] | Map<string, Tree<L>>;
+
+/** A scalar typed as YAML's core schema types it. */
+type Leaf = string | number | boolean | null;
+
+const YAML_ESCAPES: Record<string, string> = {
+  "0": "\0", a: "\x07", b: "\b", t: "\t", "\t": "\t", n: "\n", v: "\v", f: "\f", r: "\r", e: "\x1b",
+  " ": " ", '"': '"', "/": "/", "\\": "\\", N: "\u0085", _: "\u00a0", L: "\u2028", P: "\u2029",
+};
+const YAML_HEX_ESCAPES: Record<string, number> = { x: 2, u: 4, U: 8 };
+
+/** The text of a quoted scalar: `''` in single quotes and a backslash escape in double quotes are one character. */
+function unquote(word: string, key: string, where: string): string {
+  const body = word.slice(1, -1);
+  if (word.startsWith("'")) {
+    return body.replaceAll("''", "'");
+  }
+  let text = "";
+  for (let at = 0; at < body.length; at++) {
+    const char = body.charAt(at);
+    if (char !== "\\") {
+      text += char;
+      continue;
+    }
+    const escape = body.charAt(++at);
+    const digits = YAML_HEX_ESCAPES[escape];
+    if (digits !== undefined) {
+      const code = body.slice(at + 1, at + 1 + digits);
+      if (!new RegExp(`^[0-9a-fA-F]{${digits}}$`).test(code) || parseInt(code, 16) > 0x10ffff) {
+        throw new ConfigurationError(
+          `${where}: ${key}: ${word} has \\${escape}${code}, which is not a code point: \\x takes 2 hex digits, \\u 4 and \\U 8, up to 10FFFF`,
+        );
+      }
+      text += String.fromCodePoint(parseInt(code, 16));
+      at += digits;
+    } else if (escape in YAML_ESCAPES) {
+      text += YAML_ESCAPES[escape];
+    } else {
+      throw new ConfigurationError(
+        `${where}: ${key}: ${word} has \\${escape}, which YAML does not take in double quotes: write \\\\${escape} or use single quotes`,
+      );
+    }
+  }
+  return text;
+}
+
+/** A scalar as YAML types it: a quoted one is text, and an unquoted one may be null, a boolean or a number. */
+function typedScalar(word: string, key: string, where: string): Leaf {
+  if (/^(["']).*\1$/.test(word)) {
+    return unquote(word, key, where);
+  }
+  if (/^(|~|null|Null|NULL)$/.test(word)) {
+    return null;
+  }
+  if (/^(true|True|TRUE|false|False|FALSE)$/.test(word)) {
+    return word.toLowerCase() === "true";
+  }
+  if (/^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/.test(word)) {
+    return Number(word);
+  }
+  return word;
+}
+
+/** Reads indented YAML into a tree. Scalars are typed as YAML types them. */
+function blockTree(lines: string[], key: string, where: string): Tree<Leaf> {
+  const rows = [...lines];
+  let at = 0;
+  const unreadable = (line: string): ConfigurationError =>
+    new ConfigurationError(`${where}: ${key}: ${JSON.stringify(line.trim())} cannot be read`);
+  const indent = (line: string): number => line.length - line.trimStart().length;
+  const blank = (line: string): boolean => !uncomment(line).trim();
+  const dash = (line: string): boolean => /^-(\s|$)/.test(line.trim());
+  const skip = (): void => {
+    while (at < rows.length && blank(rows[at] as string)) {
+      at++;
+    }
+  };
+  // A value written after its key or its dash, with the lines indented under it.
+  const after = (said: string, column: number): Tree<Leaf> => {
+    if (/^[|>][-+]?$/.test(said)) {
+      const body: string[] = [];
+      while (at < rows.length && (!(rows[at] as string).trim() || indent(rows[at] as string) > column)) {
+        body.push(rows[at++] as string);
+      }
+      return block(body, said);
+    }
+    if (said.startsWith("[") || said.startsWith("{")) {
+      const parts = [said];
+      while (at < rows.length && (blank(rows[at] as string) || indent(rows[at] as string) > column)) {
+        parts.push(uncomment(rows[at++] as string).trim());
+      }
+      return flow(parts.join(" "), key, where, typedScalar);
+    }
+    skip();
+    if (at < rows.length && indent(rows[at] as string) > column) {
+      throw unreadable(rows[at] as string);
+    }
+    return typedScalar(said, key, where);
+  };
+  let depth = 0;
+  const node = (): Tree<Leaf> => {
+    if (++depth > MAX_NESTING) {
+      throw tooDeep(where, key);
+    }
+    const read = branch();
+    depth--;
+    return read;
+  };
+  const branch = (): Tree<Leaf> => {
+    skip();
+    const column = indent(rows[at] as string);
+    if (dash(rows[at] as string)) {
+      const items: Tree<Leaf>[] = [];
+      for (skip(); at < rows.length && indent(rows[at] as string) === column && dash(rows[at] as string); skip()) {
+        const line = rows[at] as string;
+        const start = column + 1 + (line.slice(column + 1).length - line.slice(column + 1).trimStart().length);
+        const said = uncomment(line.slice(start)).trim();
+        if (!said) {
+          at++;
+          skip();
+          items.push(at < rows.length && indent(rows[at] as string) > column ? node() : null);
+        } else if (MAPPING_KEY.test(said)) {
+          // The item's first key starts its mapping, at the column it is written at.
+          rows[at] = " ".repeat(start) + line.slice(start);
+          items.push(node());
+        } else {
+          at++;
+          items.push(after(said, column));
+        }
+      }
+      return items;
+    }
+    const mapped = new Map<string, Tree<Leaf>>();
+    for (skip(); at < rows.length && indent(rows[at] as string) >= column; skip()) {
+      const line = rows[at] as string;
+      const entry = MAPPING_KEY.exec(uncomment(line).trim());
+      if (indent(line) > column || !entry) {
+        throw unreadable(line);
+      }
+      const given = entry[1] as string;
+      const name = (/^(["']).*\1$/.test(given) ? unquote(given, key, where) : scalar(given)) ?? "";
+      if (mapped.has(name)) {
+        throw new ConfigurationError(`${where}: ${key}: ${JSON.stringify(name)} is written twice`);
+      }
+      at++;
+      const said = (entry[2] ?? "").trim();
+      if (said) {
+        mapped.set(name, after(said, column));
+        continue;
+      }
+      skip();
+      const next = rows[at];
+      const nested = next !== undefined && (indent(next) > column || (indent(next) === column && dash(next)));
+      mapped.set(name, nested ? node() : null);
+    }
+    return mapped;
+  };
+
+  const read = node();
+  skip();
+  if (at < rows.length) {
+    throw unreadable(rows[at] as string);
+  }
+  return read;
+}
+
+/** MAPPING_KEY matches a key and the rest of its line. A JSON Schema key may be quoted or start with $. */
+const MAPPING_KEY = /^("[^"]*"|'[^']*'|[^\s"'#\[\]{},:][^:]*?):(?:\s+(.*))?$/;
 
 const FLOOR_CONTROL_KEYS = new Set(["model", "max_wait_ms"]);
 
@@ -1111,10 +1595,25 @@ function floorControlBlock(lines: string[], where: string): Map<string, Tree> | 
  * Reads a value written in YAML's flow style, `{from_ms: 0, bar: 0.97}` or `[one, two]`,
  * nested as deep as it goes, or a scalar on its own.
  */
-function flow(text: string, key: string, where: string): Tree {
+function flow<L = string | undefined>(
+  text: string,
+  key: string,
+  where: string,
+  leaf: (word: string, key: string, where: string) => L = scalar as (word: string) => L,
+): Tree<L> {
   let at = 0;
+  let depth = 0;
+  const typed = (leaf as unknown) === typedScalar;
   const unreadable = (): ConfigurationError =>
     new ConfigurationError(`${where}: ${key} cannot be read from ${JSON.stringify(text)}`);
+  // A quote is escaped by an odd number of backslashes before it.
+  const escaped = (quoteAt: number): boolean => {
+    let slashes = 0;
+    while (text.charAt(quoteAt - 1 - slashes) === "\\") {
+      slashes++;
+    }
+    return slashes % 2 === 1;
+  };
   const space = (): void => {
     while (/\s/.test(text.charAt(at))) {
       at++;
@@ -1126,7 +1625,11 @@ function flow(text: string, key: string, where: string): Tree {
     const start = at;
     const quote = text.charAt(at);
     if (quote === '"' || quote === "'") {
-      const close = text.indexOf(quote, at + 1);
+      // Typed values may hold the quote itself, as '' or \" ; the others end at the next quote.
+      let close = text.indexOf(quote, at + 1);
+      while (typed && close >= 0 && (quote === "'" ? text.charAt(close + 1) === "'" : escaped(close))) {
+        close = text.indexOf(quote, close + (quote === "'" ? 2 : 1));
+      }
       if (close < 0) {
         throw unreadable();
       }
@@ -1138,22 +1641,26 @@ function flow(text: string, key: string, where: string): Tree {
     }
     return text.slice(start, at).trim();
   };
-  const value = (ends: string): Tree => {
+  const value = (ends: string): Tree<L> => {
     space();
     const open = text.charAt(at);
     if (open !== "{" && open !== "[") {
-      return scalar(word(ends));
+      return leaf(word(ends), key, where);
     }
     at++;
+    if (++depth > MAX_NESTING) {
+      throw tooDeep(where, key);
+    }
     const close = open === "{" ? "}" : "]";
-    const mapped = new Map<string, Tree>();
-    const items: Tree[] = [];
+    const mapped = new Map<string, Tree<L>>();
+    const items: Tree<L>[] = [];
     space();
     while (text.charAt(at) !== close) {
       if (open === "[") {
         items.push(value(",]"));
       } else {
-        const name = scalar(word(":,}"));
+        const given = word(":,}");
+        const name = typed ? (/^(["']).*\1$/.test(given) ? unquote(given, key, where) : scalar(given)) : scalar(given);
         if (!name || text.charAt(at) !== ":") {
           throw unreadable();
         }
@@ -1169,6 +1676,7 @@ function flow(text: string, key: string, where: string): Tree {
       }
     }
     at++;
+    depth--;
     return open === "{" ? mapped : items;
   };
 
@@ -1201,14 +1709,8 @@ function connectorOf(
   alias: string | undefined,
   where: string,
 ): ConnectorDeclaration {
-  for (const key of keys.keys()) {
-    if (!CONNECTOR_KEYS.has(key)) {
-      throw new ConfigurationError(
-        `${where}: ${JSON.stringify(key)} is not something a connector says; name, connector, tools, connection, required, sandbox and require_approval are`,
-      );
-    }
-  }
-  const one = (key: string): string | undefined => {
+  knownKeys(keys, [...CONNECTOR_KEYS], "a connector", where);
+  const one =(key: string): string | undefined => {
     const written = keys.get(key);
     if (written?.nested.length) {
       throw new ConfigurationError(`${where}: a connector's ${key} is one value, not a list`);
@@ -1287,6 +1789,9 @@ function assign(declared: Declaration, key: string, value: string, where: string
       break;
     case "harness":
       declared.harness = value as Schemas["Harness"];
+      break;
+    case "prompt_cache_ttl":
+      declared.promptCacheTtl = value as Schemas["PromptCacheTtl"];
       break;
     default:
       declared[key as "name"] = value;
@@ -1392,7 +1897,13 @@ function dispatch(declared: Record<string, string>, where: string): Schemas["Age
   return { ...(incoming ? { incoming_call: incoming } : {}), ...(text ? { text } : {}) };
 }
 
-/** What the agent says as it joins: `text`, and a `mode` of `exact` or `variation`. */
+/**
+ * What the agent says as it joins: `text`, and a `mode` of `exact` or `variation`.
+ *
+ * One that names no mode is a variation, as Go's loader reads agent.yaml, so the same file
+ * greets the same way whichever SDK syncs it. The API's own default, for a greeting built in
+ * code, stays `exact`.
+ */
 function greeting(declared: Record<string, string>, where: string): Schemas["Greeting"] {
   for (const key of Object.keys(declared)) {
     if (key !== "text" && key !== "mode") {
@@ -1402,8 +1913,8 @@ function greeting(declared: Record<string, string>, where: string): Schemas["Gre
   if (!declared["text"]) {
     throw new ConfigurationError(`${where}: a greeting needs text`);
   }
-  const mode = declared["mode"] as Schemas["GreetingMode"] | "" | undefined;
-  return { text: declared["text"], ...(mode ? { mode } : {}) };
+  const mode = (declared["mode"] || "variation") as Schemas["GreetingMode"];
+  return { text: declared["text"], mode };
 }
 
 const DEFAULT_UI_COMPONENTS = "ui/components.json";
@@ -1474,8 +1985,8 @@ function parseUIDeclaration(indented: string[], inline: string, where: string): 
       case "format": {
         const fmt = scalar(val);
         if (fmt) {
-          if (fmt !== "openui") {
-            throw new ConfigurationError(`${where}: ui.format must be openui, not ${JSON.stringify(fmt)}`);
+          if (fmt !== "openui" && fmt !== "a2ui") {
+            throw new ConfigurationError(`${where}: ui.format must be openui or a2ui, not ${JSON.stringify(fmt)}`);
           }
           out.format = fmt;
         }
@@ -1512,6 +2023,10 @@ function parseUIDeclaration(indented: string[], inline: string, where: string): 
         break;
       }
     }
+  }
+  // The router and the apps merge only OpenUI patches; an A2UI reply writes a new surface.
+  if (out.format === "a2ui" && out.patchMode) {
+    throw new ConfigurationError(`${where}: ui.patch_mode is for openui: an A2UI reply writes its UI on a new surface`);
   }
   return out;
 }
@@ -1578,8 +2093,7 @@ async function readInsideFolder(root: string, rel: string): Promise<{ text: stri
   if (!targetReal) {
     throw new ConfigurationError(`${full} does not exist`);
   }
-  const relCheck = relative(rootReal, targetReal);
-  if (relCheck === ".." || relCheck.startsWith(`..${sep}`) || isAbsolute(relCheck)) {
+  if (leaves(rootReal, targetReal)) {
     throw new ConfigurationError(`ui path ${JSON.stringify(rel)} leaves the agent directory`);
   }
   const info = await stat(targetReal);
@@ -1680,10 +2194,19 @@ export function parseBlueprints(content: string, where = DEFAULT_UI_BLUEPRINTS):
   });
 }
 
-/** `.agent_sync`: the fingerprint a directory was last synced under, and when. */
+/**
+ * `.agent_sync`: the fingerprint a directory was last synced under, and when.
+ *
+ * Only a file of the directory's own: a link there would have a sync read a fingerprint from,
+ * and write one over, whatever it points at. A link is read as no stamp and never written.
+ */
 function stampAt(path: string): SyncStamp {
+  const linked = async () => (await lstat(path).catch(missing))?.isSymbolicLink() === true;
   return {
     async read() {
+      if (await linked()) {
+        return "";
+      }
       const content = await readFile(path, "utf8").catch(missing);
       let recorded: unknown;
       try {
@@ -1695,14 +2218,15 @@ function stampAt(path: string): SyncStamp {
       return typeof hash === "string" ? hash : "";
     },
     async write(hash) {
+      // Not written through a link: the sync itself went through, and with no stamp the next
+      // one is simply sent again.
+      if (await linked()) {
+        return;
+      }
       const syncedAt = new Date().toISOString().replace(/\.\d+Z$/, "+00:00");
       await writeFile(path, `${JSON.stringify({ hash, synced_at: syncedAt })}\n`);
     },
   };
-}
-
-async function maybeRead(path: string): Promise<string> {
-  return (await readFile(path, "utf8").catch(missing)) ?? "";
 }
 
 function missing(cause: unknown): undefined {

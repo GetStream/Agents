@@ -79,7 +79,8 @@ func (s *SessionSuite) persists() {
 
 // commands opens the text session an employee submits durable commands to.
 func (s *SessionSuite) commands() *Session {
-	created, err := s.manager.Create(s.ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:          "acme",
 		Text:                true,
 		PersistConversation: true,
@@ -127,7 +128,8 @@ func (s *SessionSuite) TestPersistentToolResultsStayBoundToTheirCommandAndTurn()
 // no command, so one may wait on a turn of none.
 func (s *SessionSuite) TestAnApprovalIsRecordedOnlyForACallWaitingOnItsTurn() {
 	s.persists()
-	running, err := s.manager.Create(s.ctx, Spec{
+	running, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency",
 	})
 	s.Require().NoError(err)
@@ -160,6 +162,67 @@ func (s *SessionSuite) TestAnApprovalIsRecordedOnlyForACallWaitingOnItsTurn() {
 	s.Require().NoError(<-resolved)
 	s.Require().NoError(<-resolved)
 	s.False(running.DecideCommandTool("call-a", "command-a", "turn-a", true, ""), "the call was answered already")
+}
+
+// A call waiting for the person to allow it is sent again, with its command, to a watcher that
+// attaches later, such as an app reopened after the one that was asked was closed: it has the
+// arguments to run it, and its result is taken. Once the person has answered, it is not.
+func (s *SessionSuite) TestACallWaitingForThePersonIsSentAgainToALaterWatcher() {
+	s.persists()
+	running := s.commands()
+	receipt, err := running.persisted.BeginCommand("command-a", "Refund order A-1", "")
+	s.Require().NoError(err)
+	running.persisted.BindTurn(receipt.CommandID, "turn-a")
+	running.persisted.DescribeTools(map[string]persistent.ToolDisplay{
+		"issue_refund": {Approval: &persistent.ToolApproval{Title: "Refund this order?"}},
+	})
+	first, detach := running.Watch()
+
+	resolved := make(chan error, 1)
+	call := llm.ToolCall{ID: "call-a", TurnID: "turn-a", Name: "issue_refund", Arguments: `{"order":"A-1"}`}
+	go func() {
+		_, err := running.tools.Run(context.Background(), call)
+		resolved <- err
+	}()
+	s.Require().NotNil(awaitToolCall(first))
+	running.persisted.Observe(agent.ToolStarted{ID: call.ID, TurnID: call.TurnID, Tool: call.Name,
+		Arguments: call.Arguments, StartedAt: time.Now()})
+	detach()
+
+	reopened, stop := running.Watch()
+	defer stop()
+	asked := awaitToolCall(reopened)
+	s.Require().NotNil(asked)
+	s.Equal(call.ID, asked.ID)
+	s.Equal(call.Arguments, asked.Arguments)
+	s.Equal("command-a", asked.CommandID)
+	s.Equal("turn-a", asked.TurnID)
+	s.True(asked.Run)
+
+	// Answered between the read of what is asked and the send: the call carries the answer
+	// before the conversation does, and the watcher is not asked.
+	running.tools.decide(call.ID, call.TurnID)
+	s.True(running.persisted.AwaitsApproval(call.ID), "the conversation has not heard the answer yet")
+	racing, stopRacing := running.Watch()
+	defer stopRacing()
+	select {
+	case event := <-racing:
+		_, tool := event.(ToolCall)
+		s.False(tool, "a call answered before the send is not sent")
+	default:
+	}
+
+	s.True(running.DecideCommandTool(call.ID, "command-a", "turn-a", true, ""))
+	answered, stopAnswered := running.Watch()
+	defer stopAnswered()
+	select {
+	case event := <-answered:
+		_, tool := event.(ToolCall)
+		s.False(tool, "a call the person answered is not sent again")
+	default:
+	}
+	s.True(running.ResolveCommandTool(call.ID, "command-a", "turn-a", llm.TextParts("refunded"), ""))
+	s.Require().NoError(<-resolved)
 }
 
 // A call whose result came in, or that stopped, waits for nothing, though it is not yet gone.
@@ -226,7 +289,8 @@ func (s *SessionSuite) onTheCall() *Session {
 	s.T().Cleanup(service.Close)
 	s.conversations = service
 	s.manages()
-	created := s.joins(Spec{
+	created := s.joins(Spec{Origin: OriginBackend,
+
 		PersistConversation: true,
 		Caller:              routing.Caller{UserID: "employee-1"},
 		Tools:               []harness.Tool{{Name: "lookup_record", Description: "look a record up"}},
@@ -395,14 +459,14 @@ func (s *SessionSuite) TestVideosAreSampledOnlyForAQuestionTheSessionWouldAnswer
 	s.Require().NoError(err)
 	s.True(sample, "a command a dispatch worker's server answers now reaches the model")
 
-	shared, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
+	shared, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = shared.Close() })
 	sample, err = shared.SampleVideos(s.ctx, "", "")
 	s.Require().NoError(err)
 	s.True(sample, "a conversation with no user takes a question without a command")
 
-	unkept, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "employee-1"}})
+	unkept, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "employee-1"}})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = unkept.Close() })
 	sample, err = unkept.SampleVideos(s.ctx, "command-a", "")
@@ -449,7 +513,7 @@ func (s *SessionSuite) TestVideosAreNotSampledForAQuestionItsConversationWouldNo
 	s.Require().NoError(err, "the answer finished")
 	s.True(sample)
 
-	shared, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
+	shared, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = shared.Close() })
 	s.Require().NoError(shared.persisted.Begin("Still answering"))
@@ -485,7 +549,7 @@ func (s *SessionSuite) TestAWorkersVideosAreNotRefusedForTheLimitOfATextItsFollo
 	})
 	s.Require().NoError(err)
 	s.manager.HandOut(s.ctx, "acme", "agent:worker-agent", 0, true, "")
-	worker, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", AgentID: "worker-agent", Text: true, PersistConversation: true,
+	worker, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, auth.KindServer), CustomerID: "acme", AgentID: "worker-agent", Text: true, PersistConversation: true,
 		LLMTarget: "en-low-latency", CallerKind: auth.KindServer})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = worker.Close() })
@@ -515,7 +579,7 @@ func (s *SessionSuite) TestPhotosWithoutTextAreShownOnTheMessageOfAQuestionWitho
 	s.conversations = service
 	s.manages()
 	s.model.sees = true
-	shared, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
+	shared, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = shared.Close() })
 	photo := llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0x01}}
@@ -561,7 +625,7 @@ func (s *SessionSuite) TestVoiceStartsWhilePhotosWithoutTextUpload() {
 	s.conversations = service
 	s.manages()
 	s.model.sees = true
-	shared, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
+	shared, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = shared.Close() })
 	photo := llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0x01}}
@@ -611,12 +675,12 @@ func (s *SessionSuite) TestPhotosWithoutTextAreUploadedOnlyWhereThePersonsMessag
 	})
 	s.Require().NoError(err)
 	s.manager.HandOut(s.ctx, "acme", "agent:worker-agent", 0, true, "")
-	worker, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", AgentID: "worker-agent", Text: true, PersistConversation: true,
+	worker, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, auth.KindServer), CustomerID: "acme", AgentID: "worker-agent", Text: true, PersistConversation: true,
 		LLMTarget: "en-low-latency", CallerKind: auth.KindServer})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = worker.Close() })
 	s.Require().True(worker.Spec().Dispatched, "the session a worker opens in the channel handed out")
-	call := s.joins(Spec{CallID: "call-photos", PersistConversation: true})
+	call := s.joins(Spec{Origin: OriginBackend, CallID: "call-photos", PersistConversation: true})
 	s.T().Cleanup(func() { _ = call.Close() })
 	s.Require().True(call.Durable(), "a call kept in Stream Chat")
 	photo := llm.ImagePart{MIME: "image/jpeg", Data: []byte{0xff, 0xd8, 0xff, 0x01}}
@@ -624,7 +688,7 @@ func (s *SessionSuite) TestPhotosWithoutTextAreUploadedOnlyWhereThePersonsMessag
 	_, err = worker.Respond(s.ctx, "", []llm.ImagePart{photo}, options.LLM{}, photo)
 	s.Require().NoError(err)
 	_, _ = call.Respond(s.ctx, "", []llm.ImagePart{photo}, options.LLM{}, photo)
-	incognito, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, Incognito: true, LLMTarget: "en-low-latency"})
+	incognito, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, Incognito: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = incognito.Close() })
 	_, _ = incognito.Respond(s.ctx, "", []llm.ImagePart{photo}, options.LLM{}, photo)
@@ -650,7 +714,7 @@ func (s *SessionSuite) TestAHandedOnCommandTellsTheModelWhatThePersonDidInTheUI(
 	})
 	s.Require().NoError(err)
 	s.manager.HandOut(s.ctx, "acme", "agent:worker-agent", 0, true, "")
-	worker, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", AgentID: "worker-agent", Text: true, PersistConversation: true,
+	worker, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, auth.KindServer), CustomerID: "acme", AgentID: "worker-agent", Text: true, PersistConversation: true,
 		LLMTarget: "en-low-latency", CallerKind: auth.KindServer})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = worker.Close() })
@@ -761,7 +825,7 @@ func (s *SessionSuite) TestAVoiceNoteWithTextTooLongIsRefusedBeforeItIsHeard() {
 	s.persists()
 	long := strings.Repeat("a", 1024*1024+1)
 	personal := s.commands()
-	shared, err := s.manager.Create(s.ctx, Spec{CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
+	shared, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend, CustomerID: "acme", Text: true, PersistConversation: true, LLMTarget: "en-low-latency"})
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _ = shared.Close() })
 
@@ -793,9 +857,9 @@ func (s *SessionSuite) TestAVoiceNoteToAConversationNoLongerTheCallersIsRefusedB
 			}},
 	})
 	s.Require().NoError(err)
-	spec := Spec{CustomerID: "acme", Text: true, PersistConversation: true,
+	spec := Spec{Origin: OriginOf(routing.Caller{UserID: "alice"}.ServerSide, auth.KindAuthenticated), CustomerID: "acme", Text: true, PersistConversation: true,
 		AgentID: agentID, ConversationID: "agent:" + channelID,
-		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "alice"}}
+		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "alice"}, CallerKind: auth.KindAuthenticated}
 	alice, err := s.manager.Create(s.ctx, spec)
 	s.Require().NoError(err)
 	spec.Caller.UserID = "bob"
@@ -837,7 +901,8 @@ func (s *SessionSuite) TestReopeningAConversationNobodyWatchesDoesNotWaitForItsG
 	_, detach := running.Watch()
 	detach()
 
-	reopened, err := s.manager.Create(s.ctx, Spec{
+	reopened, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:          "acme",
 		Text:                true,
 		PersistConversation: true,
@@ -875,7 +940,8 @@ func (s *SessionSuite) TestASessionOpenedOnARetiringOnesConversationWaitsForItTo
 	}, "the retiring session was never closed")
 	s.Require().NotEqual(Ended, running.State(), "its close no longer waits for the reply it is writing")
 
-	reopened, err := s.manager.Create(s.ctx, Spec{
+	reopened, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:          "acme",
 		Text:                true,
 		PersistConversation: true,
@@ -1063,7 +1129,7 @@ func (s *SessionSuite) TestStartingVoiceJoinsTheCallNamedAfterTheSessionWithItsH
 		{Role: llm.User, Content: "Where is order 3825?"},
 		{Role: llm.Assistant, Content: "It ships on Friday."},
 	}
-	created := s.writes(Spec{Recall: &Recall{Messages: recalled}})
+	created := s.writes(Spec{Origin: OriginBackend, Recall: &Recall{Messages: recalled}})
 
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 
@@ -1080,7 +1146,7 @@ func (s *SessionSuite) TestStoppingVoiceLeavesTheCallAndCarriesOnInWriting() {
 		{Role: llm.User, Content: "Where is order 3825?"},
 		{Role: llm.Assistant, Content: "It ships on Friday."},
 	}
-	created := s.writes(Spec{Recall: &Recall{Messages: recalled}})
+	created := s.writes(Spec{Origin: OriginBackend, Recall: &Recall{Messages: recalled}})
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 
 	s.Require().NoError(created.StopVoice(s.ctx))
@@ -1094,7 +1160,7 @@ func (s *SessionSuite) TestStoppingVoiceLeavesTheCallAndCarriesOnInWriting() {
 
 func (s *SessionSuite) TestStartingVoiceTwiceJoinsTheCallOnce() {
 	s.manages()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
 	s.Require().NoError(created.StartVoice(s.ctx, Call{}))
@@ -1104,7 +1170,7 @@ func (s *SessionSuite) TestStartingVoiceTwiceJoinsTheCallOnce() {
 
 func (s *SessionSuite) TestAnEndedSessionCannotStartVoice() {
 	s.manages()
-	created := s.writes(Spec{})
+	created := s.writes(Spec{Origin: OriginBackend})
 	created.Close()
 
 	s.Error(created.StartVoice(s.ctx, Call{}))
@@ -1136,9 +1202,9 @@ func (s *SessionSuite) TestSharedConversationHandsOffAfterWatcherDetachAndReject
 		s.Require().NoError(err)
 	}
 	setMembers("alice", "bob")
-	spec := Spec{CustomerID: "acme", Text: true, PersistConversation: true,
+	spec := Spec{Origin: OriginOf(routing.Caller{UserID: "alice"}.ServerSide, auth.KindAuthenticated), CustomerID: "acme", Text: true, PersistConversation: true,
 		AgentID: agentID, ConversationID: "agent:" + channelID,
-		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "alice"}}
+		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "alice"}, CallerKind: auth.KindAuthenticated}
 	alice, err := s.manager.Create(s.ctx, spec)
 	s.Require().NoError(err)
 	_, detachAlice := alice.Watch()
@@ -1209,7 +1275,8 @@ func (s *SessionSuite) TestAVoiceSessionRestoresChatHistoryWithoutPersisting() {
 	s.conversations = service
 	s.manages()
 
-	written, err := s.manager.Create(s.ctx, Spec{
+	written, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		CustomerID:          "acme",
 		Text:                true,
 		PersistConversation: true,
@@ -1236,7 +1303,8 @@ func (s *SessionSuite) TestAVoiceSessionRestoresChatHistoryWithoutPersisting() {
 	}, "chat never stored the text turn")
 	s.Require().NoError(written.Close())
 
-	voice := s.joins(Spec{
+	voice := s.joins(Spec{Origin: OriginBackend,
+
 		CallID:         "athv-nimbus",
 		ConversationID: cid,
 		AgentID:        "test-agent",
@@ -1247,6 +1315,44 @@ func (s *SessionSuite) TestAVoiceSessionRestoresChatHistoryWithoutPersisting() {
 		{Role: llm.User, Content: "The project name is Nimbus"},
 		{Role: llm.Assistant, Content: "Hello."},
 	}, voice.current().History())
+}
+
+func (s *SessionSuite) TestAVoiceSessionOfAnotherKindOfCallerRestoresNoHistory() {
+	s.persists()
+	spec := s.writtenBy(auth.KindAuthenticated)
+	spec.Text, spec.PersistConversation, spec.CallID = false, false, "athv-nimbus"
+	spec.STTTarget, spec.TTSTarget = "en-low-latency", "en-low-latency"
+	spec.CallerKind = auth.KindGuest
+	spec.Origin = OriginOf(spec.Caller.ServerSide, spec.CallerKind)
+
+	_, err := s.manager.Create(s.ctx, spec)
+	s.ErrorContains(err, "another user")
+}
+
+func (s *SessionSuite) TestAForkByAnotherKindOfCallerRecallsNothing() {
+	s.persists()
+	parent := s.writtenBy(auth.KindAuthenticated)
+	fork := parent
+	fork.AgentID, fork.ConversationID = "fork", ""
+	fork.Recall = &Recall{ConversationID: parent.ConversationID, AgentID: parent.AgentID}
+
+	_, err := s.manager.Create(s.ctx, fork)
+	s.Require().NoError(err)
+	fork.CallerKind = auth.KindGuest
+	_, err = s.manager.Create(s.ctx, fork)
+	s.ErrorContains(err, "another user")
+}
+
+// writtenBy is the spec of a written conversation employee-1, a caller of kind, opened, which
+// no session holds.
+func (s *SessionSuite) writtenBy(kind auth.Kind) Spec {
+	spec := Spec{Origin: OriginOf(routing.Caller{UserID: "employee-1"}.ServerSide, kind), CustomerID: "acme", Text: true, PersistConversation: true, AgentID: "test-agent",
+		LLMTarget: "en-low-latency", Caller: routing.Caller{UserID: "employee-1"}, CallerKind: kind}
+	written, err := s.manager.Create(s.ctx, spec)
+	s.Require().NoError(err)
+	spec.ConversationID = written.Spec().ConversationID
+	s.Require().NoError(written.Close())
+	return spec
 }
 
 func (s *SessionSuite) TestACommandRunningWhenTheRouterStopsIsLeftInterrupted() {

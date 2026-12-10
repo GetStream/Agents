@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 
-@testable import StreamAgents
+@testable import StreamAgentsCore
 
 /// What a phone holding this SDK can reach: a conversation, and nothing that is the app's
 /// backend's to do.
@@ -10,17 +10,17 @@ struct PostureTests {
     static let repo = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().appendingPathComponent("../../../../..").standardized
     static let generated = repo.appendingPathComponent(
-        "sdks/swift/core/Sources/StreamAgents/Generated/DefaultAPI.swift")
+        "sdks/swift/core/Sources/StreamAgentsCore/Generated/DefaultAPI.swift")
     static let spec = repo.appendingPathComponent("acceleration/api/openapi.yaml")
 
     /// The generated client is committed, so a stale or hand-edited one would ship a method
     /// for an operation the router refuses a device, or one it no longer marks for devices.
     @Test func theGeneratedClientReachesOnlyWhatADeviceMay() throws {
         let generated = try String(contentsOf: Self.generated, encoding: .utf8)
-        let endpoints = try #require(generated.firstRange(of: "protocol DefaultAPIEndpoints"))
-        let operations = generated[endpoints.upperBound...].matches(of: /func (\w+)\(/).map {
+        let helpers: Set<String> = ["send", "makeRequest"]
+        let operations = generated.matches(of: /\n    func (\w+)\(/).map {
             String($0.output.1)
-        }
+        }.filter { !helpers.contains($0) }
         let accessible = try Self.clientAccessible()
 
         #expect(!operations.isEmpty)
@@ -56,7 +56,7 @@ struct PostureTests {
 /// The same promise against a router that verifies credentials, which needs one running in
 /// `api_key` mode and a key minted for it with `router keys create`:
 ///
-///     TEST_RUNNER_INTEGRATION_ROUTER_URL=http://localhost:8099 TEST_RUNNER_INTEGRATION_ROUTER_KEY=vak_live_… TEST_RUNNER_INTEGRATION_ROUTER_SECRET=vas_live_… xcodebuild test -scheme stream-agents -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+///     TEST_RUNNER_INTEGRATION_ROUTER_URL=http://localhost:8099 TEST_RUNNER_INTEGRATION_ROUTER_KEY=vak_live_… TEST_RUNNER_INTEGRATION_ROUTER_SECRET=vas_live_… xcodebuild test -scheme stream-agents-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 struct KeyedRouter {
     static let environment = ProcessInfo.processInfo.environment
     static let url = URL(string: environment["INTEGRATION_ROUTER_URL"] ?? "http://localhost:8099")!

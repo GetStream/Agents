@@ -42,8 +42,10 @@ type EventForwardingSuite struct {
 	logged *lockedLog
 }
 
+// Serialized because TestAnEventTheForwarderFailsOnIsCountedFailed asserts exact counts on
+// the process-wide slack_bot Prometheus counter that other suites increment.
 func TestEventForwardingSuite(t *testing.T) {
-	runSuite(t, new(EventForwardingSuite))
+	runSerialSuite(t, new(EventForwardingSuite))
 }
 
 // SetupSuite registers hmac_header, oauth2_code and the real channel bridge, as
@@ -62,7 +64,7 @@ func (s *EventForwardingSuite) SetupSuite() {
 	s.channelProvider = func() string { return strings.TrimPrefix(s.slack.URL, "https://") }
 	s.forwardHTTP = destinationClient()
 	s.RouterSuite.SetupSuite()
-	s.Require().NoError(s.store.SeedConnectorDefinitions(context.Background(), providers.FS))
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 }
 
 func (s *EventForwardingSuite) SetupTest() {
@@ -182,9 +184,9 @@ func (s *EventForwardingSuite) TestAReplyThatWaitedAndIsNotWrittenDoesNotForward
 		ConnectionID: bot, ThreadParts: map[string]string{"channel": "C0000CHAN", "thread_ts": "1759740000.000100"},
 		StreamAppPK: s.app.StreamAppPK,
 	}
-	_, err := s.store.LinkChannelThread(context.Background(), &thread)
+	_, err := s.store.ChannelThreads.Link(context.Background(), &thread)
 	s.Require().NoError(err)
-	_, err = s.store.ClaimChannelThreadMessage(context.Background(), thread.ChannelID, store.ClaimInbound, "1759740000.000100")
+	_, err = s.store.ChannelThreadMessages.Claim(context.Background(), thread.ChannelID, store.ClaimInbound, "1759740000.000100")
 	s.Require().NoError(err)
 	// Stream refuses every write of the customer's, as in the test above.
 	s.setApps(s.customerID(), func(apps *suiteApps) { apps.readOnly[s.customerID()] = true })
@@ -207,14 +209,14 @@ func (s *EventForwardingSuite) TestABatchsMessagesThatAreNotWrittenAreForwardedO
 	target := newDestination(s.T())
 	s.createDestination("slack_bot", target.URL, store.ForwardUnhandled)
 	first, second, third := s.inbound("1759740000.000100"), s.inbound("1759740000.000300"), s.inbound("1759740000.000500")
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first}, nil)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first}, nil, nil)
 	s.Require().NoError(err)
 	s.Require().Eventually(func() bool { return len(s.bridged(s.threadChannel())) == 1 }, settleFor, 10*time.Millisecond)
 	s.setApps(s.customerID(), func(apps *suiteApps) { apps.readOnly[s.customerID()] = true })
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", ID: "Ev" + s.utils.uuid(),
 		Headers: map[string]string{"Content-Type": "application/json", "X-Slack-Signature": "v0=synthetic"}}
 
-	answered, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first, second, third}, &delivery)
+	answered, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{first, second, third}, nil, &delivery)
 
 	s.Require().NoError(err)
 	s.True(answered)
@@ -225,7 +227,7 @@ func (s *EventForwardingSuite) TestABatchsMessagesThatAreNotWrittenAreForwardedO
 	s.settled()
 	s.Never(func() bool { return len(target.requests()) > 1 }, dropped, 20*time.Millisecond, "one forward for the delivery")
 	var ageing int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM channel_thread_inbound WHERE customer_id = ? AND forward ? 'headers_until'", s.customerID()).Scan(&ageing))
 	s.Zero(ageing, "a delivery whose headers do not age is stored without headers_until")
 }
@@ -237,11 +239,11 @@ func (s *EventForwardingSuite) TestAMessageTheStoreFailsToQueueIsNotClaimed() {
 	s.answering(s.connectedBot())
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", Headers: map[string]string{"X-Synthetic": "a\x00b"}}
 
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, &delivery)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, &delivery)
 
 	s.Require().Error(err)
 	var claims int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM channel_thread_messages WHERE channel_id = ? AND kind = ?", s.threadChannel(), store.ClaimInbound).Scan(&claims))
 	s.Zero(claims)
 }
@@ -254,10 +256,10 @@ func (s *EventForwardingSuite) TestAReplyThatWaitedIsWrittenWhenItsMentionFailsT
 	s.deliver(s.reply("U0000BOB", "and the deploy?", "1759740000.000200", "1759740000.000100"), 0)
 	// A NUL fails the queue alone, as in the test above.
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", Headers: map[string]string{"X-Synthetic": "a\x00b"}}
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, &delivery)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, &delivery)
 	s.Require().Error(err)
 
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().NoError(err)
 	channel := s.threadChannel()
@@ -273,11 +275,11 @@ func (s *EventForwardingSuite) TestAReplyThatWaitedAndFailsToQueueIsWrittenWhenI
 	s.deliver(s.reply("U0000BOB", "and the deploy?", "1759740000.000200", "1759740000.000100"), 0)
 	drop := s.trigger("failing_waited_queue", "channel_thread_inbound", "INSERT",
 		"NEW.customer_id = '"+s.customerID()+"' AND NEW.provider_message_id = '1759740000.000200'", "RAISE EXCEPTION 'synthetic queue failure';")
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().ErrorContains(err, "synthetic queue failure")
 	drop()
 
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().NoError(err)
 	channel := s.threadChannel()
@@ -295,7 +297,7 @@ func (s *EventForwardingSuite) TestAMessageWhoseRequestEndsWhileItIsQueuedIsWrit
 	err := s.deliverHangingUp(s.inbound("1759740000.000100"))
 
 	s.Require().NoError(err)
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 1 }, settleFor, 10*time.Millisecond)
@@ -313,7 +315,7 @@ func (s *EventForwardingSuite) TestAMessageWhoseQueueFailsAfterItsRequestEndedIs
 	s.Require().ErrorContains(err, "synthetic queue failure")
 	s.Zero(s.inboundClaims())
 	drop()
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 1 }, settleFor, 10*time.Millisecond)
@@ -331,7 +333,7 @@ func (s *EventForwardingSuite) TestAReplyThatWaitedWaitsAgainWhenItsMentionFails
 
 	s.Require().ErrorContains(err, "synthetic queue failure")
 	var waiting int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM channel_thread_waiting WHERE customer_id = ?", s.customerID()).Scan(&waiting))
 	s.Equal(1, waiting, "the reply waits again, and only the reply")
 }
@@ -344,13 +346,13 @@ func (s *EventForwardingSuite) TestAMessageWhoseQueueHangsIsAnsweredInTimeAndNot
 	bounded := s.boundedRouter(200 * time.Millisecond)
 
 	started := time.Now()
-	_, err := bounded.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err := bounded.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().Error(err)
 	s.Less(time.Since(started), 2*time.Second, "the insert was not cut short")
 	s.Zero(s.inboundClaims())
 	drop()
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 1 }, settleFor, 10*time.Millisecond)
@@ -364,12 +366,12 @@ func (s *EventForwardingSuite) TestAMessageWhoseWaitingRepliesCannotBeTakenIsTak
 	drop := s.trigger("failing_waiting_take", "channel_thread_waiting", "DELETE", "OLD.customer_id = '"+s.customerID()+"'",
 		"RAISE EXCEPTION 'synthetic take failure';")
 
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 
 	s.Require().ErrorContains(err, "synthetic take failure")
 	s.Zero(s.inboundClaims())
 	drop()
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	s.Require().NoError(err)
 	channel := s.threadChannel()
 	s.Require().Eventually(func() bool { return len(s.bridged(channel)) == 2 }, settleFor, 10*time.Millisecond,
@@ -385,7 +387,7 @@ func (s *EventForwardingSuite) TestTwoDeliveriesOfAMentionAtOnceQueueItAndTheRep
 	errs := make(chan error, 2)
 	for range 2 {
 		go func() {
-			_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+			_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 			errs <- err
 		}()
 	}
@@ -414,12 +416,12 @@ func (s *EventForwardingSuite) deliverHangingUp(message core.InboundMessage) err
 	defer hangUp()
 	done := make(chan error, 1)
 	go func() {
-		_, err := s.bridge.Deliver(ctx, s.app, []core.InboundMessage{message}, nil)
+		_, err := s.bridge.Deliver(ctx, s.app, []core.InboundMessage{message}, nil, nil)
 		done <- err
 	}()
 	s.Require().Eventually(func() bool {
 		var inserting int
-		s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 			"SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'active'"+
 				" AND query LIKE '%INSERT INTO channel_thread_inbound%'").Scan(&inserting))
 		return inserting == 1
@@ -432,7 +434,7 @@ func (s *EventForwardingSuite) deliverHangingUp(message core.InboundMessage) err
 // channels.
 func (s *EventForwardingSuite) inboundClaims() int {
 	var claims int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT count(*) FROM channel_thread_messages m JOIN channel_threads t USING (channel_id) WHERE t.customer_id = ? AND m.kind = ?",
 		s.customerID(), store.ClaimInbound).Scan(&claims))
 	return claims
@@ -456,17 +458,17 @@ func (s *EventForwardingSuite) TestAMessageOfADeliveryGivenUpAfterItsForwardWasS
 	s.createDestination("slack_bot", target.URL, store.ForwardUnhandled)
 	s.setApps(s.customerID(), func(apps *suiteApps) { apps.readOnly[s.customerID()] = true })
 	delivery := eventforward.Event{CustomerID: s.customerID(), ConnectorID: "slack_bot", ID: "Ev" + s.utils.uuid()}
-	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, &delivery)
+	_, err := s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, &delivery)
 	s.Require().NoError(err)
 	s.forwardedTo(target, 1)
 	s.Require().Eventually(func() bool { return s.pendingForwards() == 0 }, settleFor, 10*time.Millisecond)
 
-	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000300")}, &delivery)
+	_, err = s.bridge.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000300")}, nil, &delivery)
 
 	s.Require().NoError(err)
 	s.Require().Eventually(func() bool {
 		var failed int
-		s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+		s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 			"SELECT count(*) FROM channel_thread_inbound WHERE customer_id = ? AND state = 'failed'", s.customerID()).Scan(&failed))
 		return failed == 2
 	}, settleFor, 10*time.Millisecond, "the second message was not given up")
@@ -478,8 +480,10 @@ func (s *EventForwardingSuite) TestAMessageOfADeliveryGivenUpAfterItsForwardWasS
 func (s *EventForwardingSuite) TestAMessageARouterQueuedBeforeItStoppedIsWrittenByAnother() {
 	s.answering(s.connectedBot())
 	stopped := s.anotherRouter()
+	// It is due as it is queued, on the clock a claim judges it by.
+	s.trigger("due_on_another_clock", "channel_thread_inbound", "INSERT", "NEW.customer_id = '"+s.customerID()+"' AND NEW.next_attempt_at <> NEW.created_at", "RAISE EXCEPTION 'due on another clock';")
 
-	answered, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil)
+	answered, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{s.inbound("1759740000.000100")}, nil, nil)
 	stopped.Close()
 
 	s.Require().NoError(err)
@@ -505,7 +509,7 @@ func (s *EventForwardingSuite) TestAMessageARouterQueuedBeforeItStoppedIsForward
 		Headers:      map[string]string{"Content-Type": "application/json", "X-Slack-Signature": "v0=synthetic"},
 		HeadersUntil: time.Now().Add(-time.Minute)}
 
-	_, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{message}, &delivery)
+	_, err := stopped.Deliver(context.Background(), s.app, []core.InboundMessage{message}, nil, &delivery)
 	stopped.Close()
 
 	s.Require().NoError(err)
@@ -588,6 +592,20 @@ func (s *EventForwardingSuite) TestAMessageAnAppPostedIsSkippedAndLoggedAtInfo()
 	s.Contains(line, "connector=slack_bot")
 	s.Contains(line, "$.event.bot_id")
 	s.NotContains(s.logged.String(), "synthetic-text-never-logged")
+}
+
+// A slack event from the app's own Slack app is the app's, so it reaches the app's slack
+// destinations as Slack sent it.
+func (s *EventForwardingSuite) TestAnEventOfTheAppsOwnSlackAppReachesItsSlackDestination() {
+	appID, secret := s.ownSlackApp()
+	target := newDestination(s.T())
+	s.createDestination("slack", target.URL, store.ForwardAll)
+	body := s.reaction()
+
+	status, _ := s.slack.Deliver(s.server.URL+providerAppEventsPath+"slack/"+appID, secret, body, 0)
+
+	s.Require().Equal(http.StatusOK, status)
+	s.Equal(body, s.forwardedTo(target, 1)[0].body, "the raw body, byte for byte")
 }
 
 // https://docs.slack.dev/reference/events/url_verification: the handshake proves the router's
@@ -691,7 +709,7 @@ func (s *EventForwardingSuite) forwardedTo(target *destination, count int) []for
 // pendingForwards is how many forwards to the test app's destinations are not done with.
 func (s *EventForwardingSuite) pendingForwards() int {
 	var count int
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		`SELECT count(*) FROM connector_event_deliveries d JOIN connector_event_destinations t ON t.id = d.destination_id
 		 WHERE t.customer_id = ?`, s.customerID()).Scan(&count))
 	return count
@@ -760,7 +778,7 @@ func (s *EventForwardingSuite) providerApp(signingSecret string) store.Connector
 	record.SigningSecretSealed, err = s.sealer.SealWithAAD(signingSecret, providerAppAAD(record.CustomerID, "slack_bot", record.ProviderAppID))
 	s.Require().NoError(err)
 	record.SigningKEKVersion = s.sealer.CurrentVersion()
-	_, err = s.store.PutConnectorOAuthClient(context.Background(), record)
+	_, err = s.store.ConnectorOAuthClients.Upsert(context.Background(), record)
 	s.Require().NoError(err)
 	return *record
 }
@@ -789,19 +807,19 @@ func (s *EventForwardingSuite) connectedBot() string {
 // answering is an agent config of the test's app that binds the bot connection as fixed.
 func (s *EventForwardingSuite) answering(connectionID string) {
 	config := store.AgentConfig{
-		CustomerID: s.customerID(), Name: "slack-" + s.utils.uuid(), Mode: store.AgentModeText, LLM: "noted/noted-model",
+		CustomerID: s.customerID(), Name: "slack-" + s.utils.uuid(), Mode: store.AgentModeText, Models: store.AgentModels{LLM: "noted/noted-model"},
 		Connectors: []store.ConnectorBinding{{
 			Name: "slack", ConnectorID: "slack_bot",
 			Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: connectionID},
 		}},
 	}
-	s.Require().NoError(s.store.CreateAgentConfig(context.Background(), &config))
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &config))
 }
 
 // threadChannel is the test customer's one thread channel, once the bridge linked it.
 func (s *EventForwardingSuite) threadChannel() string {
 	var channel string
-	s.Require().NoError(s.store.DB().QueryRowContext(context.Background(),
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
 		"SELECT channel_id FROM channel_threads WHERE customer_id = ?", s.customerID()).Scan(&channel))
 	return channel
 }

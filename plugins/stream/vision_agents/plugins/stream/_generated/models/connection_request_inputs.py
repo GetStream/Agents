@@ -1,19 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 T = TypeVar("T", bound="ConnectionRequestInputs")
 
 
 @_attrs_define
 class ConnectionRequestInputs:
-    """Values for the connector's inputs, such as a region. One without a default is required, and each must match the
-    connector's enum or pattern.
+    """Values for the connector's inputs, such as a region. An input without a default is required, unless the connector
+    marks it optional. Each value must match the input's enum or pattern.
 
     """
 

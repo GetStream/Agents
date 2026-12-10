@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 
-import { DEFAULT_CHARS_PER_MS, SPEECH_GRACE_MS, Speech } from "../src/index.js";
+import { Speech } from "../src/index.js";
+import { DEFAULT_CHARS_PER_MS, SPEECH_GRACE_MS } from "../src/speech.js";
 
 // The frames are the session socket's, as `frameOf` in acceleration/internal/api/sessionws.go
 // writes them.
@@ -187,6 +188,17 @@ describe("Speech", () => {
     assert.equal(told, 2);
   });
 
+  it("can be followed through its own get and subscribe handed over unbound, as useSyncExternalStore calls them", () => {
+    const { get, subscribe } = speech;
+    let told = 0;
+
+    subscribe(() => told++);
+    speaking("turn-1", "turn-1", "Hello");
+
+    assert.equal(told, 1);
+    assert.equal(get()?.turnId, "turn-1");
+  });
+
   it("ignores what is not speech, and a spoke for an utterance it never heard", () => {
     let told = 0;
     speech.subscribe(() => told++);
@@ -343,7 +355,7 @@ describe("Speech", () => {
     assert.equal(speech.heard({ id: "m3", text: "Hi", turn_id: "turn-3", generating: true, ai_generated: true }), undefined);
   });
 
-  it("holds nothing once the agent has left the call, though it had been heard", () => {
+  it("lets go of what waits when an agent leaves the call, and holds by whether the session is on it", () => {
     voice = false;
     speaking("turn-1", "turn-1", "Bye.");
     writing("turn-2");
@@ -354,13 +366,20 @@ describe("Speech", () => {
 
     assert.equal(speech.heard("turn-2"), undefined, "what was waiting is let go of");
     assert.equal(told, 1);
-    voice = true;
     writing("turn-3");
-    assert.equal(speech.heard("turn-3"), undefined, "a reply in writing after is shown as it is");
+    assert.equal(speech.heard("turn-3"), undefined, "off the call by the session's word, a reply is shown as it is");
+  });
 
+  it("goes on holding replies for the voice when the agent taken over from leaves after the new one joined", () => {
+    // Switching to voice: the agent on the call joins, then the one in writing it took over from
+    // leaves. The session says the agent is on the call throughout.
+    voice = true;
     speech.observe({ type: "joined", at: "2026-10-22T09:31:00Z" });
-    writing("turn-4");
-    assert.deepEqual(speech.heard("turn-4"), { chars: 0, done: false });
+    speech.observe({ type: "left", at: "2026-10-22T09:31:00Z" });
+
+    writing("turn-1");
+
+    assert.deepEqual(speech.heard("turn-1"), { chars: 0, done: false }, "held for its voice");
   });
 
   it("holds nothing once the voice is stopped", () => {
@@ -394,6 +413,19 @@ describe("Speech", () => {
     speech.observe({ type: "interrupted", turn_id: "turn-1" });
 
     assert.equal(speech.heard("turn-1"), undefined);
+  });
+
+  it("tells listeners it stopped awaiting a reply cut off after its grace, though the timer is late", () => {
+    writing("turn-1");
+    let told = 0;
+    speech.subscribe(() => told++);
+    clock += SPEECH_GRACE_MS; // the store's clock alone: the timer has not fired
+
+    speech.observe({ type: "interrupted", turn_id: "turn-1" });
+
+    assert.equal(speech.awaiting, false);
+    assert.equal(told, 1, "a page showing the agent thinking hears that it stopped");
+    assert.equal(speech.heard("turn-1"), undefined, "let go of, not frozen at nothing heard");
   });
 
   it("holds nothing for a conversation in writing", () => {

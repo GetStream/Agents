@@ -2,7 +2,6 @@ package simulation
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +9,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/loopback"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -67,14 +67,9 @@ type spoken struct {
 }
 
 // converse opens a conversation out loud against the agent under test.
-func (r *Runner) converse(
-	ctx context.Context,
-	spec session.Spec,
-	simulation store.Simulation,
-	kase store.SimulationCase,
-) (transport, error) {
+func (r *Runner) converse(ctx context.Context, spec session.Spec, simulation store.Simulation) (transport, error) {
 	if r.tts == nil || r.stt == nil {
-		return nil, errors.New("simulation: this deployment cannot give the caller a voice or ears")
+		return nil, &told{reason: "simulation: this deployment cannot give the caller a voice or ears", code: errcode.NotConfigured}
 	}
 
 	held := &spoken{within: spokenWithin, lastAt: time.Now()}
@@ -116,6 +111,7 @@ func (r *Runner) converse(
 	greeting := spec.Greeting
 	spec.Greeting = ""
 
+	spec.Origin = session.OriginRouter
 	created, err := r.sessions.Create(ctx, spec)
 	if err != nil {
 		held.Close()
@@ -129,7 +125,7 @@ func (r *Runner) converse(
 	go held.collect(events)
 
 	if greeting != "" {
-		if err := created.Say(ctx, greeting); err != nil {
+		if err := created.Greet(ctx, greeting); err != nil {
 			held.Close()
 			return nil, fmt.Errorf("simulation: greet: %w", err)
 		}
@@ -168,16 +164,16 @@ func (s *spoken) Say(ctx context.Context, text string) (store.SimulationLine, er
 			answer, meant, quiet, failure, gone := s.state()
 			switch {
 			case gone:
-				return store.SimulationLine{}, errors.New("simulation: the call ended before the agent answered")
+				return store.SimulationLine{}, &told{reason: "simulation: the call ended before the agent answered", code: errcode.ModelFailed}
 			// Out loud there is a third thing to wait for: the agent may have written the
 			// whole reply and still be several seconds from the end of saying it.
 			case answer != "" && quiet >= spokenSettle && !s.created.Busy() && !s.edge.Talking():
 				return store.SimulationLine{Text: answer, Intended: meant, Tools: s.acted()}, nil
 			case time.Since(started) >= s.within:
 				if failure != nil {
-					return store.SimulationLine{}, fmt.Errorf("simulation: the agent did not answer: %w", failure)
+					return store.SimulationLine{}, fmt.Errorf("%w: %w", errNoAnswer, failure)
 				}
-				return store.SimulationLine{}, errors.New("simulation: the agent did not answer")
+				return store.SimulationLine{}, errNoAnswer
 			}
 		}
 	}
@@ -219,7 +215,7 @@ func (s *spoken) speak(ctx context.Context, text string) (audio.PcmData, error) 
 			return audio.PcmData{}, ctx.Err()
 		case event, open := <-s.voice.Events():
 			if !open {
-				return audio.PcmData{}, errors.New("simulation: the caller's voice closed mid-sentence")
+				return audio.PcmData{}, &told{reason: "simulation: the caller's voice closed mid-sentence", code: errcode.ModelFailed}
 			}
 			switch typed := event.(type) {
 			case tts.AudioChunk:
@@ -233,7 +229,7 @@ func (s *spoken) speak(ctx context.Context, text string) (audio.PcmData, error) 
 					continue
 				}
 				if len(samples) == 0 {
-					return audio.PcmData{}, errors.New("simulation: the caller's voice said nothing")
+					return audio.PcmData{}, &told{reason: "simulation: the caller's voice said nothing", code: errcode.ModelFailed}
 				}
 				// A provider emits whatever its model produces, and the call carries
 				// 16 kHz mono, so this is where the two are reconciled.

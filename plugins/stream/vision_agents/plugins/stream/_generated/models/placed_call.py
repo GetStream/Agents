@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -19,7 +18,9 @@ class PlacedCall:
         status (str): The vendor's own word for where the call is, e.g. "queued".
         vendor_call_id (str):
         session_id (str | Unset): The session to open, with start_voice, for the call: the answered leg is routed into
-            agent:<session id>, and an agent that is not in it hears nothing when the person picks up.
+            agent:<session id>, and an agent that is not in it hears nothing when the person picks up. After
+            phone.agent_join_timeout from the answer, the router asks Stream who is in the call. If only the person is
+            there, it ends the call. If Stream does not answer, the call continues. A timeout of 0 turns this check off.
         vendor (str | Unset): Who is placing the call.
     """
 

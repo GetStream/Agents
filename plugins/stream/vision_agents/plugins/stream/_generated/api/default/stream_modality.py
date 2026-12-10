@@ -32,6 +32,11 @@ def _parse_response(
         response_101 = cast(Any, None)
         return response_101
 
+    if response.status_code == 400:
+        response_400 = ErrorResponse.from_dict(response.json())
+
+        return response_400
+
     if response.status_code == 401:
         response_401 = ErrorResponse.from_dict(response.json())
 
@@ -41,11 +46,6 @@ def _parse_response(
         response_403 = ErrorResponse.from_dict(response.json())
 
         return response_403
-
-    if response.status_code == 404:
-        response_404 = ErrorResponse.from_dict(response.json())
-
-        return response_404
 
     if response.status_code == 500:
         response_500 = ErrorResponse.from_dict(response.json())
@@ -97,33 +97,52 @@ def sync_detailed(
     response ended in, what it cost in tokens and how long the caller waited for the first of them.
     `messages[].content` is a string, or an array of parts `[{type: text|image_url, ...}]`. Assistant
     messages replay `tool_calls: [{id, name, arguments, signature}]`, with arguments encoded as a JSON
-    string and optional opaque signature. Tool-result messages use `role: tool` and `tool_call_id` to
-    correlate their content. Completed tool calls include the same replay fields; incomplete responses
-    additionally report `incomplete_reason` (such as `max_output_tokens`). The LLM `started` frame
-    advertises `tool_history: true` when tool replay is supported. Content parts use `[{type:
-    text|image_url, ...}]` with images on `image_url: {url, detail}`. Use `vlm` to select image-capable
-    models. A model that does not accept images is refused with an `error` frame naming the model and
-    the modality, before anything is billed. A response the prompt injection screen refused fails with
-    an `error` frame carrying `code` `prompt_injection`, and its `complete` has status `failed`. An
-    `interrupt` frame naming `response_ids` abandons responses still being generated, which still settle
-    and are still billed for what they produced before being cut off.
+    string and optional opaque signature, and may replay their thinking as `reasoning: [{text,
+    signature, redacted, after_tool_calls, after_text}]`, the list a `complete` that did not fail
+    reported, unchanged: a provider that signs its thinking (Anthropic) is sent each block again where
+    it stood, after `after_tool_calls` of the turn's tool calls and, before the first of them, after
+    `after_text` bytes (UTF-8) of its text; every other provider ignores it. A position the turn does
+    not have, or out of order, is refused. Send the blocks with what came before them unchanged too (the
+    same instructions, tools and earlier messages, new turns only appended): when that changed, Claude
+    may refuse the request or answer with the block's stale reasoning. Tool-result messages use `role:
+    tool` and `tool_call_id` to correlate their content. Completed tool calls include the same replay
+    fields. A provider that signs its thinking also sends a `reasoning` frame `{id, block}` as each
+    block finishes, between the `delta`s of the text around it, for display: replay only what `complete`
+    reports, which leaves out a failed response's blocks and any block a replay could not put back
+    exactly (one after a tool call when text follows a call, one after a call dropped for arguments that
+    do not parse, one after two texts with no thinking between them, and every block after those). A
+    `complete`'s incomplete status additionally reports `incomplete_reason` (such as
+    `max_output_tokens`). The LLM `started` frame advertises `tool_history: true` when tool replay is
+    supported. Content parts use `[{type: text|image_url, ...}]` with images on `image_url: {url,
+    detail}`. Use `vlm` to select image-capable models. A model that does not accept images is refused
+    with an `error` frame naming the model and the modality, before anything is billed. A response the
+    prompt injection screen refused fails with an `error` frame carrying `code` `prompt_injection`, and
+    its `complete` has status `failed`. An `interrupt` frame naming `response_ids` abandons responses
+    still being generated, which still settle and are still billed for what they produced before being
+    cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -193,33 +212,52 @@ def sync(
     response ended in, what it cost in tokens and how long the caller waited for the first of them.
     `messages[].content` is a string, or an array of parts `[{type: text|image_url, ...}]`. Assistant
     messages replay `tool_calls: [{id, name, arguments, signature}]`, with arguments encoded as a JSON
-    string and optional opaque signature. Tool-result messages use `role: tool` and `tool_call_id` to
-    correlate their content. Completed tool calls include the same replay fields; incomplete responses
-    additionally report `incomplete_reason` (such as `max_output_tokens`). The LLM `started` frame
-    advertises `tool_history: true` when tool replay is supported. Content parts use `[{type:
-    text|image_url, ...}]` with images on `image_url: {url, detail}`. Use `vlm` to select image-capable
-    models. A model that does not accept images is refused with an `error` frame naming the model and
-    the modality, before anything is billed. A response the prompt injection screen refused fails with
-    an `error` frame carrying `code` `prompt_injection`, and its `complete` has status `failed`. An
-    `interrupt` frame naming `response_ids` abandons responses still being generated, which still settle
-    and are still billed for what they produced before being cut off.
+    string and optional opaque signature, and may replay their thinking as `reasoning: [{text,
+    signature, redacted, after_tool_calls, after_text}]`, the list a `complete` that did not fail
+    reported, unchanged: a provider that signs its thinking (Anthropic) is sent each block again where
+    it stood, after `after_tool_calls` of the turn's tool calls and, before the first of them, after
+    `after_text` bytes (UTF-8) of its text; every other provider ignores it. A position the turn does
+    not have, or out of order, is refused. Send the blocks with what came before them unchanged too (the
+    same instructions, tools and earlier messages, new turns only appended): when that changed, Claude
+    may refuse the request or answer with the block's stale reasoning. Tool-result messages use `role:
+    tool` and `tool_call_id` to correlate their content. Completed tool calls include the same replay
+    fields. A provider that signs its thinking also sends a `reasoning` frame `{id, block}` as each
+    block finishes, between the `delta`s of the text around it, for display: replay only what `complete`
+    reports, which leaves out a failed response's blocks and any block a replay could not put back
+    exactly (one after a tool call when text follows a call, one after a call dropped for arguments that
+    do not parse, one after two texts with no thinking between them, and every block after those). A
+    `complete`'s incomplete status additionally reports `incomplete_reason` (such as
+    `max_output_tokens`). The LLM `started` frame advertises `tool_history: true` when tool replay is
+    supported. Content parts use `[{type: text|image_url, ...}]` with images on `image_url: {url,
+    detail}`. Use `vlm` to select image-capable models. A model that does not accept images is refused
+    with an `error` frame naming the model and the modality, before anything is billed. A response the
+    prompt injection screen refused fails with an `error` frame carrying `code` `prompt_injection`, and
+    its `complete` has status `failed`. An `interrupt` frame naming `response_ids` abandons responses
+    still being generated, which still settle and are still billed for what they produced before being
+    cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -284,33 +322,52 @@ async def asyncio_detailed(
     response ended in, what it cost in tokens and how long the caller waited for the first of them.
     `messages[].content` is a string, or an array of parts `[{type: text|image_url, ...}]`. Assistant
     messages replay `tool_calls: [{id, name, arguments, signature}]`, with arguments encoded as a JSON
-    string and optional opaque signature. Tool-result messages use `role: tool` and `tool_call_id` to
-    correlate their content. Completed tool calls include the same replay fields; incomplete responses
-    additionally report `incomplete_reason` (such as `max_output_tokens`). The LLM `started` frame
-    advertises `tool_history: true` when tool replay is supported. Content parts use `[{type:
-    text|image_url, ...}]` with images on `image_url: {url, detail}`. Use `vlm` to select image-capable
-    models. A model that does not accept images is refused with an `error` frame naming the model and
-    the modality, before anything is billed. A response the prompt injection screen refused fails with
-    an `error` frame carrying `code` `prompt_injection`, and its `complete` has status `failed`. An
-    `interrupt` frame naming `response_ids` abandons responses still being generated, which still settle
-    and are still billed for what they produced before being cut off.
+    string and optional opaque signature, and may replay their thinking as `reasoning: [{text,
+    signature, redacted, after_tool_calls, after_text}]`, the list a `complete` that did not fail
+    reported, unchanged: a provider that signs its thinking (Anthropic) is sent each block again where
+    it stood, after `after_tool_calls` of the turn's tool calls and, before the first of them, after
+    `after_text` bytes (UTF-8) of its text; every other provider ignores it. A position the turn does
+    not have, or out of order, is refused. Send the blocks with what came before them unchanged too (the
+    same instructions, tools and earlier messages, new turns only appended): when that changed, Claude
+    may refuse the request or answer with the block's stale reasoning. Tool-result messages use `role:
+    tool` and `tool_call_id` to correlate their content. Completed tool calls include the same replay
+    fields. A provider that signs its thinking also sends a `reasoning` frame `{id, block}` as each
+    block finishes, between the `delta`s of the text around it, for display: replay only what `complete`
+    reports, which leaves out a failed response's blocks and any block a replay could not put back
+    exactly (one after a tool call when text follows a call, one after a call dropped for arguments that
+    do not parse, one after two texts with no thinking between them, and every block after those). A
+    `complete`'s incomplete status additionally reports `incomplete_reason` (such as
+    `max_output_tokens`). The LLM `started` frame advertises `tool_history: true` when tool replay is
+    supported. Content parts use `[{type: text|image_url, ...}]` with images on `image_url: {url,
+    detail}`. Use `vlm` to select image-capable models. A model that does not accept images is refused
+    with an `error` frame naming the model and the modality, before anything is billed. A response the
+    prompt injection screen refused fails with an `error` frame carrying `code` `prompt_injection`, and
+    its `complete` has status `failed`. An `interrupt` frame naming `response_ids` abandons responses
+    still being generated, which still settle and are still billed for what they produced before being
+    cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is
@@ -378,33 +435,52 @@ async def asyncio(
     response ended in, what it cost in tokens and how long the caller waited for the first of them.
     `messages[].content` is a string, or an array of parts `[{type: text|image_url, ...}]`. Assistant
     messages replay `tool_calls: [{id, name, arguments, signature}]`, with arguments encoded as a JSON
-    string and optional opaque signature. Tool-result messages use `role: tool` and `tool_call_id` to
-    correlate their content. Completed tool calls include the same replay fields; incomplete responses
-    additionally report `incomplete_reason` (such as `max_output_tokens`). The LLM `started` frame
-    advertises `tool_history: true` when tool replay is supported. Content parts use `[{type:
-    text|image_url, ...}]` with images on `image_url: {url, detail}`. Use `vlm` to select image-capable
-    models. A model that does not accept images is refused with an `error` frame naming the model and
-    the modality, before anything is billed. A response the prompt injection screen refused fails with
-    an `error` frame carrying `code` `prompt_injection`, and its `complete` has status `failed`. An
-    `interrupt` frame naming `response_ids` abandons responses still being generated, which still settle
-    and are still billed for what they produced before being cut off.
+    string and optional opaque signature, and may replay their thinking as `reasoning: [{text,
+    signature, redacted, after_tool_calls, after_text}]`, the list a `complete` that did not fail
+    reported, unchanged: a provider that signs its thinking (Anthropic) is sent each block again where
+    it stood, after `after_tool_calls` of the turn's tool calls and, before the first of them, after
+    `after_text` bytes (UTF-8) of its text; every other provider ignores it. A position the turn does
+    not have, or out of order, is refused. Send the blocks with what came before them unchanged too (the
+    same instructions, tools and earlier messages, new turns only appended): when that changed, Claude
+    may refuse the request or answer with the block's stale reasoning. Tool-result messages use `role:
+    tool` and `tool_call_id` to correlate their content. Completed tool calls include the same replay
+    fields. A provider that signs its thinking also sends a `reasoning` frame `{id, block}` as each
+    block finishes, between the `delta`s of the text around it, for display: replay only what `complete`
+    reports, which leaves out a failed response's blocks and any block a replay could not put back
+    exactly (one after a tool call when text follows a call, one after a call dropped for arguments that
+    do not parse, one after two texts with no thinking between them, and every block after those). A
+    `complete`'s incomplete status additionally reports `incomplete_reason` (such as
+    `max_output_tokens`). The LLM `started` frame advertises `tool_history: true` when tool replay is
+    supported. Content parts use `[{type: text|image_url, ...}]` with images on `image_url: {url,
+    detail}`. Use `vlm` to select image-capable models. A model that does not accept images is refused
+    with an `error` frame naming the model and the modality, before anything is billed. A response the
+    prompt injection screen refused fails with an `error` frame carrying `code` `prompt_injection`, and
+    its `complete` has status `failed`. An `interrupt` frame naming `response_ids` abandons responses
+    still being generated, which still settle and are still billed for what they produced before being
+    cut off.
     Speech-to-speech takes binary PCM at the `sample_rate` the start frame named, 16 kHz mono by
     default, and returns the model's own voice as binary audio alongside JSON frames: `speech_started`
-    and `speech_stopped` when the model's own detector hears the caller begin and finish,
-    `input_transcript` and `output_transcript` for what it heard and said, `response_started` and
-    `response_complete` around each reply, and `tool_call` and `tool_cancel` when it wants a function
-    run. Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a
-    uint16 channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a
-    client can drop audio from a reply that `response_complete` has already reported interrupted. Mid-
-    stream it takes `text` to inject a typed turn, `instructions` and `tools` to change either where the
-    model allows it, `frame` with an `image_url` for a model that sees, `tool_result` with
-    `tool_call_id` and `output` or `error`, and `interrupt` with an optional `played_ms` saying how much
-    of the reply the listener heard. What the routed model cannot do is refused with an `error` frame
-    rather than dropped. All four report failures as `error` frames and end with `closed`. A refusal
-    about money also carries `code` and `error_type`, as an HTTP request is refused: `account_suspended`
-    (`permission`) for any model, and `insufficient_credits`, `system_limit_reached` or
-    `spend_limit_reached` (`payment_required`) for a model that costs money, while one that costs
-    nothing is still served; the socket then closes with 1008.
+    and `speech_stopped` (with `segment_id` and optional audio offsets) when the model's own detector
+    hears the caller begin and finish, `input_transcript` and `output_transcript` (each carrying
+    `segment_id`, monotonic `revision`, `mode`, `text`, assembled `snapshot`, `provider_finality`,
+    `group_closed`, `capture_status`, and optional `event_id`, `generation`, `start_ms`, `end_ms`) for
+    what it heard and said, `response_started` and `response_complete` (with assembled `text` and
+    `cost_micros`) around each reply, and `tool_call` and `tool_cancel` when it wants a function run.
+    Each audio frame opens with a sixteen-byte little-endian header of a uint32 sample rate, a uint16
+    channel count, a uint16 header version, a uint32 generation and a uint32 chunk index, so a client
+    can drop audio from a reply that `response_complete` has already reported interrupted. Mid-stream it
+    takes `text` to inject a typed turn, `instructions` and `tools` to change either where the model
+    allows it, `frame` with an `image_url` for a model that sees, `tool_result` with `tool_call_id` and
+    `output` or `error`, and `interrupt` with an optional `played_ms` saying how much of the reply the
+    listener heard. What the routed model cannot do is refused with an `error` frame rather than
+    dropped. All four report failures as `error` frames and end with `closed`. Every `error` frame
+    contains `error` (the message), `code`, `error_type` and `doc_url`, as an HTTP request is refused. A
+    failed model is `model_failed` (`unavailable`). A failed database or network is `unavailable`
+    (`unavailable`). Any other failure of the router is `internal_error` (`internal`). A refusal about
+    money is `account_suspended` (`permission`) for any model. It is `insufficient_credits`,
+    `system_limit_reached` or `spend_limit_reached` (`payment_required`) for a model that costs money.
+    The router still serves a model that costs nothing. After a refusal about money, the socket closes
+    with 1008. A socket that closes on a failure sends the code of the failure as the close reason.
     A server-side caller is told what each unit cost and when its organization's credit runs low; an end
     user's device is told neither. A settled `transcript`, a `synthesis_complete` and a `complete` carry
     `cost_micros`, what that turn, utterance or response cost in millionths of a dollar. What is

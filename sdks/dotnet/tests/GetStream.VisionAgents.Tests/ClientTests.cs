@@ -17,8 +17,10 @@ public sealed class ClientTests
         await client.GetAsync<List<AgentConfig>>("/v1/agents/configs", cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.Only("GET", "/v1/agents/configs");
-        Assert.Equal("examples", seen.Headers["X-Customer-Id"]);
-        Assert.False(seen.Headers.ContainsKey("Authorization"));
+        Assert.False(seen.Headers.ContainsKey("X-Customer-Id"));
+        var claims = Fixtures.Claims(seen.Headers["Authorization"]);
+        Assert.Equal("server", claims.Text("kind"));
+        Assert.Equal("examples", claims.Text("app_id"));
         Assert.True(client.ServerSide);
     }
 
@@ -32,10 +34,11 @@ public sealed class ClientTests
         await client.GetAsync<List<AgentConfig>>("/v1/agents/configs", cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.Only("GET", "/v1/agents/configs");
-        Assert.Equal("key", seen.Headers["X-Api-Key"]);
-        Assert.Equal("server", seen.Headers["Stream-Auth-Type"]);
+        Assert.Equal("key", seen.Query["api_key"]);
+        Assert.False(seen.Headers.ContainsKey("X-Api-Key"));
+        Assert.False(seen.Headers.ContainsKey("Stream-Auth-Type"));
         var claims = Fixtures.Claims(seen.Headers["Authorization"]);
-        Assert.True(claims["server"]!.GetValue<bool>());
+        Assert.Equal("server", claims.Text("kind"));
         Assert.True(claims["exp"]!.GetValue<long>() > DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         Assert.True(client.ServerSide);
     }
@@ -52,7 +55,8 @@ public sealed class ClientTests
 
         var seen = router.Only("POST", "/v1/agents/sessions/query");
         Assert.Equal("Bearer user-token", seen.Headers["Authorization"]);
-        Assert.Equal("jwt", seen.Headers["Stream-Auth-Type"]);
+        Assert.Equal("key", seen.Query["api_key"]);
+        Assert.False(seen.Headers.ContainsKey("Stream-Auth-Type"));
         Assert.False(user.ServerSide);
     }
 
@@ -73,8 +77,9 @@ public sealed class ClientTests
         await client.GetAsync<List<AgentConfig>>("/v1/agents/configs", cancellationToken: TestContext.Current.CancellationToken);
 
         var seen = router.Only("GET", "/v1/agents/configs");
-        Assert.Equal("key", seen.Headers["api_key"]);
-        Assert.Equal("jwt", seen.Headers["stream-auth-type"]);
+        Assert.Equal("key", seen.Query["api_key"]);
+        Assert.False(seen.Headers.ContainsKey("stream-auth-type"));
+        Assert.Equal("authenticated", Fixtures.Claims(seen.Headers["Authorization"]).Text("kind"));
         Assert.Equal("ada", Fixtures.Claims(seen.Headers["Authorization"]).Text("user_id"));
     }
 
@@ -90,6 +95,20 @@ public sealed class ClientTests
         var backend = new Backend(new VisionAgentsOptions { ApiKey = "key", Token = "tok", UserId = "ada" });
 
         Assert.Equal(Backend.DefaultUrl, backend.Url);
+        Assert.Equal("https://accelerate.gcp.stream-io-api.com", backend.Url);
+        Assert.True(backend.Authenticate);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(Backend.DefaultUrl + "/")]
+    public void TheNearestHostedRouterIsAuthenticated(string? url)
+    {
+        var backend = new Backend(
+            new VisionAgentsOptions { Url = url, CustomerId = "acme", ApiKey = "key", ApiSecret = "secret" },
+            Env(new()));
+
+        Assert.Equal(Backend.DefaultUrl, backend.Url);
         Assert.True(backend.Authenticate);
     }
 
@@ -99,6 +118,26 @@ public sealed class ClientTests
         var backend = new Backend(new VisionAgentsOptions { Url = "http://router", CustomerId = "examples" });
 
         Assert.False(backend.Authenticate);
+    }
+
+    [Fact]
+    public void TheHostedRouterWithoutAKeyNamesTheVariable()
+    {
+        var refused = Assert.Throws<ConfigurationException>(() => new Backend(new VisionAgentsOptions(), Env(new())));
+
+        Assert.Equal("STREAM_API_KEY is not set: pass ApiKey or set the STREAM_API_KEY environment variable", refused.Message);
+    }
+
+    [Fact]
+    public void AKeyWithoutASecretNamesTheSecret()
+    {
+        var refused = Assert.Throws<ConfigurationException>(() =>
+            new Backend(new VisionAgentsOptions(), Env(new() { [Backend.ApiKeyEnv] = "key" })));
+
+        Assert.Equal(
+            "STREAM_API_SECRET is not set: pass ApiSecret or set the STREAM_API_SECRET environment variable, "
+            + "or pass a Token minted with ApiKey",
+            refused.Message);
     }
 
     [Fact]
@@ -261,6 +300,53 @@ public sealed class ClientTests
         await Assert.ThrowsAsync<ConfigurationException>(() =>
             client.AsUser("guest-1", "guest-token").ClaimGuestUserAsync("guest-1", "ada", TestContext.Current.CancellationToken));
         Assert.Empty(router.Requests);
+    }
+
+    [Fact]
+    public void CreateUserTokenSignsUserTeamAndCategoriesAndRefusesMisuse()
+    {
+        using var client = new VisionAgentsClient(new VisionAgentsOptions
+        {
+            Url = "http://127.0.0.1:8080",
+            ApiKey = "key",
+            ApiSecret = Fixtures.Secret,
+        });
+
+        var token = client.CreateUserToken("user-42", new UserTokenOptions
+        {
+            Team = "finance",
+            UsageCategories = ["b", "a", "b"],
+            Validity = TimeSpan.FromSeconds(60),
+        });
+        var parts = token.Split('.');
+        Assert.Equal(3, parts.Length);
+        var payload = JsonDocument.Parse(Base64UrlDecode(parts[1])).RootElement;
+        Assert.Equal("authenticated", payload.GetProperty("kind").GetString());
+        Assert.Equal("user-42", payload.GetProperty("user_id").GetString());
+        Assert.Equal("finance", payload.GetProperty("team").GetString());
+        Assert.Equal(["a", "b"], payload.GetProperty("usage_categories").EnumerateArray().Select(e => e.GetString()).ToArray());
+        Assert.Equal(60, payload.GetProperty("exp").GetInt64() - payload.GetProperty("iat").GetInt64());
+
+        var plain = client.CreateUserToken("jlahey");
+        var plainPayload = JsonDocument.Parse(Base64UrlDecode(plain.Split('.')[1])).RootElement;
+        Assert.Equal("authenticated", plainPayload.GetProperty("kind").GetString());
+        Assert.Equal("jlahey", plainPayload.GetProperty("user_id").GetString());
+        Assert.False(plainPayload.TryGetProperty("team", out _));
+        Assert.False(plainPayload.TryGetProperty("usage_categories", out _));
+        Assert.Equal(3600, plainPayload.GetProperty("exp").GetInt64() - plainPayload.GetProperty("iat").GetInt64());
+
+        Assert.Throws<ConfigurationException>(() => client.AsUser("user-42", token).CreateUserToken("other"));
+        Assert.Throws<ConfigurationException>(() => client.CreateUserToken(""));
+        Assert.Throws<ConfigurationException>(() => client.CreateUserToken("ada", new UserTokenOptions { Validity = TimeSpan.Zero }));
+        Assert.Throws<ConfigurationException>(() => client.CreateUserToken("ada", new UserTokenOptions { Team = "fin:ance" }));
+        Assert.Throws<ConfigurationException>(() => client.CreateUserToken("ada", new UserTokenOptions { UsageCategories = ["TEAM:finance"] }));
+    }
+
+    private static byte[] Base64UrlDecode(string segment)
+    {
+        var padded = segment.Replace('-', '+').Replace('_', '/');
+        padded += (padded.Length % 4) switch { 2 => "==", 3 => "=", _ => "" };
+        return Convert.FromBase64String(padded);
     }
 
     [Fact]
@@ -555,6 +641,40 @@ public sealed class ClientTests
     }
 
     [Fact]
+    public async Task ASessionsMetricsAreReadBackByItsId()
+    {
+        await using var router = await CallReads();
+        using var client = Fixtures.Client(router);
+        var sessions = client.Agent("docs").Sessions;
+        var cancel = TestContext.Current.CancellationToken;
+
+        var tokens = await sessions.TokensAsync("session-1", cancel);
+        var timeline = await sessions.TimelineAsync("session-1", cancel);
+        var decisions = await sessions.DecisionsAsync("session-1", cancel);
+
+        Assert.Equal((1200L, 800L, 200L), (tokens.InputTokens, tokens.CachedInputTokens, tokens.InputParts.ToolDefinitions));
+        Assert.Equal("gpt-5-mini", Assert.Single(tokens.Models).Model);
+        Assert.Equal(2, timeline.Count);
+        Assert.Equal(("and on sundays", 910.0), (timeline[1].Heard, timeline[1].RoundtripMs));
+        Assert.Equal("ignore", Assert.Single(decisions).Kind);
+    }
+
+    [Fact]
+    public async Task ASessionsMetricsOfAnUnknownSessionAreRefused()
+    {
+        await using var router = await CallReads();
+        using var client = Fixtures.Client(router);
+        var sessions = client.Agent("docs").Sessions;
+        var cancel = TestContext.Current.CancellationToken;
+
+        var tokens = await Assert.ThrowsAsync<RouterException>(() => sessions.TokensAsync("someone-elses", cancel));
+        var timeline = await Assert.ThrowsAsync<RouterException>(() => sessions.TimelineAsync("someone-elses", cancel));
+        var decisions = await Assert.ThrowsAsync<RouterException>(() => sessions.DecisionsAsync("someone-elses", cancel));
+
+        Assert.Equal(["session_not_found", "call_not_found", "call_not_found"], new[] { tokens.Code, timeline.Code, decisions.Code });
+    }
+
+    [Fact]
     public async Task SimulationsAreWrittenRunAndReadBack()
     {
         await using var router = await TestRouter.StartAsync();
@@ -738,6 +858,38 @@ public sealed class ClientTests
     /// <summary>Every session query the router was sent, each as the JSON it arrived as.</summary>
     private static List<string> Queries(TestRouter router) =>
         [.. router.To("POST", "/v1/agents/sessions/query").Select(seen => seen.Body!.ToJsonString())];
+
+    /// <summary>
+    /// A router answering a call's three reads for <c>session-1</c> alone, each with its own
+    /// shape, so a read of the wrong session, or of the wrong one of the three, is seen.
+    /// </summary>
+    private static async Task<TestRouter> CallReads()
+    {
+        var router = await TestRouter.StartAsync();
+        router.On("GET", "/v1/agents/sessions/*", 404, Fixtures.Failure("not_found", "session_not_found", "unknown session"));
+        router.On("GET", "/v1/agents/calls/*", 404, Fixtures.Failure("not_found", "call_not_found", "unknown call"));
+        router.On("GET", "/v1/agents/sessions/session-1/tokens", 200, new
+        {
+            input_tokens = 1200,
+            cached_input_tokens = 800,
+            output_tokens = 90,
+            cost_micros = 4100,
+            requests = 3,
+            input_parts = new { instructions = 700, messages = 300, tool_definitions = 200, tool_use = 0, images = 0, video = 0 },
+            models = new[] { new { modality = "llm", provider = "openai", model = "gpt-5-mini", input_tokens = 1200 } },
+            cost_sources = Array.Empty<object>(),
+        });
+        router.On("GET", "/v1/agents/calls/session-1/timeline", 200, new[]
+        {
+            new { turn_id = "t1", started_at = "2026-11-17T10:00:00Z", heard = "what time do you open", roundtrip_ms = 640.0 },
+            new { turn_id = "t2", started_at = "2026-11-17T10:00:05Z", heard = "and on sundays", roundtrip_ms = 910.0 },
+        });
+        router.On("GET", "/v1/agents/calls/session-1/events", 200, new[]
+        {
+            new { kind = "ignore", reason = "not meant for the agent", at = "2026-11-17T10:00:03Z" },
+        });
+        return router;
+    }
 
     private static object Page(bool hasMore = false, string? next = null, params object[] items) =>
         new { items, has_more = hasMore, next_cursor = next };

@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 
 use crate::error::{Error, Result};
+use crate::logging::Logging;
 
 pub const URL_ENV: &str = "STREAM_ACCELERATION_URL";
 /// Holds this SDK to the hosted router in one region, such as `us-east4`.
@@ -16,16 +17,19 @@ pub const API_KEY_ENV: &str = "STREAM_API_KEY";
 pub const API_SECRET_ENV: &str = "STREAM_API_SECRET";
 pub const AUTHENTICATE_ENV: &str = "STREAM_ACCELERATION_AUTHENTICATE";
 
-/// Stream's hosted router, which is where a client goes when nothing says otherwise.
-pub const DEFAULT_URL: &str = "https://accelerate-us-east4.gcp.stream-io-api.com";
+/// Stream's hosted router in the nearest healthy region, which is where a client goes when
+/// nothing says otherwise.
+pub const DEFAULT_URL: &str = "https://accelerate.gcp.stream-io-api.com";
 
 /// How long a token minted here lasts. Short, because one is minted per request.
 pub const TOKEN_VALIDITY_SECONDS: u64 = 60 * 60;
 
-/// Where a caller the proxy is not in front of names its usage categories, its team among
-/// them as `team:<name>`, joined with commas. Behind the proxy they are claims on the token,
-/// and the proxy deletes the header.
-pub const USAGE_CATEGORIES_HEADER: &str = "X-Stream-Usage-Categories";
+/// WebSocket subprotocol negotiated with the router.
+pub const WS_PROTOCOL: &str = "stream-agents.v1";
+/// WebSocket subprotocol prefix carrying the JWT.
+pub const WS_AUTH_PROTOCOL_PREFIX: &str = "stream-auth.";
+/// Query parameter carrying the public API key.
+pub const API_KEY_PARAM: &str = "api_key";
 
 /// A team is a usage category of its own, `team:<name>`, which is why a team's name is
 /// shorter than a category's and has no `:`.
@@ -127,9 +131,12 @@ fn is_region(name: &str) -> bool {
     lowercase(area) && lowercase(place) && place.len() < rest.len()
 }
 
-/// Whether `url` is the hosted router in some region, which is always behind the
+/// Whether `url` is the hosted router, nearest or in some region, which is always behind the
 /// proxy.
 fn hosted(url: &str) -> bool {
+    if url == DEFAULT_URL {
+        return true;
+    }
     url.strip_prefix("https://accelerate-")
         .and_then(|rest| rest.strip_suffix(".gcp.stream-io-api.com"))
         .is_some_and(is_region)
@@ -163,11 +170,11 @@ pub struct ClientOptions {
     pub api_secret: Option<String>,
     /// A token minted for `user_id` to hold, in place of the secret.
     pub token: Option<String>,
-    /// The end user this client acts for. With a secret it is sent as `X-Stream-User-Id`, so
+    /// The end user this client acts for. With a secret the token names this user, so
     /// the sessions opened belong to that user and their own device can reach them.
     pub user_id: Option<String>,
-    /// Whether the router is reached through Stream's authenticating proxy, which wants the
-    /// credential spelled its own way. On for the hosted router, in any region; anywhere else
+    /// Whether the router is reached through Stream's authenticating proxy, which wants the key
+    /// as `?api_key=` and a signed token. On for the hosted router, in any region; anywhere else
     /// it falls back to `STREAM_ACCELERATION_AUTHENTICATE`.
     pub authenticate: Option<bool>,
     /// The customer's team this client's work is counted against, its spend limits included,
@@ -177,12 +184,14 @@ pub struct ClientOptions {
     /// `project:onboarding`: at most 10 together with the team, each 1 to 64 characters of
     /// A-Z, a-z, 0-9, `_`, `.`, `:` and `-`, and none starting `team:`. Kept sorted, each once.
     ///
-    /// The team and the categories are signed into every token minted here, and sent in
-    /// `X-Stream-Usage-Categories` to a router with no proxy in front of it. A token handed in
+    /// The team and the categories are signed into every token minted here. A token handed in
     /// carries whatever it was signed with, so neither can be set beside one.
     pub usage_categories: Vec<String>,
     /// The HTTP client to send with, for a caller that wants its own proxy or timeouts.
     pub http: Option<reqwest::Client>,
+    /// Where the client logs what its workers do: standard error unless set otherwise, and
+    /// nothing with [`Logging::Off`].
+    pub logging: Logging,
 }
 
 #[derive(Debug, Clone)]
@@ -252,9 +261,16 @@ impl Backend {
             .unwrap_or_else(|| flag(env(AUTHENTICATE_ENV)) || hosted(&url));
 
         if authenticate && api_key.is_empty() {
-            return Err(Error::configuration(format!(
-                "a router behind the proxy is reached with a credential; pass api_key or set {API_KEY_ENV}"
-            )));
+            let unread = options.api_key.is_none() && options.customer_id.is_some();
+            return Err(Error::configuration(
+                if unread && env(API_KEY_ENV).is_some() {
+                    format!("{API_KEY_ENV} is not read when customer_id is passed: pass api_key")
+                } else {
+                    format!(
+                        "{API_KEY_ENV} is not set: pass api_key or set the {API_KEY_ENV} environment variable"
+                    )
+                },
+            ));
         }
         if api_key.is_empty() && customer_id.is_empty() {
             return Err(Error::configuration(format!(
@@ -263,9 +279,10 @@ impl Backend {
             )));
         }
         if !api_key.is_empty() && api_secret.is_empty() && token.is_empty() {
-            return Err(Error::configuration(
-                "api_key needs the secret it belongs to, or a token minted with it",
-            ));
+            return Err(Error::configuration(format!(
+                "{API_SECRET_ENV} is not set: pass api_secret or set the {API_SECRET_ENV} environment \
+                 variable, or pass a token minted with api_key"
+            )));
         }
         let team = options.team.clone().filter(|team| !team.is_empty());
         let usage_categories = checked_categories(team.as_deref(), &options.usage_categories)?;
@@ -295,23 +312,10 @@ impl Backend {
         !self.api_secret.is_empty() || (self.api_key.is_empty() && !self.customer_id.is_empty())
     }
 
-    /// What every request and socket handshake carries.
-    ///
-    /// Minted per call, so a client left idle longer than a token lasts does not wake up
-    /// holding an expired one. A server socket sends headers rather than the query string a
-    /// browser has to use.
+    /// What every request and socket handshake carries (`Authorization: Bearer <jwt>`).
     pub fn headers(&self) -> Result<Vec<(&'static str, String)>> {
-        let mut headers = self.credentials()?;
-        if !self.acting_for.is_empty() {
-            headers.push(("X-Stream-User-Id", self.acting_for.clone()));
-        }
-        if !self.authenticate && (self.team.is_some() || !self.usage_categories.is_empty()) {
-            let mut named = self.usage_categories.clone();
-            named.extend(self.team.iter().map(|team| format!("{TEAM_PREFIX}{team}")));
-            named.sort();
-            headers.push((USAGE_CATEGORIES_HEADER, named.join(",")));
-        }
-        Ok(headers)
+        let token = self.request_token()?;
+        Ok(vec![("Authorization", format!("Bearer {token}"))])
     }
 
     /// `claims` with this client's team and usage categories, for a token signed here.
@@ -319,66 +323,61 @@ impl Backend {
         with_usage(claims, self.team.as_deref(), &self.usage_categories)
     }
 
-    fn credentials(&self) -> Result<Vec<(&'static str, String)>> {
+    /// The JWT sent in `Authorization: Bearer <jwt>` (HTTP) and `Sec-WebSocket-Protocol` (WS).
+    pub fn request_token(&self) -> Result<String> {
         if self.api_key.is_empty() {
-            return Ok(vec![("X-Customer-Id", self.customer_id.clone())]);
+            let mut claims = self.user_claims();
+            claims["app_id"] = json!(self.customer_id);
+            return Ok(unsigned(self.claimed(claims)));
         }
 
-        if self.authenticate {
-            // `jwt` whoever the token is for: the proxy works out the caller from the token it
-            // verified, and refuses a request that claims `server` for itself.
-            return Ok(vec![
-                ("api_key", self.api_key.clone()),
-                ("stream-auth-type", "jwt".into()),
-                ("Authorization", format!("Bearer {}", self.proxy_token()?)),
-            ]);
-        }
-
-        let mut headers = vec![("X-Api-Key", self.api_key.clone())];
-        if !self.api_secret.is_empty() {
-            headers.push((
-                "Authorization",
-                format!(
-                    "Bearer {}",
-                    sign(self.claimed(json!({"server": true})), &self.api_secret)?
-                ),
-            ));
-            headers.push(("Stream-Auth-Type", "server".into()));
-            if !self.user_id.is_empty() {
-                headers.push(("X-Stream-User-Id", self.user_id.clone()));
-            }
-            return Ok(headers);
-        }
-        headers.push(("Authorization", format!("Bearer {}", self.token)));
-        headers.push(("Stream-Auth-Type", "jwt".into()));
-        Ok(headers)
-    }
-
-    /// The WebSocket URL for a path on the router.
-    pub fn socket_url(&self, path: &str) -> String {
-        if let Some(rest) = self.url.strip_prefix("https://") {
-            return format!("wss://{rest}{path}");
-        }
-        if let Some(rest) = self.url.strip_prefix("http://") {
-            return format!("ws://{rest}{path}");
-        }
-        format!("{}{path}", self.url)
-    }
-
-    /// The token the proxy is given, which names a user where there is one: the proxy has
-    /// no header to read a backend's choice of user from.
-    fn proxy_token(&self) -> Result<String> {
         if !self.token.is_empty() {
             return Ok(self.token.clone());
         }
-        if !self.user_id.is_empty() {
-            return sign(
-                self.claimed(json!({"user_id": self.user_id})),
-                &self.api_secret,
-            );
-        }
-        sign(self.claimed(json!({"server": true})), &self.api_secret)
+
+        sign(self.claimed(self.user_claims()), &self.api_secret)
     }
+
+    /// The kind and user a request is made as: the app acting for a user is a server naming the
+    /// user, a backend built for a user is that user, and neither is the app. The router hands
+    /// an end user's message to the app's dispatch worker and answers a server's with the model.
+    fn user_claims(&self) -> Value {
+        if !self.acting_for.is_empty() {
+            json!({"kind": "server", "user_id": self.acting_for})
+        } else if !self.user_id.is_empty() {
+            json!({"kind": "authenticated", "user_id": self.user_id})
+        } else {
+            json!({"kind": "server"})
+        }
+    }
+
+    /// The WebSocket URL for a path on the router, including `?api_key=` when using an API key.
+    pub fn socket_url(&self, path: &str) -> String {
+        let base = if let Some(rest) = self.url.strip_prefix("https://") {
+            format!("wss://{rest}{path}")
+        } else if let Some(rest) = self.url.strip_prefix("http://") {
+            format!("ws://{rest}{path}")
+        } else {
+            format!("{}{path}", self.url)
+        };
+        if self.api_key.is_empty() {
+            return base;
+        }
+        let sep = if base.contains('?') { '&' } else { '?' };
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair(API_KEY_PARAM, &self.api_key)
+            .finish();
+        format!("{base}{sep}{encoded}")
+    }
+}
+
+/// Builds an unsigned noauth JWT with `alg` unset (`{"typ":"JWT"}`) and an empty signature.
+pub fn unsigned(claims: Value) -> String {
+    format!(
+        "{}.{}.",
+        URL_SAFE_NO_PAD.encode(br#"{"typ":"JWT"}"#),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    )
 }
 
 /// Signs a Stream token, HS256, valid for [`TOKEN_VALIDITY_SECONDS`].
@@ -451,6 +450,23 @@ mod tests {
         (API_KEY_ENV, "ntv9"),
         (API_SECRET_ENV, "shh"),
     ];
+
+    #[test]
+    fn the_nearest_hosted_router_is_authenticated() {
+        for url in [None, Some(format!("{DEFAULT_URL}/"))] {
+            let backend = Backend::with_env(
+                &ClientOptions {
+                    url,
+                    ..Default::default()
+                },
+                environment(&CREDENTIAL),
+            )
+            .unwrap();
+
+            assert_eq!(backend.url, "https://accelerate.gcp.stream-io-api.com");
+            assert!(backend.authenticate);
+        }
+    }
 
     #[test]
     fn a_region_is_the_hosted_router_there() {

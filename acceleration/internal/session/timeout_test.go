@@ -17,7 +17,7 @@ const testTimeout = 50 * time.Millisecond
 
 func (s *SessionSuite) timedOut(created *Session) {
 	s.eventually(func() bool {
-		return created.State() == Ended && !s.manager.Running(created.ID())
+		return created.State() == Ended && !s.manager.Running(created.Spec().CustomerID, created.ID())
 	}, "the session did not end at its timeout")
 	_, found := s.manager.Get(created.ID(), OwnerOf(created.Spec()))
 	s.False(found, "an ended session is still found")
@@ -28,19 +28,19 @@ func (s *SessionSuite) timedOut(created *Session) {
 func (s *SessionSuite) outlives(created *Session) {
 	time.Sleep(3 * testTimeout)
 	s.Equal(Live, created.State())
-	s.True(s.manager.Running(created.ID()), "the session was taken off")
+	s.True(s.manager.Running(created.Spec().CustomerID, created.ID()), "the session was taken off")
 }
 
 func (s *SessionSuite) TestASessionWithoutATimeoutKeepsRunning() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	s.outlives(created)
 }
 
 func (s *SessionSuite) TestASessionEndsWhenItsTimeoutIsReached() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	set := time.Now()
 	created.SetTimeout(testTimeout, TimeoutHangup)
@@ -52,7 +52,7 @@ func (s *SessionSuite) TestASessionEndsWhenItsTimeoutIsReached() {
 
 func (s *SessionSuite) TestSettingTheTimeoutAgainMovesTheMoment() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	created.SetTimeout(testTimeout, TimeoutHangup)
 	time.Sleep(testTimeout / 2)
@@ -65,7 +65,7 @@ func (s *SessionSuite) TestSettingTheTimeoutAgainMovesTheMoment() {
 
 func (s *SessionSuite) TestClearingTheTimeoutKeepsTheSessionRunning() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	created.SetTimeout(testTimeout, TimeoutHangup)
 	created.ClearTimeout()
@@ -75,7 +75,7 @@ func (s *SessionSuite) TestClearingTheTimeoutKeepsTheSessionRunning() {
 
 func (s *SessionSuite) TestAZeroTimeoutEndsTheSessionNow() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	created.SetTimeout(0, TimeoutHangup)
 
@@ -87,7 +87,7 @@ func (s *SessionSuite) TestATimeoutEndsTheSessionWithAnInterrupt() {
 	// way a stop does (finishWithin).
 	s.gated = newGatedLLM()
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	s.says(created, "hello")
 	select {
 	case <-s.gated.entered:
@@ -130,7 +130,8 @@ func (s *SessionSuite) TestAReopenedSessionIsNotEndedByTheOldTimeout() {
 	old := s.commands()
 	s.Require().NoError(old.Close())
 
-	reopened, err := s.manager.Create(s.ctx, Spec{
+	reopened, err := s.manager.Create(s.ctx, Spec{Origin: OriginBackend,
+
 		ID:                  old.ID(),
 		CustomerID:          "acme",
 		Text:                true,
@@ -147,9 +148,9 @@ func (s *SessionSuite) TestAReopenedSessionIsNotEndedByTheOldTimeout() {
 	old.end(TimeoutHangup)
 
 	s.Equal(Live, reopened.State())
-	s.True(s.manager.Running(reopened.ID()), "the reopened session was taken off")
+	s.True(s.manager.Running(reopened.Spec().CustomerID, reopened.ID()), "the reopened session was taken off")
 	if claims {
-		address, err := s.directory.Node(s.ctx, reopened.ID())
+		address, err := s.directory.Node(s.ctx, reopened.Spec().CustomerID, reopened.ID())
 		s.Require().NoError(err)
 		s.Equal("node-a:1", address, "the reopened session's claim was released")
 	}
@@ -158,7 +159,7 @@ func (s *SessionSuite) TestAReopenedSessionIsNotEndedByTheOldTimeout() {
 func (s *SessionSuite) TestATimeoutDuringStopOrShutdownIsHarmless() {
 	s.manages()
 	for range 5 {
-		created := s.joins(Spec{})
+		created := s.joins(Spec{Origin: OriginBackend})
 		var stopped sync.WaitGroup
 		stopped.Go(func() { created.SetTimeout(0, TimeoutHangup) })
 		stopped.Go(func() {
@@ -169,7 +170,7 @@ func (s *SessionSuite) TestATimeoutDuringStopOrShutdownIsHarmless() {
 		s.timedOut(created)
 	}
 
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	created.SetTimeout(0, TimeoutHangup)
 	s.Require().NoError(s.manager.Shutdown())
 	s.Equal(Ended, created.State())
@@ -178,7 +179,7 @@ func (s *SessionSuite) TestATimeoutDuringStopOrShutdownIsHarmless() {
 
 func (s *SessionSuite) TestTimeoutCallsOnAnEndedSessionDoNothing() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 	ended := make(chan struct{}, 4)
 	created.mu.Lock()
 	created.end = func(EndReason) { ended <- struct{}{} }
@@ -190,11 +191,15 @@ func (s *SessionSuite) TestTimeoutCallsOnAnEndedSessionDoNothing() {
 	closed := make(chan error, 1)
 	go func() { closed <- created.Close() }()
 	s.eventually(func() bool {
-		created.mu.Lock()
-		defer created.mu.Unlock()
-		return created.closing
+		return created.State() == Closing
 	}, "the session never started closing")
 	created.SetTimeout(0, TimeoutHangup)
+	created.mu.Lock()
+	armedWhileClosing := created.timeout != nil
+	created.mu.Unlock()
+	s.False(armedWhileClosing, "SetTimeout while closing must not arm a timer")
+	s.False(created.endsFor(EndVoicemail), "endsFor while closing must return false")
+	s.Empty(created.EndReason())
 	edge.holdSpeech(false)
 	s.Require().NoError(<-closed)
 
@@ -210,7 +215,7 @@ func (s *SessionSuite) TestTimeoutCallsOnAnEndedSessionDoNothing() {
 
 func (s *SessionSuite) TestATimeoutClearedDuringAVoiceChangeDoesNotEndTheSession() {
 	s.manages()
-	created := s.joins(Spec{})
+	created := s.joins(Spec{Origin: OriginBackend})
 
 	// Stands in for StopVoice clearing the timeout while the timer that fired waits on it.
 	created.commandMu.Lock()

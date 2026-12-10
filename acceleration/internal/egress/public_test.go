@@ -1,8 +1,11 @@
 package egress
 
 import (
+	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/csv"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -17,6 +20,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/suite"
+	"golang.org/x/net/http2"
 )
 
 type EgressSuite struct {
@@ -174,6 +178,83 @@ func (s *EgressSuite) TestAHostNameIsCheckedAfterResolution() {
 	s.ErrorContains(err, "resolved to a non-public address")
 }
 
+// An address check is ErrNoPublicAddress whatever it found, so a caller can name the cause
+// without telling a name that does not resolve from one that resolves to a private address.
+func (s *EgressSuite) TestAHostWithNoPublicAddressIsErrNoPublicAddress() {
+	policy := policy{resolver: &answers{byHost: map[string][]string{"redis.example.com": {"10.0.0.7"}}}}
+	for _, raw := range []string{"https://10.0.0.7/mcp", "https://redis.example.com/mcp", "https://unknown.example.com/mcp"} {
+		s.ErrorIsf(policy.validate(s.T().Context(), raw), ErrNoPublicAddress, "%s should have no public address", raw)
+	}
+}
+
+// A URL whose shape is refused is not ErrNoPublicAddress: its host was never looked at.
+func (s *EgressSuite) TestARefusedShapeIsNotErrNoPublicAddress() {
+	policy := policy{resolver: publicAnswers()}
+	for _, raw := range []string{"https://8.8.8.8/mcp?x=1", "https://8.8.8.8/mcp#top", "https://user@8.8.8.8/mcp",
+		"http://8.8.8.8/mcp", "https://8.8.8.8:0/mcp", "https://127.1/mcp"} {
+		err := policy.validate(s.T().Context(), raw)
+		s.Errorf(err, "%s should be refused", raw)
+		s.NotErrorIsf(err, ErrNoPublicAddress, "%s is refused for its shape", raw)
+	}
+}
+
+func (s *EgressSuite) TestAPublicPageMayBeHTTPAndCarryAQueryOrFragment() {
+	policy := policy{resolver: publicAnswers()}
+	for _, raw := range []string{
+		"http://api.example.com/pricing?plan=pro",
+		"https://api.example.com/docs#limits",
+		"http://8.8.8.8:8080/pricing",
+		"https://[2606:4700:4700::1111]/pricing",
+	} {
+		s.NoErrorf(policy.validatePage(s.T().Context(), raw), "%s should pass", raw)
+	}
+}
+
+func (s *EgressSuite) TestAPageOnAPrivateLoopbackOrMetadataAddressIsRefused() {
+	s.requirePageRefused(
+		"http://169.254.169.254/latest/meta-data/",
+		"http://[fd00:ec2::254]/latest/meta-data/",
+		"http://127.0.0.1:6379/",
+		"http://[::1]:8080/",
+		"http://10.0.0.5/admin",
+		"http://[::ffff:169.254.169.254]/",
+	)
+}
+
+func (s *EgressSuite) TestAPageOnADecimalOrHexHostIsRefused() {
+	s.requirePageRefused("http://2130706433/", "http://0xa9fea9fe/", "http://0x7f.0.0.1/", "http://127.1/")
+}
+
+func (s *EgressSuite) TestAPageWithUserinfoOrAnotherSchemeIsRefused() {
+	s.requirePageRefused(
+		"http://8.8.8.8@169.254.169.254/",
+		"https://user:password@8.8.8.8/",
+		"file:///etc/passwd",
+		"gopher://8.8.8.8/",
+		"http:///pricing",
+	)
+}
+
+// A name is checked by what it resolves to, so a single-label service name or a public-looking
+// one that answers with a private address is refused.
+func (s *EgressSuite) TestAPageWhoseNameResolvesToAPrivateAddressIsRefused() {
+	policy := policy{resolver: &answers{byHost: map[string][]string{
+		"redis":                    {"10.0.0.7"},
+		"metadata.google.internal": {"169.254.169.254"},
+		"rebinds.example.com":      {"127.0.0.1"},
+		"unique-local.example.com": {"fd00::1"},
+	}}}
+	for _, raw := range []string{
+		"http://redis:6379/",
+		"http://metadata.google.internal/computeMetadata/v1/",
+		"https://rebinds.example.com/pricing",
+		"https://unique-local.example.com/pricing",
+		"http://unknown/",
+	} {
+		s.Errorf(policy.validatePage(s.T().Context(), raw), "%s should be refused", raw)
+	}
+}
+
 func (s *EgressSuite) TestTheClientRefusesToConnectToALoopbackServer() {
 	var hits atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
@@ -249,6 +330,54 @@ func (s *EgressSuite) TestTheClientRefusesPlainHTTPBeforeTheWrapperRuns() {
 	s.ErrorContains(err, "only HTTPS")
 	s.Zero(wrapped.Load())
 	s.Zero(hits.Load())
+}
+
+// A response whose headers pass the 1 MiB cap is refused before any body is read, on HTTP/1.1 and HTTP/2, on the
+// pooled and the unpooled route, and one well within it still goes through. The sizes are fixed, not the
+// constant, so raising the cap to net/http's 10 MiB default fails them.
+func (s *EgressSuite) TestResponseHeadersPastTheCapAreRefusedAndOnesWithinItPass() {
+	for _, http2 := range []bool{false, true} {
+		for _, unpooled := range []bool{false, true} {
+			for name, size := range map[string]int{"within": 512 << 10, "past": 2 << 20} {
+				s.Run(fmt.Sprintf("http2=%t unpooled=%t %s", http2, unpooled, name), func() {
+					// The handler holds its body back until the test lets it go, so a call that returns
+					// first was decided on the headers alone.
+					release := make(chan struct{})
+					var releaseOnce sync.Once
+					open := func() { releaseOnce.Do(func() { close(release) }) }
+					server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("X-Filler", strings.Repeat("a", size))
+						w.WriteHeader(http.StatusOK)
+						w.(http.Flusher).Flush()
+						<-release
+						_, _ = io.WriteString(w, "ok")
+					}))
+					server.EnableHTTP2 = http2
+					server.StartTLS()
+					defer server.Close()
+					defer open() // runs before server.Close, which waits for the handler
+					policy := testPolicy(server, publicAnswers())
+					policy.unpooled = unpooled
+
+					// A POST is what the unpooled route carries on its own transport.
+					response, err := policy.client(5*time.Second, nil).Post("https://api.example.com/mcp", "text/plain", strings.NewReader("x"))
+
+					if name == "within" {
+						open()
+						s.Require().NoError(err)
+						defer response.Body.Close()
+						body, err := io.ReadAll(response.Body)
+						s.Require().NoError(err)
+						s.Equal("ok", string(body))
+						return
+					}
+					// HTTP/2 answers with the HPACK decoder's error once the header list passes the cap.
+					s.Regexp("response headers exceeded|COMPRESSION_ERROR", err)
+					s.Nil(response)
+				})
+			}
+		}
+	}
 }
 
 func (s *EgressSuite) TestTheClientFollowsARedirectWithinTheOrigin() {
@@ -421,6 +550,373 @@ func (s *EgressSuite) TestCloseIdleConnectionsClosesThemThroughAWrapper() {
 	s.Eventually(func() bool { return closed.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
 }
 
+// An HTTP/1.1 origin may close a connection it kept alive just as the client sends its next request on it. Go
+// sends a GET again on a new connection, but not a POST, whose body it cannot send twice; so a POST never rides a
+// connection that has carried a request before.
+func (s *EgressSuite) TestAPostNeverRidesAConnectionTheOriginMayBeClosing() {
+	origin := s.startOrigin(closeAtReuse, 0, false)
+	defer origin.close()
+	client := unpooledPolicy(origin.server).client(5*time.Second, nil)
+	_, err := s.send(client, http.MethodPost, strings.NewReader(`{"id":1}`))
+	s.Require().NoError(err)
+
+	status, err := s.send(client, http.MethodPost, strings.NewReader(`{"id":2}`))
+
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, status)
+	s.Equal(int32(2), origin.read.Load())
+}
+
+// Go itself sends a GET again when the connection it reused turns out closed, so GETs keep sharing connections.
+func (s *EgressSuite) TestAGetOnAConnectionTheOriginClosesIsSentAgainByGo() {
+	origin := s.startOrigin(closeAtReuse, 0, false)
+	defer origin.close()
+	client := unpooledPolicy(origin.server).client(5*time.Second, nil)
+	_, err := s.send(client, http.MethodGet, nil)
+	s.Require().NoError(err)
+
+	status, err := s.send(client, http.MethodGet, nil)
+
+	s.Require().NoError(err)
+	s.Equal(http.StatusOK, status)
+	s.Equal(int32(2), origin.read.Load())
+	s.Equal(int32(2), origin.conns.Load())
+}
+
+// A POST the origin read and then dropped without an answer may have been applied, so it is never sent again.
+func (s *EgressSuite) TestAPostTheOriginReadAndDroppedIsNotSentAgain() {
+	origin := s.startOrigin(0, dropAfterRead, false)
+	defer origin.close()
+	client := unpooledPolicy(origin.server).client(5*time.Second, nil)
+	_, err := s.send(client, http.MethodGet, nil)
+	s.Require().NoError(err)
+
+	_, err = s.send(client, http.MethodPost, strings.NewReader(`{"id":1}`))
+
+	s.Require().Error(err)
+	s.Equal(int32(2), origin.read.Load(), "the GET, and the POST once")
+}
+
+// GETs to an HTTP/1.1 origin share one connection.
+func (s *EgressSuite) TestGetsShareOneConnection() {
+	origin := s.startOrigin(0, 0, false)
+	defer origin.close()
+	client := unpooledPolicy(origin.server).client(5*time.Second, nil)
+
+	for range 3 {
+		_, err := s.send(client, http.MethodGet, nil)
+		s.Require().NoError(err)
+	}
+
+	s.Equal(int32(1), origin.conns.Load())
+}
+
+// Go sends again what it can replay, so those requests keep sharing a connection.
+func (s *EgressSuite) TestRequestsGoCanSendAgainShareAConnection() {
+	for _, method := range []string{"", http.MethodHead, http.MethodOptions, http.MethodTrace} {
+		s.True(s.reusesAConnection(&http.Request{Method: method, Header: http.Header{}}), "method %q", method)
+	}
+	s.True(s.reusesAConnection(&http.Request{Method: http.MethodGet, Header: http.Header{}, Body: http.NoBody}), "no body")
+	for _, key := range []string{"Idempotency-Key", "X-Idempotency-Key"} {
+		request := &http.Request{Method: http.MethodPost, Header: http.Header{key: {"k"}}}
+		request.Body, request.GetBody = io.NopCloser(strings.NewReader("{}")), func() (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader("{}")), nil
+		}
+		s.True(s.reusesAConnection(request), key)
+	}
+}
+
+// Go sends nothing again whose body it cannot send twice, such as the body the sandbox proxy forwards.
+func (s *EgressSuite) TestARequestWithABodyGoCannotSendTwiceRidesANewConnection() {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		request := &http.Request{Method: method, Header: http.Header{"Idempotency-Key": {"k"}}}
+		request.Body = io.NopCloser(strings.NewReader("{}"))
+		s.False(s.reusesAConnection(request), method)
+	}
+}
+
+// The sandbox proxy gives a body it keeps in memory a GetBody (AI-3463), so Go can send it again after an HTTP/2
+// GOAWAY. A POST is still one Go does not send twice on HTTP/1.1, so it still rides a new connection, as on base
+// 18962cc3e.
+func (s *EgressSuite) TestAPostWithAGetBodyStillRidesANewConnection() {
+	request := &http.Request{Method: http.MethodPost, Header: http.Header{}}
+	request.Body, request.GetBody = io.NopCloser(strings.NewReader("{}")), func() (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("{}")), nil
+	}
+	s.False(s.reusesAConnection(request))
+}
+
+// onlyReader hides a body's type from net/http, which then gives the request no GetBody of its own.
+type onlyReader struct{ io.Reader }
+
+// goAwayThenServe is an HTTP/2 origin whose first connection answers the first DATA frame of a request body that
+// goes on with GOAWAY(last stream 0, NO_ERROR): it processed nothing, RFC 9113 section 6.8. Its later connections
+// answer 200 and count the bodies they read whole.
+func (s *EgressSuite) goAwayThenServe() (conns, processed *atomic.Int32, client *http.Client) {
+	cert := httptest.NewUnstartedServer(http.NotFoundHandler())
+	cert.EnableHTTP2 = true
+	cert.StartTLS()
+	s.T().Cleanup(cert.Close)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{NextProtos: []string{http2.NextProtoTLS}, Certificates: cert.TLS.Certificates})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = listener.Close() })
+	conns, processed = new(atomic.Int32), new(atomic.Int32)
+	server := &http2.Server{}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			first := conns.Add(1) == 1
+			go func() {
+				defer conn.Close()
+				if conn.(*tls.Conn).Handshake() != nil {
+					return
+				}
+				if !first {
+					server.ServeConn(conn, &http2.ServeConnOpts{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if _, err := io.Copy(io.Discard, r.Body); err == nil {
+							processed.Add(1)
+						}
+						_, _ = io.WriteString(w, "processed")
+					})})
+					return
+				}
+				preface := make([]byte, len(http2.ClientPreface))
+				if _, err := io.ReadFull(conn, preface); err != nil {
+					return
+				}
+				framer := http2.NewFramer(conn, conn)
+				if framer.WriteSettings() != nil {
+					return
+				}
+				sent := false
+				for {
+					frame, err := framer.ReadFrame()
+					if err != nil {
+						return
+					}
+					switch frame := frame.(type) {
+					case *http2.SettingsFrame:
+						if !frame.IsAck() && framer.WriteSettingsAck() != nil {
+							return
+						}
+					case *http2.DataFrame:
+						if !sent && !frame.StreamEnded() {
+							sent = true
+							if framer.WriteGoAway(0, http2.ErrCodeNo, nil) != nil {
+								return
+							}
+						}
+					}
+				}
+			}()
+		}
+	}()
+	policy := unpooledPolicy(cert)
+	policy.dial = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, listener.Addr().String())
+	}
+	return conns, processed, policy.client(5*time.Second, nil)
+}
+
+// The transport the sandbox proxy uses (NewUnpooledClient's policy) sends a POST again on a new HTTP/2 connection
+// after the origin's GOAWAY said it processed nothing, when the request has a GetBody: the sandbox gets the answer.
+// With no GetBody, as on base 18962cc3e, the request fails and the origin processes nothing.
+func (s *EgressSuite) TestAPostAnHTTP2OriginLeftUnprocessedIsSentAgainOnlyWithAGetBody() {
+	body := strings.Repeat("x", 64<<10)
+	for _, withGetBody := range []bool{true, false} {
+		conns, processed, client := s.goAwayThenServe()
+		request, err := http.NewRequest(http.MethodPost, "https://api.example.com/mcp", onlyReader{strings.NewReader(body)})
+		s.Require().NoError(err)
+		if withGetBody {
+			request.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(body)), nil }
+		}
+
+		response, err := client.Do(request)
+
+		if !withGetBody {
+			s.Require().Error(err)
+			s.Contains(err.Error(), "cannot retry")
+			s.Equal(int32(0), processed.Load())
+			continue
+		}
+		s.Require().NoError(err)
+		answer, err := io.ReadAll(response.Body)
+		s.Require().NoError(err)
+		_ = response.Body.Close()
+		s.Equal(http.StatusOK, response.StatusCode)
+		s.Equal("processed", string(answer))
+		s.Equal(int32(2), conns.Load())
+		s.Equal(int32(1), processed.Load())
+	}
+}
+
+// An HTTP/2 origin closes a connection with GOAWAY, which tells the client what it did not process, so POSTs to
+// it share one connection.
+func (s *EgressSuite) TestPostsToAnHTTP2OriginShareOneConnection() {
+	origin := s.startOrigin(0, 0, true)
+	defer origin.close()
+	client := unpooledPolicy(origin.server).client(5*time.Second, nil)
+
+	for range 3 {
+		_, err := s.send(client, http.MethodPost, strings.NewReader(`{"id":1}`))
+		s.Require().NoError(err)
+	}
+
+	s.Equal(int32(1), origin.conns.Load())
+	client.CloseIdleConnections()
+	s.Eventually(func() bool { return origin.closed.Load() == 1 }, 2*time.Second, 10*time.Millisecond)
+}
+
+// A client from NewClient keeps every caller's pooling: two POSTs to an HTTP/1.1 origin share one connection, as on
+// base 8e68a6c5c, so only the sandbox egress proxy pays a handshake per POST.
+func (s *EgressSuite) TestTheDefaultClientSendsPostsOnOneConnection() {
+	origin := s.startOrigin(0, 0, false)
+	defer origin.close()
+	client := testPolicy(origin.server, publicAnswers()).client(5*time.Second, nil)
+
+	for range 3 {
+		_, err := s.send(client, http.MethodPost, strings.NewReader(`{"id":1}`))
+		s.Require().NoError(err)
+	}
+
+	s.Equal(int32(1), origin.conns.Load())
+}
+
+// NewUnpooledClient is the opt-in: the same policy as NewClient, with POSTs on a connection each. The test swaps
+// defaultPolicy for one that dials the test origin.
+func (s *EgressSuite) TestNewUnpooledClientSendsEachPostOnANewConnectionAndNewClientDoesNot() {
+	origin := s.startOrigin(0, 0, false)
+	defer origin.close()
+	saved := defaultPolicy
+	defaultPolicy = testPolicy(origin.server, publicAnswers())
+	defer func() { defaultPolicy = saved }()
+
+	for range 2 {
+		_, err := s.send(NewUnpooledClient(5*time.Second, nil), http.MethodPost, strings.NewReader(`{"id":1}`))
+		s.Require().NoError(err)
+	}
+	s.Equal(int32(2), origin.conns.Load(), "each unpooled client sends on its own connection")
+	unpooled := NewUnpooledClient(5*time.Second, nil)
+	for range 3 {
+		_, err := s.send(unpooled, http.MethodPost, strings.NewReader(`{"id":1}`))
+		s.Require().NoError(err)
+	}
+	s.Equal(int32(5), origin.conns.Load(), "three POSTs of one unpooled client: three connections")
+	pooled := NewClient(5*time.Second, nil)
+	for range 3 {
+		_, err := s.send(pooled, http.MethodPost, strings.NewReader(`{"id":1}`))
+		s.Require().NoError(err)
+	}
+	s.Equal(int32(6), origin.conns.Load(), "three POSTs of one NewClient client: one connection")
+}
+
+// reusesAConnection sends a GET and then request to a fresh HTTP/1.1 origin, and reports whether request went on
+// the GET's connection.
+func (s *EgressSuite) reusesAConnection(request *http.Request) bool {
+	origin := s.startOrigin(0, 0, false)
+	defer origin.close()
+	client := unpooledPolicy(origin.server).client(5*time.Second, nil)
+	_, err := s.send(client, http.MethodGet, nil)
+	s.Require().NoError(err)
+	request.URL = mustURL("https://api.example.com/mcp")
+	response, err := client.Do(request)
+	s.Require().NoError(err)
+	_, _ = io.Copy(io.Discard, response.Body)
+	_ = response.Body.Close()
+	return origin.conns.Load() == 1
+}
+
+const (
+	// closeAtReuse is an origin that closes a kept-alive connection as the next request on it arrives, unread: its
+	// keep-alive timer fired as the client reused the connection.
+	closeAtReuse = iota + 1
+	// dropAfterRead is an origin that reads the second request in full and closes the connection without an answer.
+	dropAfterRead
+)
+
+// origin is an origin that answers "ok". read counts the requests it read in full, conns its connections and
+// closed those it closed.
+type origin struct {
+	server              *httptest.Server
+	read, conns, closed atomic.Int32
+	mu                  sync.Mutex
+	held                []net.Conn
+}
+
+// startOrigin starts an HTTP/1.1 origin, or an HTTP/2 one with http2. With reuse set, the first connection answers
+// its first request and then does what reuse names with the next request on it. With second set, the second
+// request the origin gets is read in full and the connection closed without an answer.
+func (s *EgressSuite) startOrigin(reuse, second int, http2 bool) *origin {
+	o := &origin{}
+	var first atomic.Bool
+	o.server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		n := o.read.Add(1)
+		switch {
+		case reuse == closeAtReuse && first.CompareAndSwap(false, true):
+			conn, buffered := o.hijack(w)
+			_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+			// The next request's first bytes are on the connection: the client is reusing it.
+			_, _ = buffered.Peek(1)
+			_ = conn.Close()
+		case second == dropAfterRead && n == 2:
+			conn, _ := o.hijack(w)
+			_ = conn.Close()
+		default:
+			_, _ = io.WriteString(w, "ok")
+		}
+	}))
+	o.server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		switch state {
+		case http.StateNew:
+			o.conns.Add(1)
+		case http.StateClosed:
+			o.closed.Add(1)
+		}
+	}
+	o.server.EnableHTTP2 = http2
+	o.server.StartTLS()
+	return o
+}
+
+func (o *origin) hijack(w http.ResponseWriter) (net.Conn, *bufio.Reader) {
+	conn, buffered, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		panic(err)
+	}
+	o.mu.Lock()
+	o.held = append(o.held, conn)
+	o.mu.Unlock()
+	return conn, buffered.Reader
+}
+
+// close stops the origin and the connections it took over, which the server no longer tracks.
+func (o *origin) close() {
+	o.server.Close()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, conn := range o.held {
+		_ = conn.Close()
+	}
+}
+
+// send sends one request to the origin and reads its answer to the end, which returns an HTTP/1.1 connection to
+// the pool.
+func (s *EgressSuite) send(client *http.Client, method string, body io.Reader) (int, error) {
+	request, err := http.NewRequest(method, "https://api.example.com/mcp", body)
+	s.Require().NoError(err)
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, err
+	}
+	defer response.Body.Close()
+	_, err = io.Copy(io.Discard, response.Body)
+	return response.StatusCode, err
+}
+
 // A generic or empty User-Agent is what hosts such as Wikimedia refuse; theirs asks for a
 // client name and a way to reach whoever runs it.
 func (s *EgressSuite) TestTheUserAgentNamesTheRouterAndWhereToReachIt() {
@@ -430,6 +926,15 @@ func (s *EgressSuite) TestTheUserAgentNamesTheRouterAndWhereToReachIt() {
 func (s *EgressSuite) requireRefused(raws ...string) {
 	for _, raw := range raws {
 		s.Errorf(ValidatePublicHTTPSURL(s.T().Context(), raw), "%s should be refused", raw)
+	}
+}
+
+// requirePageRefused resolves every name to a public address, so what refuses a URL is
+// its form or its literal address, never a failed lookup.
+func (s *EgressSuite) requirePageRefused(raws ...string) {
+	policy := policy{resolver: everyNamePublic{}}
+	for _, raw := range raws {
+		s.Errorf(policy.validatePage(s.T().Context(), raw), "%s should be refused", raw)
 	}
 }
 
@@ -490,6 +995,12 @@ func testPolicy(server *httptest.Server, resolver lookup) policy {
 	}
 }
 
+func unpooledPolicy(server *httptest.Server) policy {
+	policy := testPolicy(server, publicAnswers())
+	policy.unpooled = true
+	return policy
+}
+
 func publicAnswers() *answers {
 	return &answers{byHost: map[string][]string{"api.example.com": {"8.8.8.8"}, "other.example.com": {"8.8.4.4"}}}
 }
@@ -518,6 +1029,12 @@ func (a *answers) LookupNetIP(_ context.Context, _ string, host string) ([]netip
 	return []netip.Addr{netip.MustParseAddr(list[i])}, nil
 }
 
+type everyNamePublic struct{}
+
+func (everyNamePublic) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+}
+
 type roundTripperFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -530,4 +1047,84 @@ func mustURL(raw string) *url.URL {
 		panic(err)
 	}
 	return parsed
+}
+
+// the unpooled route dials only a checked public address.
+func (s *EgressSuite) TestAPostOnTheUnpooledRouteNeverDialsALoopbackAddress() {
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer server.Close()
+	policy := testPolicy(server, &answers{byHost: map[string][]string{"api.example.com": {"127.0.0.1"}}})
+	policy.unpooled = true
+
+	_, err := policy.client(5*time.Second, nil).Post("https://api.example.com/mcp", "application/json", strings.NewReader(`{"id":1}`))
+
+	s.ErrorContains(err, "non-public address")
+	s.Zero(hits.Load())
+}
+
+// the URL check after the wrapper runs before the unpooled route.
+func (s *EgressSuite) TestAWrapperRewriteToPlainHTTPIsRefusedOnTheUnpooledRoute() {
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer server.Close()
+	policy := testPolicy(server, publicAnswers())
+	policy.unpooled = true
+	downgrade := func(next http.RoundTripper) http.RoundTripper {
+		return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+			request = request.Clone(request.Context())
+			request.URL.Scheme = "http"
+			return next.RoundTrip(request)
+		})
+	}
+
+	_, err := policy.client(5*time.Second, downgrade).Post("https://api.example.com/mcp", "application/json", strings.NewReader(`{"id":1}`))
+
+	s.ErrorContains(err, "only HTTPS")
+	s.Zero(hits.Load())
+}
+
+// a client from NewUnpooledClient keeps the redirect policy.
+func (s *EgressSuite) TestNewUnpooledClientRefusesARedirectOutOfTheOrigin() {
+	var stolen atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == "other.example.com" {
+			stolen.Add(1)
+			return
+		}
+		http.Redirect(w, r, "https://other.example.com/stolen", http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+	saved := defaultPolicy
+	defaultPolicy = testPolicy(server, publicAnswers())
+	defer func() { defaultPolicy = saved }()
+
+	_, err := NewUnpooledClient(5*time.Second, nil).Post("https://api.example.com/mcp", "application/json", strings.NewReader(`{"id":1}`))
+
+	s.ErrorIs(err, errCrossHostRedirect)
+	s.Zero(stolen.Load())
+}
+
+// neither route uses an environment proxy: net/http would dial the proxy's address, so dialPublic
+// would check the proxy and never the origin (transport.go connectMethod.addr).
+// The field is read directly: the test is in package egress.
+func (s *EgressSuite) TestNeitherRouteUsesAnEnvironmentProxy() {
+	pooled := NewClient(5*time.Second, nil).Transport.(clientRoundTripper)
+	unpooled := NewUnpooledClient(5*time.Second, nil).Transport.(clientRoundTripper)
+
+	s.Nil(pooled.transport.Proxy)
+	s.Nil(unpooled.unpooled.Proxy)
+}
+
+// Defect: a method a caller made up used as a metric label as it is, a series per made-up method, or a
+// standard one folded into "other".
+func (s *EgressSuite) TestAMethodIsALabelOnlyIfItIsAStandardOne() {
+	for method, want := range map[string]string{
+		http.MethodGet: "GET", http.MethodHead: "HEAD", http.MethodPost: "POST", http.MethodPut: "PUT",
+		http.MethodDelete: "DELETE", http.MethodConnect: "CONNECT", http.MethodOptions: "OPTIONS",
+		http.MethodTrace: "TRACE", http.MethodPatch: "PATCH",
+		"BREW": "other", "get": "other", "": "other", "PROPFIND": "other",
+	} {
+		s.Equalf(want, MethodLabel(method), "method %q", method)
+	}
 }

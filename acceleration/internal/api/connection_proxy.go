@@ -40,15 +40,26 @@ const proxyBase = "api_base"
 // API reads a body with unless it raises its own. A choice, not a provider limit.
 const maxProxyBody = 1 << 20
 
-// routerHeaders are what the router reads to authenticate and name the caller (internal/auth).
-// They are the caller's to the router, never the provider's, so none is forwarded. The
-// scheme's Wrap then sets the provider's own credential.
-// The gateway's server token for the app and its key, and the app it checked a webhook's
-// signature for (auth.ServerTokenHeader, auth.ServerTokenKeyHeader, auth.HookAppHeader), are the
-// router's as well: the token acts in the customer's Stream app (docs/stream-tenancy.md).
-var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHeader, auth.OrganizationHeader,
-	auth.AppHeader, auth.CustomerHeader, auth.UserHeader, auth.EmailHeader, auth.ServerTokenHeader, auth.ServerTokenKeyHeader,
-	auth.HookAppHeader}
+// routerHeaders are every header the router reads (or previously read) to authenticate and name
+// the caller. They belong to the router, never to a third-party provider, so none is forwarded.
+// Keep legacy header names here so gateways or older clients still sending them never leak them
+// to external providers. The region of the gateway the request reached first (edgeRegionHeader)
+// is the router's as well.
+var routerHeaders = []string{
+	"Authorization",
+	auth.HookAppHeader,
+	"X-Stream-Server-Token",
+	"X-Stream-Server-Token-Key",
+	"X-Api-Key",
+	"Stream-Auth-Type",
+	"X-Stream-User-Id",
+	"X-Stream-User-Email",
+	"X-Customer-Id",
+	"X-Stream-Organization-Id",
+	"X-Stream-App-Id",
+	"Sec-WebSocket-Protocol",
+	edgeRegionHeader,
+}
 
 // plainHeaders are the caller's headers a direct call may forward and still have its error
 // answer's start logged: each names a format, a coding, a language or the client's software,
@@ -60,9 +71,9 @@ var routerHeaders = []string{"Authorization", auth.APIKeyHeader, auth.AuthTypeHe
 // X-Provider-Secret, may carry a secret in any form, so the line keeps no excerpt.
 var plainHeaders = []string{"Accept", "Accept-Encoding", "Accept-Language", "User-Agent"}
 
-// routerParams are the query parameters the router reads a credential and a caller from
-// (auth.credentials, auth.go:457-470, and the customer and user it names).
-var routerParams = []string{auth.APIKeyParam, auth.TokenParam, auth.CustomerParam, auth.UserParam}
+// routerParams are the query parameters the router reads (or previously read) a credential or
+// caller from. None is forwarded to third-party providers.
+var routerParams = []string{auth.APIKeyParam, "token", "customer_id", "user_id"}
 
 // hopHeaders are the hop-by-hop headers, which a proxy does not forward (RFC 9110 section
 // 7.6.1; the list is net/http/httputil's hopHeaders in go1.27, reverseproxy.go), and the
@@ -121,12 +132,6 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, invalidRequest(err.Error()))
 		return
 	}
-	limit := manifest.RateLimitKey(connection.CustomerID, coreConnection(connection))
-	if wait := s.connectorLimiter.Wait(ctx, limit); wait > 0 {
-		w.Header().Set("Retry-After", waitSeconds(wait))
-		writeError(w, rateLimited(fmt.Sprintf("the provider asked to wait: retry after %s", waitSeconds(wait)+"s")))
-		return
-	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxProxyBody))
 	if maxed := (*http.MaxBytesError)(nil); errors.As(err, &maxed) {
 		writeError(w, payloadTooLarge(fmt.Sprintf("the body is over %d bytes", maxProxyBody)))
@@ -136,16 +141,22 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 		writeError(w, invalidRequest("the body could not be read"))
 		return
 	}
+	limit := manifest.RateLimitKey(connection.CustomerID, coreConnection(connection))
 	// All customers share the router's egress: one customer's calls to a connector are capped
 	// so they cannot spend a provider's limit for everyone (AI-958).
 	calls := core.CallsKey(connection.CustomerID, connection.ConnectorID)
-	if wait := s.connectorLimiter.Take(ctx, calls, s.proxyCallsPerMinute, proxyCallWindow); wait > 0 {
-		w.Header().Set("Retry-After", waitSeconds(wait))
-		writeError(w, rateLimited(fmt.Sprintf("this app's direct calls to %s are over %d a minute: retry after %ss",
-			connection.ConnectorID, s.proxyCallsPerMinute, waitSeconds(wait))))
+	blocked, over := s.connectorLimiter.Admit(ctx, limit, calls, s.proxyCallsPerMinute, proxyCallWindow)
+	if blocked > 0 {
+		w.Header().Set("Retry-After", waitSeconds(blocked))
+		writeError(w, rateLimited(fmt.Sprintf("the provider asked to wait: retry after %s", waitSeconds(blocked)+"s")))
 		return
 	}
-
+	if over > 0 {
+		w.Header().Set("Retry-After", waitSeconds(over))
+		writeError(w, rateLimited(fmt.Sprintf("this app's direct calls to %s are over %d a minute: retry after %ss",
+			connection.ConnectorID, s.proxyCallsPerMinute, waitSeconds(over))))
+		return
+	}
 	observed, exchange := core.WithExchange(ctx)
 	// A bytes.Reader body gets GetBody, so the client can send it again after a 401.
 	request, err := http.NewRequestWithContext(observed, r.Method, target.String(), bytes.NewReader(body))
@@ -180,6 +191,8 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header()[name] = values
 	}
+	// Only the router names its region's address: an SDK sends the next request to it.
+	w.Header().Del(regionURLHeader)
 	// A link under api_base goes to this connection's proxy instead (proxiedLinks).
 	w.Header().Del("Link")
 	if links := proxiedLinks(response.Header.Values("Link"), base, s.connectionProxyURL(connection.ID)); len(links) > 0 {
@@ -406,17 +419,17 @@ func waitSeconds(wait time.Duration) string {
 }
 
 // auditProxyCall records one direct call the connection's client sent (T44): the provider's
-// status, nil when no answer came, the time to its answer and the host it reached
-// (20261007170000_connector_invocations_and_audit.sql). The call happened whatever the row
-// does, so a row that cannot be written is logged.
+// status, nil when no answer came, the time to its answer and the host it reached. The call
+// happened whatever the row does, so a row that cannot be written is logged.
 func (s *Server) auditProxyCall(ctx context.Context, connection store.ConnectorConnection, host string, status *int, latency int64) {
 	ctx, cancel := detachedWrite(ctx)
 	defer cancel()
-	err := s.store.RecordConnectorAudit(ctx, &store.ConnectorAuditEvent{
+	err := s.store.ConnectorAuditEvents.Insert(ctx, &store.ConnectorAuditEvent{
 		CustomerID: connection.CustomerID, ConnectionID: connection.ID, ConnectorID: connection.ConnectorID,
 		OwnerType: connection.OwnerType, Action: store.AuditProxyCall, RequestID: core.CorrelationOf(ctx).RequestID,
 		StatusCode: status, LatencyMs: &latency, Target: host,
 	})
+
 	if err != nil {
 		s.logger.Error("could not record a connector audit row", "connection", connection.ID, "action", store.AuditProxyCall, "error", err)
 	}

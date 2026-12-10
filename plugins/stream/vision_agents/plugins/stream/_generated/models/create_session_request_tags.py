@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 T = TypeVar("T", bound="CreateSessionRequestTags")
 
@@ -13,7 +12,7 @@ T = TypeVar("T", bound="CreateSessionRequestTags")
 @_attrs_define
 class CreateSessionRequestTags:
     """Cost labels, carried onto every request the session makes. Merged with the agent config's tags; where both name a
-    key, this one wins.
+    key, this one wins. Server-side only: a device sending it is refused with a 403.
 
     """
 

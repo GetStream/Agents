@@ -1,14 +1,21 @@
 package ttsrouter
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/goroutine"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 	"github.com/google/uuid"
 )
@@ -16,6 +23,8 @@ import (
 // Session is a live voice attached to one customer. It forwards the provider's events
 // untouched and records a stat row per completed synthesis on the way past.
 type Session struct {
+	// call is the context of the call. The goroutines of the session start under it.
+	call     context.Context
 	provider tts.TTS
 	// config is the routing identity of the provider. Stats and health are keyed by it,
 	// so a provider registered under a different name still aggregates coherently.
@@ -23,6 +32,9 @@ type Session struct {
 	owner    routing.Owner
 	recorder *routing.Recorder
 	logger   *slog.Logger
+	// asked is the voice the session was opened with, as the caller spelled it, which is
+	// what a client naming the session's voice on each utterance sends again.
+	asked string
 
 	events chan tts.Event
 	// forwarded closes once every event the provider sent has been recorded, and stopped once
@@ -54,6 +66,10 @@ const finishedKept = 256
 // than those sent, each logged once a process.
 var miscounted sync.Map
 
+// ErrInterrupted is returned by Synthesize when Interrupt cancelled an utterance while its
+// character reservation was in flight, before the text reached the provider.
+var ErrInterrupted = errors.New("tts: synthesis interrupted")
+
 // pending is the text sent under an id for one synthesis of it, until that settles.
 type pending struct {
 	// characters is what was handed to the provider, which is what it is billed for, whatever
@@ -66,6 +82,12 @@ type pending struct {
 	// so its final text ends it. A streaming voice completes once for the utterance and speaks
 	// text sent after the final text in it, so only a barge-in ends it before it settles.
 	ended bool
+	// interrupted is set by Interrupt so a Synthesize call still in reserve() aborts before
+	// sending audio to the provider.
+	interrupted bool
+	// abandoned is set once it has the timing line of a sentence that ended with no
+	// completion, so it never has a second.
+	abandoned bool
 }
 
 // utterance is what the session remembers about one synthesis until it completes.
@@ -76,9 +98,15 @@ type utterance struct {
 	// errorCode is set when the provider reported a failure for this synthesis. It turns
 	// the completion into a failed row rather than adding a second one.
 	errorCode string
+	// errorMessage is what that failure said, for the synthesis's timing line.
+	errorMessage string
+	// firstByteAt is when its first audio reached the session, for the timing line of a
+	// synthesis that never completes. Zero until then.
+	firstByteAt time.Time
 }
 
 func newSession(
+	ctx context.Context,
 	provider tts.TTS,
 	config routing.ProviderConfig,
 	owner routing.Owner,
@@ -88,9 +116,10 @@ func newSession(
 	// A voice that takes each sentence as its own request works on them side by side, and
 	// heard as it arrives their audio is spliced together.
 	if !provider.Streaming() {
-		provider = tts.InOrder(provider)
+		provider = tts.InOrder(ctx, provider)
 	}
 	session := &Session{
+		call:      ctx,
 		provider:  provider,
 		config:    config,
 		owner:     owner,
@@ -103,7 +132,7 @@ func newSession(
 		sentences: map[string][]*pending{},
 		finished:  map[string]struct{}{},
 	}
-	go session.forward()
+	goroutine.Go(ctx, session.forward)
 	return session
 }
 
@@ -112,12 +141,26 @@ func newSession(
 // settles as.
 //
 // What an utterance's text costs is reserved before it is sent, under the id its row is
-// recorded under, and raised as more of its text follows. A refusal of its first text is
-// answered and nothing is sent; a refusal of more text for an utterance already speaking
-// keeps what it reserved and lets it finish. Text for an id whose sentence ended or settled
-// is a new sentence, as the voice speaks it: it is reserved on its own and refused as a first
-// text is.
+// recorded under, and raised as more of its text follows. A refusal is answered and that text
+// is not sent. Of an utterance already speaking, the text sent before is still spoken, settled
+// and billed: the final text's refusal still ends it, and after any other the caller does, with
+// a final text or an empty one. Money that could not be checked (policy.Transient) lets an
+// utterance already speaking finish on what it reserved. Text for an id whose sentence ended or
+// settled is a new sentence, as the voice speaks it: it is reserved on its own and refused as a
+// first text is.
+//
+// A voice named for one utterance must be the session's: the one it was opened with, as asked
+// or as the provider was handed it once resolved and checked as this customer's. The text then
+// goes to the provider with no voice, so it speaks the one it was built with. Any other voice
+// was never resolved nor checked, so it is refused and nothing is sent.
 func (s *Session) Synthesize(request tts.Request) error {
+	if request.Voice != "" {
+		if request.Voice != s.asked && request.Voice != s.Voice() {
+			return routing.Refused(stack.Wrap(fmt.Errorf(
+				"tts: the session speaks in voice %q, open a new session for %q", s.Voice(), request.Voice)))
+		}
+		request.Voice = ""
+	}
 	if request.ID == "" {
 		request.ID = tts.NewSynthesisID()
 	}
@@ -140,20 +183,32 @@ func (s *Session) Synthesize(request tts.Request) error {
 
 	var err error
 	if characters > 0 {
-		err = s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: total}, routing.ReserveTTL)
-		if err != nil && speaking {
+		err = s.reserve(reserved, total, characters)
+		if speaking && policy.Transient(err) {
 			err = nil
 		}
+	}
+	unpaid := err != nil
+	if err == nil {
+		s.mu.Lock()
+		if current.interrupted {
+			err = ErrInterrupted
+		}
+		s.mu.Unlock()
 	}
 	if err == nil {
 		err = s.provider.Synthesize(request)
 	}
 	if err != nil {
-		// Refused, it was never sent: what is held goes back to what was.
+		// Refused or interrupted before send: what is held goes back to what was.
 		s.mu.Lock()
 		current.characters -= characters
-		current.ended = false
 		left := current.characters
+		// Its last text refused for money, what was sent of it is still to be spoken.
+		finish := unpaid && left > 0 && request.Final
+		if !current.interrupted {
+			current.ended = finish && !s.provider.Streaming()
+		}
 		if !speaking || left <= 0 {
 			s.forget(request.ID, current)
 		}
@@ -165,8 +220,33 @@ func (s *Session) Synthesize(request tts.Request) error {
 		default:
 			_ = s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: left}, routing.ReserveTTL)
 		}
+		if finish {
+			request.Text = ""
+			if failed := s.provider.Synthesize(request); failed != nil {
+				// Not told it was over, it is still the caller's to end.
+				s.mu.Lock()
+				current.ended = false
+				s.mu.Unlock()
+				err = errors.Join(err, failed)
+			}
+		}
 	}
 	return err
+}
+
+// reserve holds what total characters of an utterance cost under its usage id, added of them
+// new. What an id holds is no reason to refuse it more, so what an utterance already speaking
+// adds is checked first under an id of its own, beside what the utterance holds.
+func (s *Session) reserve(reserved uuid.UUID, total, added int64) error {
+	if total > added {
+		more := uuid.Must(uuid.NewV7())
+		err := s.recorder.Reserve(s.config, s.owner, more, pricing.Quantities{pricing.Characters: added}, routing.ReserveTTL)
+		s.recorder.Release(more)
+		if err != nil {
+			return err
+		}
+	}
+	return s.recorder.Reserve(s.config, s.owner, reserved, pricing.Quantities{pricing.Characters: total}, routing.ReserveTTL)
 }
 
 // forget takes a sentence that was never sent out of its id's. The caller holds mu.
@@ -186,12 +266,17 @@ func (s *Session) forget(id string, refused *pending) {
 func (s *Session) Interrupt() error {
 	streaming := s.provider.Streaming()
 	var dropped []uuid.UUID
+	var cut []abandonment
 	s.mu.Lock()
 	for id, queue := range s.sentences {
 		var kept []*pending
-		for _, sentence := range queue {
+		for i, sentence := range queue {
+			sentence.interrupted = true
 			if !streaming && !sentence.ended {
 				dropped = append(dropped, sentence.reserved)
+				if abandoned, ok := s.abandon(id, sentence, i == 0); ok {
+					cut = append(cut, abandoned)
+				}
 				continue
 			}
 			sentence.ended = true
@@ -206,6 +291,9 @@ func (s *Session) Interrupt() error {
 	s.mu.Unlock()
 	for _, reserved := range dropped {
 		s.recorder.Release(reserved)
+	}
+	for _, abandoned := range cut {
+		s.logAbandoned(abandoned, "interrupted")
 	}
 	return s.provider.Interrupt()
 }
@@ -251,7 +339,7 @@ func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		close(s.stopped)
 		err = s.provider.Close()
-		go func() {
+		goroutine.Go(s.call, func() {
 			<-s.forwarded
 			s.mu.Lock()
 			sentences := s.sentences
@@ -262,7 +350,7 @@ func (s *Session) Close() error {
 					s.recorder.Release(unsettled.reserved)
 				}
 			}
-		}()
+		})
 	})
 	return err
 }
@@ -271,6 +359,9 @@ func (s *Session) Close() error {
 func (s *Session) forward() {
 	defer close(s.forwarded)
 	defer close(s.events)
+	// Once the voice's events end, because the session was closed or the voice ended them on
+	// its own, a sentence it has not completed never will be.
+	defer s.abandonUnsettled()
 
 	for event := range s.provider.Events() {
 		s.observe(event)
@@ -296,6 +387,13 @@ func (s *Session) observe(event tts.Event) {
 		s.inFlight[typed.SynthesisID] = &utterance{startedAt: typed.At}
 		s.mu.Unlock()
 
+	case tts.AudioChunk:
+		s.mu.Lock()
+		if current := s.inFlight[typed.SynthesisID]; current != nil && current.firstByteAt.IsZero() {
+			current.firstByteAt = time.Now()
+		}
+		s.mu.Unlock()
+
 	case tts.SynthesisComplete:
 		// One utterance is one unit of billable work, the way one turn is for
 		// speech-to-text. An interrupted one still produced audio and still cost money.
@@ -310,7 +408,7 @@ func (s *Session) observe(event tts.Event) {
 				s.warnMiscounted(typed.Characters, characters)
 			}
 		}
-		s.recorder.Record(s.config, routing.Stat{
+		stat := routing.Stat{
 			Owner:       s.owner,
 			UsageID:     settled.reserved,
 			StartedAt:   settled.startedAt,
@@ -326,25 +424,132 @@ func (s *Session) observe(event tts.Event) {
 			LatencyMs: typed.TimeToFirstByteMs,
 			Success:   settled.errorCode == "",
 			ErrorCode: settled.errorCode,
-		})
+		}
+		s.recorder.Record(s.config, stat)
+		s.logTiming(stat, settled.errorMessage)
 
 	case tts.Error:
 		// A failure that names an utterance is settled by that utterance's completion, so
 		// one synthesis is still one row. Anything else is a session-level failure.
-		if typed.SynthesisID != "" && s.fail(typed.SynthesisID, errorCode(typed)) {
+		message := errorMessage(typed)
+		if typed.SynthesisID != "" && s.fail(typed.SynthesisID, errorCode(typed), message) {
 			return
 		}
-		s.recorder.Record(s.config, routing.Stat{
+		stat := routing.Stat{
 			Owner:     s.owner,
 			StartedAt: time.Now().UTC(),
 			Success:   false,
 			ErrorCode: errorCode(typed),
-		})
+		}
+		s.recorder.Record(s.config, stat)
+		s.logTiming(stat, message)
 	}
 }
 
+// logTiming writes the "speech synthesis timing" line for a row just recorded: a synthesis,
+// or a failure of the session that no synthesis settles. A failover is a session of its own,
+// so each voice asked has its own line. A failure of the session has no synthesis, so no
+// operation and nothing timed: those fields are left out rather than logged as zero.
+func (s *Session) logTiming(stat routing.Stat, message string) {
+	logged := routing.LoggedCall(s.owner.CallID, s.owner, s.config)
+	synthesis := stat.OperationID != ""
+	if synthesis {
+		logged = append(logged, "operation", stat.OperationID)
+	}
+	logged = append(logged, "characters", stat.Characters, "audio_ms", stat.AudioMs)
+	if synthesis {
+		logged = append(logged, "ttfb_ms", stat.LatencyMs, "duration_ms", stat.DurationMs)
+	}
+	logged = append(logged, "cost_micros", s.recorder.QuoteStat(s.config, stat).CostMicros,
+		"success", stat.Success, "error_code", stat.ErrorCode)
+	if message != "" {
+		logged = append(logged, "error", store.SafeLogText(message))
+	}
+	s.logger.Info("speech synthesis timing", logged...)
+}
+
+// abandonment is a sentence sent that ended with no completion, so with no row, as its
+// timing line tells it.
+type abandonment struct {
+	id         string
+	characters int64
+	// utterance is what the voice reported of it; started is false when it never started.
+	utterance utterance
+	started   bool
+}
+
+// abandon is the timing line of a sentence of id that ends with no completion, once: ok is
+// false when it already has one. first is whether it is id's oldest sentence, which a start
+// and a failure of id belong to, as they do when one settles. The caller holds mu.
+func (s *Session) abandon(id string, sentence *pending, first bool) (abandonment, bool) {
+	if sentence.abandoned {
+		return abandonment{}, false
+	}
+	sentence.abandoned = true
+	abandoned := abandonment{id: id, characters: sentence.characters}
+	if current, ok := s.inFlight[id]; ok && first {
+		abandoned.utterance, abandoned.started = *current, true
+	}
+	return abandoned, true
+}
+
+// abandonUnsettled logs every sentence the voice had not completed when its events ended,
+// with the code the voice reported for it, or "closed" when it reported none.
+// Their reservations are let go at Close, as before.
+func (s *Session) abandonUnsettled() {
+	var left []abandonment
+	s.mu.Lock()
+	for id, queue := range s.sentences {
+		for i, sentence := range queue {
+			if abandoned, ok := s.abandon(id, sentence, i == 0); ok {
+				left = append(left, abandoned)
+			}
+		}
+	}
+	s.mu.Unlock()
+	for _, abandoned := range left {
+		// The code the voice reported for it, when it did, is what its row would say.
+		code := "closed"
+		if reported := abandoned.utterance.errorCode; reported != "" {
+			code = reported
+		}
+		s.logAbandoned(abandoned, code)
+	}
+}
+
+// logAbandoned writes the timing line of a sentence that ended with no completion, failed
+// with code. What was not measured is left out: the audio, a time to first byte when none
+// arrived, a duration when it never started. No row is written for it, so it has no
+// cost_micros either; what was reserved for it is let go.
+func (s *Session) logAbandoned(abandoned abandonment, code string) {
+	logged := append(routing.LoggedCall(s.owner.CallID, s.owner, s.config),
+		"operation", abandoned.id, "characters", abandoned.characters)
+	if started := abandoned.utterance.startedAt; abandoned.started {
+		if first := abandoned.utterance.firstByteAt; !first.IsZero() {
+			logged = append(logged, "ttfb_ms", milliseconds(first.Sub(started)))
+		}
+		logged = append(logged, "duration_ms", milliseconds(time.Since(started)))
+	}
+	logged = append(logged, "success", false, "error_code", code)
+	if message := abandoned.utterance.errorMessage; message != "" {
+		logged = append(logged, "error", store.SafeLogText(message))
+	}
+	s.logger.Info("speech synthesis timing", logged...)
+}
+
+func milliseconds(elapsed time.Duration) float64 { return float64(elapsed.Microseconds()) / 1000 }
+
+// errorMessage is what a provider's failure said. An adapter may report one with no error
+// under it, which says nothing.
+func errorMessage(failure tts.Error) string {
+	if failure.Err == nil {
+		return ""
+	}
+	return failure.Err.Error()
+}
+
 // fail marks an utterance as failed, reporting whether it was still in flight.
-func (s *Session) fail(synthesisID, code string) bool {
+func (s *Session) fail(synthesisID, code, message string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -354,7 +559,7 @@ func (s *Session) fail(synthesisID, code string) bool {
 	}
 	// The first failure is the one that explains the utterance.
 	if current.errorCode == "" {
-		current.errorCode = code
+		current.errorCode, current.errorMessage = code, message
 	}
 	return true
 }
@@ -407,7 +612,7 @@ func (s *Session) settle(synthesisID string) (settled, bool) {
 	}
 	delete(s.inFlight, synthesisID)
 	return settled{
-		utterance:  utterance{startedAt: current.startedAt.UTC(), errorCode: current.errorCode},
+		utterance:  utterance{startedAt: current.startedAt.UTC(), errorCode: current.errorCode, errorMessage: current.errorMessage},
 		characters: characters,
 		sent:       sent,
 		reserved:   reserved,

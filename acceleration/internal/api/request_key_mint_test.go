@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 	"time"
@@ -48,26 +49,22 @@ func (s *RequestKeyMintSuite) holding(key string) {
 // gatewayCall is a caller of the app as the gateway forwards it once it has checked the
 // key the caller came with: it names the app, the kind of caller and that key, and writes
 // the server token it minted for the key, when it could mint one.
-func (s *RequestKeyMintSuite) gatewayCall(authType, user, key string, withToken bool) *testClient {
-	s.answerAs(key, s.id)
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, authType)
-	if user != "" {
-		header.Set(auth.UserHeader, user)
+func (s *RequestKeyMintSuite) gatewayCall(kind auth.Kind, user, key string, withToken bool) *testClient {
+	if key != "" {
+		s.answerAs(key, s.id)
+		if withToken {
+			s.Require().NoError(s.stream.KeepToken(context.Background(), s.customerID(), key,
+				appToken(jwt.MapClaims{"exp": time.Now().Add(24 * time.Hour).Unix()})))
+		}
 	}
-	header.Set(auth.APIKeyIDHeader, key)
-	if withToken {
-		header.Set(auth.ServerTokenKeyHeader, key)
-		header.Set(auth.ServerTokenHeader, appToken(jwt.MapClaims{"exp": time.Now().Add(24 * time.Hour).Unix()}))
-	}
-	return &testClient{suite: &s.RouterSuite, header: header, userID: user}
+	token := s.proxiedToken(auth.TokenClaims{Kind: kind, UserID: user, APIKey: key})
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: key, userID: user}
 }
 
 // calledWith is the suite's backend, forwarded with the server token for key.
 func (s *RequestKeyMintSuite) calledWith(key string) *testClient {
-	return s.gatewayCall(auth.AuthTypeServer, "", key, true)
+	return s.gatewayCall(auth.KindServer, "", key, true)
 }
 
 // signedFor is whether a user token verifies with the secret of key.
@@ -85,7 +82,7 @@ func (s *RequestKeyMintSuite) guestToken(client *testClient) string {
 func (s *RequestKeyMintSuite) callToken(client *testClient) CallToken {
 	call := store.Call{ID: s.utils.uuid(), CustomerID: s.customerID(), CallID: s.utils.callID(),
 		AgentID: "agent-" + s.utils.uuid(), StreamAppPK: s.id, StartedAt: time.Now()}
-	s.Require().NoError(s.store.StartCall(context.Background(), &call))
+	s.Require().NoError(s.store.Calls.Start(context.Background(), &call))
 	var minted CallToken
 	s.Require().Equal(http.StatusOK, client.do(http.MethodPost, "/v1/agents/calls/"+call.ID+"/token",
 		map[string]any{}, &minted))
@@ -113,8 +110,8 @@ func (s *RequestKeyMintSuite) TestAGuestIsMintedForTheKeyAPageCameWith() {
 	s.holding("key-b")
 
 	for _, caller := range []*testClient{
-		s.gatewayCall(auth.AuthTypeAnonymous, s.utils.uuid(), "key-a", true),
-		s.gatewayCall(auth.AuthTypeJWT, s.utils.uuid(), "key-a", true),
+		s.gatewayCall(auth.KindAnonymous, "", "key-a", true),
+		s.gatewayCall(auth.KindAuthenticated, s.utils.uuid(), "key-a", true),
 	} {
 		token := s.guestToken(caller)
 
@@ -127,8 +124,8 @@ func (s *RequestKeyMintSuite) TestARequestWithNoServerTokenIsMintedForTheKeyTheG
 	// A gateway that could not mint a server token still names the key it checked.
 	s.holding("key-b")
 
-	backend := s.gatewayCall(auth.AuthTypeServer, "", "key-a", false)
-	page := s.gatewayCall(auth.AuthTypeAnonymous, s.utils.uuid(), "key-a", false)
+	backend := s.gatewayCall(auth.KindServer, "", "key-a", false)
+	page := s.gatewayCall(auth.KindAnonymous, "", "key-a", false)
 
 	s.True(signedFor(s.guestToken(page), "key-a"))
 	s.True(signedFor(s.guestToken(backend), "key-a"))
@@ -168,8 +165,7 @@ func (s *RequestKeyMintSuite) TestAnAppCalledWithOneKeyMintsForIt() {
 func (s *RequestKeyMintSuite) TestARequestTheGatewayVouchedNoKeyForMintsForTheKeyHeld() {
 	// A request that names no key at all is minted for the key held.
 	s.holding("key-b")
-	client := s.gatewayCall(auth.AuthTypeServer, "", "key-b", false)
-	client.header.Del(auth.APIKeyIDHeader)
+	client := s.gatewayCall(auth.KindServer, "", "", false)
 
 	s.True(signedFor(s.guestToken(client), "key-b"))
 	minted := s.callToken(client)
@@ -178,4 +174,37 @@ func (s *RequestKeyMintSuite) TestARequestTheGatewayVouchedNoKeyForMintsForTheKe
 	chat := s.chatToken(client)
 	s.Equal("key-b", chat.ApiKey)
 	s.True(signedFor(chat.Token, "key-b"))
+}
+
+func (s *RequestKeyMintSuite) TestAGuestAnImportBroughtRefreshesByItsBackendAndItsSecretToATokenOfNoRole() {
+	s.holding("key-a")
+	for _, minted := range []bool{true, false} {
+		guest := "visitor-" + s.utils.uuid()
+		row, err := json.Marshal(map[string]any{"customer_id": s.customerID(), "id": guest, "kind": "guest", "minted": minted, "name": "Ada",
+			"timezone": "", "custom": map[string]any{}, "created_at": time.Now()})
+		s.Require().NoError(err)
+		status, body := s.calledWith("key-a").call(http.MethodPost, "/v1/data/import?full=true",
+			ndjson([]dataLine{{Table: "users", Row: row}}))
+		s.Require().Equal(http.StatusOK, status, "%s", body)
+
+		if minted {
+			// Its own token, which says no role, is the first seen of it here.
+			s.Require().Equal(http.StatusOK, s.gatewayCall(auth.KindAuthenticated, guest, "key-a", true).do(http.MethodPost,
+				"/v1/agents/sessions/query", SessionQuery{}, nil))
+		}
+
+		var byBackend, bySecret GuestUser
+		s.Require().Equal(http.StatusCreated, s.calledWith("key-a").do(http.MethodPost, "/v1/agents/guests",
+			GuestUserRequest{Id: &guest}, &byBackend))
+		s.Require().Equal(http.StatusCreated, s.gatewayCall(auth.KindAnonymous, "", "key-a", true).do(http.MethodPost,
+			"/v1/agents/guests", GuestUserRequest{Id: &guest, RefreshSecret: byBackend.RefreshSecret}, &bySecret))
+
+		for _, again := range []GuestUser{byBackend, bySecret} {
+			s.Equal(guest, again.Id)
+			claims := jwt.MapClaims{}
+			_, _, err := jwt.NewParser().ParseUnverified(again.Token, claims)
+			s.Require().NoError(err)
+			s.NotContains(claims, "role")
+		}
+	}
 }

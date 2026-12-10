@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
+	"github.com/GetStream/agents-go/stream"
 )
 
 // moneyRouter answers the configs lookup with an empty list and, on each answer in turn, the
@@ -245,5 +245,19 @@ func TestAClientGivenOnlyALoggerOnAnotherClientsBackendLogsNothingTwice(t *testi
 	}
 	if strings.Contains(logged.String(), "level=WARN") {
 		t.Errorf("a warning the first client's callback was handed was logged as well:\n%s", logged.String())
+	}
+}
+
+func TestClientUsesStreamDefaultTransportForKeepAlive(t *testing.T) {
+	api, err := New(stream.Backend{URL: "http://localhost:8080", CustomerID: "acme"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, ok := api.Backend().HTTPClient.Transport.(watched)
+	if !ok {
+		t.Fatalf("client transport is %T, want watched", api.Backend().HTTPClient.Transport)
+	}
+	if wrapped.next != stream.DefaultTransport() {
+		t.Fatalf("watched transport wraps %p, want stream.DefaultTransport() (%p)", wrapped.next, stream.DefaultTransport())
 	}
 }

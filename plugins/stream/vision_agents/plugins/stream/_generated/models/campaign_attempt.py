@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 T = TypeVar("T", bound="CampaignAttempt")
 
@@ -14,7 +13,8 @@ T = TypeVar("T", bound="CampaignAttempt")
 class CampaignAttempt:
     """
     Attributes:
-        delay_minutes (int): Minutes after the previous attempt started, pushed into the calling hours.
+        delay_minutes (int): Minutes after the previous attempt started, pushed into the calling hours. At most 43200
+            (30 days).
     """
 
     delay_minutes: int

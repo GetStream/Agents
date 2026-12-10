@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.campaign_type import CampaignType
 from ..types import UNSET, Unset
@@ -32,8 +31,9 @@ class CampaignRequest:
         name (str | Unset): Required on create.
         sequence (CampaignSequence | Unset):
         tags (CampaignRequestTags | Unset):
-        type_ (CampaignType | Unset): What a campaign rings. standard rings the contacts it was given; auto_enroll is
-            refused for now. Fixed once the campaign is created.
+        type_ (CampaignType | Unset): What a campaign rings. standard rings the contacts it was given before launch, and
+            completes once it is done with them. auto_enroll also takes contacts while scheduled, running or paused, starts
+            each on the first step within calling hours, and runs until it is stopped. Fixed once the campaign is created.
     """
 
     calling_hours: CallingHours | Unset = UNSET

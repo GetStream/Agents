@@ -7,8 +7,10 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 /** Who said something. */
 public data class Participant(
@@ -24,8 +26,8 @@ public data class Participant(
  * One event on a session's socket.
  *
  * The fields are kept as they arrived so that an event added to the router after this SDK
- * shipped still reaches the caller, with [kind] null and [type] naming it. Switching on [kind]
- * covers what is known; `event["whatever"]` covers the rest.
+ * shipped still reaches the caller, its [kind] carrying the router's name for it. A `when` over
+ * [kind] with an `else` covers what is known; `event["whatever"]` covers the rest.
  */
 public data class AgentEvent(
     /** The router's own name for this event, always present. */
@@ -33,8 +35,11 @@ public data class AgentEvent(
     /** The event's fields, flattened as the router sends them, without `type`. */
     val fields: JsonObject = JsonObject(emptyMap()),
 ) {
-    /** This event as one of the kinds the SDK knows, or null for one it does not. */
-    public val kind: Kind? get() = Kind.entries.firstOrNull { it.wire == type }
+    /**
+     * What kind of event this is, which is one of the constants on [Kind] unless the router added
+     * it after this SDK shipped.
+     */
+    public val kind: Kind get() = Kind(type)
 
     /** One field, or [JsonNull] when the event has none by that name. */
     public operator fun get(key: String): JsonElement = fields[key] ?: JsonNull
@@ -67,7 +72,33 @@ public data class AgentEvent(
             arguments = string("arguments"),
             requestId = string("request_id"),
             turnId = turnId,
+            run = (this["run"] as? JsonPrimitive)?.booleanOrNull ?: true,
+            approved = (this["approved"] as? JsonPrimitive)?.booleanOrNull ?: false,
         )
+
+    /**
+     * The call's whole state on a `tool_call.started`, `tool_call.progress` or
+     * `tool_call.finished`, or null for any other event.
+     */
+    public val toolCallState: ToolCallState?
+        get() {
+            if (kind != Kind.ToolCallStarted && kind != Kind.ToolCallProgress && kind != Kind.ToolCallFinished) return null
+            val id = string("tool_call_id").ifEmpty { return null }
+            return ToolCallState(
+                id = id,
+                tool = string("tool"),
+                turnId = turnId,
+                status = ToolCallState.Status(string("status")),
+                progress = string("progress"),
+                startedAt = timestamp("started_at"),
+                durationMs = (this["duration_ms"] as? JsonPrimitive)?.longOrNull ?: 0,
+                approvedAt = timestamp("approved_at"),
+                rejectedAt = timestamp("rejected_at"),
+                error = string("error"),
+                displayTitle = string("display_title"),
+                custom = this["custom"] as? JsonObject ?: JsonObject(emptyMap()),
+            )
+        }
 
     /**
      * A connector tool call the provider refused because the person's own connection lacks
@@ -75,8 +106,11 @@ public data class AgentEvent(
      * event is not one. The old grant keeps working until the step-up succeeds, and the same
      * call works afterwards in the same session.
      *
-     * An app cannot finish the step-up yet: `launchUrl` takes `handoffToken` only from a page
-     * on the dashboard's origin, as for a `connector_authorization` attachment.
+     * The person grants it as they sign in to a connector: in a session opened with a
+     * [SessionOptions.returnUrl] in the app's own scheme, open
+     * [ConnectorScopeRequired.authorizationUrl] in a Custom Tab, and the router carries the
+     * consent back to the app at that scheme. In a session opened without one, the launch page
+     * waits for a page of the dashboard to hand it the token, so an app cannot finish it.
      */
     public val connectorScopeRequired: ConnectorScopeRequired?
         get() = if (kind != Kind.ConnectorScopeRequired) null else ConnectorScopeRequired(
@@ -87,47 +121,164 @@ public data class AgentEvent(
             authorizationId = string("authorization_id"),
             launchUrl = string("launch_url"),
             handoffToken = string("handoff_token"),
-            expiresAt = instantOrNull(string("expires_at")),
+            expiresAt = timestamp("expires_at"),
+        )
+
+    /**
+     * What an `error` event reports, or null when this event is not one: which part of the agent
+     * failed, the router's code for it, and its words.
+     */
+    public val error: Error?
+        get() = if (kind != Kind.Error) null else Error(
+            context = ErrorContext(string("context")),
+            code = string("code"),
+            message = errorText,
         )
 
     /** A string field, or the empty string. */
     public fun string(key: String): String = fields.string(key)
 
-    /** The events the router documents. A frame outside this set is still delivered. */
-    public enum class Kind(public val wire: String) {
-        Joined("joined"),
-        ParticipantJoined("participant_joined"),
-        ParticipantLeft("participant_left"),
-        Hearing("hearing"),
-        Heard("heard"),
-        Decision("decision"),
-        Responding("responding"),
-        ResponseDelta("response_delta"),
-        Responded("responded"),
-        Blocked("blocked"),
-        Spoke("spoke"),
-        Turn("turn"),
-        Delegated("delegated"),
-        TaskSettled("task_settled"),
-        TaskCancelled("task_cancelled"),
-        ToolCall("tool_call"),
-        ToolCancel("tool_cancel"),
-        ToolStarted("tool_started"),
-        ToolRan("tool_ran"),
-        Transferred("transferred"),
-        Pressed("pressed"),
-        LookedUp("looked_up"),
-        Backchannel("backchannel"),
-        Interrupted("interrupted"),
-        OverlapDecided("overlap_decided"),
-        ConversationCompacted("conversation_compacted"),
-        ConversationUpdated("conversation_updated"),
-        ConnectorScopeRequired("connector_scope_required"),
-        CommandAccepted("command_accepted"),
-        CommandStopped("command_stopped"),
-        ModelsChanged("models_changed"),
-        Error("error"),
-        Left("left"),
+    /**
+     * A timestamp field, or null when it is missing or not one: a frame is read tolerantly, so a
+     * time it cannot read is left out rather than ending the conversation.
+     */
+    private fun timestamp(key: String): Instant? = try {
+        instantOrNull(string(key))
+    } catch (_: AgentsException.Unreadable) {
+        null
+    }
+
+    /**
+     * The router's name for an event. The events it documents are named here, and one it added
+     * after this SDK shipped is kept as it came, so a `when` with an `else` covers both, and an
+     * event named here later breaks no app. [AgentSession.on] takes any of them.
+     */
+    @JvmInline
+    public value class Kind(public val wire: String) {
+        public companion object {
+            public val Joined: Kind = Kind("joined")
+
+            public val ParticipantJoined: Kind = Kind("participant_joined")
+
+            public val ParticipantLeft: Kind = Kind("participant_left")
+
+            public val SpeechStarted: Kind = Kind("speech_started")
+
+            public val SpeechStopped: Kind = Kind("speech_stopped")
+
+            public val Hearing: Kind = Kind("hearing")
+
+            public val Heard: Kind = Kind("heard")
+
+            public val Decision: Kind = Kind("decision")
+
+            public val Responding: Kind = Kind("responding")
+
+            public val ResponseDelta: Kind = Kind("response_delta")
+
+            public val ReasoningDelta: Kind = Kind("reasoning_delta")
+
+            public val Responded: Kind = Kind("responded")
+
+            public val UiDelta: Kind = Kind("ui_delta")
+
+            public val UiCompleted: Kind = Kind("ui_completed")
+
+            public val Blocked: Kind = Kind("blocked")
+
+            public val Spoke: Kind = Kind("spoke")
+
+            public val Turn: Kind = Kind("turn")
+
+            public val Delegated: Kind = Kind("delegated")
+
+            public val TaskSettled: Kind = Kind("task_settled")
+
+            public val TaskCancelled: Kind = Kind("task_cancelled")
+
+            public val ToolCall: Kind = Kind("tool_call")
+
+            public val ToolCancel: Kind = Kind("tool_cancel")
+
+            public val ToolHeld: Kind = Kind("tool_held")
+
+            public val ToolStarted: Kind = Kind("tool_started")
+
+            public val ToolUpdated: Kind = Kind("tool_updated")
+
+            public val ToolRan: Kind = Kind("tool_ran")
+
+            public val ToolCallStarted: Kind = Kind("tool_call.started")
+
+            public val ToolCallProgress: Kind = Kind("tool_call.progress")
+
+            public val ToolCallFinished: Kind = Kind("tool_call.finished")
+
+            public val Transferred: Kind = Kind("transferred")
+
+            public val Pressed: Kind = Kind("pressed")
+
+            public val LookedUp: Kind = Kind("looked_up")
+
+            public val Backchannel: Kind = Kind("backchannel")
+
+            public val Interrupted: Kind = Kind("interrupted")
+
+            public val OverlapDecided: Kind = Kind("overlap_decided")
+
+            public val ConversationCompacted: Kind = Kind("conversation_compacted")
+
+            public val ConversationUpdated: Kind = Kind("conversation_updated")
+
+            public val ConnectorScopeRequired: Kind = Kind("connector_scope_required")
+
+            public val CommandAccepted: Kind = Kind("command_accepted")
+
+            public val CommandStopped: Kind = Kind("command_stopped")
+
+            public val ModelsChanged: Kind = Kind("models_changed")
+
+            public val Error: Kind = Kind("error")
+
+            public val Left: Kind = Kind("left")
+
+            /**
+             * A line the agent says as written rather than asking the model, such as its
+             * greeting. On a call it comes in place of `responded`, the model's answer to
+             * somebody.
+             */
+            public val Said: Kind = Kind("said")
+
+            /**
+             * One of the agent's utterances started being heard on the call. It comes before its
+             * `spoke`.
+             */
+            public val Speaking: Kind = Kind("speaking")
+
+            /** One attempt at a provider: what for, which model, and how long it took. */
+            public val ModelCall: Kind = Kind("model_call")
+
+            /** A `tool_approval` no waiting call took, with the ids it named and `reason`. */
+            public val ToolApprovalIgnored: Kind = Kind("tool_approval_ignored")
+
+            /** A `tool_result` no call took, with the ids it named and `reason`. */
+            public val ToolResultIgnored: Kind = Kind("tool_result_ignored")
+
+            /** An optional connector the session opened without: `name`, `connector_id` and `reason`. */
+            public val ConnectorUnavailable: Kind = Kind("connector_unavailable")
+
+            /**
+             * The first frame of a socket opened to resume: the `cursor` it carries on from, and
+             * `complete`, false when some frames after it were no longer kept.
+             */
+            public val Resumed: Kind = Kind("resumed")
+
+            /**
+             * Sent every `interval_ms` to a socket opened with `healthcheck=true`, so a client that
+             * cannot see the WebSocket pings can tell the socket is dead. It carries no `cursor`.
+             */
+            public val Healthcheck: Kind = Kind("healthcheck")
+        }
     }
 
     /** A request from the model to run one of the caller's functions. */
@@ -139,6 +290,10 @@ public data class AgentEvent(
         /** Repeated on the answer, so a result cannot be adopted by another request or turn. */
         val requestId: String,
         val turnId: String,
+        /** Whether this device is the one to run it: every watcher is sent every call. */
+        val run: Boolean = true,
+        /** Whether the person already said yes to it, on a voice call, so nobody asks again. */
+        val approved: Boolean = false,
     ) {
         /** The arguments decoded, or an empty object if the model wrote something else. */
         public val argumentValues: JsonObject
@@ -149,6 +304,63 @@ public data class AgentEvent(
             } catch (_: IllegalArgumentException) {
                 JsonObject(emptyMap())
             }
+    }
+
+    /** One tool call as the session last reported it, whichever process runs it. */
+    public data class ToolCallState(
+        /** The call's `tool_call_id`. */
+        val id: String,
+        val tool: String,
+        val turnId: String,
+        val status: Status,
+        /** The last thing said about the call while it runs, such as "Searching for flights", or the question it waits on. */
+        val progress: String,
+        val startedAt: Instant?,
+        /** From [startedAt] to this report; once finished, how long the call took. */
+        val durationMs: Long,
+        /** When a person allowed the call. */
+        val approvedAt: Instant?,
+        /** When a person declined the call, or its wait for them passed. */
+        val rejectedAt: Instant?,
+        /** Why a failed call failed, or what a declined one shows. */
+        val error: String,
+        /** What the call is doing, such as "Checking the weather", as its tool was declared with, or empty for none. */
+        val displayTitle: String = "",
+        /** What the tool last sent for the app to show, such as a card under the message. Kept once the call finishes. */
+        val custom: JsonObject = JsonObject(emptyMap()),
+    ) {
+        /**
+         * What to call the call in the conversation: [progress] while it runs or waits, otherwise
+         * [displayTitle], or [tool] for a tool declared without one.
+         */
+        public val title: String
+            get() = when {
+                (status == Status.InProgress || status == Status.Waiting) && progress.isNotEmpty() -> progress
+                else -> displayTitle.ifEmpty { tool }
+            }
+
+        /**
+         * Where a call stands. A status the router added after this SDK shipped keeps its name in
+         * [wire] and is none of the constants here, so a `when` over it needs an `else`.
+         */
+        @JvmInline
+        public value class Status(public val wire: String) {
+            /** Whether the call is over. A status this SDK does not know is not. */
+            public val isFinished: Boolean get() = this == Success || this == Failed || this == Cancelled
+
+            public companion object {
+                public val InProgress: Status = Status("in_progress")
+
+                /** Held for a person's approval. */
+                public val Waiting: Status = Status("waiting")
+
+                public val Success: Status = Status("success")
+
+                public val Failed: Status = Status("failed")
+
+                public val Cancelled: Status = Status("cancelled")
+            }
+        }
     }
 
     /** The access a connector tool call needs, and where the person grants it. */
@@ -163,7 +375,69 @@ public data class AgentEvent(
         val launchUrl: String,
         val handoffToken: String,
         val expiresAt: Instant?,
+    ) {
+        /**
+         * What an app opens to grant it: [launchUrl] with [handoffToken] in its fragment, which
+         * no server and no Referer sees.
+         */
+        public val authorizationUrl: String get() = "$launchUrl#handoff_token=$handoffToken"
+    }
+
+    /** A failure the router reports on the session's socket, which does not end the session. */
+    public data class Error(
+        /** The part of the agent that failed. */
+        val context: ErrorContext,
+        /**
+         * The router's code for the failure, such as `prompt_injection` for a question the screen
+         * refused, or the empty string when it names none.
+         */
+        val code: String,
+        /** What went wrong, as the router said it. */
+        val message: String,
     )
+
+    /**
+     * The part of the agent an [Error] is about. One the router added after this SDK shipped
+     * keeps its name in [wire] and is none of the constants here, so a `when` over it needs an
+     * `else`.
+     */
+    @JvmInline
+    public value class ErrorContext(public val wire: String) {
+        public companion object {
+            /** The model writing a reply. */
+            public val Llm: ErrorContext = ErrorContext("llm")
+
+            /** The speech-to-speech model answering on a call. */
+            public val Sts: ErrorContext = ErrorContext("sts")
+
+            /** The transcriber. */
+            public val Stt: ErrorContext = ErrorContext("stt")
+
+            /** The voice. */
+            public val Tts: ErrorContext = ErrorContext("tts")
+
+            /** The call's connection. */
+            public val Edge: ErrorContext = ErrorContext("edge")
+
+            /** The agent's flow. */
+            public val Flow: ErrorContext = ErrorContext("flow")
+
+            /** Compacting the conversation. */
+            public val Compaction: ErrorContext = ErrorContext("compaction")
+
+            /** A tool result or approval the router could not take. */
+            public val Tool: ErrorContext = ErrorContext("tool")
+
+            /** A command the router could not take. */
+            public val Command: ErrorContext = ErrorContext("command")
+
+            /** Handing the conversation to the agent's server. */
+            public val Dispatch: ErrorContext = ErrorContext("dispatch")
+
+            /** The router named no part. */
+            public val Unnamed: ErrorContext = ErrorContext("")
+        }
+    }
 
     public companion object {
         /**

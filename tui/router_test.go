@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
-	"github.com/GetStream/Vision-Agents/sdks/go/agents"
-	"github.com/GetStream/Vision-Agents/sdks/go/stream"
+	"github.com/GetStream/agents-go/acceleration"
+	"github.com/GetStream/agents-go/agents"
+	"github.com/GetStream/agents-go/stream"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gorilla/websocket"
@@ -330,7 +330,7 @@ func step(cmd tea.Cmd, patience time.Duration) []tea.Msg {
 // out. Only that command is: what it leads to re-arms itself, like the cursor's blink.
 func settle(m *Model, cmd tea.Cmd) {
 	patience := silence
-	if m.connecting {
+	if m.phase == phaseConnecting {
 		patience = 10 * time.Second
 	}
 	feed(m, step(cmd, patience))

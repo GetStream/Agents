@@ -10,6 +10,7 @@ import { Plus, useStableCallback } from 'stream-chat-expo';
 
 import { agentSessions } from '../agent/agents';
 import { useAppContext } from '../contexts/AppContext';
+import { Settings } from './Settings';
 
 type SessionRow = Schemas['Session'];
 
@@ -25,14 +26,17 @@ const byLastUsed = (sessions: readonly SessionRow[]) =>
   [...sessions].sort((a, b) => lastUsed(b) - lastUsed(a));
 
 /**
- * The agent's conversations, most recently used first. Only those kept in writing: a session that
- * was only ever a call has no channel to read back.
+ * The agent's conversations, most recently used first. Only those kept in Stream Chat: a session
+ * with no conversation id has no channel to read back.
  */
 export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
-  const { conversationsVersion, openConversation, sessionId, startConversation } = useAppContext();
+  const { conversationsVersion, isReady, openConversation, sessionId, startConversation } =
+    useAppContext();
   const [sessions, setSessions] = useState<readonly SessionRow[]>([]);
 
   useEffect(() => {
+    // Not before sign-in: a query with no user lists every user's conversations in proxy mode.
+    if (!isReady) return;
     let cancelled = false;
     agentSessions()
       .query({ limit: 50 })
@@ -43,10 +47,10 @@ export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
     return () => {
       cancelled = true;
     };
-  }, [conversationsVersion]);
+  }, [conversationsVersion, isReady]);
 
   const onSelect = useStableCallback((session: SessionRow) => {
-    openConversation(session.id, session.conversation_id ?? undefined);
+    openConversation(session.id);
     navigation.closeDrawer();
   });
 
@@ -74,7 +78,13 @@ export const MenuDrawer = ({ navigation }: DrawerContentComponentProps) => {
           <Plus size={24} stroke='#000000' />
         </Pressable>
       </View>
-      <FlatList data={sessions} keyExtractor={keyExtractor} renderItem={renderItem} />
+      {/* Under the conversations, so a short screen scrolls to it. */}
+      <FlatList
+        data={sessions}
+        keyExtractor={keyExtractor}
+        ListFooterComponent={Settings}
+        renderItem={renderItem}
+      />
     </SafeAreaView>
   );
 };

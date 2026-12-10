@@ -122,48 +122,52 @@ func (s *AgentSuite) TestAStreamedReplyIsReportedHeardWithTheStartOfWhatItSays()
 }
 
 func (s *AgentSuite) TestAnUtteranceIsReportedHeardWhenTheTrackTakesItsFirstFrame() {
-	s.edgeFactory = func(base *loopbackEdge) Edge {
-		return &markedEdge{loopbackEdge: base, trackDelay: 150 * time.Millisecond}
-	}
-	s.join(true)
-	said := s.sayQuietly("welcome")
-	published := time.Now()
+	s.onFakeClock(func() {
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			return &markedEdge{loopbackEdge: base, trackDelay: 150 * time.Millisecond}
+		}
+		s.join(true)
+		said := s.sayQuietly("welcome")
+		published := time.Now()
 
-	s.synthesises(said.TurnID)
+		s.synthesises(said.TurnID)
 
-	s.eventually(func() bool { return countOf[Speaking](s.reported()) == 1 }, "the line was never reported heard")
-	speaking, _ := firstOf[Speaking](s.reported())
-	s.GreaterOrEqual(speaking.At.Sub(published), 100*time.Millisecond,
-		"reported when it was published rather than when the track took it")
-	s.Equal("welcome", speaking.Text)
-	s.Zero(countOf[Spoke](s.reported()), "the voice has not finished it")
+		s.eventually(func() bool { return countOf[Speaking](s.reported()) == 1 }, "the line was never reported heard")
+		speaking, _ := firstOf[Speaking](s.reported())
+		s.GreaterOrEqual(speaking.At.Sub(published), 100*time.Millisecond,
+			"reported when it was published rather than when the track took it")
+		s.Equal("welcome", speaking.Text)
+		s.Zero(countOf[Spoke](s.reported()), "the voice has not finished it")
 
-	s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: said.TurnID, Characters: 7, AudioDurationMs: 10})
+		s.voice.emitter.Send(tts.SynthesisComplete{SynthesisID: said.TurnID, Characters: 7, AudioDurationMs: 10})
 
-	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the line was never spoken")
-	reported := s.reported()
-	s.Less(heardAt(reported, said.TurnID), spokeAt(reported, said.TurnID))
-	s.Equal(1, countOf[Speaking](reported))
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the line was never spoken")
+		reported := s.reported()
+		s.Less(heardAt(reported, said.TurnID), spokeAt(reported, said.TurnID))
+		s.Equal(1, countOf[Speaking](reported))
+	})
 }
 
 func (s *AgentSuite) TestAnUtteranceFinishedBeforeTheTrackTakesItIsStillHeardBeforeItIsSpoken() {
-	// A short line behind speech already queued is all synthesised before the track gets to
-	// it, which is what the stub voice does with every line.
-	s.edgeFactory = func(base *loopbackEdge) Edge {
-		return &markedEdge{loopbackEdge: base, trackDelay: 150 * time.Millisecond}
-	}
-	s.join(true)
+	s.onFakeClock(func() {
+		// A short line behind speech already queued is all synthesised before the track gets to
+		// it, which is what the stub voice does with every line.
+		s.edgeFactory = func(base *loopbackEdge) Edge {
+			return &markedEdge{loopbackEdge: base, trackDelay: 150 * time.Millisecond}
+		}
+		s.join(true)
 
-	s.Require().NoError(s.agent.Say(s.ctx, "welcome"))
+		s.Require().NoError(s.agent.Say(s.ctx, "welcome"))
 
-	s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the line was never spoken")
-	reported := s.reported()
-	spoke, _ := firstOf[Spoke](reported)
-	s.Require().GreaterOrEqual(heardAt(reported, spoke.SynthesisID), 0, "the line was never reported heard")
-	s.Less(heardAt(reported, spoke.SynthesisID), spokeAt(reported, spoke.SynthesisID))
-	events := s.events
-	s.Never(func() bool { return countOf[Speaking](events.seen()) > 1 }, 300*time.Millisecond, 10*time.Millisecond,
-		"the track taking it later reported it heard a second time")
+		s.eventually(func() bool { return countOf[Spoke](s.reported()) == 1 }, "the line was never spoken")
+		reported := s.reported()
+		spoke, _ := firstOf[Spoke](reported)
+		s.Require().GreaterOrEqual(heardAt(reported, spoke.SynthesisID), 0, "the line was never reported heard")
+		s.Less(heardAt(reported, spoke.SynthesisID), spokeAt(reported, spoke.SynthesisID))
+		events := s.events
+		s.Never(func() bool { return countOf[Speaking](events.seen()) > 1 }, 300*time.Millisecond, 10*time.Millisecond,
+			"the track taking it later reported it heard a second time")
+	})
 }
 
 func (s *AgentSuite) TestAnUtteranceTalkedOverIsStillReportedHeard() {
@@ -184,16 +188,18 @@ func (s *AgentSuite) TestAnUtteranceTalkedOverIsStillReportedHeard() {
 }
 
 func (s *AgentSuite) TestAnUtteranceCutOffBeforeAnyOfItWentOutIsNeverReportedHeard() {
-	s.join(true)
-	said := s.sayQuietly("welcome to the clinic")
-	s.agent.Interrupt()
-	s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
+	s.onFakeClock(func() {
+		s.join(true)
+		said := s.sayQuietly("welcome to the clinic")
+		s.agent.Interrupt()
+		s.eventually(func() bool { return countOf[Interrupted](s.reported()) == 1 }, "the line was never cut off")
 
-	s.synthesises(said.TurnID)
+		s.synthesises(said.TurnID)
 
-	events := s.events
-	s.Never(func() bool { return countOf[Speaking](events.seen()) > 0 }, 200*time.Millisecond, 10*time.Millisecond,
-		"audio that was dropped was reported heard")
+		events := s.events
+		s.Never(func() bool { return countOf[Speaking](events.seen()) > 0 }, 200*time.Millisecond, 10*time.Millisecond,
+			"audio that was dropped was reported heard")
+	})
 }
 
 func (s *AgentSuite) TestANativeReplyIsReportedHeardWithItsTranscriptBeforeItIsSpoken() {
@@ -631,4 +637,217 @@ func TestWhatTheCallerHasHeardOfTheReply(t *testing.T) {
 	delete(a.heard, u.synthesisID)
 	heard, _ = a.replyHeardLocked(reply, now)
 	require.Equal(t, reply, heard, "every utterance of it finished")
+}
+
+func TestWordTimingsOverrideSpeakingRateEstimateInReplyHeard(t *testing.T) {
+	prefix := "Good morning. "
+	sentence := "Tomorrow in Lisbon it rains."
+	reply := prefix + sentence
+	a := &Agent{heard: map[string]*utterance{}, speakingTurn: "turn-1", voiced: "turn-1"}
+	u := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-2",
+		text:        sentence,
+		message:     MessageSpan{Start: utf8.RuneCountInString(prefix), End: utf8.RuneCountInString(reply)},
+		timings: []tts.WordTiming{
+			{Word: "Tomorrow", StartMs: 0, EndMs: 400},
+			{Word: "in", StartMs: 400, EndMs: 550},
+			{Word: "Lisbon", StartMs: 550, EndMs: 900},
+			{Word: "it", StartMs: 900, EndMs: 1100},
+			{Word: "rains.", StartMs: 1100, EndMs: 1600},
+		},
+	}
+	u.published.Store(true)
+	u.publishedUs.Store(2_000_000)
+	pulled := time.Now()
+	u.pulledAt.Store(pulled.UnixNano())
+	a.heard[u.synthesisID] = u
+	now := pulled.Add(950 * time.Millisecond)
+
+	// Even before any synthesis has completed (no speaking rate measured), word timings tell
+	// exactly what has been played.
+	heard, measured := a.replyHeardLocked(reply, now)
+	require.True(t, measured)
+	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
+
+	// With a fast speaking rate that would overestimate the whole sentence, exact word timings
+	// still win.
+	a.voicedChars, a.voicedMs = 100, 1000
+	heard, measured = a.replyHeardLocked(reply, now)
+	require.True(t, measured)
+	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
+}
+
+func TestReplyHeardAndCutShortExcludeMutedPauseDuration(t *testing.T) {
+	prefix, sentence := "Good morning. ", "Tomorrow in Lisbon it rains."
+	reply := prefix + sentence
+	pulled := time.Unix(1_000_000, 0)
+	a := &Agent{
+		ctx:          context.Background(),
+		emitter:      NewEmitter(16),
+		heard:        map[string]*utterance{},
+		speakingTurn: "turn-1",
+		voiced:       "turn-1",
+		voicedChars:  10,
+		voicedMs:     1000,
+	}
+	u := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-1",
+		text:        sentence,
+		message:     MessageSpan{Start: utf8.RuneCountInString(prefix), End: utf8.RuneCountInString(reply)},
+		timings: []tts.WordTiming{
+			{Word: "Tomorrow", StartMs: 0, EndMs: 400},
+			{Word: "in", StartMs: 400, EndMs: 550},
+			{Word: "Lisbon", StartMs: 550, EndMs: 900},
+		},
+	}
+	u.published.Store(true)
+	u.publishedUs.Store(2_000_000)
+	u.FirstAudiblePulled(pulled)
+	a.heard[u.synthesisID] = u
+
+	// Active mute 600 ms in freezes spokenMs at 600 ms while wall clock advances 500 ms.
+	a.playoutPaused = true
+	a.playoutPausedTurn = "turn-1"
+	a.playoutPausedFrom = pulled.Add(600 * time.Millisecond)
+	now := pulled.Add(1100 * time.Millisecond)
+	require.InDelta(t, 600.0, a.cutShortLocked("turn-1", now).heardMs, 0.01)
+	heard, ok := a.replyHeardLocked(reply, now)
+	require.True(t, ok)
+	require.Equal(t, "Good morning. Tomorrow in", heard)
+
+	// Resuming accumulates pause into pausedTotal; both word timings and rate estimate exclude it.
+	a.mu.Lock()
+	a.clearPlayoutPauseLocked(now)
+	a.mu.Unlock()
+	resumedNow := pulled.Add(1450 * time.Millisecond)
+	require.InDelta(t, 950.0, a.cutShortLocked("turn-1", resumedNow).heardMs, 0.01)
+	heard, ok = a.replyHeardLocked(reply, resumedNow)
+	require.True(t, ok)
+	require.Equal(t, "Good morning. Tomorrow in Lisbon", heard)
+
+	u.timings = nil
+	rateHeard, ok := a.replyHeardLocked(reply, resumedNow)
+	require.True(t, ok)
+	require.Equal(t, "Good morning. Tomorrow", rateHeard)
+
+	// Regression: pausing during sentence 1 must not subtract from sentence 2/3 when interrupted later.
+	delete(a.heard, u.synthesisID)
+	s2 := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-2",
+		text:        "Clear skies follow.",
+		message:     MessageSpan{Start: utf8.RuneCountInString(reply + " "), End: utf8.RuneCountInString(reply + " Clear skies follow.")},
+		timings: []tts.WordTiming{
+			{Word: "Clear", StartMs: 0, EndMs: 200},
+			{Word: "skies", StartMs: 200, EndMs: 400},
+			{Word: "follow.", StartMs: 400, EndMs: 700},
+		},
+	}
+	s2.published.Store(true)
+	s2.publishedUs.Store(2_000_000)
+	s2Pulled := pulled.Add(1600 * time.Millisecond)
+	s2.FirstAudiblePulled(s2Pulled)
+	a.heard[s2.synthesisID] = s2
+
+	s2InterruptedAt := s2Pulled.Add(450 * time.Millisecond)
+	require.InDelta(t, 450.0, a.cutShortLocked("turn-1", s2InterruptedAt).heardMs, 0.01)
+	heard, ok = a.replyHeardLocked(reply+" Clear skies follow.", s2InterruptedAt)
+	require.True(t, ok)
+	require.Equal(t, reply+" Clear skies", heard)
+
+	// Regression: snapshots taken mid-pause include the in-flight pause duration in both publishing and FirstAudiblePulled.
+	a.mu.Lock()
+	a.abandoned = map[string]struct{}{}
+	pausedFrom := time.Now().Add(-300 * time.Millisecond)
+	a.playoutPaused = true
+	a.playoutPausedFrom = pausedFrom
+	a.mu.Unlock()
+	pub, first, _ := a.publishing("turn-2", "turn-2-1", false)
+	require.True(t, pub && first)
+	a.mu.Lock()
+	pausedTotal := a.pausedTotal
+	voicedPaused := a.voicedPausedAt
+	delete(a.heard, s2.synthesisID)
+	s3 := &utterance{agent: a, turnID: "turn-2", synthesisID: "turn-2-1", text: "Hello."}
+	s3.published.Store(true)
+	s3.publishedUs.Store(2_000_000)
+	a.heard[s3.synthesisID] = s3
+	s3Pulled := pausedFrom.Add(200 * time.Millisecond)
+	a.mu.Unlock()
+	require.GreaterOrEqual(t, voicedPaused, pausedTotal+250*time.Millisecond)
+
+	s3.FirstAudiblePulled(s3Pulled)
+	a.mu.Lock()
+	a.clearPlayoutPauseLocked(pausedFrom.Add(250 * time.Millisecond))
+	s3Cut := a.cutShortLocked("turn-2", pausedFrom.Add(350*time.Millisecond))
+	a.mu.Unlock()
+	require.Equal(t, pausedTotal+200*time.Millisecond, s3.pausedAtStart)
+	require.InDelta(t, 100.0, s3Cut.heardMs, 0.01)
+}
+
+func (s *AgentSuite) TestAnnounceSkipsSpeakingWhenTurnWasAbandoned() {
+	// If a turn is abandoned before its FirstAudiblePulled goroutine reaches announce(),
+	// announce() must not emit Speaking after Interrupted.
+	s.join(false)
+	s.agent.mu.Lock()
+	s.agent.sendingLocked("turn-gone", "turn-gone", "Hello there.", MessageSpan{Start: 0, End: 12})
+	u := s.agent.heard["turn-gone"]
+	s.agent.markAbandonedLocked("turn-gone")
+	s.agent.mu.Unlock()
+
+	s.True(u.abandoned.Load(), "markAbandonedLocked must flip atomic abandoned flag on open utterances")
+	s.agent.announce(u, time.Now(), 0)
+	s.Zero(countOf[Speaking](s.reported()), "abandoned utterance must not emit Speaking")
+}
+
+func TestCutShortAndReplyHeardRemainAccurateDuringPlayoutTailAfterSynthesisComplete(t *testing.T) {
+	reply := "Tomorrow in Lisbon it will be sunny and warm with clear skies."
+	pulled := time.Unix(2_000_000, 0)
+	a := &Agent{
+		heard:        map[string]*utterance{},
+		tailHeard:    map[string]*utterance{},
+		finished:     map[string]struct{}{},
+		speakingTurn: "turn-1",
+		voiced:       "turn-1",
+		voicedChars:  150,
+		voicedMs:     10_000, // 15 chars/s
+	}
+	u := &utterance{
+		agent:       a,
+		turnID:      "turn-1",
+		synthesisID: "turn-1-0",
+		text:        reply,
+		message:     MessageSpan{Start: 0, End: utf8.RuneCountInString(reply)},
+	}
+	u.published.Store(true)
+	u.publishedUs.Store(4_000_000) // 4 seconds queued on edge
+	u.pulledAt.Store(pulled.UnixNano())
+	a.heard[u.synthesisID] = u
+
+	// TTS SynthesisComplete removes the utterance from a.heard, but audio is still playing out.
+	require.Same(t, u, a.takeUtterance(u.synthesisID))
+
+	midPlayout := pulled.Add(1500 * time.Millisecond)
+	a.mu.Lock()
+	cut := a.cutShortLocked("turn-1", midPlayout)
+	heard, measured := a.replyHeardLocked(reply, midPlayout)
+	a.mu.Unlock()
+	require.Equal(t, "turn-1-0", cut.synthesisID, "edge-tail interruption must still report SynthesisID")
+	require.InDelta(t, 1500.0, cut.heardMs, 0.01)
+	require.Equal(t, &MessageSpan{Start: 0, End: utf8.RuneCountInString(reply)}, cut.message)
+	require.True(t, measured)
+	require.Equal(t, "Tomorrow in Lisbon it", heard, "mid-playout replyHeardLocked must not claim the full reply was heard")
+
+	// Once playout passes publishedUs, replyHeardLocked reports the full utterance.
+	afterPlayout := pulled.Add(4500 * time.Millisecond)
+	a.mu.Lock()
+	heard, measured = a.replyHeardLocked(reply, afterPlayout)
+	a.mu.Unlock()
+	require.True(t, measured)
+	require.Equal(t, reply, heard)
 }

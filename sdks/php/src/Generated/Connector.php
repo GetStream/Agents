@@ -37,14 +37,40 @@ final readonly class Connector
         // The scopes a consent asks for.
         /** @var list<string> */
         public array $scopes,
+        // Deprecated: use tool_sources, which has the same value. This old name will be removed.
+        /** @var list<ConnectorSource> */
+        public array $sources,
+        // How the connector's tools are reached, one entry per source, by kind only: never a URL, a path or a credent...
+        /** @var list<ConnectorSource>|null */
+        public ?array $toolSources = null,
         public ?string $category = null,
         public ?string $description = null,
+        // The customer's own provider app, which signs this channel's events. Put its id and signing secret on the co...
+        public ?ConnectorProviderAppFields $providerApp = null,
         // The redirect URI an OAuth client registered for this connector has to list: where every consent of this dep...
         public ?string $redirectUri = null,
         // How code in an agent's sandbox calls the provider's API with a connection's credential without holding it....
         public ?ConnectorSandbox $sandbox = null,
         // What a person does at the provider before the first consent, such as registering an OAuth client. Absent wh...
         public ?ConnectorSetup $setup = null,
+        // The fingerprint of the file the CLI last synced onto this connector. Absent on a built-in, and on a connect...
+        public ?string $syncHash = null,
+        // The claims of the id_token that make the account id, in order. Shown only on a custom connector.
+        /** @var list<string>|null */
+        public ?array $identity = null,
+        // If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom...
+        public ?bool $ownerEmail = null,
+        // The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every c...
+        public ConnectorRateLimitScope|string|null $rateLimitPer = null,
+        // How long a refresh token lives, in seconds. Shown only on a custom connector.
+        public ?int $refreshTtlSeconds = null,
+        // If true, deleting a connection revokes its grant at the provider. Shown only on a custom connector.
+        public ?bool $revokeOnDelete = null,
+        // If true, the connector's tools read private data. Shown only on a custom connector.
+        public ?bool $sensitive = null,
+        // The bindings of the app's agent configs that name this connector, by config name and then alias, at most 10...
+        /** @var list<ConnectorBindingUse>|null */
+        public ?array $boundBy = null,
     ) {
     }
 
@@ -64,11 +90,22 @@ final readonly class Connector
             revision: Json::int($data, 'revision'),
             schemes: Json::strings($data, 'schemes'),
             scopes: Json::strings($data, 'scopes'),
+            sources: array_map(ConnectorSource::fromArray(...), Json::objects($data, 'sources')),
+            toolSources: array_key_exists('tool_sources', $data) && $data['tool_sources'] !== null ? array_map(ConnectorSource::fromArray(...), Json::objects($data, 'tool_sources')) : null,
             category: array_key_exists('category', $data) && $data['category'] !== null ? Json::string($data, 'category') : null,
             description: array_key_exists('description', $data) && $data['description'] !== null ? Json::string($data, 'description') : null,
+            providerApp: array_key_exists('provider_app', $data) && $data['provider_app'] !== null ? ConnectorProviderAppFields::fromArray(Json::object($data, 'provider_app')) : null,
             redirectUri: array_key_exists('redirect_uri', $data) && $data['redirect_uri'] !== null ? Json::string($data, 'redirect_uri') : null,
             sandbox: array_key_exists('sandbox', $data) && $data['sandbox'] !== null ? ConnectorSandbox::fromArray(Json::object($data, 'sandbox')) : null,
             setup: array_key_exists('setup', $data) && $data['setup'] !== null ? ConnectorSetup::fromArray(Json::object($data, 'setup')) : null,
+            syncHash: array_key_exists('sync_hash', $data) && $data['sync_hash'] !== null ? Json::string($data, 'sync_hash') : null,
+            identity: array_key_exists('identity', $data) && $data['identity'] !== null ? Json::strings($data, 'identity') : null,
+            ownerEmail: array_key_exists('owner_email', $data) && $data['owner_email'] !== null ? Json::bool($data, 'owner_email') : null,
+            rateLimitPer: array_key_exists('rate_limit_per', $data) && $data['rate_limit_per'] !== null ? Json::enum($data, 'rate_limit_per', ConnectorRateLimitScope::class) : null,
+            refreshTtlSeconds: array_key_exists('refresh_ttl_seconds', $data) && $data['refresh_ttl_seconds'] !== null ? Json::int($data, 'refresh_ttl_seconds') : null,
+            revokeOnDelete: array_key_exists('revoke_on_delete', $data) && $data['revoke_on_delete'] !== null ? Json::bool($data, 'revoke_on_delete') : null,
+            sensitive: array_key_exists('sensitive', $data) && $data['sensitive'] !== null ? Json::bool($data, 'sensitive') : null,
+            boundBy: array_key_exists('bound_by', $data) && $data['bound_by'] !== null ? array_map(ConnectorBindingUse::fromArray(...), Json::objects($data, 'bound_by')) : null,
         );
     }
 
@@ -90,11 +127,18 @@ final readonly class Connector
         $out['revision'] = $this->revision;
         $out['schemes'] = $this->schemes;
         $out['scopes'] = $this->scopes;
+        $out['sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->sources);
+        if ($this->toolSources !== null) {
+            $out['tool_sources'] = array_map(static fn (ConnectorSource $each): array => $each->toArray(), $this->toolSources);
+        }
         if ($this->category !== null) {
             $out['category'] = $this->category;
         }
         if ($this->description !== null) {
             $out['description'] = $this->description;
+        }
+        if ($this->providerApp !== null) {
+            $out['provider_app'] = $this->providerApp->toArray();
         }
         if ($this->redirectUri !== null) {
             $out['redirect_uri'] = $this->redirectUri;
@@ -104,6 +148,30 @@ final readonly class Connector
         }
         if ($this->setup !== null) {
             $out['setup'] = $this->setup->toArray();
+        }
+        if ($this->syncHash !== null) {
+            $out['sync_hash'] = $this->syncHash;
+        }
+        if ($this->identity !== null) {
+            $out['identity'] = $this->identity;
+        }
+        if ($this->ownerEmail !== null) {
+            $out['owner_email'] = $this->ownerEmail;
+        }
+        if ($this->rateLimitPer !== null) {
+            $out['rate_limit_per'] = Json::enumValue($this->rateLimitPer);
+        }
+        if ($this->refreshTtlSeconds !== null) {
+            $out['refresh_ttl_seconds'] = $this->refreshTtlSeconds;
+        }
+        if ($this->revokeOnDelete !== null) {
+            $out['revoke_on_delete'] = $this->revokeOnDelete;
+        }
+        if ($this->sensitive !== null) {
+            $out['sensitive'] = $this->sensitive;
+        }
+        if ($this->boundBy !== null) {
+            $out['bound_by'] = array_map(static fn (ConnectorBindingUse $each): array => $each->toArray(), $this->boundBy);
         }
         return $out;
     }

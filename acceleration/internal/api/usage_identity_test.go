@@ -12,10 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -32,12 +33,27 @@ func TestUsageIdentitySuite(t *testing.T) {
 	runSuite(t, new(UsageIdentitySuite))
 }
 
+// ShadowUsageIdentitySuite reruns, with ROUTER_PERMISSIONS_MODE=shadow, the tests of
+// UsageIdentitySuite in which enforce refuses an anonymous caller its search.
+type ShadowUsageIdentitySuite struct{ UsageIdentitySuite }
+
+func TestShadowUsageIdentitySuite(t *testing.T) {
+	shadow := new(ShadowUsageIdentitySuite)
+	shadow.permissionsMode = config.PermissionsShadow
+	runSuite(t, shadow)
+}
+
+func (s *ShadowUsageIdentitySuite) BeforeTest(suiteName, testName string) {
+	runsOnly(s.T(), testName, "TestAnAnonymousCallerRecordsNoUser")
+	s.UsageIdentitySuite.BeforeTest(suiteName, testName)
+}
+
 func (s *UsageIdentitySuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
 func (s *UsageIdentitySuite) TestARequestRecordsAllSixFields() {
-	s.Require().NoError(s.store.SetOrganizationTier(context.Background(), s.app.organization.ID, "tier-a", time.Now()))
+	s.Require().NoError(s.store.Organizations.Upsert(context.Background(), &store.Organization{ID: s.app.organization.ID, Name: s.app.organization.Name, Tier: "tier-a"}))
 	asking := s.userWith([]string{"project:onboarding"}, "finance")
 
 	row := s.searched(asking)
@@ -66,8 +82,17 @@ func (s *UsageIdentitySuite) TestABackendActingForAUserRecordsTheUser() {
 	s.Equal(routing.CallerServer, row.Attributes[routing.CallerAttribute])
 }
 
+// In enforce an anonymous caller has no search.run, so the work it is recorded for is a reply in its
+// own session. In shadow it still searches.
 func (s *UsageIdentitySuite) TestAnAnonymousCallerRecordsNoUser() {
-	row := s.searched(s.anonymousClient)
+	var row store.Request
+	if s.enforced() {
+		opened := s.anonymousClient.createSession(textSession(nil))
+		s.respond(s.anonymousClient, opened.Id, "hello")
+		row = newest(s.sessionRows(opened.Id, 1))
+	} else {
+		row = s.searched(s.anonymousClient)
+	}
 
 	s.Empty(row.UserID, "a name nobody checked is not recorded")
 	s.Equal(routing.CallerAnonymous, row.Attributes[routing.CallerAttribute])
@@ -87,7 +112,7 @@ func (s *UsageIdentitySuite) TestAUserTokenTheUsageServiceWouldRefuseRecordsNoUs
 	before := userIDsDropped(&s.RouterSuite)
 	id := "a{b}" + s.utils.uuid()
 
-	row := s.searched(s.signedIn(jwt.MapClaims{"user_id": id}, auth.AuthTypeJWT, user, id))
+	row := s.searched(s.signedIn(auth.KindAuthenticated, id, user))
 
 	s.Empty(row.UserID)
 	s.Equal(routing.CallerUser, row.Attributes[routing.CallerAttribute], "who asked is still said")
@@ -109,8 +134,11 @@ func (s *UsageIdentitySuite) TestASessionKeepsTheKeyAndCategoriesItWasOpenedWith
 	opener := s.userWith([]string{"project:onboarding"}, "finance")
 	opened := opener.createSession(textSession(nil))
 	s.respond(opener, opened.Id, "hello")
-	backend := s.serverClient.actingFor(opener)
-	backend.header.Set(auth.UsageCategoriesHeader, "project:elsewhere")
+	backend := s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindServer,
+		UserID:          opener.userID,
+		UsageCategories: []string{"project:elsewhere"},
+	}, server)
 
 	s.respond(backend, opened.Id, "and again")
 
@@ -131,9 +159,11 @@ func (s *UsageIdentitySuite) TestAChatCarriedOnInAnotherProcessKeepsItsKeyAndCat
 	opener.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
 	// What the request carrying it on there says: its own key and categories.
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindAuthenticated)
-	ctx = routing.WithCaller(ctx, routing.Caller{UserID: opener.userID})
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID:  s.customerID(),
+		Caller: routing.Caller{UserID: opener.userID},
+		Kind:   auth.KindAuthenticated,
+	})
 	ctx = routing.WithAttribution(ctx, routing.Attribution{
 		APIKey: "key-of-whoever-carries-it-on", UserID: opener.userID, UsageCategories: []string{"project:elsewhere"},
 	})
@@ -142,6 +172,7 @@ func (s *UsageIdentitySuite) TestAChatCarriedOnInAnotherProcessKeepsItsKeyAndCat
 	spec, failure := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(failure)
 	spec.Caller, spec.CallerKind = CallerFrom(ctx), KindFrom(ctx)
+	spec.Origin = session.OriginOf(spec.Caller.ServerSide, spec.CallerKind)
 	carried, err := other.sessions.Create(ctx, spec)
 	s.Require().NoError(err)
 	s.T().Cleanup(func() { _, _ = other.sessions.Close(carried.ID(), session.OwnerOf(carried.Spec())) })
@@ -295,9 +326,9 @@ func (s *UsageIdentitySuite) TestATeamASessionCannotBeCountedUnderIsRefused() {
 	request.Team = pointerTo("finance")
 	status, message := s.userWith(nil, "").failure(http.MethodPost, "/v1/agents/sessions", request)
 	s.Equal(http.StatusForbidden, status, message)
-	s.Contains(message, "team is sent server-side")
+	s.Contains(message, "field team can only be sent using server-side authentication")
 
-	signed := s.signedIn(jwt.MapClaims{"server": true, "team": "sales"}, auth.AuthTypeServer, server, "")
+	signed := s.signedInClaims(auth.TokenClaims{Kind: auth.KindServer, Team: "sales"}, server)
 	status, message = signed.failure(http.MethodPost, "/v1/agents/sessions", request)
 	s.Equal(http.StatusBadRequest, status, message)
 	s.Contains(message, `the team "sales" the token was signed for`)
@@ -328,14 +359,12 @@ func (s *UsageIdentitySuite) taggedConfig(tags map[string]string) string {
 // userWith is a new user of the app whose token names usage categories and a team.
 func (s *UsageIdentitySuite) userWith(categories []string, team string) *testClient {
 	id := s.utils.uuid()
-	claims := jwt.MapClaims{"user_id": id}
-	if categories != nil {
-		claims["usage_categories"] = categories
-	}
-	if team != "" {
-		claims["team"] = team
-	}
-	return s.signedIn(claims, auth.AuthTypeJWT, user, id)
+	return s.signedInClaims(auth.TokenClaims{
+		Kind:            auth.KindAuthenticated,
+		UserID:          id,
+		UsageCategories: categories,
+		Team:            team,
+	}, user)
 }
 
 // searched has client search once and returns the row it recorded.
@@ -346,7 +375,7 @@ func (s *UsageIdentitySuite) searched(client *testClient) store.Request {
 // hookRow records a row of work a chat hook started, which names the origin hook:chat in
 // place of a key.
 func (s *UsageIdentitySuite) hookRow() {
-	s.Require().NoError(s.store.RecordRequest(context.Background(), &store.Request{
+	s.Require().NoError(insertRequest(context.Background(), s.store, &store.Request{
 		Modality: "stt", CustomerID: s.customerID(), OrganizationID: s.app.organization.ID, APIKey: "hook:chat",
 		Provider: "stub", Model: "stub-stt", StartedAt: time.Now(), CostMicros: 1_000, Billable: true, Success: true,
 	}))
@@ -442,8 +471,9 @@ func (s *ProxiedUsageSuite) SetupTest() {
 	s.useApp(s.data.createApp())
 }
 
-func (s *ProxiedUsageSuite) TestTheProxysHeadersAreRecorded() {
-	asking := s.proxiedClient(s.utils.uuid(), "tier-a", "project:onboarding", "team:finance")
+func (s *ProxiedUsageSuite) TestTheProxysClaimsAreRecorded() {
+	s.Require().NoError(s.store.Organizations.Upsert(context.Background(), &store.Organization{ID: s.app.organization.ID, Name: s.app.organization.Name, Tier: "tier-a"}))
+	asking := s.proxiedClient(s.utils.uuid(), "project:onboarding", "team:finance")
 
 	row := searchedBy(&s.RouterSuite, asking)
 
@@ -457,7 +487,7 @@ func (s *ProxiedUsageSuite) TestTheProxysHeadersAreRecorded() {
 func (s *ProxiedUsageSuite) TestAProxiedUserTheUsageServiceWouldRefuseRecordsNoUser() {
 	before := userIDsDropped(&s.RouterSuite)
 
-	row := searchedBy(&s.RouterSuite, s.proxiedClient(strings.Repeat("u", 300), "tier-a"))
+	row := searchedBy(&s.RouterSuite, s.proxiedClient(strings.Repeat("u", 300)))
 
 	s.Empty(row.UserID, "an id over 255 bytes")
 	s.Equal(s.app.key, row.APIKey)
@@ -465,45 +495,27 @@ func (s *ProxiedUsageSuite) TestAProxiedUserTheUsageServiceWouldRefuseRecordsNoU
 }
 
 func (s *ProxiedUsageSuite) TestATierChangeReachesARunningSession() {
-	opener := s.proxiedClient(s.utils.uuid(), "tier-a")
+	s.Require().NoError(s.store.Organizations.Upsert(context.Background(), &store.Organization{ID: s.app.organization.ID, Name: s.app.organization.Name, Tier: "tier-a"}))
+	opener := s.proxiedClient(s.utils.uuid())
 	opened := opener.createSession(textSession(nil))
 	respondIn(&s.RouterSuite, opener, opened.Id, "hello")
 	s.Require().Equal("tier-a", newest(sessionRowsOf(&s.RouterSuite, opened.Id, 1)).OrganizationTier)
 
-	// Stream changed the tier, and another request for the organization says so. The session's
-	// next turn is asked for by a request naming no tier at all.
-	searchedBy(&s.RouterSuite, s.proxiedClient(s.utils.uuid(), "tier-b"))
-	respondIn(&s.RouterSuite, opener.withTier(""), opened.Id, "and again")
+	// The proxy updates the organization's tier via the management API. The session's next turn picks it up immediately.
+	s.Require().Equal(http.StatusOK, s.manageClient(auth.ScopeManage, "proxy", "Proxy").do(http.MethodPut,
+		"/v1/manage/organizations/"+s.app.organization.ID,
+		UpsertOrganizationRequest{Name: s.app.organization.Name, Tier: "tier-b"}, nil))
+	respondIn(&s.RouterSuite, opener, opened.Id, "and again")
 
 	rows := sessionRowsOf(&s.RouterSuite, opened.Id, 2)
 	s.Equal("tier-b", newest(rows).OrganizationTier, "the session's next row carries the organization's tier now")
 }
 
-// proxiedClient is a signed-in user of the app as the proxy names one.
-func (s *ProxiedUsageSuite) proxiedClient(userID, tier string, categories ...string) *testClient {
-	header := http.Header{}
-	header.Set(auth.AppHeader, s.customerID())
-	header.Set(auth.OrganizationHeader, s.app.organization.ID)
-	header.Set(auth.AuthTypeHeader, auth.AuthTypeJWT)
-	header.Set(auth.UserHeader, userID)
-	header.Set(auth.APIKeyIDHeader, s.app.key)
-	header.Set(auth.TierHeader, tier)
-	if len(categories) > 0 {
-		header.Set(auth.UsageCategoriesHeader, strings.Join(categories, ","))
-	}
-	return &testClient{suite: &s.RouterSuite, header: header, kind: user, userID: userID}
-}
-
-// withTier is the same proxied caller with the tier the proxy names for its organization, none
-// when it is empty.
-func (c *testClient) withTier(tier string) *testClient {
-	named := *c
-	named.header = c.header.Clone()
-	named.header.Del(auth.TierHeader)
-	if tier != "" {
-		named.header.Set(auth.TierHeader, tier)
-	}
-	return &named
+// proxiedClient is a signed-in user of the app as the proxy signs one.
+func (s *ProxiedUsageSuite) proxiedClient(userID string, categories ...string) *testClient {
+	token := s.proxiedToken(auth.TokenClaims{Kind: auth.KindAuthenticated, UserID: userID, APIKey: s.app.key, UsageCategories: categories})
+	header := http.Header{"Authorization": {"Bearer " + token}}
+	return &testClient{suite: &s.RouterSuite, header: header, apiKey: s.app.key, kind: user, userID: userID, token: token}
 }
 
 // userIDsDropped is router_usage_user_id_dropped_total over every reason. Suites run beside

@@ -12,6 +12,8 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -82,10 +84,10 @@ func (s *FloorControlSuite) TestASyncStoresTheFloorControlAndTheConfigServesIt()
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+synced.Config.Id, nil, &read))
 	s.Equal(chorusASRFloor(1200), read.FloorControl)
 
-	stored, err := s.store.AgentConfig(context.Background(), s.customerID(), synced.Config.Id)
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), synced.Config.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1200}, stored.FloorControl)
-	spec := specOf(CreateSessionRequest{}, s.customerID(), &stored)
+	spec := testSessionSpec(CreateSessionRequest{}, s.customerID(), &stored)
 	s.Equal(stored.FloorControl, spec.FloorControl)
 	s.Equal(audiofloor.Act, session.FloorModeOf(spec.FloorControl))
 	s.Equal(audiofloor.EndOfTurn{MaxWaitMs: 1200}, session.EndOfTurnOf(spec.FloorControl))
@@ -106,10 +108,10 @@ func (s *FloorControlSuite) TestASyncIsToldOfAPointThatFailsTheDictationGuard() 
 func (s *FloorControlSuite) TestAnUnsetFloorControlIsTheDefaultFlowController() {
 	unset := s.syncFloor("unset", "v1", nil)
 	s.Nil(unset.Config.FloorControl)
-	stored, err := s.store.AgentConfig(context.Background(), s.customerID(), unset.Config.Id)
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), unset.Config.Id)
 	s.Require().NoError(err)
 	s.True(stored.FloorControl.IsZero())
-	s.Equal(audiofloor.Off, session.FloorModeOf(specOf(CreateSessionRequest{}, s.customerID(), &stored).FloorControl))
+	s.Equal(audiofloor.Off, session.FloorModeOf(testSessionSpec(CreateSessionRequest{}, s.customerID(), &stored).FloorControl))
 
 	chosen := map[string]any{"model": "stream/chorus-asr", "max_wait_ms": 1400}
 	s.Equal(chorusASRFloor(1400), s.syncFloor("support", "v1", map[string]any{"floor_control": chosen}).Config.FloorControl)
@@ -130,7 +132,7 @@ func (s *FloorControlSuite) TestAnOptOutIsStoredAndReadBackAsSent() {
 	var read AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+synced.Config.Id, nil, &read))
 	s.Equal(optedOut, read.FloorControl, "the agent reads back the opt-out it stored")
-	stored, err := s.store.AgentConfig(context.Background(), s.customerID(), synced.Config.Id)
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), synced.Config.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlFlowController}, stored.FloorControl)
 	s.Equal(store.FloorControl{}, session.FloorControlOf(stored.FloorControl, store.FloorControlChorusASR, true), "and keeps the flow controller whatever the router's default")
@@ -147,13 +149,13 @@ func (s *FloorControlSuite) TestAnOptOutIsStoredAndReadBackAsSent() {
 	status, _ := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		map[string]any{"floor_control": map[string]any{"model": "flow-controller", "max_wait_ms": 1100}})
 	s.Equal(http.StatusBadRequest, status, "the flow controller has no wait to choose")
-	stored, err = s.store.AgentConfig(context.Background(), s.customerID(), created.Id)
+	stored, err = s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlFlowController}, stored.FloorControl, "nothing refused is written")
 
 	opened := s.serverClient.createSession(CreateSessionRequest{ConfigId: &synced.Config.Id, FloorControl: chorusASRFloor(1100)})
 	s.Require().Eventually(func() bool {
-		row, err := s.store.StoredSession(context.Background(), s.customerID(), opened.Id)
+		row, err := s.store.Sessions.Get(context.Background(), s.customerID(), opened.Id)
 		return err == nil && row.FloorControl.MaxWaitMs == 1100
 	}, settleFor, 20*time.Millisecond, "a session chooses chorus-asr over its config's opt-out")
 	s.serverClient.stopSession(opened.Id)
@@ -189,13 +191,13 @@ func (s *FloorControlSuite) TestAFloorControlNamingNothingKnownIsRefused() {
 		s.Equal(http.StatusBadRequest, status, "%v", c.fields)
 		s.Equal(c.code, code, "%v: %s", c.fields, message)
 		if _, sent := c.fields["end_of_turn"]; sent {
-			s.Equal(errEndOfTurn.Message, message)
+			s.Equal(apierr.ErrEndOfTurn.Message, message)
 		}
 	}
 	_, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "refused", "hash": "v1",
 		"floor_control": map[string]any{"model": "stream/chorus-asr", "max_wait_ms": 799}})
 	s.Equal("floor_control.max_wait_ms is 799, under every wait the model was measured at: the quickest has a caller wait 800 ms at p90", message)
-	configs, err := s.store.CustomerAgentConfigs(context.Background(), s.customerID())
+	configs, err := s.store.AgentConfigs.Select(context.Background(), s.customerID())
 	s.Require().NoError(err)
 	s.Empty(configs, "nothing is written for a refused sync")
 }
@@ -232,7 +234,7 @@ func (s *FloorControlSuite) TestEveryWriteOfAConfigTakesTheFloorControl() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
 		AgentConfigPatch{FloorControl: &FloorControl{}}, &cleared))
 	s.Nil(cleared.FloorControl, "an empty one is no choice again")
-	stored, err := s.store.AgentConfig(context.Background(), s.customerID(), created.Id)
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
 	s.True(stored.FloorControl.IsZero())
 
@@ -251,7 +253,7 @@ func (s *FloorControlSuite) TestEveryWriteOfAConfigTakesTheFloorControl() {
 		status, _ := s.serverClient.failure(write.method, write.path, write.body)
 		s.Equal(http.StatusBadRequest, status, "%s %s %v", write.method, write.path, write.body)
 	}
-	stored, err = s.store.AgentConfig(context.Background(), s.customerID(), created.Id)
+	stored, err = s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
 	s.True(stored.FloorControl.IsZero(), "nothing refused is written")
 }
@@ -260,14 +262,14 @@ func (s *FloorControlSuite) TestEveryWriteOfAConfigTakesTheFloorControl() {
 // keeps what it was opened with, which carrying it on from its row keeps.
 func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	agent := store.AgentConfig{CustomerID: s.customerID(), Name: "session-" + s.utils.uuid(), Mode: store.AgentModeText,
-		LLM: "en-low-latency", FloorControl: store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1400}}
-	s.Require().NoError(s.store.CreateAgentConfig(context.Background(), &agent))
+		Models: store.AgentModels{LLM: "en-low-latency"}, FloorControl: store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1400}}
+	s.Require().NoError(s.store.AgentConfigs.Insert(context.Background(), &agent))
 
 	request := CreateSessionRequest{ConfigId: &agent.ID, FloorControl: chorusASRFloor(1100)}
 	for _, device := range []*testClient{s.client, s.guestClient, s.anonymousClient} {
 		status, failure := device.failure(http.MethodPost, "/v1/agents/sessions", request)
 		s.Equal(http.StatusForbidden, status, "%s", device.kind)
-		s.Equal(errDeviceFloorControl.Message, failure, "%s", device.kind)
+		s.Equal(deviceRefusal("floor_control").Message, failure, "%s", device.kind)
 	}
 	for _, refused := range []any{
 		CreateSessionRequest{ConfigId: &agent.ID, FloorControl: chorusASRFloor(100)},
@@ -281,11 +283,11 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	opened := s.serverClient.createSession(request)
 	unchosen := s.serverClient.createSession(CreateSessionRequest{ConfigId: &agent.ID})
 	s.Require().Eventually(func() bool {
-		row, err := s.store.StoredSession(context.Background(), s.customerID(), opened.Id)
+		row, err := s.store.Sessions.Get(context.Background(), s.customerID(), opened.Id)
 		return err == nil && row.FloorControl.MaxWaitMs == 1100
 	}, settleFor, 20*time.Millisecond, "the session keeps the choice it was opened with")
 	s.Require().Eventually(func() bool {
-		row, err := s.store.StoredSession(context.Background(), s.customerID(), unchosen.Id)
+		row, err := s.store.Sessions.Get(context.Background(), s.customerID(), unchosen.Id)
 		return err == nil && row.FloorControl == agent.FloorControl
 	}, settleFor, 20*time.Millisecond, "a session takes its config's")
 	// A chat carried on from its row is one somebody wrote in.
@@ -293,7 +295,7 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	respondIn(&s.RouterSuite, s.serverClient, unchosen.Id, "hello")
 	s.Require().Eventually(func() bool {
 		for _, id := range []string{opened.Id, unchosen.Id} {
-			if row, err := s.store.StoredSession(context.Background(), s.customerID(), id); err != nil || row.ConversationID == "" {
+			if row, err := s.store.Sessions.Get(context.Background(), s.customerID(), id); err != nil || row.ConversationID == "" {
 				return false
 			}
 		}
@@ -303,8 +305,10 @@ func (s *FloorControlSuite) TestASessionChoosesItsFloorControlServerSide() {
 	s.serverClient.stopSession(unchosen.Id)
 
 	_, other := s.otherRouter(nil)
-	ctx := context.WithValue(context.Background(), customerContextKey{}, s.customerID())
-	ctx = context.WithValue(ctx, kindContextKey{}, auth.KindServer)
+	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
+		AppID: s.customerID(),
+		Kind:  auth.KindServer,
+	})
 	reopened, err := other.reopenedFromRow(ctx, opened.Id)
 	s.Require().NoError(err)
 	s.Equal(store.FloorControl{Model: store.FloorControlChorusASR, MaxWaitMs: 1100}, reopened.FloorControl, "a reopened session keeps its own choice")
@@ -353,12 +357,13 @@ func (s *FloorControlWithoutChorusASRSuite) TestAFloorControlThatOptsInIsRefused
 		status, code, message := s.refusedWith(s.serverClient, write.method, write.path, write.body)
 		s.Equal(http.StatusBadRequest, status, "%s %s", write.method, write.path)
 		s.Equal(codeNotConfigured, code, "%s %s", write.method, write.path)
-		s.Equal(errNoChorusASR.Message, message)
+		s.Equal("floor_control: this router does not take stream/chorus-asr: leave floor_control out, send {}, "+
+			"or name flow-controller", message, "what to change, and nothing of what the deployment has")
 	}
-	configs, err := s.store.CustomerAgentConfigs(context.Background(), s.customerID())
+	configs, err := s.store.AgentConfigs.Select(context.Background(), s.customerID())
 	s.Require().NoError(err)
 	s.Len(configs, 3, "nothing more is written")
-	stored, err := s.store.AgentConfig(context.Background(), s.customerID(), created.Id)
+	stored, err := s.store.AgentConfigs.Get(context.Background(), s.customerID(), created.Id)
 	s.Require().NoError(err)
 	s.True(stored.FloorControl.IsZero(), "and nothing is changed")
 }
@@ -370,7 +375,7 @@ func (s *SocketSessionSuite) TestASocketSessionThatAsksChorusASRWithoutAServerIs
 	_, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", sent)
 	var created ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &created))
-	s.Equal(errNoChorusASR.Message, created.Error.Message)
+	s.Equal(apierr.ErrNoChorusASR.Message, created.Error.Message)
 
 	connection := s.serverClient.opens("/v1/agents/socket")
 	s.Require().NoError(connection.WriteJSON(map[string]any{"type": "start", "sample_rate": 24_000, "session": sent}))
@@ -393,7 +398,7 @@ func (s *SocketSessionSuite) TestASocketSessionIsRefusedTheFloorControlTheSchema
 		says    string
 	}{
 		{map[string]any{"floor_control": map[string]any{"max_wait_ms": 1100}}, "floor_control.model is required"},
-		{map[string]any{"end_of_turn": map[string]any{"max_wait_ms": 1100}}, errEndOfTurn.Message},
+		{map[string]any{"end_of_turn": map[string]any{"max_wait_ms": 1100}}, apierr.ErrEndOfTurn.Message},
 		{map[string]any{"floor_control": "stream/chorus-asr"}, "the first frame must be a start frame naming the session"},
 	} {
 		connection := s.serverClient.opens("/v1/agents/socket")

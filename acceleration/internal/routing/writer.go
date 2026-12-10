@@ -2,10 +2,13 @@ package routing
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"reflect"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,8 +68,10 @@ type Writer struct {
 	queueSize    int64
 
 	// queue is what the first stage counts, and prepared what the second writes.
-	queue    chan queued
-	prepared chan queued
+	// Pointer channels avoid pre-allocating ~25 MB of empty queued structs and scanning
+	// their idle pointers on every GC cycle.
+	queue    chan *queued
+	prepared chan *queued
 	// held is how many rows are kept to be written: queued, prepared or being written.
 	held atomic.Int64
 	// mu keeps an enqueue from sending on the queue once Close has closed it.
@@ -131,6 +136,15 @@ func NewWriter(options WriterOptions) *Writer {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// A writer with neither store nor live counters records nothing (records() is false):
+	// skip allocating the queue buffers and starting idle goroutines.
+	if options.Store == nil && options.Live == nil {
+		return &Writer{
+			logger: logger,
+			gate:   options.Gate,
+			closed: true,
+		}
+	}
 	size := options.QueueSize
 	if size <= 0 {
 		size = defaultQueueSize
@@ -140,6 +154,10 @@ func NewWriter(options WriterOptions) *Writer {
 		timeout = defaultWriteTimeout
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	preparedSize := 0
+	if options.Store != nil {
+		preparedSize = size
+	}
 	w := &Writer{
 		store:        options.Store,
 		live:         options.Live,
@@ -149,8 +167,8 @@ func NewWriter(options WriterOptions) *Writer {
 		counted:      options.Counted,
 		writeTimeout: timeout,
 		queueSize:    int64(size),
-		queue:        make(chan queued, size),
-		prepared:     make(chan queued, size),
+		queue:        make(chan *queued, size),
+		prepared:     make(chan *queued, preparedSize),
 		ctx:          ctx,
 		cancel:       cancel,
 		done:         make(chan struct{}),
@@ -177,6 +195,9 @@ func NewWriter(options WriterOptions) *Writer {
 // What is written and not shipped by then waits in the shard for the sweeper.
 func (w *Writer) Close(ctx context.Context) {
 	w.closeOnce.Do(func() {
+		if !w.records() {
+			return
+		}
 		if deadline, ok := ctx.Deadline(); ok {
 			w.closeBy.Store(deadline.UnixNano())
 		}
@@ -198,6 +219,10 @@ func (w *Writer) Close(ctx context.Context) {
 			w.shipper.close(ctx)
 		}
 		writers.Delete(w)
+		w.mu.Lock()
+		w.queue = nil
+		w.prepared = nil
+		w.mu.Unlock()
 	})
 }
 
@@ -234,6 +259,9 @@ func (w *Writer) records() bool {
 // enqueue queues a row without waiting, and reports whether it will be written. A row past
 // QueueSize is still queued to be counted live, then lost.
 func (w *Writer) enqueue(row queued) bool {
+	if !w.records() {
+		return false
+	}
 	row.at = time.Now()
 	w.mu.RLock()
 	defer w.mu.RUnlock()
@@ -246,7 +274,7 @@ func (w *Writer) enqueue(row queued) bool {
 		w.held.Add(-1)
 	}
 	select {
-	case w.queue <- row:
+	case w.queue <- &row:
 		return row.keep
 	default:
 		// Only Redis being slow holds the first stage back this far.
@@ -274,8 +302,8 @@ func (w *Writer) waited() time.Duration {
 }
 
 // takeBatch takes first and whatever else is waiting on rows, up to batchSize, without waiting.
-func takeBatch(first queued, rows <-chan queued) []queued {
-	batch := []queued{first}
+func takeBatch(first *queued, rows <-chan *queued) []*queued {
+	batch := []*queued{first}
 	for len(batch) < batchSize {
 		select {
 		case row, ok := <-rows:
@@ -315,7 +343,7 @@ func (w *Writer) count() {
 }
 
 // countLive adds the rows to the live counters and provider health in one round trip.
-func (w *Writer) countLive(batch []queued) {
+func (w *Writer) countLive(batch []*queued) {
 	if w.live == nil {
 		return
 	}
@@ -345,7 +373,7 @@ func (w *Writer) write() {
 }
 
 // writeBatch writes the rows until they are written or Close gives up on them.
-func (w *Writer) writeBatch(batch []queued) {
+func (w *Writer) writeBatch(batch []*queued) {
 	rows := make([]pending, len(batch))
 	for i, next := range batch {
 		rows[i] = pending{request: w.prepare(next.request), gate: next.gate}
@@ -505,12 +533,9 @@ func (w *Writer) writeRows(rows []pending) {
 		unknown := w.attribute(rows)
 		requests := requestsOf(rows)
 		ctx, cancel := w.attempt()
-		written, err := w.store.RecordRequests(ctx, requests)
+		written, err := w.store.Requests.InsertMany(ctx, requests)
 		cancel()
-		if err == nil || errors.Is(err, store.ErrRequestLogsMissing) {
-			if err != nil {
-				w.logger.Warn("usage rows written without some of their agent log rows", "error", err)
-			}
+		if err == nil {
 			w.countGrants(requests, written)
 			if unknown > 0 {
 				usageUnresolved.Add(float64(unknown))
@@ -539,7 +564,7 @@ func (w *Writer) writeRows(rows []pending) {
 			w.lose(requests, lostInvalid, err)
 			return
 		}
-		// RecordRequests has moved the sequence past the id, so the next try draws a free one.
+		// Requests.InsertMany has moved the sequence past the id, so the next try draws a free one.
 		if store.IDTaken(err) && taken < takenRetries && w.ctx.Err() == nil {
 			taken++
 			continue
@@ -561,7 +586,7 @@ func (w *Writer) writeRows(rows []pending) {
 }
 
 // countGrants sees to the written rows naming a grant counting toward it. With one database
-// RecordRequests counted them in the transaction that wrote them, so Counted is told at once;
+// Requests.InsertMany counted them in the transaction that wrote them, so Counted is told at once;
 // with shards they are handed to the grant counter, which never holds up the next batch. A row
 // with nothing to count (not billable, or free) is counted as it is. A row the shard already
 // had is left to the reconcile, which counts it if its first write did not, and the policies
@@ -622,23 +647,99 @@ func writtenRows(requests []store.Request, written []uuid.UUID) []store.Request 
 }
 
 // lose logs every row in full, which is what replaying them reads, and counts them, which is
-// what the lost alert reads.
+// what the lost alert reads. The row's JSON is logged hex-encoded as row_hex: the router's log
+// redacts credential shapes and masks phone numbers in every value, which rewrites JSON (an
+// "APIKey" member alone matches), and no rule can match a run of 0-9 and a-f. So the row is
+// redacted first, field by field (loggable).
 func (w *Writer) lose(rows []store.Request, reason string, cause error) {
 	for _, request := range rows {
 		cost := max(request.CostMicros, 0)
 		usageLost.WithLabelValues(reason).Inc()
 		usageLostMicros.Add(float64(cost))
-		row, err := json.Marshal(request)
+		row, err := json.Marshal(loggable(request))
 		if err != nil {
 			w.logger.Error("usage row lost", "reason", reason, "usage_id", request.UsageID, "encode_error", err)
 			continue
 		}
-		args := []any{"reason", reason, "usage_id", request.UsageID, "row", string(row)}
+		args := []any{"reason", reason, "usage_id", request.UsageID, "row_hex", hex.EncodeToString(row)}
 		if cause != nil {
 			args = append(args, "error", cause)
 		}
 		w.logger.Error("usage row lost", args...)
 	}
+}
+
+// MaskedUser starts the user id of a lost row whose id the log masks, before the masked id.
+const MaskedUser = "masked:"
+
+// loggable is a row as the log may hold it. Its text can hold what a customer, a caller or a
+// provider wrote: an email user id or a phone: one (an SMS or WhatsApp sender), a sip- session
+// or call id, a number or a key in a tag, a category, an attribute or the error. Each is redacted and masked
+// as the log does a value, under its own name. A user id that changes is logged masked after
+// MaskedUser, which router usage replay reads to give the row back the user of its session
+// when that user masks alike. What the row is billed by is kept as is: CustomerID,
+// OrganizationID, APIKey (which names a key and never holds its secret), UsageID and the
+// quantities.
+func loggable(request store.Request) store.Request {
+	if masked := redactLogged("user_id", request.UserID); masked != request.UserID {
+		request.UserID = MaskedUser + masked
+	}
+	for name, text := range map[string]*string{
+		"modality": &request.Modality, "organization_tier": &request.OrganizationTier,
+		"agent_id": &request.AgentID, "session_id": &request.SessionID, "call_id": &request.CallID,
+		"provider": &request.Provider, "model": &request.Model, "operation_id": &request.OperationID,
+		"purpose": &request.Purpose, "turn_id": &request.TurnID, "price_version": &request.PriceVersion,
+		"sku": &request.SKU, "region": &request.Region, "error_code": &request.ErrorCode,
+		"error_message": &request.ErrorMessage, "ship_error": &request.ShipError,
+	} {
+		*text = redactLogged(name, *text)
+	}
+	if request.UsageCategories != nil {
+		categories := make([]string, len(request.UsageCategories))
+		for i, category := range request.UsageCategories {
+			categories[i] = redactLogged("usage_categories", category)
+		}
+		request.UsageCategories = categories
+	}
+	request.Tags = redactLoggedValues("tags", request.Tags)
+	request.Attributes = redactLoggedValues("attributes", request.Attributes)
+	return request
+}
+
+// redactLoggedValues is a copy of values with each key and value as loggable leaves it. A key
+// that masking changes and that would land on a key already taken, as two sip- ids masked
+// alike would, gets the first free #2, #3 suffix, in key order, so replay keeps every value.
+// A key masking leaves alone keeps its name.
+func redactLoggedValues(name string, values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+	redacted := make(map[string]string, len(values))
+	var masked []string
+	for key, value := range values {
+		if redactLogged(name, key) != key {
+			masked = append(masked, key)
+			continue
+		}
+		redacted[key] = redactLogged(name, value)
+	}
+	slices.Sort(masked)
+	for _, key := range masked {
+		logged := redactLogged(name, key)
+		for n := 2; ; n++ {
+			if _, taken := redacted[logged]; !taken {
+				break
+			}
+			logged = redactLogged(name, key) + "#" + strconv.Itoa(n)
+		}
+		redacted[logged] = redactLogged(name, values[key])
+	}
+	return redacted
+}
+
+// redactLogged is text as the router's log prints it under name.
+func redactLogged(name, text string) string {
+	return store.RedactLogAttr(nil, slog.String(name, text)).Value.String()
 }
 
 // throttled reports whether every has passed since last, and if so moves last to now.

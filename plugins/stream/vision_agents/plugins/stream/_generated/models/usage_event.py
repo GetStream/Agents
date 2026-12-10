@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 from uuid import UUID
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -56,6 +55,8 @@ class UsageEvent:
                 usage_categories. Absent with none.
             user_id (str | Unset): The end user the work was for, by the id the app's tokens name them with; only unique
                 within the app. Absent when there was none, or the caller was anonymous.
+            label (str | Unset): The name to show in place of provider and model, for a model that the router selects for
+                its own checks: guardrails, the prompt injection screen and turn-taking. Absent for a model that the agent uses.
     """
 
     app_id: str
@@ -80,6 +81,7 @@ class UsageEvent:
     tags: UsageEventTags | Unset = UNSET
     team: str | Unset = UNSET
     user_id: str | Unset = UNSET
+    label: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -131,6 +133,8 @@ class UsageEvent:
 
         user_id = self.user_id
 
+        label = self.label
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -171,6 +175,8 @@ class UsageEvent:
             field_dict["team"] = team
         if user_id is not UNSET:
             field_dict["user_id"] = user_id
+        if label is not UNSET:
+            field_dict["label"] = label
 
         return field_dict
 
@@ -235,6 +241,8 @@ class UsageEvent:
 
         user_id = d.pop("user_id", UNSET)
 
+        label = d.pop("label", UNSET)
+
         usage_event = cls(
             app_id=app_id,
             billable=billable,
@@ -258,6 +266,7 @@ class UsageEvent:
             tags=tags,
             team=team,
             user_id=user_id,
+            label=label,
         )
 
         usage_event.additional_properties = d

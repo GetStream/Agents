@@ -38,7 +38,7 @@ func (s *RecordingsSuite) SetupSuite() {
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	s.recordings, err = NewRecordings(Options{Config: s.config, Transcribers: transcribers})
 	s.Require().NoError(err)
 }
@@ -101,7 +101,7 @@ func (s *RecordingsSuite) TestTheHintsOfARecordingDecideWhichRecordedShortcutSer
 	transcribers := NewTranscriberRegistry()
 	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
 		return &anyModelTranscriber{model: spec.Model}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	recordings, err := NewRecordings(Options{Config: config, Transcribers: transcribers})
 	s.Require().NoError(err)
 
@@ -166,7 +166,7 @@ func (s *RecordingsSuite) TestALiveSessionOnTheEnglishShortcutStillStreamsAtFlux
 	registry := NewRegistry()
 	registry.Register("deepgram", func(routing.Spec) (stt.STT, error) {
 		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
-	})
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 	router, err := New(Options{Config: s.config, Registry: registry})
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
@@ -176,6 +176,51 @@ func (s *RecordingsSuite) TestALiveSessionOnTheEnglishShortcutStillStreamsAtFlux
 	s.T().Cleanup(func() { _ = session.Close() })
 
 	s.Equal("flux-general-en", session.Model())
+}
+
+func (s *RecordingsSuite) TestMicrosoftMAITranscribe25ServesBatchRecordingsAndNotLiveCalls() {
+	transcribers := NewTranscriberRegistry()
+	transcribers.Register("deepgram", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "deepgram", model: spec.Model}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	transcribers.Register("microsoft", func(spec routing.Spec) (stt.Transcriber, error) {
+		return &anyModelTranscriber{provider: "microsoft", model: spec.Model}, nil
+	})
+	recordings, err := NewRecordings(Options{Config: s.config, Transcribers: transcribers})
+	s.Require().NoError(err)
+
+	_, served, err := recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "microsoft/MAI-Transcribe-2.5"},
+	})
+	s.Require().NoError(err)
+	s.Equal("microsoft/MAI-Transcribe-2.5", served.Name())
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Providers: []string{"microsoft"}},
+	})
+	s.Require().NoError(err)
+	s.Equal("microsoft/MAI-Transcribe-2.5", served.Name())
+
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "multilingual-recorded", Languages: []string{"cy"}, Mode: options.ModeVerbatim},
+	})
+	s.Require().NoError(err)
+	s.Equal("microsoft/MAI-Transcribe-2.5", served.Name())
+
+	wantSummary := true
+	_, served, err = recordings.Transcribe(s.ctx, Recording{
+		CustomerID: "acme",
+		Options:    options.STT{Target: "en-recorded", Summary: &wantSummary},
+	})
+	s.Require().NoError(err)
+	s.Equal("deepgram/nova-3", served.Name(), "MAI-Transcribe-2.5 does not claim summary")
+
+	err = s.config.Live("microsoft/MAI-Transcribe-2.5")
+	s.ErrorContains(err, "batch model for recordings")
+	s.ErrorContains(err, "microsoft/MAI-Transcribe-2-Streaming")
 }
 
 // servedBy transcribes an empty recording with these options and returns the
@@ -188,7 +233,7 @@ func (s *RecordingsSuite) servedBy(asked options.STT) string {
 }
 
 // anyModelTranscriber transcribes into the name of the model it was built with.
-type anyModelTranscriber struct{ model string }
+type anyModelTranscriber struct{ provider, model string }
 
 func (t *anyModelTranscriber) Transcribe(context.Context, stt.Recording) (stt.Transcription, error) {
 	return stt.Transcription{Text: t.model}, nil
@@ -196,5 +241,10 @@ func (t *anyModelTranscriber) Transcribe(context.Context, stt.Recording) (stt.Tr
 
 func (t *anyModelTranscriber) Start(context.Context) error { return nil }
 func (t *anyModelTranscriber) Close() error                { return nil }
-func (t *anyModelTranscriber) Provider() string            { return "deepgram" }
-func (t *anyModelTranscriber) Model() string               { return t.model }
+func (t *anyModelTranscriber) Provider() string {
+	if t.provider != "" {
+		return t.provider
+	}
+	return "deepgram"
+}
+func (t *anyModelTranscriber) Model() string { return t.model }

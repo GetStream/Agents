@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..types import UNSET, Unset
 
@@ -28,7 +27,8 @@ class GuestUserRequest:
         name (str | Unset): What to call a new guest, for a transcript a person reads later. A guest coming back keeps
             their name unless the app's backend renames them.
         refresh_secret (str | Unset): The refresh_secret this guest was last handed, sent with their id once their token
-            has expired. Spent by being used. One that is wrong or already spent mints a new guest instead.
+            has expired. Spent by being used. One that is wrong, already spent or handed out more than 30 days ago mints a
+            new guest instead.
     """
 
     custom: GuestUserRequestCustom | Unset = UNSET

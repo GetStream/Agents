@@ -72,7 +72,8 @@ func (s *EpisodeReadingSuite) chatSession(cid string, app int64, deployment bool
 // workerSession is chatSession with the session it opened.
 func (s *EpisodeReadingSuite) workerSession(cid string, app int64, deployment bool, by string, cards bool, text string) (*Session, llm.ResponseParams) {
 	s.manager.HandOut(s.ctx, s.customerID, cid, app, deployment, by)
-	created, err := s.manager.Create(s.ctx, Spec{
+	created, err := s.manager.Create(s.ctx, Spec{Origin: OriginOf(false, auth.KindServer),
+
 		CustomerID: s.customerID, ConfigID: s.configID, AgentName: "Athena", EpisodeCards: cards,
 		AgentID: strings.TrimPrefix(cid, "agent:"), Text: true, PersistConversation: true, CallerKind: auth.KindServer,
 		LLMTarget: "en-low-latency", Instructions: "be brief",
@@ -121,7 +122,7 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsTheSMSCardOfThePersonLinkedTo
 	s.write(chat, "anya_123", "and on Saturday?", nil)
 	s.chatEpisode("anya_123", chat, 0)
 	s.Nil(s.handed(s.deploymentChat(chat, "anya_123", true, "and on Saturday?")), "before the link her chat is a person of its own")
-	_, err := s.store.DB().ExecContext(s.ctx, "UPDATE contact_map SET conversation_id = ? WHERE customer_id = ? AND kind = ? AND address = ?",
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE contact_map SET conversation_id = ? WHERE customer_id = ? AND kind = ? AND address = ?",
 		sms.Contact.ConversationID, s.customerID, store.ContactStreamUser, fmt.Sprintf("%d:anya_123", suiteDeploymentApp))
 	s.Require().NoError(err)
 	s.write(chat, "anya_123", "and the dentist's name?", nil)
@@ -246,7 +247,7 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffAChatSessionIsAsBefore() {
 
 	off := s.deploymentChat(chat, "anya_123", false, "can I move it?")
 
-	s.False(Spec{}.EpisodeCards, "a spec reads no cards unless its config says so")
+	s.False(Spec{Origin: OriginBackend}.EpisodeCards, "a spec reads no cards unless its config says so")
 	s.Nil(s.handed(off))
 	s.Require().Len(off.Input, 2)
 	s.Equal(llm.Message{Role: llm.User, Content: "can I move it?", Typed: true}, off.Input[0], "written, not said on a call")

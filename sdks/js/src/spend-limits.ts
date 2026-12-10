@@ -1,6 +1,6 @@
 import { checkCategory, checkTeam } from "./backend.js";
 import type { Client, Schemas } from "./client.js";
-import { ConfigurationError } from "./errors.js";
+import { ConfigurationError } from "./errors/index.js";
 import { amountOf, type Amount } from "./usd.js";
 
 /** What a limit, a grant, a reset or a usage read is about. */
@@ -186,7 +186,7 @@ export class SpendLimits {
     if (!reset.reason) {
       throw new ConfigurationError("a reset needs a reason");
     }
-    const subject = target(reset);
+    const subject = oneSubject(reset);
     return this.client.post("/v1/spend/limits/usage/reset", {
       body: {
         subject,
@@ -199,7 +199,7 @@ export class SpendLimits {
 
   /** What one subject spent in its current windows, against its limits and grants. */
   async usage(of: LimitTarget): Promise<Schemas["SubjectUsage"]> {
-    const subject = target(of);
+    const subject = oneSubject(of);
     const listed = (value: string | undefined) => (value ? [value] : undefined);
     const answered = await this.client.get("/v1/spend/limits/usage", {
       query: {
@@ -228,7 +228,7 @@ export class SpendLimits {
     if (!grant.reason) {
       throw new ConfigurationError("a grant needs a reason");
     }
-    const subject = target(grant);
+    const subject = oneSubject(grant);
     return this.client.post("/v1/spend/limits/grants", {
       body: {
         subject,
@@ -324,6 +324,22 @@ function target(of: LimitTarget): LimitSubject {
     );
   }
   return kindOf(of);
+}
+
+/**
+ * The subject a reset, a reading of usage or a grant is about: one subject, never a default. A
+ * user or API key left out would be read as every one of them by a limit, but the router
+ * refuses it here, so it is refused before anything is sent.
+ */
+function oneSubject(of: LimitTarget): LimitSubject {
+  const subject = target(of);
+  if (subject === "user" && !of.userId) {
+    throw new ConfigurationError("name the user in userId: this is about one user, not a default for all");
+  }
+  if (subject === "api_key" && !of.apiKey) {
+    throw new ConfigurationError("name the API key in apiKey: this is about one key, not a default for all");
+  }
+  return subject;
 }
 
 /** The subject a list filters on, as the router names it, with its names checked. */

@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.opt_out_channel import OptOutChannel
 
@@ -22,7 +21,7 @@ class OptOut:
             channel (OptOutChannel): The channel a recipient opted out of, or all of them.
             created_at (datetime.datetime):
             id (str):
-            recipient (str): The number, in E.164.
+            recipient (str): The number in E.164, or an iMessage handle's email address.
             source (str): keyword when they texted STOP, campaign when they asked a campaign call not to call again,
                 otherwise api or dashboard.
     """

@@ -16,6 +16,8 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys/appkeystest"
 )
 
 type StreamAppSuite struct {
@@ -232,6 +234,108 @@ func (s *StreamAppSuite) TestASettledRefusalIsKept() {
 	s.Equal(int32(1), source.asked.Load())
 }
 
+// A router with no Stream app at all has nil clients, which must read as no app and not panic.
+func (s *StreamAppSuite) TestNilClientsHaveNoAppForACustomer() {
+	var clients *Clients
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "acme")
+
+	s.NoError(err)
+	s.False(ok)
+	s.Equal(Bound{}, bound)
+}
+
+// A customer with no Stream app is no failure: answered as one, it would fail work that needs none.
+func (s *StreamAppSuite) TestACustomerWithNoIdentityHasNoAppAndNoError() {
+	clients := NewClients(NewStatic(nil, nil), ClientsOptions{})
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "acme")
+
+	s.NoError(err)
+	s.False(ok)
+	s.Equal(Bound{}, bound)
+}
+
+// stopping fails a resolution whose context has ended, as a source that reads a database does.
+type stopping struct {
+	Source
+}
+
+func (c *stopping) For(ctx context.Context, customer string) (Identity, error) {
+	if err := ctx.Err(); err != nil {
+		return Identity{}, err
+	}
+	return c.Source.For(ctx, customer)
+}
+
+// A source asked with another context than the request's would keep on working for a caller that left.
+func (s *StreamAppSuite) TestACustomersAppIsResolvedWithTheContextOfTheRequest() {
+	clients := NewClients(&stopping{Source: deployment()}, ClientsOptions{})
+	ended, end := context.WithCancel(context.Background())
+	end()
+
+	_, ok, err := clients.OptionalFor(ended, "acme")
+
+	s.ErrorIs(err, context.Canceled)
+	s.False(ok)
+}
+
+// A resolution that failed is not a customer with no app: read as one, it would skip work that needs the app.
+func (s *StreamAppSuite) TestAFailedResolutionIsNotACustomerWithNoApp() {
+	clients := NewClients(&failingOnce{Source: deployment(), err: context.Canceled}, ClientsOptions{})
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "acme")
+
+	s.ErrorIs(err, context.Canceled)
+	s.False(ok)
+	s.Equal(Bound{}, bound)
+}
+
+// An app resolved for another customer, or reported as none, would do the work in the wrong app or nowhere.
+func (s *StreamAppSuite) TestACustomersAppIsResolvedWithItsClient() {
+	clients := NewClients(NewStatic(map[string]Identity{
+		"acme":   {StreamApp: 7, APIKey: "acme-key", Secret: NewSecret("acme-secret")},
+		"globex": {StreamApp: 8, APIKey: "globex-key", Secret: NewSecret("globex-secret")},
+	}, nil), ClientsOptions{})
+
+	bound, ok, err := clients.OptionalFor(context.Background(), "globex")
+
+	s.Require().NoError(err)
+	s.True(ok)
+	s.Equal(int64(8), bound.Identity.StreamApp)
+	s.Equal("globex-key", bound.Client.ApiKey())
+}
+
+// Nil clients know no deployment app, so only the app a customer's id names is its own.
+func (s *StreamAppSuite) TestNilClientsStillTellACustomersOwnApp() {
+	var clients *Clients
+
+	s.True(clients.OwnsApp("4242", 4242))
+	s.False(clients.OwnsApp("4242", 7))
+	s.False(clients.OwnsApp("4242", 0))
+}
+
+// While the deployment app's id is not known, no customer may be taken for its owner.
+func (s *StreamAppSuite) TestNoCustomerOwnsADeploymentAppThatIsNotKnown() {
+	clients := NewClients(deployment(), ClientsOptions{})
+
+	s.False(clients.OwnsApp("4242", 0))
+	s.False(clients.OwnsApp("0", 0))
+	s.True(clients.OwnsApp("4242", 4242))
+}
+
+// The deployment app, whose pin is zero, is its own customer's. Nobody else may act as its owner.
+func (s *StreamAppSuite) TestTheDeploymentAppIsOwnedByItsOwnCustomerOnly() {
+	clients := NewClients(NewDeployment(DeploymentOptions{
+		APIKey: "deploy-key", Secret: "deploy-secret", App: 4242,
+	}), ClientsOptions{})
+
+	s.True(clients.OwnsApp("4242", 0))
+	s.False(clients.OwnsApp("4242", 7))
+	s.False(clients.OwnsApp("acme", 0))
+	s.False(clients.OwnsApp("acme", 4242))
+}
+
 func (s *StreamAppSuite) TestConcurrentFirstUseSharesOneClient() {
 	clients := NewClients(deployment(), ClientsOptions{})
 	got := make([]*getstream.Stream, 32)
@@ -353,6 +457,43 @@ func (s *StreamAppSuite) TestAnAnswerResolvedAcrossAnInvalidationIsNotKept() {
 	s.Equal("new-key", second.Identity.APIKey, "and is not kept past it")
 }
 
+func (s *StreamAppSuite) TestAUserTokenSaysTheRoleItIsMintedWith() {
+	clients := NewClients(deployment(), ClientsOptions{})
+	bound, err := clients.For(context.Background(), "acme")
+	s.Require().NoError(err)
+
+	for role, said := range map[string]any{"guest": "guest", "": nil} {
+		token, _, err := clients.MintUserTokenAs(context.Background(), bound, "", "guest-1", role, "", time.Hour)
+		s.Require().NoError(err)
+		claims := jwt.MapClaims{}
+		_, err = jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return []byte("deploy-secret"), nil })
+		s.Require().NoError(err)
+		s.Equal(said, claims["role"])
+		expires, err := claims.GetExpirationTime()
+		s.Require().NoError(err)
+		s.Require().NotNil(expires)
+		s.WithinDuration(time.Now().Add(time.Hour), expires.Time, time.Minute)
+	}
+}
+
+// A self-hosted router refuses a token that names no kind of caller, so a token the router mints
+// for a guest has to say it, with or without a role.
+func (s *StreamAppSuite) TestAUserTokenSaysTheKindItIsMintedWith() {
+	clients := NewClients(deployment(), ClientsOptions{})
+	bound, err := clients.For(context.Background(), "acme")
+	s.Require().NoError(err)
+
+	for kind, said := range map[string]any{"guest": "guest", "": nil} {
+		token, _, err := clients.MintUserTokenAs(context.Background(), bound, "", "guest-1", "", kind, time.Hour)
+		s.Require().NoError(err)
+		claims := jwt.MapClaims{}
+		_, err = jwt.ParseWithClaims(token, claims, func(*jwt.Token) (any, error) { return []byte("deploy-secret"), nil })
+		s.Require().NoError(err)
+		s.Equal(said, claims["kind"])
+		s.Equal("guest-1", claims["user_id"])
+	}
+}
+
 func (s *StreamAppSuite) TestAUserTokenSignedWithTheAppsSecretGoesWithTheKeyOfThatSecret() {
 	// Only the gateway can sign for another key; a secret signs for its own.
 	clients := NewClients(deployment(), ClientsOptions{})
@@ -365,4 +506,28 @@ func (s *StreamAppSuite) TestAUserTokenSignedWithTheAppsSecretGoesWithTheKeyOfTh
 	s.Equal("deploy-key", key)
 	_, err = jwt.Parse(token, func(*jwt.Token) (any, error) { return []byte("deploy-secret"), nil })
 	s.NoError(err)
+}
+
+func (s *StreamAppSuite) TestACustomersOwnAppIsItsIdsOrTheDeploymentsWhenThatIsIt() {
+	for _, row := range []struct {
+		customer        string
+		app, deployment int64
+		own             bool
+	}{
+		{"4242", 4242, 0, true},
+		{"4242", 4242, 7, true},
+		{"4242", 7, 4242, false},
+		{"acme", 4242, 4242, false},
+		{"4242", 0, 4242, true},
+		{"4242", 0, 7, false},
+		{"4242", 0, 0, false},
+		{"0", 0, 0, false},
+		{"", 4242, 4242, false},
+	} {
+		s.Equal(row.own, Own(row.customer, row.app, row.deployment), "%+v", row)
+	}
+}
+
+func (s *StreamAppSuite) TestBothCountersServeStreamAppTokensFromTheStart() {
+	s.True(appkeystest.Served(s.T(), "stream_app_token"), "a dashboard finds both series before any token is kept")
 }

@@ -33,9 +33,12 @@ import (
 	"github.com/knadh/koanf/providers/rawbytes"
 	"github.com/knadh/koanf/v2"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/echocancel/echodelay"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/knowledge/ingest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 )
 
 const (
@@ -57,8 +60,8 @@ var files embed.FS
 // Config is everything the router reads before it serves anything.
 type Config struct {
 	// Addr is where to listen, which behind a load balancer is not where anyone reaches
-	// the router. PublicURL is that, and the telephony vendors that fetch a call plan on
-	// answer need it.
+	// the router. PublicURL is that. Telephony vendors call the router back on
+	// RegionPublicURL when it is set, and on PublicURL when it is not.
 	Addr string `koanf:"addr"`
 	// ListenFD is a listening socket this process inherited, served in place of Addr. A
 	// supervisor that keeps the socket open across processes passes it, so a new router
@@ -66,9 +69,16 @@ type Config struct {
 	// them. Zero means listen on Addr.
 	ListenFD  int    `koanf:"listen_fd"`
 	PublicURL string `koanf:"public_url"`
+	// RegionPublicURL is the public address of this region's routers only, such as
+	// https://region-1.router.example.com. Telephony vendors get it for a call's callbacks and a
+	// Twilio number's webhook, so they call back the region that placed the call. Empty means vendors
+	// get PublicURL, and a request through a foreign gateway is served.
+	RegionPublicURL string `koanf:"region_public_url"`
 	// LogLevel is the level of every logger (warn), or a JSON object of a level per logger
 	// name, where "*" is every logger not named ({"*": "warn", "turn": "info"}).
 	LogLevel string `koanf:"log_level"`
+	// Development enables development-only features such as auth.mode=noauth (DEVELOPMENT=true).
+	Development bool `koanf:"development"`
 	// DashboardURL is where a finished connector consent sends the browser when no return_url
 	// was given, and the page a consent is launched from.
 	DashboardURL string `koanf:"dashboard_url"`
@@ -99,10 +109,19 @@ type Config struct {
 	// MetricsAddr serves Prometheus metrics at /metrics on its own listener, never the
 	// public one. Empty means no metrics endpoint.
 	MetricsAddr string `koanf:"metrics_addr"`
+	// MetricsOwn is true when no other router serves MetricsAddr, as when a supervisor gives each
+	// router a port of its own. The router then serves metrics through its drain, and for 30 s
+	// after it has ended its sessions and finished its last writes, so the counts of the drain get
+	// scraped.
+	MetricsOwn bool `koanf:"metrics_own"`
 	// Shard names the part of a deployment this router is in, when its calls are kept apart
 	// from what every part shares (see Postgres.ShardDSN and Redis.Shard). Empty is a
 	// deployment of one part.
-	Shard      string     `koanf:"shard"`
+	Shard string `koanf:"shard"`
+	// Shards names every shard of the deployment, this one's included. No shard opens
+	// another's database: they agree on the list (node:shards) and each runs its part of the
+	// work queued for all of them.
+	Shards     []string   `koanf:"shards"`
 	Postgres   Postgres   `koanf:"postgres"`
 	Redis      Redis      `koanf:"redis"`
 	Node       Node       `koanf:"node"`
@@ -116,6 +135,7 @@ type Config struct {
 	Connectors Connectors `koanf:"connectors"`
 	Runs       Runs       `koanf:"runs"`
 	Episodes   Episodes   `koanf:"episodes"`
+	Phone      Phone      `koanf:"phone"`
 	Sandbox    Sandbox    `koanf:"sandbox"`
 	// CodeSandbox is the sandbox code runs in, not the 10DLC Sandbox above.
 	CodeSandbox CodeSandbox `koanf:"code_sandbox"`
@@ -125,6 +145,13 @@ type Config struct {
 	Usage       Usage       `koanf:"usage"`
 	Knowledge   Knowledge   `koanf:"knowledge"`
 	Limits      Limits      `koanf:"limits"`
+	Permissions Permissions `koanf:"permissions"`
+	// Async configures background task queueing, in-process or standalone worker pools,
+	// queue selection, concurrency, and periodic scheduling.
+	Async Async `koanf:"async"`
+	// ShardRouting is which shard does work for a place, the same on every router of the
+	// deployment. Unset, work stays on the router that received it.
+	ShardRouting ShardRouting `koanf:"shard_routing"`
 	// Retired says, of each setting the deployment set that is no longer read, what took its
 	// place. The router warns of each once at start, and neither refuses to start over one
 	// nor acts on it.
@@ -152,6 +179,25 @@ const (
 	maxOverlapTimeout = 450 * time.Millisecond
 )
 
+// ShardRouting sends a hook to the shard nearest the person it is for (shardmap.Map). A
+// call goes by the country of the number dialled, a chat message by the shard that last served
+// its user's own client, or the shard of its agent's region when that is not the default.
+type ShardRouting struct {
+	// Default is the shard of a country Countries does not list, such as us-east4.
+	Default string `koanf:"default"`
+	// Countries maps an ISO 3166-1 alpha-2 country code to its shard, such as DE=europe-west4.
+	Countries map[string]string `koanf:"countries"`
+	// Regions maps an agent region other than us to its shard, such as eu=europe-west4.
+	Regions map[string]string `koanf:"regions"`
+	// Home is the shard holding the configs, where an app or agent on shardmap.PolicyUSEast
+	// has its work done, such as us-east4.
+	Home string `koanf:"home"`
+	// Residency maps a geography, us, eu or ca, to its shards in order of preference, where an
+	// app or agent on its residency policy has its work done and nowhere else, such as
+	// us=us-east4|us-west1.
+	Residency map[string][]string `koanf:"residency"`
+}
+
 // Knowledge is the knowledge store's settings.
 type Knowledge struct {
 	// StreamCost is what the knowledge provider charges the operator, by meter: bytes_queried
@@ -177,6 +223,18 @@ type Knowledge struct {
 // router enforces.
 type LimitsMode string
 
+// PermissionsMode says whether the router refuses end-user devices that lack a permission.
+type PermissionsMode string
+
+const (
+	// PermissionsEnforce refuses them.
+	PermissionsEnforce PermissionsMode = "enforce"
+	// PermissionsShadow only logs `would refuse` and lets the request through.
+	PermissionsShadow PermissionsMode = "shadow"
+	// PermissionsOff does not check, not even the apps in Permissions.EnforceApps.
+	PermissionsOff PermissionsMode = "off"
+)
+
 const (
 	// LimitsEnforce refuses what they refuse.
 	LimitsEnforce LimitsMode = "enforce"
@@ -185,6 +243,84 @@ const (
 	// LimitsOff refuses nothing for money. Work is still priced, recorded and shipped.
 	LimitsOff LimitsMode = "off"
 )
+
+const (
+	// AsyncBackendAsynq backs async task queues with Redis via asynq (staging & production).
+	AsyncBackendAsynq = "asynq"
+	// AsyncBackendInProcess runs async tasks through an in-memory worker pool inside this
+	// process (default in local development and testing).
+	AsyncBackendInProcess = "in_process"
+
+	// AsyncScopeBoth runs both shard-scoped and global-scoped queues.
+	AsyncScopeBoth = "both"
+	// AsyncScopeShard runs only shard-scoped queues (e.g. regional `router async-worker`).
+	AsyncScopeShard = "shard"
+	// AsyncScopeGlobal runs only global-scoped queues (e.g. global `router async-worker`).
+	AsyncScopeGlobal = "global"
+)
+
+// AsyncQueueNames are the canonical queue names accepted by async.worker.queues and
+// async.worker.queue_concurrency. Kept in sync with internal/tasks/queues.go.
+var AsyncQueueNames = []string{
+	"events",
+	"webhooks",
+	"media",
+	"image-post",
+	"image-draw",
+	"knowledge",
+	"knowledge-files",
+	"simulations",
+	"maintenance",
+}
+
+// Async configures background task processing: Celery-style queue selection, concurrency,
+// per-queue caps, backend choice (asynq vs in_process), and periodic scheduling.
+type Async struct {
+	// Backend is "asynq" (Redis) or "in_process" (in-memory worker pool).
+	Backend string `koanf:"backend"`
+	// Scope restricts which Redis scope workers process: "both" (default), "shard", or "global".
+	Scope string `koanf:"scope"`
+	// Worker configures the embedded or standalone async worker pool.
+	Worker AsyncWorker `koanf:"worker"`
+	// Scheduler configures periodic maintenance tasks (asynq.Scheduler / in-process ticker).
+	Scheduler AsyncScheduler `koanf:"scheduler"`
+}
+
+// AsyncWorker configures which queues a router or `router async-worker` process consumes and
+// how many tasks run concurrently.
+type AsyncWorker struct {
+	// Enabled starts the worker pool in this process. Set false on API pods when all queues
+	// are offloaded to dedicated `router async-worker` pods.
+	Enabled bool `koanf:"enabled"`
+	// Queues selects which queues to process, Celery-style:
+	//   ["all"]                       process every queue for this scope
+	//   ["events", "webhooks"]        process only the named queues (default weights)
+	//   ["events:10", "webhooks:6"]   process named queues with explicit priority weights
+	Queues []string `koanf:"queues"`
+	// Concurrency is the maximum number of concurrent tasks across general queues.
+	Concurrency int `koanf:"concurrency"`
+	// QueueConcurrency sets hard per-queue concurrency caps (e.g. knowledge-files=2,
+	// image-draw=2) run in their own worker pools so heavy tasks never starve fast queues.
+	QueueConcurrency map[string]int `koanf:"queue_concurrency"`
+	// StrictPriority always drains higher-priority queues before lower-priority ones.
+	StrictPriority bool `koanf:"strict_priority"`
+	// ShutdownTimeout bounds how long SIGTERM waits for active tasks to finish.
+	ShutdownTimeout time.Duration `koanf:"shutdown_timeout"`
+}
+
+// AsyncScheduler configures periodic task scheduling.
+type AsyncScheduler struct {
+	Enabled bool `koanf:"enabled"`
+}
+
+// Permissions holds the settings for end-user permissions.
+type Permissions struct {
+	// Mode is enforce, shadow or off. Empty is shadow.
+	Mode PermissionsMode `koanf:"mode"`
+	// EnforceApps are the apps the router runs in enforce when Mode is shadow, so enforce can be
+	// turned on one app at a time. Mode off checks none of them.
+	EnforceApps []string `koanf:"enforce_apps"`
+}
 
 // Limits is what the router does about an organization's money before its work: a suspension,
 // its credit, the operator's spend hard limit and its budgets.
@@ -237,9 +373,12 @@ type Postgres struct {
 	// ShardDSN is where this shard writes the calls, sessions and requests it runs. Empty
 	// writes them to DSN.
 	ShardDSN string `koanf:"shard_dsn"`
-	// Shards is every shard's DSN by name, this one's included, which reads of calls,
-	// sessions and requests cover. Empty reads this shard's alone.
-	Shards map[string]string `koanf:"shards"`
+	// MigrateDSN is DSN's database as the role that owns its schema, which router migrate
+	// connects with. Set, every other command checks the schema and never changes it. Empty
+	// migrates with DSN on every start.
+	MigrateDSN string `koanf:"migrate_dsn"`
+	// ShardMigrateDSN is the same for ShardDSN's database.
+	ShardMigrateDSN string `koanf:"shard_migrate_dsn"`
 }
 
 // Redis holds live provider health and the daily counters. An empty address is a router
@@ -288,25 +427,33 @@ type Shutdown struct {
 type Auth struct {
 	// Mode is api_key, proxy, noauth or custom. Empty means api_key.
 	Mode string `koanf:"mode"`
-	// KEK unseals the stored key secrets. It belongs in the environment rather than in a
-	// file checked in beside the code: it is what makes a leaked backup ciphertext.
-	KEK string `koanf:"kek"`
 	// KMSKey names the KMS key that unwraps each ROUTER_AUTH_KEK_V<n>_WRAPPED at startup, so
 	// the keyring itself is in no variable. Empty reads only the plain keys.
 	KMSKey string `koanf:"kms_key"`
-	// ProxyDeclaresKind says the proxy in front authenticates every caller and declares
-	// whether it is a backend or an end user. In proxy mode the router then reads only the
-	// app header and takes a caller that declares nothing for an end user. Off, a caller
-	// that declares nothing is a backend, as a proxy that never declares means.
-	ProxyDeclaresKind bool `koanf:"proxy_declares_kind"`
-	// OpsKey is what Stream's own staff tools send as X-Ops-Key to review use cases. Empty
-	// turns those endpoints off. It is never handed to a browser.
-	OpsKey string `koanf:"ops_key"`
-	// ManageKey is what Stream's proxy adds as X-Manage-Key to a staff member's call, and
-	// what a self-hosted operator sends, to read and change price lists and set customers'
-	// limits. Empty turns those endpoints off. It decides what customers pay, so it is never
-	// the ops key.
-	ManageKey string `koanf:"manage_key"`
+	// AppKeysKMSKey names the Cloud KMS key that wraps each app's data key. When it is set, the
+	// router can open the records sealed under an app's data key. The README section «Each app's
+	// data key» lists them. It seals new ones that way only with AppKeysSeal on. Leave it empty to
+	// keep only the router's own key, as before.
+	AppKeysKMSKey string `koanf:"app_keys_kms_key"`
+	// AppKeysSeal seals each new record listed in the README section «Each app's data key» under the app's data key. It needs AppKeysKMSKey.
+	// Turn it on only after every replica and every job that runs a router command runs a build that can open those records, since an older build cannot.
+	// While KMS is down a write seals under the router's key instead, and router_app_key_seal_fallbacks_total counts these.
+	AppKeysSeal bool `koanf:"app_keys_seal"`
+	// AppKeysTTL is how long the router keeps using an app's data key after KMS unwrapped it,
+	// before it asks KMS again.
+	AppKeysTTL time.Duration `koanf:"app_keys_ttl"`
+	// AppKeysStaleLimit is how long after its unwrap an app's data key is still used while
+	// KMS fails. Past it, a secret under that key does not open until KMS answers again.
+	AppKeysStaleLimit time.Duration `koanf:"app_keys_stale_limit"`
+	// AppKeysKMSTimeout is how long the router may take for each KMS call on an app's data key,
+	// together with the database read or insert that goes with it. That covers reading and
+	// unwrapping a key, and wrapping and storing a new one.
+	AppKeysKMSTimeout time.Duration `koanf:"app_keys_kms_timeout"`
+	// SigningKeys are the HS256 keys accepted in proxy mode ("kid1:secret1,kid2:secret2").
+	SigningKeys string `koanf:"signing_keys"`
+	// ManageKeys are the HS256 keys accepted by the /v1/manage/* API ("kid1:secret1,kid2:secret2").
+	// Empty disables the management API (400 not_configured).
+	ManageKeys string `koanf:"manage_keys"`
 }
 
 // RateLimit caps what one of a customer's end users may spend in a day, for a customer
@@ -469,6 +616,26 @@ type Episodes struct {
 	IdleAfter time.Duration `koanf:"idle_after"`
 }
 
+// Phone is how the router treats the phone calls it places.
+type Phone struct {
+	// AgentJoinTimeout is how long a person who answered a call the router placed waits for
+	// someone else to be in the call. After it, the router asks Stream who is in the call. A
+	// call with only the person in it is ended. Zero turns the check off. One setting for the
+	// whole router.
+	AgentJoinTimeout time.Duration `koanf:"agent_join_timeout"`
+	// EchoCancellation takes the agent's voice out of what a phone caller's line sends back
+	// (internal/echocancel), before anything of the agent's hears it: a phone with no echo
+	// cancellation of its own sends it back, and the agent hears its own words as the
+	// caller's. Off by default: a router built without GOEXPERIMENT=simd runs AEC3 in pure Go,
+	// which took 0.46 ms of a core per 10 ms of every phone caller on an Apple M4 Max (not
+	// measured on production hardware), so each environment turns it on for itself.
+	EchoCancellation bool `koanf:"echo_cancellation"`
+	// EchoMaxDelay is the longest an echo is looked for after the agent's voice went out, from
+	// echodelay.Min to echodelay.Max. 1s by default. Each 96 ms more is another
+	// of AEC3's matched filters, the costliest part of cancelling a line.
+	EchoMaxDelay time.Duration `koanf:"echo_max_delay"`
+}
+
 // maxEpisodeIdle bounds IdleAfter from above. It is the only external bound: WhatsApp's
 // customer service window, 24 hours from the person's last message, which AI-884 names as
 // the one a text episode must close inside.
@@ -558,8 +725,11 @@ type Telnyx struct {
 }
 
 // Twilio is what the router checks Twilio's webhooks with. The Twilio provider reads its own
-// credentials, TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN.
+// credentials, TWILIO_ACCOUNT_SID and TWILIO_AUTH_TOKEN, which export writes back.
 type Twilio struct {
+	// AccountSID is the account the router's Twilio numbers are under. A call webhook naming
+	// any other is hung up.
+	AccountSID string `koanf:"account_sid"`
 	// WebhookAuthToken is the Auth Token of the account whose webhooks are checked. It only
 	// checks signatures: nothing calls Twilio with it.
 	WebhookAuthToken string `koanf:"webhook_auth_token"`
@@ -571,6 +741,7 @@ type Twilio struct {
 var variables = map[string]string{
 	"addr":                 "ROUTER_ADDR",
 	"public_url":           "ROUTER_PUBLIC_URL",
+	"region_public_url":    "ROUTER_REGION_PUBLIC_URL",
 	"log_level":            "ROUTER_LOG_LEVEL",
 	"dashboard_url":        "DASHBOARD_BASE_URL",
 	"trusted_proxies":      "ROUTER_TRUSTED_PROXIES",
@@ -582,34 +753,43 @@ var variables = map[string]string{
 	"mock_providers":       "ROUTER_MOCK_PROVIDERS",
 	"pprof_addr":           "ROUTER_PPROF_ADDR",
 	"metrics_addr":         "ROUTER_METRICS_ADDR",
+	"metrics_own":          "ROUTER_METRICS_OWN",
 	"shard":                "ROUTER_SHARD",
+	"shards":               "ROUTER_SHARDS",
 	"postgres.dsn":         "ROUTER_POSTGRES_DSN",
 	"postgres.shard_dsn":   "ROUTER_POSTGRES_SHARD_DSN",
-	"postgres.shards":      "ROUTER_POSTGRES_SHARDS",
 	"redis.addr":           "ROUTER_REDIS_ADDR",
 	"redis.username":       "ROUTER_REDIS_USERNAME",
 	"redis.password":       "ROUTER_REDIS_PASSWORD",
 
-	"redis.shard.addr":     "ROUTER_REDIS_SHARD_ADDR",
-	"redis.shard.username": "ROUTER_REDIS_SHARD_USERNAME",
-	"redis.shard.password": "ROUTER_REDIS_SHARD_PASSWORD",
-	"node.advertise":       "ROUTER_NODE_ADVERTISE",
-	"node.listen":          "ROUTER_NODE_LISTEN",
-	"listen_fd":            "ROUTER_LISTEN_FD",
-	"shutdown.drain":       "ROUTER_SHUTDOWN_DRAIN",
-	"auth.mode":            "ROUTER_AUTH_MODE",
-	"auth.kek":             "ROUTER_AUTH_KEK",
-	"auth.kms_key":         "ROUTER_AUTH_KMS_KEY",
-	"auth.ops_key":         "ROUTER_AUTH_OPS_KEY",
-	"auth.manage_key":      "ROUTER_AUTH_MANAGE_KEY",
-	"data_move.retention":  "ROUTER_DATA_MOVE_RETENTION",
-	"stream.api_key":       "STREAM_API_KEY",
-	"stream.api_secret":    "STREAM_API_SECRET",
-	"stream.base_url":      "STREAM_BASE_URL",
-	"stream.user_token":    "STREAM_USER_TOKEN",
-	"stream.tenancy":       "ROUTER_STREAM_TENANCY",
-	"stream.fallback":      "ROUTER_STREAM_FALLBACK",
-	"stream.app_id":        "ROUTER_STREAM_APP_ID",
+	"postgres.migrate_dsn":       "ROUTER_POSTGRES_MIGRATE_DSN",
+	"postgres.shard_migrate_dsn": "ROUTER_POSTGRES_SHARD_MIGRATE_DSN",
+
+	"redis.shard.addr":          "ROUTER_REDIS_SHARD_ADDR",
+	"redis.shard.username":      "ROUTER_REDIS_SHARD_USERNAME",
+	"redis.shard.password":      "ROUTER_REDIS_SHARD_PASSWORD",
+	"node.advertise":            "ROUTER_NODE_ADVERTISE",
+	"node.listen":               "ROUTER_NODE_LISTEN",
+	"listen_fd":                 "ROUTER_LISTEN_FD",
+	"shutdown.drain":            "ROUTER_SHUTDOWN_DRAIN",
+	"auth.mode":                 "ROUTER_AUTH_MODE",
+	"auth.kms_key":              "ROUTER_AUTH_KMS_KEY",
+	"auth.app_keys_kms_key":     "ROUTER_AUTH_APP_KEYS_KMS_KEY",
+	"auth.app_keys_seal":        "ROUTER_AUTH_APP_KEYS_SEAL",
+	"auth.app_keys_ttl":         "ROUTER_AUTH_APP_KEYS_TTL",
+	"auth.app_keys_stale_limit": "ROUTER_AUTH_APP_KEYS_STALE_LIMIT",
+	"auth.app_keys_kms_timeout": "ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT",
+	"auth.signing_keys":         "ROUTER_AUTH_SIGNING_KEYS",
+	"auth.manage_keys":          "ROUTER_AUTH_MANAGE_KEYS",
+	"development":               "DEVELOPMENT",
+	"data_move.retention":       "ROUTER_DATA_MOVE_RETENTION",
+	"stream.api_key":            "STREAM_API_KEY",
+	"stream.api_secret":         "STREAM_API_SECRET",
+	"stream.base_url":           "STREAM_BASE_URL",
+	"stream.user_token":         "STREAM_USER_TOKEN",
+	"stream.tenancy":            "ROUTER_STREAM_TENANCY",
+	"stream.fallback":           "ROUTER_STREAM_FALLBACK",
+	"stream.app_id":             "ROUTER_STREAM_APP_ID",
 
 	"stream.mint_url":   "ROUTER_STREAM_MINT_URL",
 	"stream.mint_token": "ROUTER_STREAM_MINT_TOKEN",
@@ -629,9 +809,11 @@ var variables = map[string]string{
 	"agent.chorus_asr_api_key":  "ROUTER_CHORUS_ASR_API_KEY",
 	"agent.chorus_asr_audio":    "ROUTER_CHORUS_ASR_AUDIO",
 	"agent.chorus_asr_interims": "ROUTER_CHORUS_ASR_INTERIMS",
-	"auth.proxy_declares_kind":  "ROUTER_AUTH_PROXY_DECLARES_KIND",
 	"connectors.enabled":        "ROUTER_CONNECTORS_ENABLED",
 	"episodes.idle_after":       "ROUTER_EPISODES_IDLE_AFTER",
+	"phone.agent_join_timeout":  "ROUTER_PHONE_AGENT_JOIN_TIMEOUT",
+	"phone.echo_cancellation":   "ROUTER_PHONE_ECHO_CANCELLATION",
+	"phone.echo_max_delay":      "ROUTER_PHONE_ECHO_MAX_DELAY",
 	"models.private_endpoints":  "ROUTER_MODELS_PRIVATE_ENDPOINTS",
 
 	"agent.chorus_asr_overlap_timeout":  "ROUTER_CHORUS_ASR_OVERLAP_TIMEOUT",
@@ -660,6 +842,7 @@ var variables = map[string]string{
 	"telnyx.connection_id": "TELNYX_CONNECTION_ID",
 	"telnyx.public_key":    "TELNYX_PUBLIC_KEY",
 
+	"twilio.account_sid":        "TWILIO_ACCOUNT_SID",
 	"twilio.webhook_auth_token": "TWILIO_WEBHOOK_AUTH_TOKEN",
 
 	"usage.url":        "ROUTER_USAGE_URL",
@@ -667,23 +850,59 @@ var variables = map[string]string{
 	"usage.manage_key": "ROUTER_USAGE_MANAGE_KEY",
 	"usage.redis_url":  "ROUTER_USAGE_REDIS_URL",
 
-	"limits.mode":          "ROUTER_LIMITS_MODE",
-	"limits.slack_token":   "ROUTER_LIMITS_SLACK_TOKEN",
-	"limits.slack_channel": "ROUTER_LIMITS_SLACK_CHANNEL",
-	"limits.app_url":       "ROUTER_LIMITS_APP_URL",
-	"limits.staff_url":     "ROUTER_LIMITS_STAFF_URL",
+	"limits.mode":              "ROUTER_LIMITS_MODE",
+	"permissions.mode":         "ROUTER_PERMISSIONS_MODE",
+	"permissions.enforce_apps": "ROUTER_PERMISSIONS_ENFORCE_APPS",
+	"limits.slack_token":       "ROUTER_LIMITS_SLACK_TOKEN",
+	"limits.slack_channel":     "ROUTER_LIMITS_SLACK_CHANNEL",
+	"limits.app_url":           "ROUTER_LIMITS_APP_URL",
+	"limits.staff_url":         "ROUTER_LIMITS_STAFF_URL",
 
 	"knowledge.min_chunk":   "ROUTER_KNOWLEDGE_MIN_CHUNK",
 	"knowledge.max_heading": "ROUTER_KNOWLEDGE_MAX_HEADING",
 	"knowledge.regions":     "ROUTER_KNOWLEDGE_REGIONS",
+
+	"shard_routing.default":   "ROUTER_SHARD_ROUTING_DEFAULT",
+	"shard_routing.countries": "ROUTER_SHARD_ROUTING_COUNTRIES",
+	"shard_routing.regions":   "ROUTER_SHARD_ROUTING_REGIONS",
+	"shard_routing.home":      "ROUTER_SHARD_ROUTING_HOME",
+	"shard_routing.residency": "ROUTER_SHARD_ROUTING_RESIDENCY",
+
+	"async.backend":                  "ROUTER_ASYNC_BACKEND",
+	"async.scope":                    "ROUTER_ASYNC_SCOPE",
+	"async.worker.enabled":           "ROUTER_ASYNC_WORKER_ENABLED",
+	"async.worker.queues":            "ROUTER_ASYNC_WORKER_QUEUES",
+	"async.worker.concurrency":       "ROUTER_ASYNC_WORKER_CONCURRENCY",
+	"async.worker.queue_concurrency": "ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY",
+	"async.worker.strict_priority":   "ROUTER_ASYNC_WORKER_STRICT_PRIORITY",
+	"async.worker.shutdown_timeout":  "ROUTER_ASYNC_WORKER_SHUTDOWN_TIMEOUT",
+	"async.scheduler.enabled":        "ROUTER_ASYNC_SCHEDULER_ENABLED",
 }
 
 // lists are the settings written as a comma-separated variable and as a sequence in YAML.
-var lists = map[string]bool{"trusted_proxies": true, "chat.inbound_keys": true}
+var lists = map[string]bool{
+	"trusted_proxies":          true,
+	"chat.inbound_keys":        true,
+	"shards":                   true,
+	"async.worker.queues":      true,
+	"permissions.enforce_apps": true,
+}
 
 // pairs are the settings written as a comma-separated variable of name=value and as a
 // mapping in YAML.
-var pairs = map[string]bool{"postgres.shards": true, "knowledge.regions": true, "code_sandbox.targets": true}
+var pairs = map[string]bool{"knowledge.regions": true, "code_sandbox.targets": true,
+	"shard_routing.countries": true, "shard_routing.regions": true}
+
+// intPairs are settings written as a comma-separated variable of name=int and as a
+// map[string]int in YAML.
+var intPairs = map[string]bool{"async.worker.queue_concurrency": true}
+
+// pairLists are the settings written as a comma-separated variable of name=value|value and as
+// a mapping of sequences in YAML.
+var pairLists = map[string]bool{"shard_routing.residency": true}
+
+// countryCode is an ISO 3166-1 alpha-2 country code, as phone_numbers.country holds it.
+var countryCode = regexp.MustCompile(`^[A-Z]{2}$`)
 
 // providerRegion is what a turbopuffer region or a Daytona target may be called: part of a
 // host name, or a value Daytona takes.
@@ -700,11 +919,19 @@ func Defaults() Config {
 		// can come to millions of tokens.
 		RateLimit: RateLimit{MessagesPerDay: 200, TokensPerDay: 5_000_000},
 		DataMove:  DataMove{Retention: 7 * 24 * time.Hour},
+		// Ten minutes and an hour are product decisions, not measurements. The Cloud KMS client
+		// retries a Decrypt that failed with Unavailable after 100 ms, then waits 1.3 times longer
+		// each try (defaultKeyManagementCallOptions, cloud.google.com/go/kms v1.26.0), so 3 s
+		// leaves room for a few retries and the request still gets its answer quickly.
+		Auth: Auth{AppKeysTTL: 10 * time.Minute, AppKeysStaleLimit: time.Hour, AppKeysKMSTimeout: 3 * time.Second},
 		Agent: Agent{ReplyHedge: 1200 * time.Millisecond, FlowHedge: 400 * time.Millisecond,
 			AudioFloorOverlapTimeout: 250 * time.Millisecond},
 		// One hour is Kanat's decision of 2026-10-07 (D4, wave 3b), not a measurement:
 		// unverified against any traffic. The only external bound is maxEpisodeIdle.
-		Episodes:    Episodes{IdleAfter: time.Hour},
+		Episodes: Episodes{IdleAfter: time.Hour},
+		// Provisional, not a measurement: staging measures how long sessions.Create takes for
+		// campaign and scheduled calls, and this is set above the longest (AI-800).
+		Phone:       Phone{AgentJoinTimeout: 10 * time.Second, EchoMaxDelay: echodelay.Default},
 		Sandbox:     Sandbox{Recipients: 2, MessagesPerDay: 30, AudioMinutesPerDay: 30},
 		CodeSandbox: CodeSandbox{Broker: CodeSandboxBrokerDaytona, IdleStop: 15 * time.Minute, StoppedDelete: time.Hour},
 		// Slack's rate limits page (https://docs.slack.dev/apis/web-api/rate-limits, opened
@@ -732,7 +959,26 @@ func Defaults() Config {
 			string(pricing.BytesWritten):  {USD: 2, Per: 1_000_000_000, Minimum: 10_000},
 			string(pricing.ByteHours):     {USD: 0.33, Per: 730_000_000_000},
 		}, MinChunk: ingest.DefaultLimits.MinChunk, MaxHeading: ingest.DefaultLimits.MaxHeading},
-		Limits: Limits{Mode: LimitsEnforce},
+		Limits:      Limits{Mode: LimitsEnforce},
+		Permissions: Permissions{Mode: PermissionsShadow},
+		Async: Async{
+			Backend: AsyncBackendAsynq,
+			Scope:   AsyncScopeBoth,
+			Worker: AsyncWorker{
+				Enabled:     true,
+				Queues:      []string{"all"},
+				Concurrency: 32,
+				QueueConcurrency: map[string]int{
+					"events":          64,
+					"knowledge":       4,
+					"knowledge-files": 2,
+					"image-draw":      2,
+					"simulations":     4,
+				},
+				ShutdownTimeout: 30 * time.Second,
+			},
+			Scheduler: AsyncScheduler{Enabled: true},
+		},
 	}
 }
 
@@ -792,11 +1038,47 @@ func Load(path string) (Config, string, error) {
 	if err := k.Unmarshal("", &config); err != nil {
 		return Config{}, "", fmt.Errorf("config: %s: %w", name, err)
 	}
+	if name == Testing {
+		if err := applyTestPorts(&config); err != nil {
+			return Config{}, "", err
+		}
+	}
+	// A file that still holds a plain key would otherwise start a router that silently
+	// lacks it. The router refuses the variable that once carried it at its own start.
+	if k.Exists("auth.kek") {
+		return Config{}, "", fmt.Errorf("config: %s: auth.kek is no longer read: set ROUTER_DEV_KEK on a laptop "+
+			"or in CI, or ROUTER_AUTH_KEK_V1_WRAPPED with auth.kms_key on a hosted router", name)
+	}
+	// A deployment that still sets one of these would otherwise start with the management API or
+	// the proxy login it relied on turned off, and nothing would say so.
+	for _, retired := range retiredAuthSettings {
+		if os.Getenv(retired.env) != "" || k.Exists(retired.key) {
+			return Config{}, "", fmt.Errorf("config: %s: %s (%s) is no longer read: %s", name, retired.key, retired.env, retired.instead)
+		}
+	}
+	// A router that still reads it would open every other shard's database.
+	if os.Getenv("ROUTER_POSTGRES_SHARDS") != "" || k.Exists("postgres.shards") {
+		return Config{}, "", fmt.Errorf("config: %s: postgres.shards (ROUTER_POSTGRES_SHARDS) is no longer read, since no shard "+
+			"opens another's database: set shards (ROUTER_SHARDS) to every shard's name, this one's included, such as "+
+			"us-east4,europe-west4, and keep this shard's own DSN in postgres.shard_dsn (ROUTER_POSTGRES_SHARD_DSN)", name)
+	}
 	if os.Getenv("ROUTER_CHORUS_ASR_MODE") != "" || k.Exists("agent.chorus_asr_mode") {
 		config.Retired = append(config.Retired, chorusASRModeRetired)
 	}
+	if config.Permissions.Mode == "" {
+		config.Permissions.Mode = PermissionsShadow
+	}
 	if config.Limits.Mode == "" {
 		config.Limits.Mode = LimitsEnforce
+	}
+	// Every reader puts a path after it, so a trailing slash would make it "//v1/...".
+	config.RegionPublicURL = strings.TrimRight(config.RegionPublicURL, "/")
+	if rawQC := strings.TrimSpace(os.Getenv("ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY")); rawQC != "" {
+		for name, rawVal := range splitPairs(rawQC) {
+			if n, err := strconv.Atoi(rawVal); err != nil || n <= 0 {
+				return Config{}, "", fmt.Errorf("config: async.worker.queue_concurrency.%s (ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY) must be a positive integer, got %q", name, rawVal)
+			}
+		}
 	}
 	if err := config.validate(); err != nil {
 		return Config{}, "", err
@@ -806,6 +1088,36 @@ func Load(path string) (Config, string, error) {
 		return Config{}, "", err
 	}
 	return config, name, nil
+}
+
+// applyTestPorts redirects the testing file's Postgres and Redis ports to the ephemeral ports
+// CI or a local runner bound them to, without editing testing.yaml (which is embedded and would
+// invalidate the Go build cache) and without allowing the database name or host to change.
+func applyTestPorts(cfg *Config) error {
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_POSTGRES_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_POSTGRES_PORT must be a TCP port, got %q", raw)
+		}
+		parsed, err := url.Parse(cfg.Postgres.DSN)
+		if err != nil {
+			return fmt.Errorf("config: parse testing postgres.dsn: %w", err)
+		}
+		parsed.Host = fmt.Sprintf("%s:%d", parsed.Hostname(), port)
+		cfg.Postgres.DSN = parsed.String()
+	}
+	if raw := strings.TrimSpace(os.Getenv("ROUTER_TEST_REDIS_PORT")); raw != "" {
+		port, err := strconv.Atoi(raw)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("config: ROUTER_TEST_REDIS_PORT must be a TCP port, got %q", raw)
+		}
+		host := strings.Split(cfg.Redis.Addr, ":")[0]
+		if host == "" {
+			host = "localhost"
+		}
+		cfg.Redis.Addr = fmt.Sprintf("%s:%d", host, port)
+	}
+	return nil
 }
 
 // environment reads the ROUTER_ variables this package knows, and nothing else: a
@@ -822,11 +1134,20 @@ func environment() *env.Env {
 			if !known {
 				return "", nil
 			}
+			if strings.HasPrefix(key, "async.") && strings.TrimSpace(value) == "" {
+				return "", nil
+			}
 			if lists[key] {
 				return key, splitList(value)
 			}
 			if pairs[key] {
 				return key, splitPairs(value)
+			}
+			if intPairs[key] {
+				return key, splitIntPairs(value)
+			}
+			if pairLists[key] {
+				return key, splitPairLists(value)
 			}
 			return key, value
 		},
@@ -868,6 +1189,23 @@ func (c Config) validate() error {
 			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) is the server's http or https address, got %q", c.Agent.AudioFloorURL)
 		case server.RawQuery != "" || server.Fragment != "":
 			return fmt.Errorf("config: agent.chorus_asr_url (ROUTER_CHORUS_ASR_URL) takes no query or fragment, got %q", c.Agent.AudioFloorURL)
+		}
+	}
+	if c.RegionPublicURL != "" {
+		// Vendors are given this address with a path after it, so a query, fragment or user in
+		// it would end up in the middle of every callback URL. The message leaves the value out,
+		// since its user part can hold a password.
+		region, err := url.Parse(c.RegionPublicURL)
+		if err != nil || (region.Scheme != "http" && region.Scheme != "https") || region.Host == "" ||
+			region.User != nil || region.RawQuery != "" || region.Fragment != "" {
+			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) must be an http or https address " +
+				"with no user, query or fragment, such as https://region-1.router.example.com")
+		}
+		// The app's Stream call hook is only ever put on public_url, so with a region URL alone
+		// a number would ring and no agent would be told of the call.
+		if c.PublicURL == "" {
+			return errors.New("config: region_public_url (ROUTER_REGION_PUBLIC_URL) is set but public_url " +
+				"(ROUTER_PUBLIC_URL) is not: set public_url as well")
 		}
 	}
 	switch c.Agent.AudioFloorAudio {
@@ -912,12 +1250,36 @@ func (c Config) validate() error {
 	if c.Stream.AppID < 0 {
 		return fmt.Errorf("config: stream.app_id is a Stream app's id, got %d", c.Stream.AppID)
 	}
+	for setting, limit := range map[string]time.Duration{
+		"auth.app_keys_ttl (ROUTER_AUTH_APP_KEYS_TTL)":                 c.Auth.AppKeysTTL,
+		"auth.app_keys_kms_timeout (ROUTER_AUTH_APP_KEYS_KMS_TIMEOUT)": c.Auth.AppKeysKMSTimeout,
+	} {
+		if limit <= 0 {
+			return fmt.Errorf("config: %s must be more than zero, got %s", setting, limit)
+		}
+	}
+	if c.Auth.AppKeysSeal && c.Auth.AppKeysKMSKey == "" {
+		return errors.New("config: auth.app_keys_seal (ROUTER_AUTH_APP_KEYS_SEAL) is on, and auth.app_keys_kms_key " +
+			"(ROUTER_AUTH_APP_KEYS_KMS_KEY) is empty. Set auth.app_keys_kms_key to the Cloud KMS key that wraps " +
+			"the apps' data keys, or turn auth.app_keys_seal off")
+	}
+	if c.Auth.AppKeysStaleLimit < c.Auth.AppKeysTTL {
+		return fmt.Errorf("config: auth.app_keys_stale_limit (ROUTER_AUTH_APP_KEYS_STALE_LIMIT) is %s, shorter than "+
+			"auth.app_keys_ttl (%s). Set it to at least auth.app_keys_ttl, since a key is used that long anyway",
+			c.Auth.AppKeysStaleLimit, c.Auth.AppKeysTTL)
+	}
 	if c.DataMove.Retention < 0 {
 		return fmt.Errorf("config: data_move.retention cannot be negative, got %s", c.DataMove.Retention)
 	}
 	if c.Episodes.IdleAfter <= 0 || c.Episodes.IdleAfter >= maxEpisodeIdle {
 		return fmt.Errorf("config: episodes.idle_after is more than zero and less than %s, got %s",
 			maxEpisodeIdle, c.Episodes.IdleAfter)
+	}
+	if c.Phone.AgentJoinTimeout < 0 {
+		return fmt.Errorf("config: phone.agent_join_timeout cannot be negative, got %s", c.Phone.AgentJoinTimeout)
+	}
+	if err := echodelay.Check(c.Phone.EchoMaxDelay); err != nil {
+		return fmt.Errorf("config: phone.echo_max_delay %s: %w", c.Phone.EchoMaxDelay, err)
 	}
 	if c.Agent.ReplyHedge < 0 {
 		return fmt.Errorf("config: agent.reply_hedge cannot be negative, got %s", c.Agent.ReplyHedge)
@@ -983,9 +1345,8 @@ func (c Config) validate() error {
 	if c.Agent.FlowHedge < 0 {
 		return fmt.Errorf("config: agent.flow_hedge cannot be negative, got %s", c.Agent.FlowHedge)
 	}
-	if c.Auth.ManageKey != "" && c.Auth.ManageKey == c.Auth.OpsKey {
-		return errors.New("config: auth.manage_key (ROUTER_AUTH_MANAGE_KEY) is the same as auth.ops_key " +
-			"(ROUTER_AUTH_OPS_KEY): give the management API a key of its own")
+	if err := c.validateAuth(); err != nil {
+		return err
 	}
 	if err := c.validateUsage(); err != nil {
 		return err
@@ -1008,13 +1369,210 @@ func (c Config) validate() error {
 			}
 		}
 	}
+	if err := c.ShardRouting.validate(); err != nil {
+		return err
+	}
 	switch c.Limits.Mode {
 	case LimitsEnforce, LimitsShadow, LimitsOff:
 	default:
 		return fmt.Errorf("config: limits.mode (ROUTER_LIMITS_MODE) is %s, %s or %s, got %q",
 			LimitsEnforce, LimitsShadow, LimitsOff, c.Limits.Mode)
 	}
+	switch c.Permissions.Mode {
+	case PermissionsEnforce, PermissionsShadow, PermissionsOff:
+	default:
+		return fmt.Errorf("config: permissions.mode (ROUTER_PERMISSIONS_MODE) is %s, %s or %s, got %q",
+			PermissionsEnforce, PermissionsShadow, PermissionsOff, c.Permissions.Mode)
+	}
+	for _, app := range c.Permissions.EnforceApps {
+		if app == "" {
+			return errors.New("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: " +
+				"remove the empty item")
+		}
+		if app != strings.TrimSpace(app) {
+			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
+				"with no spaces around them, got %q", app)
+		}
+		if !enforceAppID.MatchString(app) {
+			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, made of letters, digits, "+
+				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", app)
+		}
+	}
+	if err := c.Async.validate(); err != nil {
+		return err
+	}
 	return c.validateShard()
+}
+
+// enforceAppID is the shape of an app id in enforce_apps: a comma, a space or a semicolon in it would
+// mean the operator meant two ids, and one id that matches no app leaves that app in shadow.
+var enforceAppID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+
+// asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
+var asyncQueueScopes = map[string]struct{ shard, global bool }{
+	"events":          {shard: true},
+	"webhooks":        {shard: true, global: true},
+	"media":           {shard: true},
+	"image-post":      {shard: true},
+	"image-draw":      {shard: true},
+	"knowledge":       {global: true},
+	"knowledge-files": {shard: true},
+	"simulations":     {shard: true},
+	"maintenance":     {shard: true, global: true},
+}
+
+// validate refuses unknown async backends, scopes, queue names, or non-positive concurrency.
+func (a Async) validate() error {
+	switch a.Backend {
+	case AsyncBackendAsynq, AsyncBackendInProcess:
+	default:
+		return fmt.Errorf("config: async.backend (ROUTER_ASYNC_BACKEND) is %s or %s, got %q",
+			AsyncBackendAsynq, AsyncBackendInProcess, a.Backend)
+	}
+	switch a.Scope {
+	case AsyncScopeBoth, AsyncScopeShard, AsyncScopeGlobal:
+	default:
+		return fmt.Errorf("config: async.scope (ROUTER_ASYNC_SCOPE) is %s, %s or %s, got %q",
+			AsyncScopeBoth, AsyncScopeShard, AsyncScopeGlobal, a.Scope)
+	}
+	if a.Worker.Concurrency <= 0 {
+		return fmt.Errorf("config: async.worker.concurrency (ROUTER_ASYNC_WORKER_CONCURRENCY) must be positive, got %d",
+			a.Worker.Concurrency)
+	}
+	if a.Worker.ShutdownTimeout < 0 {
+		return fmt.Errorf("config: async.worker.shutdown_timeout (ROUTER_ASYNC_WORKER_SHUTDOWN_TIMEOUT) cannot be negative, got %s",
+			a.Worker.ShutdownTimeout)
+	}
+	var hasAll bool
+	var matchedScope int
+	for _, entry := range a.Worker.Queues {
+		spec := strings.TrimSpace(entry)
+		if spec == "" {
+			continue
+		}
+		if spec == "all" {
+			hasAll = true
+			continue
+		}
+		name, weightRaw, hasWeight := strings.Cut(spec, ":")
+		name = strings.TrimSpace(name)
+		if !slices.Contains(AsyncQueueNames, name) {
+			return fmt.Errorf("config: async.worker.queues (ROUTER_ASYNC_WORKER_QUEUES) names unknown queue %q (known: %s)",
+				name, strings.Join(AsyncQueueNames, ", "))
+		}
+		if hasWeight {
+			weight, err := strconv.Atoi(strings.TrimSpace(weightRaw))
+			if err != nil || weight <= 0 {
+				return fmt.Errorf("config: async.worker.queues (ROUTER_ASYNC_WORKER_QUEUES) weight for %q must be a positive integer, got %q",
+					name, weightRaw)
+			}
+		}
+		sc := asyncQueueScopes[name]
+		if (a.Scope == AsyncScopeBoth && (sc.shard || sc.global)) ||
+			(a.Scope == AsyncScopeShard && sc.shard) ||
+			(a.Scope == AsyncScopeGlobal && sc.global) {
+			matchedScope++
+		}
+	}
+	if a.Worker.Enabled && len(a.Worker.Queues) > 0 && !hasAll && matchedScope == 0 {
+		return fmt.Errorf("config: async.worker.queues (%s) selects no queue for async.scope=%s",
+			strings.Join(a.Worker.Queues, ","), a.Scope)
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.Worker.QueueConcurrency)) {
+		if !slices.Contains(AsyncQueueNames, name) {
+			return fmt.Errorf("config: async.worker.queue_concurrency (ROUTER_ASYNC_WORKER_QUEUE_CONCURRENCY) names unknown queue %q (known: %s)",
+				name, strings.Join(AsyncQueueNames, ", "))
+		}
+		if a.Worker.QueueConcurrency[name] <= 0 {
+			return fmt.Errorf("config: async.worker.queue_concurrency.%s must be positive, got %d",
+				name, a.Worker.QueueConcurrency[name])
+		}
+	}
+	return nil
+}
+
+// retiredAuthSettings are the auth settings the router no longer reads, each with what to set
+// instead. Load refuses one the deployment still sets, as it refuses auth.kek.
+var retiredAuthSettings = []struct{ key, env, instead string }{
+	{"auth.manage_key", "ROUTER_AUTH_MANAGE_KEY", managementKeysInstead},
+	{"auth.ops_key", "ROUTER_AUTH_OPS_KEY", managementKeysInstead},
+	{"auth.activity_key", "ROUTER_AUTH_ACTIVITY_KEY", managementKeysInstead},
+	{"auth.activity_key_previous", "ROUTER_AUTH_ACTIVITY_KEY_PREVIOUS", managementKeysInstead},
+	{"auth.proxy_declares_kind", "ROUTER_AUTH_PROXY_DECLARES_KIND", "remove it. A proxy now signs a token that says each caller's " +
+		"kind, with a key from auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS), as kid:secret"},
+}
+
+// managementKeysInstead is what to set in place of a key header of the management API.
+const managementKeysInstead = "the management API takes a signed token, not a key header. Set auth.manage_keys " +
+	"(ROUTER_AUTH_MANAGE_KEYS) to kid:secret, with a secret of at least 32 bytes, and sign each token with that key, " +
+	"with the scope manage or activity:read"
+
+// validateAuth checks auth mode, DEVELOPMENT requirement for noauth, and signing/manage key sets.
+func (c Config) validateAuth() error {
+	mode, err := auth.ParseMode(c.Auth.Mode)
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	if mode == auth.NoAuth && !c.Development {
+		return errors.New("config: auth.mode=noauth requires DEVELOPMENT=true")
+	}
+	signingKeys, err := auth.ParseKeySet(c.Auth.SigningKeys)
+	if err != nil {
+		return fmt.Errorf("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS): %w", err)
+	}
+	manageKeys, err := auth.ParseKeySet(c.Auth.ManageKeys)
+	if err != nil {
+		return fmt.Errorf("config: auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS): %w", err)
+	}
+	for _, s := range signingKeys.Entries() {
+		for _, m := range manageKeys.Entries() {
+			if slices.Equal(s.Secret, m.Secret) {
+				return errors.New("config: auth.signing_keys (ROUTER_AUTH_SIGNING_KEYS) and auth.manage_keys (ROUTER_AUTH_MANAGE_KEYS) must not share a secret")
+			}
+		}
+	}
+	return nil
+}
+
+// validate refuses a shard routing naming a country, a region or a shard that cannot be one.
+// A shard is named as ROUTER_SHARD names it, a lowercase word such as europe-west4.
+func (r ShardRouting) validate() error {
+	if r.Default != "" && !providerRegion.MatchString(r.Default) {
+		return fmt.Errorf("config: shard_routing.default (ROUTER_SHARD_ROUTING_DEFAULT) is a shard such as us-east4, got %q", r.Default)
+	}
+	for _, country := range slices.Sorted(maps.Keys(r.Countries)) {
+		if !countryCode.MatchString(country) || !providerRegion.MatchString(r.Countries[country]) {
+			return fmt.Errorf("config: shard_routing.countries (ROUTER_SHARD_ROUTING_COUNTRIES) maps a country code to its shard, "+
+				"such as DE=europe-west4, got %s=%q", country, r.Countries[country])
+		}
+	}
+	for _, region := range slices.Sorted(maps.Keys(r.Regions)) {
+		if !pricing.ValidRegion(region) || region == pricing.DefaultRegion || !providerRegion.MatchString(r.Regions[region]) {
+			return fmt.Errorf("config: shard_routing.regions (ROUTER_SHARD_ROUTING_REGIONS) maps an agent region other than %s "+
+				"to its shard, such as eu=europe-west4, got %s=%q", pricing.DefaultRegion, region, r.Regions[region])
+		}
+	}
+	if r.Home != "" && !providerRegion.MatchString(r.Home) {
+		return fmt.Errorf("config: shard_routing.home (ROUTER_SHARD_ROUTING_HOME) is a shard such as us-east4, got %q", r.Home)
+	}
+	geographyOf := map[string]string{}
+	for _, geography := range slices.Sorted(maps.Keys(r.Residency)) {
+		shards := r.Residency[geography]
+		known := slices.Contains([]string{shardmap.GeographyUS, shardmap.GeographyEU, shardmap.GeographyCanada}, geography)
+		unnamed := slices.ContainsFunc(shards, func(shard string) bool { return !providerRegion.MatchString(shard) })
+		if !known || len(shards) == 0 || unnamed {
+			return fmt.Errorf("config: shard_routing.residency (ROUTER_SHARD_ROUTING_RESIDENCY) maps us, eu or ca to its shards "+
+				"in order of preference, such as us=us-east4|us-west1, got %s=%q", geography, strings.Join(shards, "|"))
+		}
+		for _, shard := range shards {
+			if other, ok := geographyOf[shard]; ok && other != geography {
+				return fmt.Errorf("config: shard_routing.residency (ROUTER_SHARD_ROUTING_RESIDENCY) puts a shard in one geography, "+
+					"got %q in both %s and %s", shard, other, geography)
+			}
+			geographyOf[shard] = geography
+		}
+	}
+	return nil
 }
 
 // validateUsage refuses a usage service the router could not ship to. A token without a URL is
@@ -1100,21 +1658,46 @@ func (c Config) validateShard() error {
 	if c.Postgres.ShardDSN != "" && c.Postgres.DSN == "" {
 		return errors.New("config: postgres.shard_dsn is a shard's half of postgres.dsn: set postgres.dsn")
 	}
+	if c.Postgres.MigrateDSN != "" && c.Postgres.DSN == "" {
+		return errors.New("config: postgres.migrate_dsn migrates postgres.dsn's database: set postgres.dsn")
+	}
+	if c.Postgres.ShardMigrateDSN != "" && (c.Postgres.MigrateDSN == "" || c.Postgres.ShardDSN == "" || c.Postgres.ShardDSN == c.Postgres.DSN) {
+		return errors.New("config: postgres.shard_migrate_dsn migrates postgres.shard_dsn's own database: set postgres.shard_dsn and postgres.migrate_dsn")
+	}
+	if c.Postgres.MigrateDSN != "" && c.Postgres.ShardMigrateDSN == "" &&
+		c.Postgres.ShardDSN != "" && c.Postgres.ShardDSN != c.Postgres.DSN {
+		return errors.New("config: postgres.migrate_dsn migrates the shared database alone: set postgres.shard_migrate_dsn too")
+	}
 	if c.Redis.Shard.Addr != "" && c.Redis.Addr == "" {
 		return errors.New("config: redis.shard.addr is a shard's half of redis.addr: set redis.addr")
 	}
-	if len(c.Postgres.Shards) == 0 {
+	if len(c.Shards) == 0 {
+		if c.Postgres.ShardDSN != "" {
+			return errors.New("config: postgres.shard_dsn keeps this shard's calls apart, and every shard runs its part of " +
+				"the work queued for all of them only if shards lists it: set shards (ROUTER_SHARDS) to every shard's name, " +
+				"this one's included")
+		}
 		return nil
 	}
 	if c.Shard == "" {
-		return errors.New("config: postgres.shards names every shard: set shard to this one's name")
+		return errors.New("config: shards (ROUTER_SHARDS) names every shard: set shard (ROUTER_SHARD) to this one's name")
 	}
-	own, listed := c.Postgres.Shards[c.Shard]
-	if !listed {
-		return fmt.Errorf("config: postgres.shards does not list this shard, %q", c.Shard)
+	if !slices.Contains(c.Shards, c.Shard) {
+		return fmt.Errorf("config: shards (ROUTER_SHARDS) does not list this shard, %q", c.Shard)
 	}
-	if own != c.Postgres.ShardDSN {
-		return fmt.Errorf("config: postgres.shards lists shard %q at another DSN than postgres.shard_dsn", c.Shard)
+	placed := slices.Concat(slices.Collect(maps.Values(c.ShardRouting.Residency))...)
+	if c.ShardRouting.Home != "" {
+		placed = append(placed, c.ShardRouting.Home)
+	}
+	for _, shard := range slices.Sorted(slices.Values(placed)) {
+		if !slices.Contains(c.Shards, shard) {
+			return fmt.Errorf("config: shard_routing.home and shard_routing.residency name shards of shards (ROUTER_SHARDS), "+
+				"which does not list %q", shard)
+		}
+	}
+	if c.Usage.URL == "" {
+		return errors.New("config: a deployment of shards counts spend against limits in the usage service, " +
+			"since no shard reads another's requests: set usage.url (ROUTER_USAGE_URL)")
 	}
 	return nil
 }
@@ -1129,9 +1712,8 @@ func (c Config) validateAppTenancy() error {
 	if c.Postgres.DSN == "" {
 		return fmt.Errorf("config: stream.tenancy=%s keeps every app's server token in Postgres: set postgres.dsn", TenancyApp)
 	}
-	if strings.TrimSpace(c.Auth.Mode) != "proxy" || !c.Auth.ProxyDeclaresKind {
-		return fmt.Errorf("config: stream.tenancy=%s acts with the server tokens the gateway in front "+
-			"forwards: set auth.mode=proxy and auth.proxy_declares_kind=true", TenancyApp)
+	if strings.TrimSpace(c.Auth.Mode) != "proxy" {
+		return fmt.Errorf("config: stream.tenancy=%s requires auth.mode=proxy", TenancyApp)
 	}
 	if c.Stream.MintURL == "" || c.Stream.MintToken == "" {
 		return fmt.Errorf("config: stream.tenancy=%s signs agents' and guests' tokens at the gateway: "+
@@ -1154,6 +1736,7 @@ func (c Config) export() error {
 	values := map[string]string{
 		"addr":                          c.Addr,
 		"public_url":                    c.PublicURL,
+		"region_public_url":             c.RegionPublicURL,
 		"log_level":                     c.LogLevel,
 		"dashboard_url":                 c.DashboardURL,
 		"trusted_proxies":               strings.Join(c.TrustedProxies, ","),
@@ -1166,9 +1749,11 @@ func (c Config) export() error {
 		"pprof_addr":                    c.PprofAddr,
 		"metrics_addr":                  c.MetricsAddr,
 		"shard":                         c.Shard,
+		"shards":                        strings.Join(c.Shards, ","),
 		"postgres.dsn":                  c.Postgres.DSN,
 		"postgres.shard_dsn":            c.Postgres.ShardDSN,
-		"postgres.shards":               joinPairs(c.Postgres.Shards),
+		"postgres.migrate_dsn":          c.Postgres.MigrateDSN,
+		"postgres.shard_migrate_dsn":    c.Postgres.ShardMigrateDSN,
 		"redis.addr":                    c.Redis.Addr,
 		"redis.username":                c.Redis.Username,
 		"redis.password":                c.Redis.Password,
@@ -1180,11 +1765,15 @@ func (c Config) export() error {
 		"listen_fd":                     listenFD(c.ListenFD),
 		"shutdown.drain":                c.Shutdown.Drain.String(),
 		"auth.mode":                     c.Auth.Mode,
-		"auth.kek":                      c.Auth.KEK,
 		"auth.kms_key":                  c.Auth.KMSKey,
-		"auth.ops_key":                  c.Auth.OpsKey,
-		"auth.manage_key":               c.Auth.ManageKey,
-		"auth.proxy_declares_kind":      fmt.Sprint(c.Auth.ProxyDeclaresKind),
+		"auth.app_keys_kms_key":         c.Auth.AppKeysKMSKey,
+		"auth.app_keys_seal":            fmt.Sprint(c.Auth.AppKeysSeal),
+		"auth.app_keys_ttl":             c.Auth.AppKeysTTL.String(),
+		"auth.app_keys_stale_limit":     c.Auth.AppKeysStaleLimit.String(),
+		"auth.app_keys_kms_timeout":     c.Auth.AppKeysKMSTimeout.String(),
+		"auth.signing_keys":             c.Auth.SigningKeys,
+		"auth.manage_keys":              c.Auth.ManageKeys,
+		"development":                   fmt.Sprint(c.Development),
 		"stream.api_key":                c.Stream.APIKey,
 		"stream.api_secret":             c.Stream.APISecret,
 		"stream.base_url":               c.Stream.BaseURL,
@@ -1205,6 +1794,9 @@ func (c Config) export() error {
 		"agent.flow_hedge":              c.Agent.FlowHedge.String(),
 		"connectors.enabled":            fmt.Sprint(c.Connectors.Enabled),
 		"episodes.idle_after":           c.Episodes.IdleAfter.String(),
+		"phone.agent_join_timeout":      c.Phone.AgentJoinTimeout.String(),
+		"phone.echo_cancellation":       fmt.Sprint(c.Phone.EchoCancellation),
+		"phone.echo_max_delay":          c.Phone.EchoMaxDelay.String(),
 		"sandbox.enabled":               fmt.Sprint(c.Sandbox.Enabled),
 		"sandbox.recipients":            fmt.Sprint(c.Sandbox.Recipients),
 		"sandbox.messages_per_day":      fmt.Sprint(c.Sandbox.MessagesPerDay),
@@ -1229,6 +1821,7 @@ func (c Config) export() error {
 		"telnyx.connection_id": c.Telnyx.ConnectionID,
 		"telnyx.public_key":    c.Telnyx.PublicKey,
 
+		"twilio.account_sid":        c.Twilio.AccountSID,
 		"twilio.webhook_auth_token": c.Twilio.WebhookAuthToken,
 
 		"usage.url":        c.Usage.URL,
@@ -1236,15 +1829,33 @@ func (c Config) export() error {
 		"usage.manage_key": c.Usage.ManageKey,
 		"usage.redis_url":  c.Usage.RedisURL,
 
-		"limits.mode":          string(c.Limits.Mode),
-		"limits.slack_token":   c.Limits.SlackToken,
-		"limits.slack_channel": c.Limits.SlackChannel,
-		"limits.app_url":       c.Limits.AppURL,
-		"limits.staff_url":     c.Limits.StaffURL,
+		"limits.mode":              string(c.Limits.Mode),
+		"permissions.mode":         string(c.Permissions.Mode),
+		"permissions.enforce_apps": strings.Join(c.Permissions.EnforceApps, ","),
+		"limits.slack_token":       c.Limits.SlackToken,
+		"limits.slack_channel":     c.Limits.SlackChannel,
+		"limits.app_url":           c.Limits.AppURL,
+		"limits.staff_url":         c.Limits.StaffURL,
 
 		"knowledge.min_chunk":   fmt.Sprint(c.Knowledge.MinChunk),
 		"knowledge.max_heading": fmt.Sprint(c.Knowledge.MaxHeading),
 		"knowledge.regions":     joinPairs(c.Knowledge.Regions),
+
+		"shard_routing.default":   c.ShardRouting.Default,
+		"shard_routing.countries": joinPairs(c.ShardRouting.Countries),
+		"shard_routing.regions":   joinPairs(c.ShardRouting.Regions),
+		"shard_routing.home":      c.ShardRouting.Home,
+		"shard_routing.residency": joinPairLists(c.ShardRouting.Residency),
+
+		"async.backend":                  c.Async.Backend,
+		"async.scope":                    c.Async.Scope,
+		"async.worker.enabled":           fmt.Sprint(c.Async.Worker.Enabled),
+		"async.worker.queues":            strings.Join(c.Async.Worker.Queues, ","),
+		"async.worker.concurrency":       fmt.Sprint(c.Async.Worker.Concurrency),
+		"async.worker.queue_concurrency": joinIntPairs(c.Async.Worker.QueueConcurrency),
+		"async.worker.strict_priority":   fmt.Sprint(c.Async.Worker.StrictPriority),
+		"async.worker.shutdown_timeout":  c.Async.Worker.ShutdownTimeout.String(),
+		"async.scheduler.enabled":        fmt.Sprint(c.Async.Scheduler.Enabled),
 	}
 	for key, value := range values {
 		if value == "" {
@@ -1282,12 +1893,59 @@ func splitPairs(raw string) map[string]string {
 	return entries
 }
 
+// splitPairLists reads a comma-separated variable of name=value|value entries, dropping the
+// empty values and the entries with no name.
+func splitPairLists(raw string) map[string][]string {
+	entries := map[string][]string{}
+	for name, values := range splitPairs(raw) {
+		entries[name] = nil
+		for _, value := range strings.Split(values, "|") {
+			if trimmed := strings.TrimSpace(value); trimmed != "" {
+				entries[name] = append(entries[name], trimmed)
+			}
+		}
+	}
+	return entries
+}
+
+// joinPairLists writes what splitPairLists reads, in name order.
+func joinPairLists(entries map[string][]string) string {
+	joined := make(map[string]string, len(entries))
+	for name, values := range entries {
+		joined[name] = strings.Join(values, "|")
+	}
+	return joinPairs(joined)
+}
+
 // joinPairs writes what splitPairs reads, in name order so the variable is the same every
 // time.
 func joinPairs(entries map[string]string) string {
 	written := make([]string, 0, len(entries))
 	for _, name := range slices.Sorted(maps.Keys(entries)) {
 		written = append(written, name+"="+entries[name])
+	}
+	return strings.Join(written, ",")
+}
+
+// splitIntPairs reads a comma-separated variable of name=int entries. A non-integer value is
+// recorded as 0 so validate() refuses it clearly.
+func splitIntPairs(raw string) map[string]int {
+	entries := map[string]int{}
+	for name, value := range splitPairs(raw) {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			n = 0
+		}
+		entries[name] = n
+	}
+	return entries
+}
+
+// joinIntPairs writes what splitIntPairs reads, in name order.
+func joinIntPairs(entries map[string]int) string {
+	written := make([]string, 0, len(entries))
+	for _, name := range slices.Sorted(maps.Keys(entries)) {
+		written = append(written, fmt.Sprintf("%s=%d", name, entries[name]))
 	}
 	return strings.Join(written, ",")
 }

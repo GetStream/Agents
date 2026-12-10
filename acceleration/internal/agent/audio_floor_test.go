@@ -58,7 +58,7 @@ func TestAudioFloorIsOffUnlessAModeAsksIt(t *testing.T) {
 	require.Nil(t, v)
 	v.heard(InboundAudio{Audio: audio.PcmData{Samples: []int16{1}, SampleRate: 16000, Channels: 1}})
 	turn := harness.FlowTurn{ID: "t"}
-	v.listen(&turn, "p", turn.Text, nil)
+	v.listen(&turn, "p", turn.Text, 0, nil)
 	require.Empty(t, turn.Audio.Data)
 	require.Nil(t, v.acting())
 }
@@ -106,7 +106,7 @@ func TestATurnHearsItsParticipant(t *testing.T) {
 	other.Participant.ID = "q"
 	v.heard(other)
 	turn := harness.FlowTurn{ID: "t", Participant: "Alex"}
-	v.listen(&turn, "p", turn.Text, []harness.Tool{{Name: "book_crossing"}, {Name: toolEndCall}})
+	v.listen(&turn, "p", turn.Text, 0, []harness.Tool{{Name: "book_crossing"}, {Name: toolEndCall}})
 	require.Equal(t, 40*time.Millisecond, turn.Audio.Duration)
 	require.Equal(t, append(frame(1).Audio.Bytes(), frame(2).Audio.Bytes()...), turn.Audio.Data)
 	require.Len(t, turn.Tools, 1)
@@ -173,10 +173,10 @@ func TestAPauseChecksRulingIsTheFlowControllers(t *testing.T) {
 	v.heard(InboundAudio{Participant: stt.Participant{ID: "p"}, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}})
 
 	other := harness.FlowTurn{ID: "c0", Text: "Uh huh.", Speaking: true}
-	v.listen(&other, "p", other.Text, nil)
+	v.listen(&other, "p", other.Text, 0, nil)
 	turn := harness.FlowTurn{ID: "c1", Text: "uh huh"}
-	v.listen(&turn, "q", turn.Text, nil)
-	v.listen(&turn, "p", turn.Text, nil)
+	v.listen(&turn, "q", turn.Text, 0, nil)
+	v.listen(&turn, "p", turn.Text, 0, nil)
 	got, err := v.acting().Hear(context.Background(), turn)
 	require.NoError(t, err)
 	require.Equal(t, ruling, got, "the check's, on the same words, however written")
@@ -229,7 +229,7 @@ func TestARulingOverTheAgentStandsOnceItIsQuiet(t *testing.T) {
 	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: over, Ended: true}, Words: "No, Porto.", Speaking: true})
 
 	quiet := harness.FlowTurn{ID: "c1", Text: "No, Porto."}
-	v.listen(&quiet, "p", quiet.Text, nil)
+	v.listen(&quiet, "p", quiet.Text, 0, nil)
 	got, err := v.acting().Hear(context.Background(), quiet)
 	require.NoError(t, err)
 	require.Equal(t, over, got, "the ruling over the agent, which has since gone quiet")
@@ -238,7 +238,7 @@ func TestARulingOverTheAgentStandsOnceItIsQuiet(t *testing.T) {
 	free := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
 	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: free, Ended: true}, Words: "And Porto?"})
 	talking := harness.FlowTurn{ID: "c2", Text: "And Porto?", Speaking: true}
-	v.listen(&talking, "p", talking.Text, nil)
+	v.listen(&talking, "p", talking.Text, 0, nil)
 	_, err = v.acting().Hear(context.Background(), talking)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), asked.Load(), "the agent talking since, the model is asked about its speech")
@@ -293,11 +293,105 @@ func TestAPauseChecksRulingIsKeptWithoutTheAgentsEcho(t *testing.T) {
 			require.Equal(t, c.left, left, "what the conversation sees of the final")
 			v.heard(InboundAudio{Participant: participant, Audio: audio.PcmData{Samples: make([]int16, 320), SampleRate: 16000, Channels: 1}})
 			turn := harness.FlowTurn{ID: "c1", Text: left, Speaking: true}
-			v.listen(&turn, "p", turn.Text, nil)
+			v.listen(&turn, "p", turn.Text, 0, nil)
 			got, err := v.acting().Hear(context.Background(), turn)
 			require.NoError(t, err)
 			require.Equal(t, ruling, got, "the check's ruling, on the words the conversation saw")
 			require.Zero(t, asked.Load(), "the model was not asked again")
 		})
 	}
+}
+
+func TestFindRuledMatchesWholeWordsNewestFirstAndUtterance(t *testing.T) {
+	v := newAudioFloor(audiofloor.New("http://127.0.0.1:0", audiofloor.Opus, nil), audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
+
+	// Sub-word suffix ("hey" inside "they") must not match an unconsumed earlier ruling.
+	ignored := harness.Decided{Disposition: harness.Ignore, Floor: harness.Continue}
+	answered := harness.Decided{Disposition: harness.Respond, Floor: harness.Continue}
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Hey", Utterance: 1})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: answered, Ended: true}, Words: "What did they", Utterance: 2})
+
+	v.findRuled("What did they", "p", 2, false, "turn-2")
+	v.mu.Lock()
+	got, ok := v.settled["turn-2"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, answered, got, "sub-word suffix 'hey' must not shadow utterance 2's ruling")
+
+	// Unconsumed whole-word ruling from utterance 3 ("Stop.") must not shadow utterance 4
+	// ("Drop me at the bus stop") when scanned newest-first with utterance matching.
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Stop.", Utterance: 3})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: answered, Ended: true}, Words: "Drop me at the bus stop", Utterance: 4})
+
+	v.findRuled("Drop me at the bus stop", "p", 4, false, "turn-4")
+	v.mu.Lock()
+	got, ok = v.settled["turn-4"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, answered, got, "stale earlier 'Stop.' ruling must not match a later utterance ending in 'stop'")
+
+	// When a floor rules beside another transcriber (v.floors["p"] != nil), their utterance
+	// numbers are independent; findRuled still matches by whole words, newest first.
+	v.mu.Lock()
+	v.floors["p"] = &audiofloor.Transcriber{}
+	v.mu.Unlock()
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Stop now", Utterance: 9})
+	v.findRuled("Stop now", "p", 2, false, "turn-other-stt")
+	v.mu.Lock()
+	got, ok = v.settled["turn-other-stt"]
+	delete(v.floors, "p")
+	v.mu.Unlock()
+	require.True(t, ok, "ruling from floor beside another transcriber must match across differing utterance numbers")
+	require.Equal(t, ignored, got)
+
+	// Incoming utterance 0 falls back to whole-word matching, newest first.
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Check flight", Utterance: 10})
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: answered, Ended: true}, Words: "Check flight", Utterance: 11})
+	v.findRuled("Check flight", "p", 0, false, "turn-zero-in")
+	v.mu.Lock()
+	got, ok = v.settled["turn-zero-in"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, answered, got, "incoming utterance 0 must still match newest whole-word ruling")
+
+	// Stored ruling with utterance 0 also falls back to whole-word matching.
+	v.keep("p", audiofloor.Ruled{Check: audiofloor.Check{Ruling: ignored, Ended: true}, Words: "Book hotel", Utterance: 0})
+	v.findRuled("Book hotel", "p", 12, false, "turn-zero-stored")
+	v.mu.Lock()
+	got, ok = v.settled["turn-zero-stored"]
+	v.mu.Unlock()
+	require.True(t, ok)
+	require.Equal(t, ignored, got, "stored utterance 0 must still match by whole words")
+}
+
+func TestAudioFloorReusesTranscriberStreamWithoutDoubleEncoding(t *testing.T) {
+	client := audiofloor.New("http://127.0.0.1:1", audiofloor.PCM, nil)
+	v := newAudioFloor(client, audiofloor.Act, audiofloor.EndOfTurn{}, quietLogger())
+	tr := audiofloor.NewTranscriber(client, "", nil, quietLogger())
+	require.NoError(t, tr.Start(t.Context()))
+	t.Cleanup(func() { _ = tr.Close() })
+
+	v.registerTranscriber("alice", tr)
+	samples := make([]int16, 320)
+	samples[0] = 42
+	frame := InboundAudio{
+		Participant: stt.Participant{ID: "alice"},
+		Audio:       audio.PcmData{Samples: samples, SampleRate: 16000, Channels: 1},
+	}
+	require.NoError(t, tr.ProcessAudio(frame.Audio, frame.Participant))
+	v.heard(frame)
+
+	v.mu.Lock()
+	_, duplicateStream := v.streams["alice"]
+	v.mu.Unlock()
+	require.False(t, duplicateStream, "audioFloor.heard must not allocate a duplicate encoder stream when transcriber owns one")
+
+	turn := harness.FlowTurn{ID: "t-1"}
+	v.listen(&turn, "alice", "hello", 1, nil)
+	require.Equal(t, 20*time.Millisecond, turn.Audio.Duration)
+	require.Equal(t, frame.Audio.Bytes(), turn.Audio.Data)
+
+	// Guardrailed stopped turn sent with empty audio must skip hearer.Hear without error metric pollution.
+	_, err := v.acting().Hear(t.Context(), harness.FlowTurn{ID: "t-no-audio", Text: "book a flight"})
+	require.ErrorIs(t, err, errNoFloorAudio)
 }

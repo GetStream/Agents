@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 // poll is how often a recording job is asked whether it is done. Transcription runs faster
@@ -356,6 +356,9 @@ type Transcript struct {
 	Provider string
 	Model    string
 	Error    string
+	// ErrorCode is the code of Error, for example insufficient_credits. A program can use it to
+	// select an action.
+	ErrorCode string
 	// CostMicros is what the turn a final transcript ends cost, told to a backend only.
 	CostMicros int64
 	// Balance is set on the frame saying the organization's credit went down into low or
@@ -417,6 +420,7 @@ func (t *Transcriber) read(logger *slog.Logger) {
 			Provider:   frame.String("provider"),
 			Model:      frame.String("model"),
 			Error:      frame.String("error"),
+			ErrorCode:  frame.String("code"),
 			CostMicros: frame.Int64("cost_micros"),
 			Balance:    balanceOf(frame),
 			Frame:      frame,
@@ -437,6 +441,9 @@ type Audio struct {
 	CostMicros int64
 	// Error is why nothing was spoken, when that is what happened.
 	Error string
+	// ErrorCode is the code of Error, for example insufficient_credits. A program can use it to
+	// select an action.
+	ErrorCode string
 	// Balance is set, and nothing else is, when the organization's credit went down into low
 	// or exhausted.
 	Balance *Balance
@@ -480,7 +487,7 @@ func (v *Voice) read(logger *slog.Logger) {
 		case "synthesis_complete":
 			v.audio <- Audio{Done: true, CostMicros: frame.Int64("cost_micros")}
 		case "error":
-			v.audio <- Audio{Error: frame.String("error")}
+			v.audio <- Audio{Error: frame.String("error"), ErrorCode: frame.String("code")}
 		case "balance":
 			v.audio <- Audio{Balance: balanceOf(frame)}
 		}
@@ -548,6 +555,9 @@ type Answer struct {
 	CostMicros int64
 	// Error is why there is no answer, when that is what happened.
 	Error string
+	// ErrorCode is the code of Error, for example insufficient_credits. A program can use it to
+	// select an action.
+	ErrorCode string
 	// Balance is set, and nothing else is, when the organization's credit went down into low
 	// or exhausted.
 	Balance *Balance
@@ -686,7 +696,7 @@ func (m *Model) read(logger *slog.Logger) {
 		case "complete":
 			m.answers <- Answer{Text: frame.String("text"), Done: true, CostMicros: frame.Int64("cost_micros"), Frame: frame}
 		case "error":
-			m.answers <- Answer{Error: frame.String("error"), Frame: frame}
+			m.answers <- Answer{Error: frame.String("error"), ErrorCode: frame.String("code"), Frame: frame}
 		case "balance":
 			m.answers <- Answer{Balance: balanceOf(frame), Frame: frame}
 		}
@@ -707,12 +717,7 @@ func (r Router) open(ctx context.Context, modality string, options Frame) (*Sock
 	if err != nil {
 		return nil, err
 	}
-	socket := NewSocket(
-		backend.SocketURL("/v1/"+modality+"/stream"),
-		credentials,
-		backend.HTTPClient,
-		r.logger(),
-	)
+	socket := backend.socket("/v1/"+modality+"/stream", credentials, r.logger())
 	if err := socket.Open(ctx); err != nil {
 		return nil, err
 	}

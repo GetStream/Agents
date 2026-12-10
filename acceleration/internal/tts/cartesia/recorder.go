@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/keypool"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/providerfailure"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts"
 )
@@ -98,6 +99,11 @@ func NewRecorder(options RecorderOptions) (*Recorder, error) {
 	if options.VoiceID == "" {
 		options.VoiceID = DefaultVoiceID
 	}
+	voice, err := checkVoice(options.VoiceID)
+	if err != nil {
+		return nil, err
+	}
+	options.VoiceID = voice
 	if options.Model == "" {
 		options.Model = DefaultModel
 	}
@@ -148,9 +154,11 @@ func (r *Recorder) Record(ctx context.Context, recording tts.Recording) (tts.Rec
 	if err != nil {
 		return tts.Recorded{}, err
 	}
-	voice := recording.Voice
-	if voice == "" {
-		voice = r.options.VoiceID
+	voice := r.options.VoiceID
+	if recording.Voice != "" {
+		if voice, err = checkVoice(recording.Voice); err != nil {
+			return tts.Recorded{}, err
+		}
 	}
 	language := recording.Language
 	if language == "" {
@@ -177,19 +185,29 @@ func (r *Recorder) Record(ctx context.Context, recording tts.Recording) (tts.Rec
 	request.Header.Set("Cartesia-Version", apiVersion)
 	request.Header.Set("Content-Type", "application/json")
 
+	// A failure after the request is sent is Cartesia's, unless the router cancelled the
+	// request or its time ran out.
 	response, err := r.client.Do(request)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("cartesia: record: %w", err))
+		err = fmt.Errorf("cartesia: record: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	defer response.Body.Close()
 
 	audio, err := io.ReadAll(response.Body)
 	if err != nil {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("cartesia: read audio: %w", err))
+		err = fmt.Errorf("cartesia: read audio: %w", err)
+		if ctx.Err() == nil {
+			err = providerfailure.Wrap(err)
+		}
+		return tts.Recorded{}, stack.Wrap(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return tts.Recorded{}, stack.Wrap(fmt.Errorf("cartesia: record: %s: %s",
-			response.Status, strings.TrimSpace(string(audio))))
+		return tts.Recorded{}, stack.Wrap(providerfailure.Wrap(fmt.Errorf("cartesia: record: %s: %s",
+			response.Status, strings.TrimSpace(string(audio)))))
 	}
 
 	return tts.Recorded{

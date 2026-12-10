@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/providerkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -35,7 +36,7 @@ func agentRegionComplaint(region *string) (string, bool) {
 // stored before the check stays editable, as liveSTTComplaint leaves it. A target this
 // deployment does not route at all is left to the session to refuse, as before regions. A read
 // that fails is the error, and the caller tries again.
-func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (string, bool, error) {
+func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, was *store.AgentConfig) (APIError, bool, error) {
 	region := cmp.Or(config.Region, pricing.DefaultRegion)
 	moved := was == nil || cmp.Or(was.Region, pricing.DefaultRegion) != region
 	if was == nil {
@@ -44,7 +45,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 
 	keyed, err := s.keyedIn(ctx, config.CustomerID, region)
 	if err != nil {
-		return "", false, err
+		return APIError{}, false, err
 	}
 	var unmet []string
 	// billed is the work in the region the agent's save asks about, each named by its setting,
@@ -56,17 +57,17 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 		target, stood string
 	}
 	models := []setting{
-		{"llm", routing.LLM, config.LLM, was.LLM},
-		{"stt", routing.STT, config.STT, was.STT},
-		{"tts", routing.TTS, config.TTS, was.TTS},
-		{"sts", routing.STS, config.STS, was.STS},
-		{"subagent", routing.LLM, config.Subagent, was.Subagent},
-		{"search", routing.Search, config.Search, was.Search},
-		{"image", routing.Image, config.Image, was.Image},
+		{"llm", routing.LLM, config.Models.LLM, was.Models.LLM},
+		{"stt", routing.STT, config.Models.STT, was.Models.STT},
+		{"tts", routing.TTS, config.Models.TTS, was.Models.TTS},
+		{"sts", routing.STS, config.Models.STS, was.Models.STS},
+		{"subagent", routing.LLM, config.Models.Subagent, was.Models.Subagent},
+		{"search", routing.Search, config.Models.Search, was.Models.Search},
+		{"image", routing.Image, config.Models.Image, was.Models.Image},
 	}
-	for _, target := range config.LLMFallbacks {
+	for _, target := range config.Models.LLMFallbacks {
 		var stood string
-		if slices.Contains(was.LLMFallbacks, target) {
+		if slices.Contains(was.Models.LLMFallbacks, target) {
 			stood = target
 		}
 		models = append(models, setting{"llm_fallbacks", routing.LLM, target, stood})
@@ -90,7 +91,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 			continue
 		case err != nil:
 			// Whether the target routes could not be told, which is no fault of the save's.
-			return "", false, err
+			return APIError{}, false, err
 		}
 		if !served {
 			unmet = append(unmet, fmt.Sprintf("%s: no instance of %s in region %s", model.setting, model.target, region))
@@ -103,7 +104,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	if s.knowledge != nil && namespace != "" && (moved || namespace != strings.TrimSpace(was.KnowledgeNamespace)) {
 		place, kept, err := s.knowledge.Place(ctx, config.CustomerID, namespace)
 		if err != nil {
-			return "", false, err
+			return APIError{}, false, err
 		}
 		switch {
 		case kept && place.Region != region:
@@ -117,7 +118,7 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 		}
 	}
 
-	if s.sessions != nil && config.Sandbox != "" && (moved || was.Sandbox == "") {
+	if s.sessions != nil && config.Sandbox.Provider != "" && (moved || was.Sandbox.Provider == "") {
 		if s.sessions.SandboxesIn(region) {
 			billed = append(billed, vendorWorkIn("sandbox", routing.Sandbox, providerkeys.Daytona, region, keyed,
 				metered.SandboxRunning, metered.SandboxStopped)...)
@@ -135,9 +136,98 @@ func (s *Server) regionComplaint(ctx context.Context, config store.AgentConfig, 
 	}
 
 	if len(unmet) == 0 {
-		return "", true, nil
+		return APIError{}, true, nil
 	}
-	return fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, strings.Join(unmet, "; ")), false, nil
+	parts := strings.Join(unmet, "; ")
+	return invalidRequest(fmt.Sprintf("the agent's work cannot all be done in %s: %s", region, parts)).
+		WithExceptionFields(map[string]string{"region": parts}), false, nil
+}
+
+// chooseAnotherPolicy is the advice of a refusal that the caller fixes by picking a different routing_policy.
+// The agent saves and the app settings share it, so both give the caller the same words.
+const chooseAnotherPolicy = "choose another routing_policy"
+
+// changeAppPolicy is the advice of a refusal that no routing_policy of the agent can fix.
+const changeAppPolicy = "change the app's routing_policy first"
+
+// routingPolicyField names the routing_policy request field in a refusal.
+const routingPolicyField = "routing_policy"
+
+// routingPolicyRefusal refuses an agent whose routing_policy, or its app's, cannot be kept. It runs
+// on every save, an unchanged one too, because a kept agent would still run outside the geography.
+func (s *Server) routingPolicyRefusal(ctx context.Context, config store.AgentConfig) (APIError, bool, error) {
+	app, err := s.store.Apps.RoutingPolicy(ctx, config.CustomerID, "")
+	if err != nil {
+		return APIError{}, false, err
+	}
+	effective := shardmap.Effective(string(app), config.RoutingPolicy)
+	var sent any
+	if config.RoutingPolicy != "" {
+		sent = config.RoutingPolicy
+	}
+	refuse := func(message string) APIError { return bodyFieldRefusal(routingPolicyField, message, sent) }
+	if sent != nil && effective != shardmap.Policy(config.RoutingPolicy) {
+		advice := fmt.Sprintf("set routing_policy to %s, or to empty to follow the app", app)
+		// Every save of an agent in a canada_only app is refused below, so no policy of the agent helps.
+		if app == shardmap.PolicyCanadaOnly {
+			advice = changeAppPolicy
+		}
+		return refuse(fmt.Sprintf("this app's routing_policy is %s, and its agents cannot use a different one: %s",
+			app, advice)), true, nil
+	}
+
+	named, fix := "routing_policy "+string(effective), chooseAnotherPolicy
+	if sent == nil {
+		named = "this app's " + named
+	}
+	if app.Strict() {
+		fix = changeAppPolicy
+	}
+	if effective == shardmap.PolicyCanadaOnly {
+		return refuse(fmt.Sprintf("%s keeps work in %s, and no model runs there yet: %s", named, geographyName(shardmap.GeographyCanada), fix)), true, nil
+	}
+	if !effective.Strict() {
+		return APIError{}, false, nil
+	}
+	geography := effective.Residency()
+	if allowed := s.shards.Allowed(effective); allowed != nil && s.directory != nil && s.directory.Shard() != "" &&
+		!slices.Contains(allowed, s.directory.Shard()) {
+		return refuse(fmt.Sprintf("%s keeps this agent's work in %s, and this app is served from a region outside it: %s",
+			named, geographyName(geography), fix)), true, nil
+	}
+	// The region and the geography are both us or eu, so they compare directly.
+	if region := cmp.Or(config.Region, pricing.DefaultRegion); region != geography {
+		fix := "set region to " + geography
+		// A knowledge base is never moved, so an agent whose base is kept elsewhere cannot change region.
+		if namespace := strings.TrimSpace(config.KnowledgeNamespace); s.knowledge != nil && namespace != "" {
+			place, kept, err := s.knowledge.Place(ctx, config.CustomerID, namespace)
+			if err != nil {
+				return APIError{}, false, err
+			}
+			if kept && place.Region != geography {
+				fix = fmt.Sprintf("its knowledge base is kept in %s and never moves, so create a new agent with region %s",
+					place.Region, geography)
+			}
+		}
+		return bodyFieldRefusal("region", fmt.Sprintf("%s keeps this agent's work in %s, so its models must run there too: %s",
+			named, geographyName(geography), fix), region), true, nil
+	}
+	// A child runs its models in its own region, inside this agent's conversation.
+	for i, child := range config.Agents {
+		found, err := s.store.AgentConfigs.GetByName(ctx, config.CustomerID, child.Config)
+		if errors.Is(err, store.ErrNoAgentConfig) {
+			continue
+		}
+		if err != nil {
+			return APIError{}, false, err
+		}
+		if cmp.Or(found.Region, pricing.DefaultRegion) != geography {
+			return bodyFieldRefusal(fmt.Sprintf("agents[%d].config", i), fmt.Sprintf("%s keeps this agent's work in %s, "+
+				"and the agent %q it hands work to runs its models outside it: set that agent's region to %s",
+				named, geographyName(geography), found.Name, geography), child.Config), true, nil
+		}
+	}
+	return APIError{}, false, nil
 }
 
 // settingItem is a piece of work an agent's setting asks for.
@@ -192,14 +282,14 @@ func vendorWorkIn(setting string, modality routing.Modality, vendor, region stri
 	return billed
 }
 
-// keyedIn is the vendors the customer keeps a key for in region, read through appconfig. A key
+// keyedIn is the vendors the customer keeps a key for in region, read through the store's cache. A key
 // is not opened: that one is kept is what bills its work under the BYOK twin.
 func (s *Server) keyedIn(ctx context.Context, customerID, region string) (map[string]bool, error) {
 	keyed := map[string]bool{}
-	if s.configs == nil || customerID == "" {
+	if s.store == nil || customerID == "" {
 		return keyed, nil
 	}
-	keys, err := s.configs.ProviderKeys(ctx, customerID)
+	keys, err := s.store.ProviderKeys.SelectAll(ctx, customerID)
 	if err != nil {
 		return nil, err
 	}

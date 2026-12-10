@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/GetStream/Vision-Agents/sdks/go/acceleration"
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 func TestDetachStopsANumberTakingCalls(t *testing.T) {
@@ -33,8 +33,8 @@ func TestDetachStopsANumberTakingCalls(t *testing.T) {
 func TestDetachSaysWhyTheRouterRefused(t *testing.T) {
 	server := refusing(t, http.StatusNotFound, "application/json", `{"error": {
 		"message": "no phone number +15125551234 is held",
-		"type": "not_found", "code": "phone_number_not_found",
-		"doc_url": "https://getstream.io/agents/docs/api/errors/#phone_number_not_found"}}`)
+		"type": "not_found", "code": "not_found",
+		"doc_url": "https://getstream.io/agents/docs/api/errors/#not_found"}}`)
 	phone, err := NewPhone(Backend{URL: server.URL, CustomerID: "acme"})
 	require.NoError(t, err)
 

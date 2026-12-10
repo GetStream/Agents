@@ -1,11 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar
+from typing import Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
-from typing_extensions import Self
 
 from ..models.create_opt_out_request_source import CreateOptOutRequestSource
 from ..models.opt_out_channel import OptOutChannel
@@ -19,7 +18,7 @@ class CreateOptOutRequest:
     """
     Attributes:
         channel (OptOutChannel): The channel a recipient opted out of, or all of them.
-        recipient (str): The number, in E.164.
+        recipient (str): The number in E.164, or an iMessage handle's email address, for channel imessage or all.
         source (CreateOptOutRequestSource | Unset): Omitted is api.
     """
 
