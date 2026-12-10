@@ -102,7 +102,7 @@ func (s *SteppedUpSuite) TestAStepUpWhollyOutsideTheSubsetIsRefusedNamingTheScop
 	refusal, ok := errors.AsType[APIError](err)
 	s.Require().True(ok, "%v", err)
 	s.Equal(ErrorTypeConflict, refusal.Type)
-	s.Equal("scope_subset_outdated", refusal.Code)
+	s.Equal(codeScopeSubsetOutdated, refusal.Code)
 	s.Equal(`the provider asked for scopes the app does not ask its users for ("channels:history", "groups:history"): `+
 		"add them with PUT /v1/agents/connectors/slack/scopes", refusal.Message)
 }

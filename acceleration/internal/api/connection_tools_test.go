@@ -972,7 +972,7 @@ func (s *ConnectionToolsSuite) TestANarrowableConnectorWithNoSubsetValidatesAsBe
 // it, so the answer is needs_scopes, as on a connector that is not narrowable.
 func (s *ConnectionToolsSuite) TestAToolTheAppAsksForButTheGrantLacksValidatesAsNeedsScopes() {
 	id, connector := s.narrowable("chat:write", "channels:read")
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/scopes",
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
 		map[string]any{"scopes": []string{"chat:write", "channels:read"}}, nil))
 
 	var validation ConnectionValidation
@@ -990,7 +990,7 @@ func (s *ConnectionToolsSuite) TestAToolTheAppAsksForButTheGrantLacksValidatesAs
 // refused with the scopes to add. Adding them as the refusal says lets the validate pass.
 func (s *ConnectionToolsSuite) TestAToolOutsideTheSubsetIsRefusedWithTheScopesToAdd() {
 	id, connector := s.narrowable("chat:write,channels:read,groups:read", "channels:read, groups:read")
-	path := "/v1/agents/connectors/" + connector + "/scopes"
+	path := scopesPath(connector)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path, map[string]any{"scopes": []string{"chat:write"}}, nil))
 	connected := s.validate(id)
 	offered := s.tools(id)
@@ -1003,7 +1003,7 @@ func (s *ConnectionToolsSuite) TestAToolOutsideTheSubsetIsRefusedWithTheScopesTo
 	s.Equal(http.StatusConflict, status, string(body))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered))
-	s.Equal("scope_subset_outdated", answered.Error.Code)
+	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
 	s.Equal(`the tool "fail" needs scopes the app does not ask its users for ("channels:read", "groups:read"): `+
 		"add them with PUT "+path, answered.Error.Message)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path,
@@ -1019,7 +1019,7 @@ func (s *ConnectionToolsSuite) TestAToolOutsideTheSubsetIsRefusedWithTheScopesTo
 // scopes can bring it. Naming it is refused as on the base, like any tool not offered.
 func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverListsIsNotOfferedWithASubset() {
 	id, connector := s.narrowable("chat:write", "channels:history")
-	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connectors/"+connector+"/scopes",
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
 		map[string]any{"scopes": []string{"chat:write"}}, nil))
 
 	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", map[string]any{"tools": []string{"fail"}})
@@ -1031,7 +1031,7 @@ func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverListsIsNot
 // A failed read of the app's scopes fails the validate. It never lists every tool instead.
 func (s *ConnectionToolsSuite) TestAValidateWhoseSubsetReadFailsFails() {
 	id, _ := s.narrowable("chat:write", "channels:read")
-	s.failQueries("connector_scope_subsets")
+	s.failQueries(subsetTable)
 
 	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", nil)
 
@@ -1044,7 +1044,7 @@ func (s *ConnectionToolsSuite) TestAValidateWhoseSubsetReadFailsFails() {
 func (s *ConnectionToolsSuite) TestAValidateWhoseCallerHangsUpOnTheSubsetReadStops() {
 	id, _ := s.narrowable("chat:write", "channels:read")
 	ctx, hangUp := context.WithCancel(s.T().Context())
-	s.hangUpOnQuery("connector_scope_subsets", hangUp)
+	s.hangUpOnQuery(subsetTable, hangUp)
 	request := httptest.NewRequestWithContext(ctx, http.MethodPost, s.serverClient.requestURL("", "/v1/agents/connections/"+id+"/validate"), nil)
 	request.Header = s.serverClient.header
 	answer := httptest.NewRecorder()
@@ -1059,7 +1059,7 @@ func (s *ConnectionToolsSuite) TestAValidateWhoseCallerHangsUpOnTheSubsetReadSto
 // would fail changes nothing.
 func (s *ConnectionToolsSuite) TestAValidateAtAConnectorThatTakesNoSubsetReadsNone() {
 	id := s.scoped("chat:write")
-	s.failQueries("connector_scope_subsets")
+	s.failQueries(subsetTable)
 
 	validation := s.validate(id)
 

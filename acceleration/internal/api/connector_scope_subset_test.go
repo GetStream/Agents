@@ -123,7 +123,7 @@ func (s *ConnectorScopeSubsetSuite) TestTheConnectorReadShowsTheSubset() {
 
 // A failed read of the app's scopes fails the connector read. It never shows no subset instead.
 func (s *ConnectorScopeSubsetSuite) TestAConnectorReadWhoseSubsetReadFailsFails() {
-	s.failQueries("connector_scope_subsets")
+	s.failQueries(subsetTable)
 
 	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/slack", nil)
 
@@ -167,7 +167,7 @@ func (s *ConnectorScopeSubsetSuite) TestASubsetThatNamesNoScopeOfTheConnectorRef
 	s.Equal(http.StatusConflict, status, string(body))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(body, &answered))
-	s.Equal("scope_subset_outdated", answered.Error.Code)
+	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
 	s.Equal(`the app's scopes for the connector "slack" name none of the scopes it lists now: `+
 		`set them again with PUT /v1/agents/connectors/slack/scopes`, answered.Error.Message)
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil))
@@ -178,7 +178,7 @@ func (s *ConnectorScopeSubsetSuite) TestASubsetThatNamesNoScopeOfTheConnectorRef
 func (s *ConnectorScopeSubsetSuite) TestAConsentWhoseSubsetReadFailsIsRefused() {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
-	s.failQueries("connector_scope_subsets")
+	s.failQueries(subsetTable)
 
 	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
 
@@ -197,7 +197,7 @@ func (s *ConnectorScopeSubsetSuite) TestARevisionThatTakesNoSubsetAsksForEverySc
 	s.seedSlackCopy(id, 2, false)
 
 	whole := s.consentURLAt(id)
-	s.failQueries("connector_scope_subsets")
+	s.failQueries(subsetTable)
 
 	s.Equal(authorizeURLAsking("chat%3Awrite"), narrowed)
 	s.Equal(baseAuthorizeURL, whole)
@@ -234,7 +234,7 @@ func (s *ConnectorScopeSubsetSuite) TestAStepUpWhollyOutsideTheSubsetStartsNoCon
 
 	refusal, ok := errors.AsType[APIError](err)
 	s.Require().True(ok, "%v", err)
-	s.Equal("scope_subset_outdated", refusal.Code)
+	s.Equal(codeScopeSubsetOutdated, refusal.Code)
 	s.Contains(refusal.Message, `("files:read", "channels:history")`)
 	var attempts int
 	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.T().Context(),
@@ -380,6 +380,9 @@ func (s *ConnectorScopeSubsetSuite) connector(id string) Connector {
 func scopesPath(connector string) string {
 	return "/v1/agents/connectors/" + connector + "/scopes"
 }
+
+// subsetTable is the table of the app's scope subsets, whose reads a test makes fail.
+const subsetTable = "connector_scope_subsets"
 
 // authorizeURLAsking is baseAuthorizeURL with its scope replaced by scope, which must be
 // URL-escaped.
