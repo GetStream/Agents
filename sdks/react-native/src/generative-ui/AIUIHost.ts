@@ -22,8 +22,12 @@ export class AIUIHost extends SharedAIUIHost {
     super(options.tools ? { ...options, tools: [...options.tools].sort(byName) } : options, openWithLinking);
   }
 
-  override async runTool(...args: Parameters<SharedAIUIHost["runTool"]>): Promise<unknown> {
-    const output = await super.runTool(...args);
+  override async runTool(
+    name: string,
+    args: Record<string, unknown> = {},
+    { userInitiated = false }: { userInitiated?: boolean } = {},
+  ): Promise<unknown> {
+    const output = await super.runTool(name, args, { userInitiated });
     return output === undefined ? undefined : (JSON.parse(JSON.stringify(output)) as unknown);
   }
 }
