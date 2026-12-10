@@ -135,5 +135,6 @@ getstream agents simulate ./examples/voice_agents/crew_assistant --force
 
 `--force` because `configure`'s settings make the CLI count the agent as changed since its sync.
 Name a simulation, such as `"Clock-in fit check"`, to run it alone. The CLI prints each transcript
-and the judge's ruling, and fails on any failed conversation. The three asked-first tools mirror
-`agent/crewTools.ts` in the app: change both together.
+and the judge's ruling, and fails on any failed conversation. The three asked-first tools are
+declared in three places: `agent/crewTools.ts` in the app, `backend/hosted.go` for simulations, and
+`definitions` in `agent.yaml`. Change all three together.
