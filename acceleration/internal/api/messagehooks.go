@@ -57,13 +57,15 @@ type messageEvent struct {
 			// Role is the user's role in Chat: guest for a guest that Chat made (POST /guest).
 			Role string `json:"role"`
 		} `json:"user"`
-		// Source is the one field of what the writer put on the message that matters here:
-		// conversation.SourceField, which the agent writes on everything it stores. A hook carries
-		// a message's custom fields at the top level of the message, beside its own, not
-		// under "custom" as the v2 API returns them (Stream Chat docs, «Webhook Events»,
-		// message.new; the classic GET /messages/{id} of an episode card shows the same).
-		// A customer's own "source" field is not read, so their message is answered.
-		Source json.RawMessage `json:"stream_agents_source"`
+		// Source and LegacySource are the fields of what the writer put on the message that
+		// matter here: conversation.SourceField, which the agent writes on everything it stores,
+		// and its old name, which an older router still writes alone. A hook carries a message's
+		// custom fields at the top level of the message, beside its own, not under "custom" as
+		// the v2 API returns them (Stream Chat docs, «Webhook Events», message.new; the classic
+		// GET /messages/{id} of an episode card shows the same). conversation.SourceOf decides
+		// whether they mark the message as the router's.
+		Source       json.RawMessage `json:"stream_agents_source"`
+		LegacySource json.RawMessage `json:"source"`
 		// Attachments are what was sent with the message; a photo on a thread channel is
 		// answered (photos). Read by photos, one at a time, so an attachment of a shape
 		// nothing here expects costs only itself, not the message's text.
@@ -85,6 +87,22 @@ type messageEvent struct {
 func (e messageEvent) bridged() bool {
 	var bridged bool
 	return json.Unmarshal(e.Message.Bridged, &bridged) == nil && bridged
+}
+
+// routers is whether the router wrote the message, by its source fields as
+// conversation.SourceOf reads them. SourceField counts with any value, null included. A legacy
+// value that is not JSON counts as none.
+func (e messageEvent) routers() bool {
+	custom := map[string]any{}
+	if len(e.Message.Source) > 0 {
+		custom[conversation.SourceField] = e.Message.Source
+	}
+	var legacy any
+	if json.Unmarshal(e.Message.LegacySource, &legacy) == nil {
+		custom[conversation.LegacySourceField] = legacy
+	}
+	_, sourced := conversation.SourceOf(custom)
+	return sourced
 }
 
 // members are the user ids of the channel's members as Stream sends them with the message, in
@@ -332,7 +350,7 @@ func answerable(event messageEvent) bool {
 	if _, recorded := event.recording(); event.Message.Text == "" && len(event.photos()) == 0 && !recorded {
 		return false
 	}
-	return len(event.Message.Source) == 0
+	return !event.routers()
 }
 
 // routeArrivingMessage answers a message from the session running on its channel, or hands

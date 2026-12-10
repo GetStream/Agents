@@ -166,6 +166,20 @@ func (s *ChatInboundSuite) TestAMessageTheRouterWroteItselfReachesNoWorker() {
 	s.Zero(s.queued(&s.RouterSuite))
 }
 
+// An older router marks what it stores under the old name alone.
+func (s *ChatInboundSuite) TestAMessageAnOlderRouterWroteReachesNoWorker() {
+	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})
+	defer release()
+	body := strings.Replace(s.message(suiteStreamApp, s.config(s.customerID()), `"agent"`),
+		strconv.Quote(conversation.SourceField), strconv.Quote(conversation.LegacySourceField), 1)
+	s.Require().Contains(body, strconv.Quote(conversation.LegacySourceField))
+
+	s.Equal(http.StatusOK, s.delivers(&s.RouterSuite, body, s.current))
+
+	s.False(s.reachesWorker(worker.Messages()))
+	s.Zero(s.queued(&s.RouterSuite))
+}
+
 // Only a new message is answered: an edit of one carries the same message, already answered.
 func (s *ChatInboundSuite) TestAnEventThatIsNotANewMessageReachesNoWorker() {
 	worker, release := s.dispatch.Register(s.customerID(), dispatch.Registration{Capacity: 1})

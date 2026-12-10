@@ -583,14 +583,32 @@ func SetSource(fields map[string]any, source any) {
 	fields[LegacySourceField] = source
 }
 
-// SourceOf is the source a stored message was written with. A message stored before SourceField existed has
-// only LegacySourceField, so it is read when SourceField is missing.
+// What chatlog and the conversation write under SourceField. An episode card holds its episode's source instead
+// (store.EpisodeSources).
+const (
+	// SourceSpeech is a participant's turn, transcribed.
+	SourceSpeech = "speech"
+	// SourceAgent is anything the agent wrote.
+	SourceAgent = "agent"
+)
+
+// legacySources are the values the router writes under LegacySourceField. A customer's app may write any value
+// there, so only these mark a message as the router's.
+var legacySources = append([]string{SourceSpeech, SourceAgent}, store.EpisodeSources...)
+
+// SourceOf is the source of a message the router wrote, and false for any other message. A message with
+// SourceField is the router's, whatever the value. A message with only LegacySourceField is the router's when the
+// value is one the router writes: an older router and the Python agent write only that name. Its cost: a
+// customer's own "source": "agent" is taken as the router's too.
 func SourceOf(custom map[string]any) (any, bool) {
 	if source, sourced := custom[SourceField]; sourced {
 		return source, true
 	}
-	source, sourced := custom[LegacySourceField]
-	return source, sourced
+	source, _ := custom[LegacySourceField].(string)
+	if !slices.Contains(legacySources, source) {
+		return nil, false
+	}
+	return source, true
 }
 
 // RefusedField marks a reply the prompt injection screen refused. It is a field of its own
@@ -2573,7 +2591,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	}
 	runtime := runtimeOf(wire)
 	fields := map[string]any{"text": text, "generating": m.FinishedAt == nil, "support_message": metadata, "support_runtime": runtime}
-	SetSource(fields, "agent")
+	SetSource(fields, SourceAgent)
 	if ui != nil {
 		fields["ai_ui"] = ui
 	}
@@ -2607,7 +2625,7 @@ func (c *Conversation) sendWith(ctx context.Context, client *getstream.Stream, o
 	if op.Create {
 		custom := map[string]any{"generating": m.FinishedAt == nil,
 			"support_message": metadata, "support_runtime": runtime}
-		SetSource(custom, "agent")
+		SetSource(custom, SourceAgent)
 		if m.ClientID != "" {
 			custom["client_id"] = m.ClientID
 		}

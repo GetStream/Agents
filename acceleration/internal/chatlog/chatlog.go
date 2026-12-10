@@ -75,9 +75,9 @@ const generatingField = "generating"
 const (
 	// SourceSpeech is a participant's turn, transcribed. The agent answered it as it was
 	// said, so it is here as a record rather than as a question.
-	SourceSpeech = "speech"
+	SourceSpeech = conversation.SourceSpeech
 	// SourceAgent is anything the agent wrote.
-	SourceAgent = "agent"
+	SourceAgent = conversation.SourceAgent
 )
 
 // purposeField says why the agent said a line unasked: one of purposes.

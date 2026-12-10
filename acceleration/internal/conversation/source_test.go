@@ -62,6 +62,38 @@ func (s *SourceSuite) TestTheOwnNameWinsOverTheOldOne() {
 	s.Equal("agent", source)
 }
 
+// An older router, and the Python agent, write only the old name. Each value they write there
+// marks the message as the router's.
+func (s *SourceSuite) TestEachValueTheRouterWritesUnderTheOldNameIsTheRouters() {
+	for _, written := range []string{"agent", "speech", "call", "slack", "imessage", "sms", "whatsapp", "chat"} {
+		s.Run(written, func() {
+			source, sourced := SourceOf(map[string]any{LegacySourceField: written})
+
+			s.True(sourced)
+			s.Equal(written, source)
+		})
+	}
+}
+
+func (s *SourceSuite) TestACustomersOwnSourceUnderTheOldNameIsNotTheRouters() {
+	_, sourced := SourceOf(map[string]any{LegacySourceField: "web"})
+
+	s.False(sourced)
+}
+
+func (s *SourceSuite) TestAnEmptyOldNameIsNotTheRouters() {
+	_, sourced := SourceOf(map[string]any{LegacySourceField: ""})
+
+	s.False(sourced)
+}
+
+func (s *SourceSuite) TestTheOwnNameIsTheRoutersWhateverItsValue() {
+	source, sourced := SourceOf(map[string]any{SourceField: "web"})
+
+	s.True(sourced)
+	s.Equal("web", source)
+}
+
 func (s *SourceSuite) TestAMessageWithNeitherNameIsNotTheRouters() {
 	_, sourced := SourceOf(map[string]any{"generating": false})
 

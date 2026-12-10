@@ -45,12 +45,12 @@ func messageFromVoice(wire getstream.MessageResponse, voiceAgent string) (Messag
 	role := ""
 	source, _ := SourceOf(wire.Custom)
 	switch source {
-	case "agent":
+	case SourceAgent:
 		if wire.User.ID != voiceAgent {
 			return Message{}, false
 		}
 		role = "assistant"
-	case "speech":
+	case SourceSpeech:
 		if wire.User.ID == voiceAgent {
 			return Message{}, false
 		}

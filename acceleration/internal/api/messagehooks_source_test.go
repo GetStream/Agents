@@ -9,8 +9,9 @@ import (
 )
 
 // MessageSourceSuite reads the router's mark on a message.new as Stream delivers it, with the
-// message's custom fields at the top level: a message that has the mark is the router's own,
-// and any other is somebody writing to the agent.
+// message's custom fields at the top level: a message that has the mark, or the old name of it
+// with a value the router writes, is the router's own, and any other is somebody writing to
+// the agent.
 type MessageSourceSuite struct {
 	suite.Suite
 }
@@ -34,11 +35,29 @@ func (s *MessageSourceSuite) TestAMessageWithNoCustomFieldsIsAddressed() {
 }
 
 func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceIsAddressed() {
-	s.True(addressed(s.sent(`,"source":"crm"`)))
+	s.True(addressed(s.sent(`,"source":"web"`)))
 }
 
-func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAgentIsAddressed() {
-	s.True(addressed(s.sent(`,"source":"agent"`)))
+func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAnotherTypeIsAddressed() {
+	s.True(addressed(s.sent(`,"source":{"kind":"agent"}`)))
+}
+
+func (s *MessageSourceSuite) TestAReplyAnOlderRouterWroteUnderTheOldNameIsNotAddressed() {
+	s.False(addressed(s.sent(`,"source":"agent","generating":false`)))
+}
+
+func (s *MessageSourceSuite) TestACardAnOlderRouterWroteUnderTheOldNameIsNotAddressed() {
+	s.False(addressed(s.sent(`,"source":"slack"`)))
+}
+
+// The cost of reading the old name while older routers write it: a customer's own value that
+// the router writes too is taken as the router's.
+func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAgentIsNotAddressed() {
+	s.False(addressed(s.sent(`,"source":"agent"`)))
+}
+
+func (s *MessageSourceSuite) TestTheMarkWinsOverTheCustomersOwnSource() {
+	s.False(addressed(s.sent(`,"stream_agents_source":"agent","source":"web"`)))
 }
 
 func (s *MessageSourceSuite) TestAMessageTheRouterWroteIsNotAddressed() {
