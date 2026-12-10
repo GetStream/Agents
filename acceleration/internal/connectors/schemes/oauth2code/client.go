@@ -351,7 +351,8 @@ func checkMethod(method core.ClientAuthMethod, d server) error {
 		return &ManifestError{Reason: fmt.Sprintf(`the client authentication %q is not supported: use "none", "client_secret_basic" or "client_secret_post"`, method)}
 	}
 	if len(d.AuthMethods) > 0 && !slices.Contains(d.AuthMethods, string(method)) {
-		return &ManifestError{Reason: fmt.Sprintf("the authorization server does not accept the client authentication %q", method)}
+		return &ManifestError{Reason: fmt.Sprintf("the authorization server does not accept the client authentication %q: it accepts %s",
+			method, strings.Join(d.AuthMethods, ", "))}
 	}
 	return nil
 }

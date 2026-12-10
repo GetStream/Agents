@@ -570,7 +570,7 @@ func (s *CallStatusSuite) TestAMachineReportThatCannotBeReadIs400() {
 	status, failure := s.postMachine(token, url.Values{"CallSid": {"CA1"}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(failure, "AnsweredBy")
+	s.Contains(failure, "the router cannot read the machine report")
 }
 
 // hangsUpOnMachines opens on sessions a placed call's session whose plan is to hang up on an

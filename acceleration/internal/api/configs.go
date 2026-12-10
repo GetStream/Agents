@@ -739,9 +739,11 @@ func storeFailure(err error, taken APIError) error {
 		return errAgentRoleTaken
 	case errors.Is(err, store.ErrAgentConfigChanged):
 		return errAgentConfigChanged
+	case errors.Is(err, store.ErrNoConnectorConnection), errors.Is(err, store.ErrNoConnectorDefinition):
+		// The store names the connection or the connector that the bindings refer to.
+		return invalidRequest(err.Error())
 	case errors.Is(err, store.ErrNoAgentConfig), errors.Is(err, store.ErrNoSkill),
-		errors.Is(err, store.ErrNoRouterConfig), errors.Is(err, store.ErrNoVoice),
-		errors.Is(err, store.ErrNoConnectorConnection), errors.Is(err, store.ErrNoConnectorDefinition):
+		errors.Is(err, store.ErrNoRouterConfig), errors.Is(err, store.ErrNoVoice):
 		return invalidRequest("an agent config, skill, router config, voice, connection or custom connector in the request does not exist: check their IDs")
 	}
 	return err

@@ -476,7 +476,7 @@ func (s *ChildAgentsSuite) TestAStrictAgentWhoseFirstChildWasDeletedStillHasItsL
 		map[string]any{"instructions": "Be brief."})
 
 	message := s.refusedAt("agents[1].config", writeAnswer{write: "patch", status: status, body: body})
-	s.Contains(message, "set that agent's region to eu")
+	s.Contains(message, `set its region to "eu"`)
 }
 
 // Catches a child running outside the geography its parent's policy keeps work in, which a save

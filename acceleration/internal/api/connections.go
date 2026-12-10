@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -347,8 +348,9 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 			Because("no such connector")
 	}
 	if errors.Is(err, store.ErrUnregisteredScheme) {
-		return nil, invalidRequest(fmt.Sprintf("this deployment cannot use the auth scheme %q",
-			quote.Value(scheme))).Because("this deployment does not have the auth_scheme")
+		known := slices.Sorted(maps.Keys(s.connectors.Schemes))
+		return nil, invalidRequest(fmt.Sprintf("this deployment cannot use the auth scheme %q: use one of %s",
+			quote.Value(scheme), strings.Join(known, ", "))).Because("this deployment does not have the auth_scheme")
 	}
 	// Every other refusal a caller can cause is above, so what the store refuses here is a bug.
 	if err != nil {

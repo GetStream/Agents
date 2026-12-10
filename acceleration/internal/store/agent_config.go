@@ -789,7 +789,7 @@ func refuseUnbindable(missing []string, kept []ConnectorBinding) error {
 		if !slices.ContainsFunc(kept, func(binding ConnectorBinding) bool {
 			return binding.Connection.Type == "fixed" && binding.Connection.ConnectionID == id
 		}) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
+			return stack.Wrap(marked{fmt.Errorf("the connection with ID %q does not exist", quote.Value(id)), ErrNoConnectorConnection})
 		}
 	}
 	return nil
@@ -811,7 +811,7 @@ func boundConnectors(bindings []ConnectorBinding) []string {
 func refuseUndefined(undefined []string, kept []ConnectorBinding) error {
 	for _, id := range undefined {
 		if !slices.ContainsFunc(kept, func(binding ConnectorBinding) bool { return binding.ConnectorID == id }) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorDefinition, id))
+			return stack.Wrap(marked{fmt.Errorf("the connector with ID %q does not exist", quote.Value(id)), ErrNoConnectorDefinition})
 		}
 	}
 	return nil
