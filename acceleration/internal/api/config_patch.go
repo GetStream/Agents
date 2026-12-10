@@ -292,6 +292,9 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 	if message, ok := teamTagComplaint(config.Tags, original.Tags); !ok {
 		return nil, invalidRequest(message)
 	}
+	if message, ok := approvalTitleComplaint(config.ToolGroups, original.ToolGroups); !ok {
+		return nil, invalidRequest(message)
+	}
 	if patch.Video != nil {
 		config.Video.Source = override(config.Video.Source, patch.Video.Source)
 		config.Video.MaxFrames = override(config.Video.MaxFrames, patch.Video.MaxFrames)

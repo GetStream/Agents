@@ -450,6 +450,10 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if message, ok := teamTagComplaint(config.Tags, existing.Tags); !ok {
 		return nil, invalidRequest(message)
 	}
+	if message, ok := approvalTitleComplaint(config.ToolGroups, existing.ToolGroups); !ok {
+		return nil, invalidRequest(message)
+	}
+	warnings = append(warnings, approvalTitleWarnings(config.ToolGroups)...)
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
