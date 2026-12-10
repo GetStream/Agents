@@ -23,9 +23,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// ConnectorScopeSubsetSuite is PUT and DELETE /v1/agents/connectors/{id}/scopes and the consents
-// they change, on the built-in slack connector. Slack's endpoints are pinned in slack.yaml and a
-// consent only builds its authorize URL, so no request reaches Slack.
+// ConnectorScopeSubsetSuite tests PUT and DELETE /v1/agents/connectors/{id}/scopes and the
+// consents they change. It uses the built-in slack connector. A consent only builds its
+// authorize URL, so no request reaches Slack.
 type ConnectorScopeSubsetSuite struct {
 	RouterSuite
 }
@@ -34,9 +34,8 @@ func TestConnectorScopeSubsetSuite(t *testing.T) {
 	runSuite(t, new(ConnectorScopeSubsetSuite))
 }
 
-// baseAuthorizeURL is the authorize URL of a slack consent for an app on the operator's client,
-// with state and code_challenge cut out, as main at 4b419b4e2 builds it: a probe of this suite's
-// consent on that commit printed it.
+// baseAuthorizeURL is the authorize URL of a slack consent with no subset set, with state and
+// code_challenge removed. The build before subsets printed the same URL for this consent.
 const baseAuthorizeURL = "https://slack.com/oauth/v2_user/authorize?client_id=streams-slack-client&code_challenge=CHALLENGE&code_challenge_method=S256&redirect_uri=https%3A%2F%2Frouter.example%2Fv1%2Fagents%2Fconnectors%2Foauth%2Fcallback&resource=https%3A%2F%2Fmcp.slack.com&response_type=code&scope=search%3Aread.public%2Csearch%3Aread.private%2Csearch%3Aread.mpim%2Csearch%3Aread.im%2Csearch%3Aread.files%2Csearch%3Aread.users%2Cfiles%3Aread%2Cfiles%3Awrite%2Cemoji%3Aread%2Cchat%3Awrite%2Cchannels%3Ahistory%2Cgroups%3Ahistory%2Cmpim%3Ahistory%2Cim%3Ahistory%2Cchannels%3Awrite%2Cgroups%3Awrite%2Cim%3Awrite%2Cmpim%3Awrite%2Creactions%3Awrite%2Ccanvases%3Aread%2Ccanvases%3Awrite%2Cusers%3Aread%2Cusers%3Aread.email%2Cchannels%3Aread%2Cgroups%3Aread%2Cmpim%3Aread%2Cim%3Aread%2Clists%3Aread%2Clists%3Awrite&state=STATE"
 
 func (s *ConnectorScopeSubsetSuite) SetupSuite() {
@@ -76,7 +75,7 @@ func (s *ConnectorScopeSubsetSuite) TestOnlyTheAppsBackendMaySetOrRemoveTheSubse
 	})
 }
 
-// The control: an app that sets nothing asks for every scope, at the URL main built.
+// Control: an app with no subset asks for every scope.
 func (s *ConnectorScopeSubsetSuite) TestAnAppThatSetsNoSubsetAsksForEveryScopeAsOnMain() {
 	s.Equal(baseAuthorizeURL, s.consentURL())
 	connector := s.connector("slack")
@@ -257,8 +256,8 @@ func (s *ConnectorScopeSubsetSuite) TestNoListIsRefused() {
 
 func (s *ConnectorScopeSubsetSuite) TestAScopeTheConnectorDoesNotListIsRefused() {
 	s.refused(map[string]any{"scopes": []string{"chat:write", "admin"}},
-		"validation failed: is not one of the connector's scopes: use one listed in scopes of the connector (body.scopes[1]: admin)",
-		map[string]string{"scopes.1": "is not one of the connector's scopes: use one listed in scopes of the connector"})
+		"validation failed: is not a scope of this connector: use one of the scopes the connector lists (body.scopes[1]: admin)",
+		map[string]string{"scopes.1": "is not a scope of this connector: use one of the scopes the connector lists"})
 }
 
 func (s *ConnectorScopeSubsetSuite) TestAScopeListedTwiceIsRefused() {
@@ -290,7 +289,8 @@ func (s *ConnectorScopeSubsetSuite) TestAnUnknownConnectorIsNotFound() {
 	}
 }
 
-// refused puts sent for slack and expects a 400 validation_failed with message and fields.
+// refused sends a PUT body for slack and checks that it gets a 400 validation_failed with the
+// message and fields.
 func (s *ConnectorScopeSubsetSuite) refused(sent map[string]any, message string, fields map[string]string) {
 	s.refusedAt("slack", sent, message, fields)
 }
@@ -307,8 +307,8 @@ func (s *ConnectorScopeSubsetSuite) refusedAt(connector string, sent map[string]
 	s.Nil(s.connector(connector).ScopeSubset, "nothing is stored")
 }
 
-// consentURL starts a consent of a new app-owned slack connection and returns the authorize URL
-// its launch page sends the browser to, with state and code_challenge cut out.
+// consentURL starts a consent of a new app-owned slack connection and returns the Slack
+// authorize URL it leads to, with state and code_challenge removed.
 func (s *ConnectorScopeSubsetSuite) consentURL() string {
 	return s.consentURLAt("slack")
 }
@@ -381,15 +381,16 @@ func scopesPath(connector string) string {
 	return "/v1/agents/connectors/" + connector + "/scopes"
 }
 
-// authorizeURLAsking is baseAuthorizeURL asking for scope, already escaped.
+// authorizeURLAsking is baseAuthorizeURL with its scope replaced by scope, which must be
+// URL-escaped.
 func authorizeURLAsking(scope string) string {
 	return regexp.MustCompile(`scope=[^&]+`).ReplaceAllString(baseAuthorizeURL, "scope="+scope)
 }
 
 var nonces = regexp.MustCompile(`(code_challenge|state)=[^&]+`)
 
-// withoutNonces is address with the values of state and code_challenge, new on every consent,
-// replaced by fixed words.
+// withoutNonces replaces the state and code_challenge values, which change on every consent,
+// with fixed words.
 func withoutNonces(address string) string {
 	return nonces.ReplaceAllStringFunc(address, func(pair string) string {
 		name, _, _ := strings.Cut(pair, "=")

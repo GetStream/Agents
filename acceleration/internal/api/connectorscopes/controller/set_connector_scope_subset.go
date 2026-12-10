@@ -14,7 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// scopesField is the body's field of scopes, as the caller sent it.
+// scopesField is the name of the body field that holds the scopes.
 const scopesField = "scopes"
 
 // SetConnectorScopeSubset stores the scopes an app asks its users for at a connector.
@@ -60,10 +60,11 @@ func (c SetConnectorScopeSubset) Handle(ctx context.Context, in *payload.SetConn
 	for i, scope := range in.Body.Scopes {
 		if !slices.Contains(scopes.List, scope) {
 			return nil, refusal(field.Invalid(fmt.Sprintf("scopes[%d]", i),
-				"is not one of the connector's scopes: use one listed in scopes of the connector", scope), fmt.Sprintf("scopes.%d", i))
+				"is not a scope of this connector: use one of the scopes the connector lists", scope), fmt.Sprintf("scopes.%d", i))
 		}
 	}
-	// Kept in the connector's order, so a consent asks for them as the full list orders them.
+	// The scopes are stored in the connector's order, so a consent lists them as the full list
+	// does.
 	subset := &store.ConnectorScopeSubset{CustomerID: identity.AppID, ConnectorID: definition.ID,
 		Scopes: scopes.Narrowed(in.Body.Scopes).List}
 	if err := c.Deps.Store().ConnectorScopeSubsets.Upsert(ctx, subset); err != nil {
