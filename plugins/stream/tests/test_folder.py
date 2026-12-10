@@ -981,6 +981,24 @@ class TestFolder:
         with pytest.raises(ValueError, match=re.escape(says)):
             load(root)
 
+    def test_a_definition_of_another_groups_function_is_refused(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n"
+            "  - name: weather\n    tools: [get_weather]\n"
+            "  - name: places\n    tools: [get_location]\n"
+            "    definitions:\n"
+            "      - {name: get_weather, description: The weather.}\n",
+        )
+
+        with pytest.raises(
+            ValueError,
+            match="has a definition of get_weather, but its tools do not name it",
+        ):
+            load(root)
+
     def test_the_tool_settings_of_before_groups_say_where_they_went(
         self, tmp_path: Path
     ):
