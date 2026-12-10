@@ -355,8 +355,8 @@ func (s *AttachConnectorsSuite) TestAToolWhoseSchemaChangedIsNotOffered() {
 }
 
 // TestACallOfAToolWhoseSchemaChangedIsReportedAsRefused: the router answers the call itself and
-// sends nothing, so the agent's line must log it as a refused call of the connector, not as one
-// that worked. The model reads what it read before.
+// sends nothing. The agent's line must log it as refused, not as a call that worked. The model
+// reads what it read before.
 func (s *AttachConnectorsSuite) TestACallOfAToolWhoseSchemaChangedIsReportedAsRefused() {
 	app := s.connection("", "primary")
 	stale := s.fixed("crm", app, "secret", "whoami")
@@ -369,6 +369,27 @@ func (s *AttachConnectorsSuite) TestACallOfAToolWhoseSchemaChangedIsReportedAsRe
 	s.Require().NoError(err)
 	s.JSONEq(configWhoami, said)
 	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report)
+}
+
+// TestARefusedCallOfASecondBindingNamesItsOwnConnector: with two bindings, a call the router
+// refuses on the second one is reported with the second one's connector, not the first's.
+func (s *AttachConnectorsSuite) TestARefusedCallOfASecondBindingNamesItsOwnConnector() {
+	first := s.fixed("crm", s.connection("", "primary"), "secret")
+	s.connectorID = "custom_tickets"
+	manifest, err := core.ParseManifest([]byte(s.crmManifest(s.connectorID, 1)))
+	s.Require().NoError(err)
+	definition, err := s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+	s.Require().NoError(err)
+	s.revision = definition.Revision
+	stale := s.fixed("tickets", s.connection("", "secondary"), "secret", "whoami")
+	stale.Tools[1].SchemaDigest = staleDigest
+	d, _, _, err := s.attach(s.spec(s.config(first, stale), "", nil))
+	s.Require().NoError(err)
+
+	_, report, err := s.reported(d, "tickets__whoami", "{}")
+
+	s.Require().NoError(err)
+	s.Equal(agent.ToolReport{Connector: "custom_tickets", ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report)
 }
 
 // TestABindingWhoseEveryToolChangedOpensOnlyWhenOptional: with no tool left to offer a required

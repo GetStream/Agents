@@ -650,8 +650,8 @@ func (s Spec) binding(alias string) (store.ConnectorBinding, bool) {
 	return s.ConnectorBindings[index], true
 }
 
-// reportRefused reports a call the router answered itself, without calling the provider, so the
-// agent's line logs it as a refused call and not as one that worked.
+// reportRefused reports a call the router answered itself, without calling the provider. The
+// agent's line then logs it as refused, not as a call that worked.
 func reportRefused(ctx context.Context, connector, code, why string) {
 	agent.ReportTool(ctx, agent.ToolReport{Connector: connector, ErrorCode: code, Error: why, Refused: true})
 }
@@ -663,11 +663,11 @@ func reportRefused(ctx context.Context, connector, code, why string) {
 // bound alias, or a binding with no policy.
 func (d *dispatcher) toolPolicy(name string) agent.ToolPolicy {
 	alias, _, cut := strings.Cut(name, mcp.Separator)
-	index := slices.IndexFunc(d.spec.ConnectorBindings, func(b store.ConnectorBinding) bool { return b.Name == alias })
-	if !cut || index < 0 || d.spec.ConnectorBindings[index].Policy == nil {
+	binding, bound := d.spec.binding(alias)
+	if !cut || !bound || binding.Policy == nil {
 		return agent.ToolPolicy{}
 	}
-	policy := d.spec.ConnectorBindings[index].Policy
+	policy := binding.Policy
 	return agent.ToolPolicy{PreSpeech: policy.PreSpeech, Waits: policy.OnInterrupt == store.InterruptWait,
 		Cancels: policy.OnInterrupt == store.InterruptCancel}
 }
