@@ -257,18 +257,26 @@ func (s *ConfigsSuite) TestASyncOfAnEmptyRoutingPolicyClearsTheStoredOne() {
 }
 
 // Catches a sync of a policy that no shard of the deployment can serve answering invalid_request
-// with no field. The sync must name routing_policy and the policy it was sent, as its other
-// refusals do.
+// with no field, or with a message that does not name the place. The sync must name
+// routing_policy and the policy it was sent, as its other refusals do.
 func (s *ConfigsSuite) TestASyncOfAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtTheFieldOnAShardedDeployment() {
-	for _, policy := range []string{"us_only", "canada_only"} {
-		status, body := s.onShardedNode().call(http.MethodPost, "/v1/agents/sync",
-			map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": policy})
+	s.syncRefusedWithPlace("us_only", "the US")
+	s.syncRefusedWithPlace("canada_only", "Canada")
+}
 
-		message := s.refusedAt("routing_policy", writeAnswer{write: "sync " + policy, status: status, body: body})
-		s.Contains(message, "choose another routing_policy", policy)
-		s.Contains(message, "(body.routing_policy: "+policy+")", policy)
-		s.NotContains(message, "shard_routing", policy)
-	}
+func (s *ConfigsSuite) syncRefusedWithPlace(policy, place string) {
+	status, body := s.onShardedNode().call(http.MethodPost, "/v1/agents/sync",
+		map[string]any{"name": "resident-" + s.utils.uuid(), "hash": "v1", "routing_policy": policy})
+
+	message := s.refusedAt("routing_policy", writeAnswer{write: "sync " + policy, status: status, body: body})
+	reason := "routing_policy " + policy + " keeps work in " + place +
+		", and this deployment has no region there: choose another routing_policy"
+	s.Contains(message, reason, policy)
+	s.Contains(message, "(body.routing_policy: "+policy+")", policy)
+	s.NotContains(message, "shard_routing", policy)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered), policy)
+	s.Equal(map[string]string{"routing_policy": reason}, answered.Error.ExceptionFields, policy)
 }
 
 // Control: every write accepts a policy whose geography has a region in this deployment, as before.
