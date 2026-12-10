@@ -19,6 +19,7 @@ import (
 	quotes "github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
 // defaultConfigFS carries the built-in capability config so the router works without an
@@ -228,6 +229,21 @@ func (t Tags) Validate() error {
 		if len(t[key]) > tagValueLimit {
 			return stack.Wrap(fmt.Errorf("the value of the tag %q must have %d bytes or fewer", quotes.Value(key), tagValueLimit))
 		}
+		if strings.ContainsRune(t[key], 0) {
+			return stack.Wrap(fmt.Errorf("routing: tag %q must not contain a NUL character", key))
+		}
+	}
+	return nil
+}
+
+// ValidateRequestID rejects a caller-supplied agent_id or call_id that Postgres or the usage
+// service would refuse (a NUL character or more than usage.MaxIDLength bytes).
+func ValidateRequestID(name, value string) error {
+	if strings.ContainsRune(value, 0) {
+		return stack.Wrap(fmt.Errorf("routing: %s must not contain a NUL character", name))
+	}
+	if len(value) > usage.MaxIDLength {
+		return stack.Wrap(fmt.Errorf("routing: %s is longer than %d bytes", name, usage.MaxIDLength))
 	}
 	return nil
 }

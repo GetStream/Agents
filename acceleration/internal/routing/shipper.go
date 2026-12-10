@@ -168,6 +168,7 @@ func (s *shipping) failed(ctx context.Context, message string, rows int, err err
 // eventOf is the event a row ships as. A row written before the writer defaulted its key and
 // tier, and since queued again, takes the same defaults, so the service accepts it.
 func eventOf(request store.Request, source string) usage.Event {
+	request.Sanitize()
 	quantities := make(map[string]int64)
 	for meter, quantity := range request.Quantities() {
 		quantities[string(meter)] = quantity
@@ -181,7 +182,7 @@ func eventOf(request store.Request, source string) usage.Event {
 		OrganizationTier: cmp.Or(request.OrganizationTier, usage.DefaultTier),
 		AppID:            request.CustomerID,
 		APIKey:           cmp.Or(request.APIKey, Unattributed),
-		UserID:           request.UserID,
+		UserID:           RecordedUser(request.UserID),
 		UsageCategories:  request.UsageCategories,
 		AgentID:          request.AgentID,
 		CallID:           request.CallID,

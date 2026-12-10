@@ -19,6 +19,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -409,9 +410,103 @@ type writtenRequest struct {
 	UsageID uuid.UUID `bun:"usage_id"`
 }
 
+const (
+	// maxRequestIDBytes matches usage.MaxIDLength so indexed identifier columns never hit
+	// Postgres btree limits (SQLSTATE 54000) or inflate a usage event past MaxBodyBytes.
+	maxRequestIDBytes        = 255
+	maxRequestTagValueBytes  = 256
+	maxRequestAttrKeyBytes   = 128
+	maxRequestAttrValueBytes = 1024
+)
+
+// Sanitize strips NUL bytes (which Postgres rejects with SQLSTATE 22021/22P05 and the usage
+// service rejects with ReasonText) and bounds caller-influenced identifier and metadata fields
+// so a billable usage row is never dropped on insert or permanently refused on shipment.
+func (r *Request) Sanitize() {
+	r.CustomerID = stripNUL(r.CustomerID)
+	r.Modality = stripNUL(r.Modality)
+	r.OrganizationID = stripNUL(r.OrganizationID)
+	r.OrganizationTier = stripNUL(r.OrganizationTier)
+	r.APIKey = stripNUL(r.APIKey)
+	r.UserID = stripNUL(r.UserID)
+	r.AgentID = cleanRequestText(r.AgentID, maxRequestIDBytes)
+	r.SessionID = cleanRequestText(r.SessionID, maxRequestIDBytes)
+	r.CallID = cleanRequestText(r.CallID, maxRequestIDBytes)
+	r.Purpose = stripNUL(r.Purpose)
+	r.Provider = stripNUL(r.Provider)
+	r.Model = stripNUL(r.Model)
+	r.Region = stripNUL(r.Region)
+	r.ErrorCode = stripNUL(r.ErrorCode)
+	r.ErrorMessage = stripNUL(r.ErrorMessage)
+	r.SKU = stripNUL(r.SKU)
+	r.PriceVersion = stripNUL(r.PriceVersion)
+
+	if len(r.UsageCategories) > 0 {
+		for i, cat := range r.UsageCategories {
+			if strings.ContainsRune(cat, 0) {
+				cleaned := slices.Clone(r.UsageCategories)
+				for j := i; j < len(cleaned); j++ {
+					cleaned[j] = stripNUL(cleaned[j])
+				}
+				r.UsageCategories = cleaned
+				break
+			}
+		}
+	}
+	r.Tags = cleanRequestMap(r.Tags, 16, maxRequestIDBytes, maxRequestTagValueBytes)
+	r.Attributes = cleanRequestMap(r.Attributes, 64, maxRequestAttrKeyBytes, maxRequestAttrValueBytes)
+}
+
+func stripNUL(s string) string {
+	if !strings.ContainsRune(s, 0) {
+		return s
+	}
+	return strings.ReplaceAll(s, "\x00", "")
+}
+
+func cleanRequestText(s string, maxBytes int) string {
+	s = stripNUL(s)
+	if len(s) <= maxBytes {
+		return s
+	}
+	return quote.CutAtRune(s, maxBytes)
+}
+
+func cleanRequestMap(m map[string]string, maxEntries, maxKey, maxVal int) map[string]string {
+	if len(m) == 0 {
+		return m
+	}
+	dirty := len(m) > maxEntries
+	if !dirty {
+		for k, v := range m {
+			if strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) || len(k) > maxKey || len(v) > maxVal {
+				dirty = true
+				break
+			}
+		}
+	}
+	if !dirty {
+		return m
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if len(keys) > maxEntries {
+		keys = keys[:maxEntries]
+	}
+	cleaned := make(map[string]string, len(keys))
+	for _, k := range keys {
+		cleaned[cleanRequestText(k, maxKey)] = cleanRequestText(m[k], maxVal)
+	}
+	return cleaned
+}
+
 // prepareRequest checks a request before it is written and fills what defaults.
 func prepareRequest(request *Request) error {
 	request.ErrorMessage = SafeLogText(request.ErrorMessage)
+	request.Sanitize()
 	if err := request.Validate(); err != nil {
 		return stack.Wrap(err)
 	}

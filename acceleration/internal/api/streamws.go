@@ -234,6 +234,14 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		recordClose(r.Context(), out.end(startRefused{err}))
 		return
 	}
+	for _, id := range [][2]string{{"agent_id", request.AgentID}, {"call_id", request.CallID}} {
+		if err := routing.ValidateRequestID(id[0], id[1]); err != nil {
+			record(err)
+			out.failed(startRefused{err})
+			recordClose(r.Context(), out.end(startRefused{err}))
+			return
+		}
+	}
 
 	stopWatching := s.watchBalance(ctx, out, customerID, OrganizationFrom(r.Context()))
 	switch modality {
