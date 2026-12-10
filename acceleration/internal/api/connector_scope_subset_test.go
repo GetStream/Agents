@@ -205,6 +205,44 @@ func (s *ConnectorScopeSubsetSuite) TestARevisionThatTakesNoSubsetAsksForEverySc
 	s.Equal(baseAuthorizeURL, s.consentURLAt(id))
 }
 
+// The control: with no subset, a step-up asks for what the provider asked for, as before.
+func (s *ConnectorScopeSubsetSuite) TestAStepUpWithNoSubsetAsksForWhatTheProviderAskedFor() {
+	stepped, err := s.stepUpURL("files:read", "channels:history")
+
+	s.Require().NoError(err)
+	s.Equal(authorizeURLAsking("files%3Aread%2Cchannels%3Ahistory"), stepped)
+}
+
+// The provider asked for channels:history too, which the app does not ask for, so the step-up
+// asks only for files:read.
+func (s *ConnectorScopeSubsetSuite) TestAStepUpPartlyOutsideTheSubsetAsksOnlyForThePartInsideIt() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"),
+		map[string]any{"scopes": []string{"chat:write", "files:read"}}, nil))
+
+	stepped, err := s.stepUpURL("files:read", "channels:history")
+
+	s.Require().NoError(err)
+	s.Equal(authorizeURLAsking("files%3Aread"), stepped)
+}
+
+// A step-up for scopes the app does not ask for starts no consent. The session then gives the
+// model the provider's refusal, as when no step-up can be begun.
+func (s *ConnectorScopeSubsetSuite) TestAStepUpWhollyOutsideTheSubsetStartsNoConsent() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"),
+		map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	_, err := s.stepUpURL("files:read", "channels:history")
+
+	refusal, ok := errors.AsType[APIError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal("scope_subset_outdated", refusal.Code)
+	s.Contains(refusal.Message, `("files:read", "channels:history")`)
+	var attempts int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(s.T().Context(),
+		"SELECT count(*) FROM connector_authorization_attempts WHERE customer_id = ?", s.customerID()).Scan(&attempts))
+	s.Zero(attempts)
+}
+
 func (s *ConnectorScopeSubsetSuite) TestAnEmptyListIsRefused() {
 	s.refused(map[string]any{"scopes": []string{}}, "validation failed: expected array length >= 1 (body.scopes)",
 		map[string]string{"scopes": "expected array length >= 1"})
@@ -308,6 +346,29 @@ func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narro
 		file = strings.Replace(file, "  narrowable: true\n", "", 1)
 	}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+}
+
+// stepUpURL begins a step-up on a new app-owned slack connection for the scopes the provider
+// asked for, and returns the Slack authorize URL it leads to, with state and code_challenge
+// removed.
+func (s *ConnectorScopeSubsetSuite) stepUpURL(asked ...string) (string, error) {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
+	connection, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), created.ID)
+	s.Require().NoError(err)
+	c := consents{store: s.store, registry: s.connectors, secrets: s.sealer, publicURL: s.publicURL}
+	begun, err := c.begin(s.T().Context(), connection, &core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: asked}, "", "")
+	if err != nil {
+		return "", err
+	}
+	response := newBrowser(&s.RouterSuite, nil).post(begun.LaunchURL, consentPublicURL, map[string]string{"handoff_token": begun.HandoffToken})
+	defer response.Body.Close()
+	s.Require().Equal(http.StatusOK, response.StatusCode)
+	var answered struct {
+		AuthorizationURL string `json:"authorization_url"`
+	}
+	s.Require().NoError(json.NewDecoder(response.Body).Decode(&answered))
+	return withoutNonces(answered.AuthorizationURL), nil
 }
 
 func (s *ConnectorScopeSubsetSuite) connector(id string) Connector {

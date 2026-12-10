@@ -443,7 +443,11 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	if err != nil {
 		return Authorization{}, err
 	}
-	if manifest.Scopes, err = c.askedScopes(ctx, connection, manifest.Scopes); err != nil {
+	subset, err := c.store.ConnectorScopeSubsets.Asked(ctx, connection.CustomerID, connection.ConnectorID, manifest.Scopes)
+	if err != nil {
+		return Authorization{}, err
+	}
+	if manifest.Scopes, err = askedScopes(connection.ConnectorID, manifest.Scopes, subset); err != nil {
 		return Authorization{}, err
 	}
 	kind := store.AttemptReconnect
@@ -452,7 +456,9 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	}
 	if stepUp != nil {
 		kind = store.AttemptStepUp
-		manifest = steppedUp(manifest, connection, *stepUp)
+		if manifest, err = steppedUp(manifest, connection, *stepUp, subset); err != nil {
+			return Authorization{}, err
+		}
 	}
 	ref := core.ConnectionRef{CustomerID: connection.CustomerID, ConnectionID: connection.ID}
 	begun, err := scheme.Begin(ctx, core.BeginInput{Ref: ref, Manifest: manifest, RedirectURI: connectorCallbackURL(c.publicURL)})
@@ -571,20 +577,16 @@ func hostOf(raw string) string {
 	return u.Host
 }
 
-// askedScopes returns the scopes a consent of connection asks for: the app's subset if the
+// askedScopes returns the scopes a consent at the connector asks for: the app's subset if the
 // connector takes one (PUT /v1/agents/connectors/{id}/scopes), otherwise the full list.
-func (c consents) askedScopes(ctx context.Context, connection store.ConnectorConnection, scopes core.ScopePolicy) (core.ScopePolicy, error) {
-	subset, err := c.store.ConnectorScopeSubsets.Asked(ctx, connection.CustomerID, connection.ConnectorID, scopes)
-	if err != nil {
-		return core.ScopePolicy{}, err
-	}
+func askedScopes(connectorID string, scopes core.ScopePolicy, subset []string) (core.ScopePolicy, error) {
 	asked := scopes.Asked(subset)
 	// A later revision of the connector can drop every scope the app chose, and a consent that
 	// asks for nothing gets a token for nothing. A connector that lists no scope asks for none.
 	if subset != nil && len(asked.List) == 0 {
 		return core.ScopePolicy{}, scopeSubsetOutdated(fmt.Sprintf(
 			"the app's scopes for the connector %q name none of the scopes it lists now: set them again with %s",
-			quote.Value(connection.ConnectorID), scopesOperation(connection.ConnectorID)))
+			quote.Value(connectorID), scopesOperation(connectorID)))
 	}
 	return asked, nil
 }
@@ -610,10 +612,22 @@ func scopesOperation(connectorID string) string {
 //     section 5.5, which Microsoft's «Claims challenges, claims requests and client
 //     capabilities» has a client send back as it was decoded
 //     (learn.microsoft.com/en-us/entra/identity-platform/claims-challenge).
-func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnection, asked core.Outcome) core.ResolvedManifest {
+//
+// When the app asks for a subset, a step-up asks for no scope outside it. A provider that asked
+// only for scopes outside it gets no consent, since the app's users never agreed to be asked.
+func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnection, asked core.Outcome, subset []string) (core.ResolvedManifest, error) {
 	scopes := asked.Scopes
 	if manifest.Scopes.StepUpUnion {
 		scopes = slices.Concat(manifest.Scopes.List, connection.GrantedScopes, asked.Scopes)
+	}
+	if subset != nil {
+		outside := slices.DeleteFunc(slices.Clone(asked.Scopes), func(scope string) bool { return slices.Contains(subset, scope) })
+		if len(outside) > 0 && len(outside) == len(asked.Scopes) {
+			return core.ResolvedManifest{}, scopeSubsetOutdated(fmt.Sprintf(
+				"the provider asked for scopes the app does not ask its users for (%s): add them with %s",
+				quotedList(outside), scopesOperation(connection.ConnectorID)))
+		}
+		scopes = slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !slices.Contains(subset, scope) })
 	}
 	var unique []string
 	for _, scope := range scopes {
@@ -632,7 +646,7 @@ func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnect
 		params["claims"] = asked.Claims
 		manifest.AuthorizeParams = params
 	}
-	return manifest
+	return manifest, nil
 }
 
 // launchPage is the router-hosted page a consent starts on. It waits for the page that opened
