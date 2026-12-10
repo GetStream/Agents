@@ -789,7 +789,7 @@ class TestSyncAgent:
             "        description: The time on the phone.\n"
             "        parameters: {}\n"
             "        approval: {title: Read the time}\n"
-            "      - {name: list_events, description: The day's events.}\n"
+            "      - {name: list_events, description: The day's events., display_title: }\n"
         )
 
         await stream.sync_agent(

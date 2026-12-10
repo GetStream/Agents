@@ -823,7 +823,7 @@ class TestFolder:
             "      - name: get_local_context\n"
             "        description: The time on the phone.\n"
             "        parameters: {}\n"
-            "      - {name: list_events, description: The day's events.}\n",
+            "      - {name: list_events, description: The day's events., display_title: }\n",
         )
 
         assert load(root).settings.tools == [
@@ -928,6 +928,10 @@ class TestFolder:
                 "Put quotes around a date",
             ),
             (
+                "      - {name: get_location, parameters: {examples: [2026-01-01]}}\n",
+                "Put quotes around a date",
+            ),
+            (
                 "      - {name: get_location, parameters: {properties: {1: x}}}\n",
                 "mappings with text keys",
             ),
@@ -938,6 +942,10 @@ class TestFolder:
             (
                 "      - {name: get_location, parameters: {enum: !!set {a}}}\n",
                 "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, approval: }\n",
+                "approval must be a mapping with a title",
             ),
             (
                 "      - {name: get_location, approval: Share it}\n",

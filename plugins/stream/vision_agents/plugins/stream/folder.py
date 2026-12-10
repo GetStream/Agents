@@ -918,8 +918,8 @@ def _definition_text(path: Path, owner: str, key: str, entry: dict[str, object])
 
 
 def _plain_json(value: object) -> bool:
-    """Whether the value is one JSON can hold, since YAML also reads dates, sets and
-    numbers as keys, which the sync request cannot send."""
+    """Whether JSON can hold the value. YAML also reads dates, sets and number keys, and
+    the sync request cannot send those."""
     if isinstance(value, dict):
         return all(
             isinstance(key, str) and _plain_json(item) for key, item in value.items()
