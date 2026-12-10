@@ -443,6 +443,9 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	if err != nil {
 		return Authorization{}, err
 	}
+	if manifest.Scopes, err = c.askedScopes(ctx, connection, manifest.Scopes); err != nil {
+		return Authorization{}, err
+	}
 	kind := store.AttemptReconnect
 	if connection.Status == store.ConnectionPending {
 		kind = store.AttemptConsent
@@ -566,6 +569,22 @@ func hostOf(raw string) string {
 		return raw
 	}
 	return u.Host
+}
+
+// askedScopes is what a consent of connection asks for: the app's subset of scopes when the
+// connector takes one (PUT /v1/agents/connectors/{id}/scopes), or scopes as they are.
+func (c consents) askedScopes(ctx context.Context, connection store.ConnectorConnection, scopes core.ScopePolicy) (core.ScopePolicy, error) {
+	if !scopes.Narrowable {
+		return scopes, nil
+	}
+	subset, err := c.store.ConnectorScopeSubsets.Get(ctx, connection.CustomerID, connection.ConnectorID)
+	if errors.Is(err, store.ErrNoConnectorScopeSubset) {
+		return scopes, nil
+	}
+	if err != nil {
+		return core.ScopePolicy{}, err
+	}
+	return scopes.Narrowed(subset.Scopes), nil
 }
 
 // steppedUp is manifest asking for what a step-up needs (AI-854):

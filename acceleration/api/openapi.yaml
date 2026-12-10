@@ -3649,12 +3649,22 @@ components:
             type: string
           nullable: true
           type: array
+        scope_subset:
+          description: The scopes the app asks its users for, set with PUT /v1/agents/connectors/{id}/scopes. Only on a get of one connector. Absent when the app asks for all of scopes.
+          items:
+            type: string
+          readOnly: true
+          type: array
         scopes:
           description: The scopes a consent asks for.
           items:
             type: string
           nullable: true
           type: array
+        scopes_narrowable:
+          description: If true, the app may ask its users for only some of scopes, with PUT /v1/agents/connectors/{id}/scopes.
+          readOnly: true
+          type: boolean
         sensitive:
           description: If true, the connector's tools read private data. Shown only on a custom connector.
           type: boolean
@@ -4210,6 +4220,30 @@ components:
       required:
         - env
         - hosts
+      type: object
+    ConnectorScopeSubset:
+      description: The scopes an app asks its users for at a connector.
+      properties:
+        scopes:
+          description: The scopes a consent asks for, in the order the connector lists them.
+          items:
+            type: string
+          type: array
+      required:
+        - scopes
+      type: object
+    ConnectorScopeSubsetRequest:
+      description: The scopes an app asks its users for at a connector, fewer than the connector lists.
+      properties:
+        scopes:
+          description: The scopes a consent asks for. Each one must be in the scopes of the connector, for example chat:write for slack.
+          items:
+            type: string
+          minItems: 1
+          type: array
+          uniqueItems: true
+      required:
+        - scopes
       type: object
     ConnectorSetup:
       additionalProperties: false
@@ -17677,6 +17711,99 @@ paths:
         "503":
           $ref: '#/components/responses/Unavailable'
       summary: Create or update the app the router keeps at the connector's provider
+  /v1/agents/connectors/{id}/scopes:
+    delete:
+      description: |-
+        Removes the scopes set with PUT /v1/agents/connectors/{id}/scopes, so every later consent asks for all the scopes the connector lists. A connection keeps the grant it has until the user connects again.
+
+        Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+      operationId: deleteConnectorScopeSubset
+      parameters:
+        - description: The connector, such as slack.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The connector, such as slack.
+            type: string
+      responses:
+        "204":
+          description: Consents ask for all the connector's scopes
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: Ask a connector's users for all its scopes again
+    put:
+      description: |-
+        Sets the scopes that every later consent of the app's connections to the connector asks for, instead of all the scopes the connector lists. Each connection gets only the tools that the scopes it was granted cover. A consent made before keeps its grant until the user connects again. Only a connector whose scopes_narrowable is true takes it.
+
+        Server-side only: it needs a server-side token, so it cannot be reached from an end user's device.
+      operationId: setConnectorScopeSubset
+      parameters:
+        - description: The connector, such as slack.
+          in: path
+          name: id
+          required: true
+          schema:
+            description: The connector, such as slack.
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectorScopeSubsetRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorScopeSubset'
+          description: The scopes the app asks for
+          headers:
+            X-Stream-Balance-Micros:
+              $ref: '#/components/headers/X-Stream-Balance-Micros'
+            X-Stream-Balance-Warning:
+              $ref: '#/components/headers/X-Stream-Balance-Warning'
+            X-Stream-Cost-Estimated:
+              $ref: '#/components/headers/X-Stream-Cost-Estimated'
+            X-Stream-Cost-Micros:
+              $ref: '#/components/headers/X-Stream-Cost-Micros'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "402":
+          $ref: '#/components/responses/PaymentRequired'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      summary: Ask a connector's users for fewer scopes
   /v1/agents/connectors/events/{connector_id}:
     post:
       description: 'Where a provider delivers the events of a built-in connector: Slack''s tokens_revoked and app_uninstalled to the operator''s Slack app''s Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector''s manifest names (channel.verifier) against the operator''s secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator''s app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.'
