@@ -97,7 +97,7 @@ func (s *ThreadChannelSuite) TestThePeoplesMessagesAreHistoryOnceAnswered() {
 func (s *ThreadChannelSuite) TestAPersonsMessageWithTheirOwnSourceIsHistoryOnceAnswered() {
 	text, user := "is the build green?", "U1"
 	_, err := s.chat.Client.Chat().SendMessage(context.Background(), "agent", s.channel, &getstream.SendMessageRequest{
-		Message: getstream.MessageRequest{Text: &text, UserID: &user, Custom: map[string]any{conversation.LegacySourceField: "web"}},
+		Message: getstream.MessageRequest{Text: &text, UserID: &user, Custom: map[string]any{conversation.LegacySourceField: chattest.CustomersSource}},
 	})
 	s.Require().NoError(err)
 	s.reopenedAfter(text, "It is.")

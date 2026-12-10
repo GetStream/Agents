@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -18,10 +19,6 @@ import (
 type SourceSuite struct {
 	suite.Suite
 }
-
-// customersSource is a "source" a customer's app writes on its own messages, which the router
-// never writes there.
-const customersSource = "web"
 
 func TestSourceSuite(t *testing.T) {
 	suite.Run(t, new(SourceSuite))
@@ -60,10 +57,10 @@ func (s *SourceSuite) TestAMessageStoredBeforeTheMarkHadItsOwnNameIsReadUnderThe
 }
 
 func (s *SourceSuite) TestTheOwnNameWinsOverTheOldOne() {
-	source, sourced := SourceOf(map[string]any{SourceField: "agent", LegacySourceField: "crm"})
+	source, sourced := SourceOf(map[string]any{SourceField: SourceAgent, LegacySourceField: SourceSpeech})
 
 	s.True(sourced)
-	s.Equal("agent", source)
+	s.Equal(SourceAgent, source)
 }
 
 // An older router, and the Python agent, write only the old name. Each value they write there
@@ -80,7 +77,7 @@ func (s *SourceSuite) TestEachValueTheRouterWritesUnderTheOldNameIsTheRouters() 
 }
 
 func (s *SourceSuite) TestACustomersOwnSourceUnderTheOldNameIsNotTheRouters() {
-	_, sourced := SourceOf(map[string]any{LegacySourceField: customersSource})
+	_, sourced := SourceOf(map[string]any{LegacySourceField: chattest.CustomersSource})
 
 	s.False(sourced)
 }
@@ -92,10 +89,10 @@ func (s *SourceSuite) TestAnEmptyOldNameIsNotTheRouters() {
 }
 
 func (s *SourceSuite) TestTheOwnNameIsTheRoutersWhateverItsValue() {
-	source, sourced := SourceOf(map[string]any{SourceField: customersSource})
+	source, sourced := SourceOf(map[string]any{SourceField: chattest.CustomersSource})
 
 	s.True(sourced)
-	s.Equal(customersSource, source)
+	s.Equal(chattest.CustomersSource, source)
 }
 
 func (s *SourceSuite) TestAMessageWithNeitherNameIsNotTheRouters() {
@@ -168,16 +165,16 @@ func (s *SourceSuite) TestACopyOfAPersonsMessageGetsNoMark() {
 
 func (s *SourceSuite) TestACopyOfAPersonsMessageWithTheirOwnSourceGetsNoMark() {
 	held := store.AgentBranchMessage{OriginalMessageID: "question-1", AuthorID: "alice",
-		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{LegacySourceField: customersSource}}}
+		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{LegacySourceField: chattest.CustomersSource}}}
 
 	resent := resentMessage(held, map[string]string{"question-1": "copy-1"})
 
 	s.NotContains(resent.Custom, SourceField)
-	s.Equal(customersSource, resent.Custom[LegacySourceField], "the person's own field is kept as they wrote it")
+	s.Equal(chattest.CustomersSource, resent.Custom[LegacySourceField], "the person's own field is kept as they wrote it")
 }
 
 func (s *SourceSuite) TestAThreadMessageWithAPersonsOwnSourceIsTheirs() {
-	message, ok := messageFromThread(s.wire("alice", map[string]any{LegacySourceField: customersSource}), true)
+	message, ok := messageFromThread(s.wire("alice", map[string]any{LegacySourceField: chattest.CustomersSource}), true)
 
 	s.Require().True(ok)
 	s.Equal("user", message.Role)

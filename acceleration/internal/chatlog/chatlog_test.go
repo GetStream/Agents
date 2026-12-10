@@ -2186,7 +2186,7 @@ func (s *ChatLogSuite) TestALineWithTheCustomersOwnSourceReadsByItsAuthor() {
 	for _, line := range []struct{ user, text string }{{"agent-1", "Your order ships today."}, {"alice", "Where is my order?"}} {
 		_, err := chat.Client.Chat().SendMessage(context.Background(), ChannelType, s.log.channel,
 			&getstream.SendMessageRequest{Message: getstream.MessageRequest{Text: &line.text, UserID: &line.user,
-				Custom: map[string]any{conversation.LegacySourceField: "web", generatingField: false}}})
+				Custom: map[string]any{conversation.LegacySourceField: chattest.CustomersSource, generatingField: false}}})
 		s.Require().NoError(err)
 	}
 

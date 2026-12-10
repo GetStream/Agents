@@ -14,6 +14,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/omnichannel"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
@@ -158,7 +159,7 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsOfAnotherUser() {
 		"text":       func(cid string) { s.write(cid, "bob_456", "what is Anya's address?", nil) },
 		"photo only": func(cid string) { s.writePhoto(cid, "bob_456", "") },
 		"text with his own source": func(cid string) {
-			s.write(cid, "bob_456", "what is Anya's address?", map[string]any{persistent.LegacySourceField: customersSource})
+			s.write(cid, "bob_456", "what is Anya's address?", map[string]any{persistent.LegacySourceField: chattest.CustomersSource})
 		},
 	} {
 		shared := s.chatChannel("anya_123")
@@ -265,10 +266,6 @@ func (s *EpisodeReadingSuite) TestWithTheCardsOffAChatSessionIsAsBefore() {
 	s.Equal([]string{"POST /api/v2/chat/channels/agent/<chat>/query"}, made)
 }
 
-// customersSource is a "source" a customer's app writes on its own messages, which the router
-// never writes there.
-const customersSource = "web"
-
 // writeRecording puts a voice recording with no text into an app chat's channel, as Stream
 // Chat's app sends one: the router hands it out (api.addressed), though it is no line.
 func (s *EpisodeReadingSuite) writeRecording(cid, user string) {
@@ -311,7 +308,7 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsForAMessageByAnotherUs
 		}, "anya_123", "anything new?"},
 		"Bob's message outside the channel's messages": {func(string) {}, "bob_456", "what is Anya's address?"},
 		"Anya's message after Bob's recording with his own source": {func(cid string) {
-			s.writeRecordingWith(cid, "bob_456", map[string]any{persistent.LegacySourceField: customersSource})
+			s.writeRecordingWith(cid, "bob_456", map[string]any{persistent.LegacySourceField: chattest.CustomersSource})
 			s.write(cid, "anya_123", "anything new?", nil)
 		}, "anya_123", "anything new?"},
 	} {

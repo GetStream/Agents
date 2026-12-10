@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 )
 
 // MessageSourceSuite reads the router's mark on a message.new as Stream delivers it, with the
@@ -15,10 +17,6 @@ import (
 type MessageSourceSuite struct {
 	suite.Suite
 }
-
-// customersSource is a "source" a customer's app writes on its own messages, which the router
-// never writes there.
-const customersSource = "web"
 
 func TestMessageSourceSuite(t *testing.T) {
 	suite.Run(t, new(MessageSourceSuite))
@@ -39,7 +37,7 @@ func (s *MessageSourceSuite) TestAMessageWithNoCustomFieldsIsAddressed() {
 }
 
 func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceIsAddressed() {
-	s.True(addressed(s.sent(fmt.Sprintf(`,"source":%q`, customersSource))))
+	s.True(addressed(s.sent(fmt.Sprintf(`,"source":%q`, chattest.CustomersSource))))
 }
 
 func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAnotherTypeIsAddressed() {
@@ -61,7 +59,7 @@ func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAgentIsNotAd
 }
 
 func (s *MessageSourceSuite) TestTheMarkWinsOverTheCustomersOwnSource() {
-	s.False(addressed(s.sent(fmt.Sprintf(`,"stream_agents_source":"agent","source":%q`, customersSource))))
+	s.False(addressed(s.sent(fmt.Sprintf(`,"stream_agents_source":"agent","source":%q`, chattest.CustomersSource))))
 }
 
 func (s *MessageSourceSuite) TestAMessageTheRouterWroteIsNotAddressed() {

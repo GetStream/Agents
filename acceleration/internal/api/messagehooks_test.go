@@ -14,6 +14,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/chatlog"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation/chattest"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/dispatch"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
@@ -353,7 +354,7 @@ func (s *MessageHooksSuite) TestAMessageWithTheCustomersOwnSourceReachesTheWorke
     "user": {"id": "sam", "name": "Sam"},
     "%[3]s": %[4]q
   }
-}`, s.channelID, s.utils.uuid(), conversation.LegacySourceField, customersSource)))
+}`, s.channelID, s.utils.uuid(), conversation.LegacySourceField, chattest.CustomersSource)))
 
 	select {
 	case message := <-worker.Messages():

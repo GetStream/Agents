@@ -23,6 +23,10 @@ import (
 	getstream "github.com/GetStream/getstream-go/v5"
 )
 
+// CustomersSource is a "source" a customer's app writes on its own messages, which the router
+// never writes there.
+const CustomersSource = "web"
+
 type store struct {
 	mu       sync.Mutex
 	channels map[string]map[string]any
