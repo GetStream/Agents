@@ -16,6 +16,10 @@ type MessageSourceSuite struct {
 	suite.Suite
 }
 
+// customersSource is a "source" a customer's app writes on its own messages, which the router
+// never writes there.
+const customersSource = "web"
+
 func TestMessageSourceSuite(t *testing.T) {
 	suite.Run(t, new(MessageSourceSuite))
 }
@@ -35,7 +39,7 @@ func (s *MessageSourceSuite) TestAMessageWithNoCustomFieldsIsAddressed() {
 }
 
 func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceIsAddressed() {
-	s.True(addressed(s.sent(`,"source":"web"`)))
+	s.True(addressed(s.sent(fmt.Sprintf(`,"source":%q`, customersSource))))
 }
 
 func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAnotherTypeIsAddressed() {
@@ -57,7 +61,7 @@ func (s *MessageSourceSuite) TestAMessageWithTheCustomersOwnSourceOfAgentIsNotAd
 }
 
 func (s *MessageSourceSuite) TestTheMarkWinsOverTheCustomersOwnSource() {
-	s.False(addressed(s.sent(`,"stream_agents_source":"agent","source":"web"`)))
+	s.False(addressed(s.sent(fmt.Sprintf(`,"stream_agents_source":"agent","source":%q`, customersSource))))
 }
 
 func (s *MessageSourceSuite) TestAMessageTheRouterWroteIsNotAddressed() {

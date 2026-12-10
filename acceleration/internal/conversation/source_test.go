@@ -19,6 +19,10 @@ type SourceSuite struct {
 	suite.Suite
 }
 
+// customersSource is a "source" a customer's app writes on its own messages, which the router
+// never writes there.
+const customersSource = "web"
+
 func TestSourceSuite(t *testing.T) {
 	suite.Run(t, new(SourceSuite))
 }
@@ -76,7 +80,7 @@ func (s *SourceSuite) TestEachValueTheRouterWritesUnderTheOldNameIsTheRouters() 
 }
 
 func (s *SourceSuite) TestACustomersOwnSourceUnderTheOldNameIsNotTheRouters() {
-	_, sourced := SourceOf(map[string]any{LegacySourceField: "web"})
+	_, sourced := SourceOf(map[string]any{LegacySourceField: customersSource})
 
 	s.False(sourced)
 }
@@ -88,10 +92,10 @@ func (s *SourceSuite) TestAnEmptyOldNameIsNotTheRouters() {
 }
 
 func (s *SourceSuite) TestTheOwnNameIsTheRoutersWhateverItsValue() {
-	source, sourced := SourceOf(map[string]any{SourceField: "web"})
+	source, sourced := SourceOf(map[string]any{SourceField: customersSource})
 
 	s.True(sourced)
-	s.Equal("web", source)
+	s.Equal(customersSource, source)
 }
 
 func (s *SourceSuite) TestAMessageWithNeitherNameIsNotTheRouters() {
@@ -164,16 +168,16 @@ func (s *SourceSuite) TestACopyOfAPersonsMessageGetsNoMark() {
 
 func (s *SourceSuite) TestACopyOfAPersonsMessageWithTheirOwnSourceGetsNoMark() {
 	held := store.AgentBranchMessage{OriginalMessageID: "question-1", AuthorID: "alice",
-		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{LegacySourceField: "web"}}}
+		Message: map[string]any{"text": "Is it raining?", "custom": map[string]any{LegacySourceField: customersSource}}}
 
 	resent := resentMessage(held, map[string]string{"question-1": "copy-1"})
 
 	s.NotContains(resent.Custom, SourceField)
-	s.Equal("web", resent.Custom[LegacySourceField], "the person's own field is kept as they wrote it")
+	s.Equal(customersSource, resent.Custom[LegacySourceField], "the person's own field is kept as they wrote it")
 }
 
 func (s *SourceSuite) TestAThreadMessageWithAPersonsOwnSourceIsTheirs() {
-	message, ok := messageFromThread(s.wire("alice", map[string]any{LegacySourceField: "web"}), true)
+	message, ok := messageFromThread(s.wire("alice", map[string]any{LegacySourceField: customersSource}), true)
 
 	s.Require().True(ok)
 	s.Equal("user", message.Role)

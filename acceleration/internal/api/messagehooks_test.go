@@ -351,9 +351,9 @@ func (s *MessageHooksSuite) TestAMessageWithTheCustomersOwnSourceReachesTheWorke
     "id": "message-%[2]s",
     "text": "does the react sdk retry a failed upload?",
     "user": {"id": "sam", "name": "Sam"},
-    "%[3]s": "web"
+    "%[3]s": %[4]q
   }
-}`, s.channelID, s.utils.uuid(), conversation.LegacySourceField)))
+}`, s.channelID, s.utils.uuid(), conversation.LegacySourceField, customersSource)))
 
 	select {
 	case message := <-worker.Messages():
