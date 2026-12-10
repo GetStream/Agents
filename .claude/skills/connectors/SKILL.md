@@ -159,23 +159,35 @@ Slack needs `chat:write`.
 1. `PUT /v1/agents/connectors/slack/scopes` with `{"scopes": ["chat:write"]}`. Each scope must be
    in the connector's `scopes`, and each only once. The answer lists them in the connector's
    order. It works the same for an app on Stream's Slack app and for one with its own.
-2. Every later consent of the app's `slack` connections asks for those scopes only.
+2. Every later consent of the app's `slack` connections asks for those scopes only. This
+   includes a reconnect after `needs_reauthorization` and a step-up during a call.
    `GET /v1/agents/connectors/slack` shows them as `scope_subset`.
-3. A connection is offered only the tools that the scopes it was granted cover: each tool's
-   `needs_scopes` in the manifest. With `chat:write` alone, an agent gets `slack_send_message`
-   and none of the search and read tools. A tool that the manifest gives no `needs_scopes` is
-   offered as before.
+3. A connection is offered only the tools whose `needs_scopes` (in the manifest) are both in
+   the app's scopes and in the connection's grant. With `chat:write` alone, an agent gets
+   `slack_send_message` and none of the search and read tools, even when its person's token
+   holds more scopes. A tool that the manifest gives no `needs_scopes` is offered as before.
+4. A validate (`POST /v1/agents/connections/{id}/validate`) that names a tool outside the app's
+   scopes answers 409 `scope_subset_outdated`. The message names the scopes to add with
+   `PUT .../scopes`. A tool inside the app's scopes that the grant lacks answers
+   `needs_scopes`, as on any connector: start a consent.
 
-`DELETE /v1/agents/connectors/slack/scopes` asks for every scope again.
+`DELETE /v1/agents/connectors/slack/scopes` asks for every scope again, and every tool is
+offered again, as before.
+
+If a later revision of the connector drops every scope the app chose, a consent answers 409
+`scope_subset_outdated`: set the scopes again. A step-up for scopes outside the app's list
+starts no consent, so the tool call fails with Slack's answer.
 
 Slack adds scopes and never removes them
 ([installing with OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)):
 
-- **Asking for more later** takes effect at a connection's next consent: Slack adds the new
-  scopes to the person's token, and the connection gets their tools.
-- **Asking for fewer later** changes nothing for a connection that already has a grant: it keeps
-  the scopes and the tools it has. Only a new person, or one whose grant was revoked, consents
-  to the smaller list.
+- **Asking for more later** gives a connection the new tools once its token holds the new
+  scopes: at its next consent, when Slack adds them.
+- **Asking for fewer later** takes the other tools away at once, since the app's scopes cut
+  the tools. The person's token keeps every scope it has until it is revoked.
+- **A reconnect** (after `needs_reauthorization`, or a step-up) asks for the app's scopes too.
+  What Slack's token answer then lists as granted is `unverified`; it is checked live after the
+  staging deploy.
 
 A connection made on an earlier revision of the manifest keeps every tool until its person
 connects again.
