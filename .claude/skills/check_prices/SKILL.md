@@ -41,6 +41,7 @@ Pages to start from. A subagent that finds one moved, or a provider missing, fix
 | `gemini`, `google` | https://ai.google.dev/gemini-api/docs/pricing |
 | `xai`, `grok` | https://docs.x.ai/developers/pricing |
 | `deepgram` | https://deepgram.com/pricing |
+| `gnani` | https://docs.gnani.ai/resources/limits-and-billing (Prisma per audio hour and Timbre per 10,000 characters, in INR) |
 | `elevenlabs` | https://elevenlabs.io/pricing/api |
 | `cartesia` | https://cartesia.ai/pricing |
 | `assemblyai` | https://www.assemblyai.com/pricing |

@@ -15,6 +15,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/fish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gemini"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/gnani"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/grok"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/inworld"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stt/microsoft"
@@ -87,6 +88,14 @@ func DefaultRegistry() *Registry {
 			options.LanguageHints = spec.LanguageHints
 		}
 		return deepgram.New(options)
+	}, instanced...)
+
+	registry.Register(gnani.ProviderName, func(spec routing.Spec) (stt.STT, error) {
+		return gnani.New(gnani.Options{
+			Model: spec.Model, APIKey: spec.APIKey, BaseURL: spec.BaseURL,
+			LanguageHints:  spec.LanguageHints,
+			DetectLanguage: spec.STT.DetectLanguage != nil && *spec.STT.DetectLanguage,
+		})
 	}, instanced...)
 
 	registry.Register(gemini.ProviderName, func(spec routing.Spec) (stt.STT, error) {

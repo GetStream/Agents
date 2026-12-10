@@ -109,6 +109,38 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 	}
 }
 
+func (s *STTRouterSuite) TestPrismaDetectsTheLanguageOnlyOnV3InIndia() {
+	catalog, err := routing.DefaultConfig()
+	s.Require().NoError(err)
+	registry := NewRegistry()
+	registry.Register("gnani", func(routing.Spec) (stt.STT, error) {
+		return &quietSTT{emitter: stt.NewEmitter(1)}, nil
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
+	router, err := New(Options{Config: catalog[routing.STT], Registry: registry})
+	s.Require().NoError(err)
+	s.T().Cleanup(router.Close)
+
+	request := routing.Request{CustomerID: "acme", Target: "gnani/prisma-v3.0", Terms: []options.Term{options.DetectLanguage}}
+	_, _, err = router.Select(s.ctx, request)
+	s.ErrorIs(err, routing.ErrRequest)
+
+	request.DataPolicy.Region = pricing.RegionIN
+	provider, config, err := router.Select(s.ctx, request)
+	s.Require().NoError(err)
+	s.Require().NoError(provider.Close())
+	s.Equal(request.Target, config.Name())
+	s.Equal(pricing.RegionIN, config.Region)
+
+	request.Target = "gnani/prisma-v2.5"
+	_, _, err = router.Select(s.ctx, request)
+	s.ErrorIs(err, routing.ErrRequest)
+	request.Terms = nil
+	provider, config, err = router.Select(s.ctx, request)
+	s.Require().NoError(err)
+	s.Require().NoError(provider.Close())
+	s.Equal(request.Target, config.Name())
+}
+
 func (s *STTRouterSuite) TestAnEnglishCallCanStillAskForTheVoiceToBeNamed() {
 	// Two of the four can name it, and asking narrows to them rather than being served
 	// without the label by one of the two that cannot.

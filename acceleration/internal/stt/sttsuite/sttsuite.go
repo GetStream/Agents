@@ -88,6 +88,8 @@ type Suite struct {
 	// SettlesOnClose marks a provider that transcribes what it is still holding when the
 	// audio stream ends, rather than losing the tail of a call that was cut off.
 	SettlesOnClose bool
+	// FinalOnly marks an API that sends text only for completed speech segments.
+	FinalOnly bool
 	// ClockFixture is a clip with a mid-utterance clock time such as "Saturday at 7:30".
 	// Empty skips TestAMidUtteranceClockTimeSettlesAsOneTranscript.
 	ClockFixture string

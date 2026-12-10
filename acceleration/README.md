@@ -965,6 +965,20 @@ which mean the same thing in every modality:
 | `en-high-accuracy`           | English, quality over speed                         |
 | `multilingual-high-accuracy` | More than one language, quality over speed          |
 
+For Gnani [Prisma realtime transcription](https://docs.gnani.ai/api/STT/stt-websocket),
+set `GNANI_API_KEY` on the router. The India endpoint serves `gnani/prisma-v2.5` and
+`gnani/prisma-v3.0`. For example, open `/v1/stt/stream` and send this start frame before
+sending 16 kHz mono PCM16 audio:
+
+```json
+{"type":"start","target":"gnani/prisma-v3.0","stt":{"detect_language":true,"data_policy":{"region":"in"}}}
+```
+
+Both models send a final transcript per utterance. Neither sends interim words. Set
+`languages` to one language for v2.5 (English by default), or up to four hints for v3.0,
+such as `["hi","en"]`. With `detect_language` enabled and no hints, v3.0 detects the language.
+Gnani limits each WebSocket session to 15 minutes.
+
 A shortcut normally describes what it wants and takes whoever meets it, so adding a model is
 a config edit and nothing else. `en-low-latency` for speech-to-text is the exception: every
 live transcriber is realtime, low-latency and speaks English, so nothing any of them declares

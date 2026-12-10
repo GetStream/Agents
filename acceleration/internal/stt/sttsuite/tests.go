@@ -57,6 +57,9 @@ func (s *Suite) TestTheTurnSettlesQuicklyAfterTheCallerStops() {
 // provider that only reports the settled turn leaves the call looking unanswered until
 // a second after the caller stopped talking.
 func (s *Suite) TestWordsArriveWhileTheCallerIsStillSpeaking() {
+	if s.FinalOnly {
+		s.T().Skip("this provider reports text only when the utterance is settled")
+	}
 	timing := s.Measure()
 
 	s.NotZero(timing.WhileSpeaking,
@@ -93,15 +96,19 @@ func (s *Suite) TestTheTranscriptSaysWhoSpokeAndWhichModelHeardIt() {
 	}
 
 	s.True(sawConnected, "should report the session becoming ready")
-	s.Require().NotEmpty(heard, "should report the words as they are heard, not only at the end")
 	s.Require().NotEmpty(finals, "should settle the turn")
+	if s.FinalOnly {
+		s.Empty(heard, "a final-only provider must not invent interim words")
+	} else {
+		s.Require().NotEmpty(heard, "should report the words as they are heard, not only at the end")
 
-	for _, hypothesis := range heard {
-		s.Equal(stt.ModeReplacement, hypothesis.Mode,
-			"each hypothesis restates the turn, so appending them would say it twice over")
+		for _, hypothesis := range heard {
+			s.Equal(stt.ModeReplacement, hypothesis.Mode,
+				"each hypothesis restates the turn, so appending them would say it twice over")
+		}
+		s.Less(len(heard[0].Text), len(heard[len(heard)-1].Text),
+			"the hypothesis should grow as the caller keeps talking")
 	}
-	s.Less(len(heard[0].Text), len(heard[len(heard)-1].Text),
-		"the hypothesis should grow as the caller keeps talking")
 
 	final := finals[0]
 	s.Equal(speaker.UserID, final.Participant.UserID)

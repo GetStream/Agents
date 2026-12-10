@@ -141,6 +141,8 @@
     {"modality":"stt","provider":"together-parakeet","model":"nvidia/parakeet-tdt-0.6b-v3-realtime","region":"us","rates":{"audio_ms":{"usd":0.21,"per":3600000}}},
     {"modality":"stt","provider":"together-nemotron","model":"nvidia/nemotron-3-asr-streaming-0.6b","region":"us","rates":{"audio_ms":{"usd":0.09,"per":3600000}}},
     {"modality":"stt","provider":"together-nemotron","model":"nvidia/nemotron-3.5-asr-streaming-0.6b","region":"us","rates":{"audio_ms":{"usd":0.27,"per":3600000}}},
+    {"modality":"stt","provider":"gnani","model":"prisma-v3.0","region":"in","rates":{"audio_ms":{"usd":0.216219,"per":3600000}}},
+    {"modality":"stt","provider":"gnani","model":"prisma-v2.5","region":"in","rates":{"audio_ms":{"usd":0.216219,"per":3600000}}},
     {"modality":"stt","provider":"grok","model":"grok-stt","region":"us","rates":{"audio_ms":{"usd":0.2,"per":3600000}}},
     {"modality":"stt","provider":"muse","model":"muse-voice-transcribe-1.0","region":"us","rates":{"audio_ms":{"usd":0.18,"per":3600000}}},
     {"modality":"stt","provider":"cartesia","model":"ink-2","region":"us","rates":{"audio_ms":{"usd":0.40365404,"per":3600000}}},
