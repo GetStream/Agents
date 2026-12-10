@@ -175,8 +175,9 @@ Slack needs `chat:write`.
 offered again, as before.
 
 If a later revision of the connector drops every scope the app chose, a consent answers 409
-`scope_subset_outdated`: set the scopes again. A step-up for scopes outside the app's list
-starts no consent, so the tool call fails with Slack's answer.
+`scope_subset_outdated`: set the scopes again. A step-up that asks for scopes outside the app's list
+starts a consent only for the asked scopes inside the list that the connection does not hold yet.
+With none left it starts no consent, so the tool call fails with Slack's answer.
 
 Slack adds scopes and never removes them
 ([installing with OAuth](https://docs.slack.dev/authentication/installing-with-oauth/)):

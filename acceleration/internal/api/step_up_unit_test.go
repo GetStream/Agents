@@ -70,15 +70,58 @@ func (s *SteppedUpSuite) TestAStepUpInsideTheSubsetAsksForWhatTheProviderAskedFo
 }
 
 // The provider asked for channels:history too, which the app does not ask for, so the step-up
-// asks only for files:read.
+// asks only for chat:write, which the connection does not hold.
 func (s *SteppedUpSuite) TestAStepUpPartlyOutsideTheSubsetAsksOnlyForThePartInsideIt() {
 	manifest, subset := s.subsetted(false)
 
 	asked, err := steppedUp(manifest, s.connection,
-		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "files:read"}}, subset)
+		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "chat:write"}}, subset)
 
 	s.Require().NoError(err)
-	s.Equal([]string{"files:read"}, asked.Scopes.List)
+	s.Equal([]string{"chat:write"}, asked.Scopes.List)
+}
+
+// The connection already holds files:read, so the step-up leaves it out and asks for chat:write.
+func (s *SteppedUpSuite) TestAStepUpPartlyOutsideTheSubsetAsksOnlyForTheScopesInsideItThatAreNotGranted() {
+	manifest, subset := s.subsetted(false)
+
+	asked, err := steppedUp(manifest, s.connection,
+		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "files:read", "chat:write"}}, subset)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"chat:write"}, asked.Scopes.List)
+}
+
+// The part of the challenge inside the subset is granted already, so a consent would ask for
+// nothing new and the call would fail again: the answer is the one for a challenge wholly
+// outside the subset. The union manifest is refused the same way.
+func (s *SteppedUpSuite) TestAStepUpWhoseInsidePartIsGrantedAlreadyIsRefusedNamingTheScopesOutside() {
+	for _, union := range []bool{false, true} {
+		manifest, subset := s.subsetted(union)
+		s.connection.ConnectorID = "slack"
+
+		_, err := steppedUp(manifest, s.connection,
+			core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "files:read"}}, subset)
+
+		refusal, ok := errors.AsType[APIError](err)
+		s.Require().True(ok, "union %v: %v", union, err)
+		s.Equal(ErrorTypeConflict, refusal.Type, union)
+		s.Equal(codeScopeSubsetOutdated, refusal.Code, union)
+		s.Equal(`the provider asked for scopes the app does not ask its users for ("channels:history"): `+
+			"add them with PUT /v1/agents/connectors/slack/scopes", refusal.Message, union)
+	}
+}
+
+// A union step-up whose inside part is not granted yet asks for the subset's scopes, as it does
+// when nothing is outside.
+func (s *SteppedUpSuite) TestAUnionStepUpPartlyOutsideTheSubsetAsksForTheSubset() {
+	manifest, subset := s.subsetted(true)
+
+	asked, err := steppedUp(manifest, s.connection,
+		core.Outcome{Kind: core.OutcomeScopeRequired, Scopes: []string{"channels:history", "chat:write"}}, subset)
+
+	s.Require().NoError(err)
+	s.Equal(subset, asked.Scopes.List)
 }
 
 // A union step-up keeps no granted scope outside the subset either: profile is granted but

@@ -614,7 +614,8 @@ func scopesOperation(connectorID string) string {
 //     (learn.microsoft.com/en-us/entra/identity-platform/claims-challenge).
 //
 // When the app asks for a subset, a step-up asks for no scope outside it. A provider that asked
-// only for scopes outside it gets no consent, since the app's users never agreed to be asked.
+// for scopes outside it gets a consent only for the scopes inside it that the connection does
+// not hold yet. With none left there is nothing a consent could add, so it gets no consent.
 func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnection, asked core.Outcome, subset []string) (core.ResolvedManifest, error) {
 	scopes := asked.Scopes
 	if manifest.Scopes.StepUpUnion {
@@ -622,10 +623,18 @@ func steppedUp(manifest core.ResolvedManifest, connection store.ConnectorConnect
 	}
 	if subset != nil {
 		outside := slices.DeleteFunc(slices.Clone(asked.Scopes), func(scope string) bool { return slices.Contains(subset, scope) })
-		if len(outside) > 0 && len(outside) == len(asked.Scopes) {
-			return core.ResolvedManifest{}, scopeSubsetOutdated(fmt.Sprintf(
-				"the provider asked for scopes the app does not ask its users for (%s): add them with %s",
-				quotedList(outside), scopesOperation(connection.ConnectorID)))
+		if len(outside) > 0 {
+			ungranted := slices.DeleteFunc(slices.Clone(asked.Scopes), func(scope string) bool {
+				return !slices.Contains(subset, scope) || manifest.Scopes.Meets(connection.GrantedScopes, scope)
+			})
+			if len(ungranted) == 0 {
+				return core.ResolvedManifest{}, scopeSubsetOutdated(fmt.Sprintf(
+					"the provider asked for scopes the app does not ask its users for (%s): add them with %s",
+					quotedList(outside), scopesOperation(connection.ConnectorID)))
+			}
+			if !manifest.Scopes.StepUpUnion {
+				scopes = ungranted
+			}
 		}
 		scopes = slices.DeleteFunc(slices.Clone(scopes), func(scope string) bool { return !slices.Contains(subset, scope) })
 	}
