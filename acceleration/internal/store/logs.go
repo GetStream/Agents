@@ -235,11 +235,8 @@ func mayHoldCredential(text string) bool {
 
 func holdsBoundedWord(text string, words []string) bool {
 	for i := range len(text) {
-		if i > 0 {
-			prev := text[i-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_' {
-				continue
-			}
+		if !isShapeBoundary(text, i) {
+			continue
 		}
 		c := text[i]
 		if c >= 'A' && c <= 'Z' {
@@ -252,6 +249,33 @@ func holdsBoundedWord(text string, words []string) bool {
 		}
 	}
 	return false
+}
+
+// isShapeBoundary mirrors shapeStart: start of string, non-identifier byte, percent-escape
+// (%3D), backslash letter escape (\n), or JSON unicode escape (\u0026).
+func isShapeBoundary(text string, i int) bool {
+	if i == 0 {
+		return true
+	}
+	prev := text[i-1]
+	if !((prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '_') {
+		return true
+	}
+	if i >= 3 && text[i-3] == '%' && isASCIIHex(text[i-2]) && isASCIIHex(text[i-1]) {
+		return true
+	}
+	if i >= 2 && text[i-2] == '\\' && prev >= 'a' && prev <= 'z' {
+		return true
+	}
+	if i >= 6 && text[i-6] == '\\' && text[i-5] == 'u' &&
+		isASCIIHex(text[i-4]) && isASCIIHex(text[i-3]) && isASCIIHex(text[i-2]) && isASCIIHex(text[i-1]) {
+		return true
+	}
+	return false
+}
+
+func isASCIIHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
 // holdsLegacyWord is true for a text one of the rules other than the shaped ones can match. The

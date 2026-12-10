@@ -178,3 +178,32 @@ func TestPoolDialScrubsExactAPIKeyFromUpgradeFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestSendScrubsBothResponseAndErrorWhenBothReturned(t *testing.T) {
+	rawKey := "9f8e7d6c5b4a3210fedcba9876543210abcdef12"
+	pool := New(rawKey)
+	resp, err := pool.Send(context.Background(), func(key string) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader("echo " + key)),
+		}, errors.New("redirect stopped with " + key)
+	})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), rawKey) {
+		t.Fatalf("expected raw key scrubbed from error, got %q", err.Error())
+	}
+	if resp == nil || resp.Body == nil {
+		t.Fatal("expected non-nil response")
+	}
+	defer resp.Body.Close()
+	body, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if strings.Contains(string(body), rawKey) || !strings.Contains(string(body), "[redacted]") {
+		t.Fatalf("expected response body scrubbed alongside error, got %q", string(body))
+	}
+}

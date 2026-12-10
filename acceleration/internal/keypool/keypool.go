@@ -681,6 +681,7 @@ func (p *Pool) sendTimes(ctx context.Context, attempts int, send func(key string
 		}
 		response, err := send(key)
 		if err != nil {
+			redactKeyFromResponse(response, key)
 			return response, redactKeyFromError(err, key)
 		}
 		if key == "" {

@@ -1550,6 +1550,9 @@ func TestMayHoldCredentialIgnoresMidWordSkAndFcSubstrings(t *testing.T) {
 		`{"err":"bad sk_0123456789ABCDEF0123456789abcdef"}`,
 		`token=fc-0123456789abcdefghij`,
 		`sk_car_abcdefghijkl`,
+		`https://a.example/?next=%3Dsk_0123456789ABCDEF0123456789abcdef`,
+		`{"msg":"line1\nsk_car_abcdefghijkl"}`,
+		`{"msg":"pair\u0026fc-0123456789abcdefghij"}`,
 	} {
 		require.True(t, mayHoldCredential(secret), "secret prefix at token boundary must trigger scan: %q", secret)
 		require.Contains(t, RedactLogText(secret), "[redacted]")
