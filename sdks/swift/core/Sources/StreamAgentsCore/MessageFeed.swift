@@ -49,6 +49,10 @@ final class MessageFeed {
         try await channel?.loadOlderMessages()
     }
 
+    /// Why the session's channel stopped following the conversation, until it follows it again.
+    /// The observer is told each time it changes.
+    var failure: AgentsError? { channel?.failure }
+
     /// Answers a tool call's question from the card that shows it. A call the router holds
     /// itself, such as a connector's that asks first, and a card the channel kept from before
     /// this session's socket opened, name a call the socket was never asked, so the answer

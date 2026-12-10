@@ -54,6 +54,10 @@ struct ChannelMessage: Sendable, Equatable {
     let isThreadReply: Bool
     /// Written by somebody shadow banned: Stream sends it, and Stream Chat's own client hides it.
     let isShadowed: Bool
+    /// When Stream last changed it, in nanoseconds since 1970: its `updated_at`, or its
+    /// `deleted_at` once deleted, since deleting it leaves `updated_at` as it was. Nil when it
+    /// carries neither.
+    let changedAt: Double?
     /// The message's custom data, such as the router's `ai_generated` and `generating`.
     let custom: [String: RawJSON]
     let attachments: [Attachment]
@@ -79,6 +83,7 @@ struct ChannelMessage: Sendable, Equatable {
         isDeleted = deletedAt || json["type"]?.stringValue == "deleted"
         isThreadReply = !(json["parent_id"]?.stringValue ?? "").isEmpty && json["show_in_channel"]?.boolValue != true
         isShadowed = json["shadowed"]?.boolValue == true
+        changedAt = [json["updated_at"]?.numberValue, json["deleted_at"]?.numberValue].compactMap { $0 }.max()
         custom = json["custom"]?.dictionaryValue ?? [:]
         attachments = (json["attachments"]?.arrayValue ?? []).compactMap { attachment in
             guard var fields = attachment.dictionaryValue else { return nil }

@@ -12,8 +12,10 @@ import StreamCore
 /// StreamCore's `DefaultRetryStrategy` between attempts, started over once a socket stayed open
 /// `Reconnection.steadyAfter`, and `Recovery` letting it go when the network goes or the app's
 /// time in the background runs out, holding attempts until either comes back. A token Stream
-/// says has expired is renewed once and tried again; any other refusal stops it, until a channel
-/// next asks for it.
+/// says has expired is renewed once and tried again; any other refusal stops it, and the channels
+/// following it hear why, until a channel next asks for it. The token is read from the backend
+/// for every attempt and request, so one `setUser` handed over since is what goes, and one Stream
+/// refused is never sent again.
 @MainActor
 final class ChatConnection {
     /// What a channel following the connection hears, in order.
@@ -22,14 +24,15 @@ final class ChatConnection {
         /// is the connection's, and what it missed meanwhile read.
         case connected(String)
         case event(ChatEvent)
+        /// Stream refused the connection for good: nothing more comes until a channel asks for it
+        /// again (`connected()`).
+        case failed(AgentsError)
     }
 
     let user: User
     private let backend: Backend
     private let socket: ChatSocket
     private let reconnection: Reconnection
-    /// The token the socket and every request go with, renewed when Stream says it expired.
-    private var token: String
     private var lifecycle = Lifecycle.idle
     private var subscribers: [UUID: AsyncStream<Signal>.Continuation] = [:]
     /// Waiting for the socket to open, as a channel does before it is watched, each until it is
@@ -40,6 +43,12 @@ final class ChatConnection {
     private var retries: (any RetryStrategy)?
     /// When the socket followed opened, as uptime.
     private var openedAt: TimeInterval = 0
+    /// How many channels follow each channel, by its id, so the last one to go stops watching it.
+    private var followers: [String: Int] = [:]
+    /// Each channel's stop-watching on its way, by its id, with the socket it stops, which a watch
+    /// of the same channel over that socket waits for: Stream taking the stop after the watch
+    /// would leave the channel unwatched.
+    private var unwatching: [String: (id: UUID, connectionID: String, task: Task<Void, Never>)] = [:]
 
     private enum Lifecycle {
         case idle
@@ -58,7 +67,6 @@ final class ChatConnection {
     ) {
         self.backend = backend
         user = credentials.user
-        token = credentials.token
         self.reconnection = reconnection
         var components = URLComponents(url: backend.chatURL, resolvingAgainstBaseURL: false)!
         components.scheme = components.scheme == "http" ? "ws" : "wss"
@@ -92,6 +100,7 @@ final class ChatConnection {
         default: break
         }
         subscribers.values.forEach { $0.finish() }
+        unwatching.values.forEach { $0.task.cancel() }
         Task { [socket] in await socket.close() }
     }
 
@@ -149,13 +158,57 @@ final class ChatConnection {
         subscribers.removeValue(forKey: id)?.finish()
     }
 
+    /// Says again to the channel following as `subscriber` that socket `connectionID` is open, if
+    /// it still is, as a channel asks once it waited to be watched again after Stream failed it.
+    func remind(_ subscriber: UUID, of connectionID: String) {
+        guard self.connectionID == connectionID else { return }
+        subscribers[subscriber]?.yield(.connected(connectionID))
+    }
+
+    /// A channel follows `cid` from here on.
+    func join(_ cid: ChannelID) {
+        followers[cid.rawValue, default: 0] += 1
+    }
+
+    /// A channel following `cid` went. Once none does, Stream is told to stop sending its events
+    /// over the socket open now: once, at best, since a socket that closes watches nothing.
+    func leave(_ cid: ChannelID) {
+        let key = cid.rawValue
+        let left = (followers[key] ?? 0) - 1
+        followers[key] = left > 0 ? left : nil
+        guard left <= 0, let connectionID else { return }
+        let id = UUID()
+        let before = unwatching[key]?.task
+        let stop = Task { [weak self] in
+            await before?.value
+            _ = try? await self?.post(cid, "stop-watching", [:], connectionID: connectionID)
+            if self?.unwatching[key]?.id == id {
+                self?.unwatching[key] = nil
+            }
+        }
+        unwatching[key] = (id, connectionID, stop)
+    }
+
     /// Asks for channel `cid` (`POST /api/v2/chat/channels/{type}/{id}/query`), with `body` and,
     /// to watch it, the connection it is watched over. A token Stream says has expired is
     /// renewed, and the query asked once more.
     func query(_ cid: ChannelID, _ body: [String: RawJSON], connectionID: String? = nil) async throws -> [ChannelMessage] {
+        if let connectionID, let stopping = unwatching[cid.rawValue], stopping.connectionID == connectionID {
+            // Watched only once Stream took the stop of a channel that went before.
+            await stopping.task.value
+        }
+        return try ChannelMessage.page(try await post(cid, "query", body, connectionID: connectionID))
+    }
+
+    /// Sends `body` to channel `cid`'s `action` (`POST /api/v2/chat/channels/{type}/{id}/{action}`),
+    /// with the connection it is for, and answers what Stream answered. A token Stream says has
+    /// expired is renewed, and the request sent once more.
+    private func post(
+        _ cid: ChannelID, _ action: String, _ body: [String: RawJSON], connectionID: String?
+    ) async throws -> Data {
         var components = URLComponents(url: backend.chatURL, resolvingAgainstBaseURL: false)!
         components.percentEncodedPath +=
-            "/api/v2/chat/channels/\(Self.segment(cid.type))/\(Self.segment(cid.id))/query"
+            "/api/v2/chat/channels/\(Self.segment(cid.type))/\(Self.segment(cid.id))/\(action)"
         components.queryItems =
             [URLQueryItem(name: "api_key", value: backend.apiKey)]
             + (connectionID.map { [URLQueryItem(name: "connection_id", value: $0)] } ?? [])
@@ -167,7 +220,7 @@ final class ChatConnection {
         request.setValue(Backend.client, forHTTPHeaderField: "X-Stream-Client")
         var renewed = false
         while true {
-            let sent = token
+            let sent = try await currentToken()
             request.setValue(sent, forHTTPHeaderField: "Authorization")
             let data: Data
             let response: URLResponse
@@ -182,7 +235,7 @@ final class ChatConnection {
                 throw AgentsError.unreadable("Stream Chat did not answer over HTTP")
             }
             if (200..<300).contains(response.statusCode) {
-                return try ChannelMessage.page(data)
+                return data
             }
             let fields = (try? JSONDecoder().decode([String: RawJSON].self, from: data.prefix(maximumFailureBody))) ?? [:]
             let failure =
@@ -191,9 +244,9 @@ final class ChatConnection {
                     streamChat: fields, status: response.statusCode,
                     requestID: response.value(forHTTPHeaderField: "X-Request-Id") ?? "")
                 : HTTPFailure(response, body: data.prefix(maximumFailureBody))
+            refused(failure, sent)
             guard failure.code == HTTPFailure.expiredToken, !renewed else { throw AgentsError.http(failure) }
             renewed = true
-            try await renew(after: sent)
         }
     }
 
@@ -207,6 +260,9 @@ final class ChatConnection {
         lifecycle = .disconnected
         recovery?.stop()
         recovery = nil
+        unwatching.values.forEach { $0.task.cancel() }
+        unwatching = [:]
+        followers = [:]
         settle(.failure(Self.disconnected))
         for subscriber in subscribers.values {
             subscriber.finish()
@@ -232,23 +288,28 @@ final class ChatConnection {
         lifecycle = .connecting(attempt: attempt)
         var renewed = false
         while true {
-            let sent = token
+            var sent: String?
             do {
-                let opened = try await socket.open(auth: authFrame())
+                let token = try await currentToken()
+                sent = token
+                // Disconnected while the app gave it: nothing is opened for a connection that is
+                // over.
                 guard isCurrent(attempt) else { throw Self.disconnected }
+                let opened = try await socket.open(auth: authFrame(token))
+                guard isCurrent(attempt) else {
+                    await socket.close(opened.opening)
+                    throw Self.disconnected
+                }
                 follow(opened, attempt)
                 return opened.connectionID
-            } catch AgentsError.http(let failure)
-                where failure.code == HTTPFailure.expiredToken && !renewed && isCurrent(attempt)
-            {
-                renewed = true
-                do {
-                    try await renew(after: sent)
-                } catch {
-                    fail(attempt, error)
-                    throw error
-                }
             } catch {
+                if case AgentsError.http(let failure) = error, failure.isRefusal, let sent, isCurrent(attempt) {
+                    refused(failure, sent)
+                    if failure.code == HTTPFailure.expiredToken, !renewed {
+                        renewed = true
+                        continue
+                    }
+                }
                 fail(attempt, error)
                 throw error
             }
@@ -257,7 +318,7 @@ final class ChatConnection {
 
     /// The first frame of every socket: the token and who the user is. What Stream Chat's own
     /// client sends, `user_details` upserting the user as it connects.
-    private func authFrame() throws -> Data {
+    private func authFrame(_ token: String) throws -> Data {
         try JSONEncoder().encode(
             WSAuthMessageRequest(
                 products: ["chat"], token: token,
@@ -265,16 +326,22 @@ final class ChatConnection {
                     id: user.id, image: user.imageURL?.absoluteString, name: user.originalName)))
     }
 
-    /// Takes a fresh token after `refused` expired: the one the backend holds when it was renewed
-    /// since, as by a request to the router, or else a new one from the app's provider.
-    private func renew(after refused: String) async throws {
-        guard token == refused else { return }
-        _ = backend.identity.expire(refused, sentFor: user.id)
+    /// The token to go as the user with: the one the backend holds, or else a new one from the
+    /// app's provider. Throws once the user is no longer the one set.
+    private func currentToken() async throws -> String {
         let credentials = try await backend.streamCredentials()
         guard credentials.user.id == user.id else {
             throw AgentsError.configuration("\(user.id) signed out, so their Stream Chat connection is over")
         }
-        token = credentials.token
+        return credentials.token
+    }
+
+    /// Stream refused `token`. One it refused as a token (a 401) is let go, so the next attempt,
+    /// or the next channel to ask, asks the app for another rather than sending it again. One
+    /// fetched since is kept.
+    private func refused(_ failure: HTTPFailure, _ token: String) {
+        guard failure.status == 401 else { return }
+        _ = backend.identity.expire(token, sentFor: user.id)
     }
 
     /// Hands every channel what the socket of `attempt` carries, and opens it again if it drops.
@@ -334,29 +401,34 @@ final class ChatConnection {
     /// it opened, Stream refused it for good, or the connection was disconnected. An expired token
     /// is renewed and tried once more; anything else is tried again after a wait.
     private func reopen(_ attempt: UUID, renewed: inout Bool) async -> Bool {
-        let sent = token
+        var sent: String?
         do {
-            let opened = try await socket.open(auth: authFrame())
+            let token = try await currentToken()
+            sent = token
             guard isCurrent(attempt) else { return true }
+            let opened = try await socket.open(auth: authFrame(token))
+            guard isCurrent(attempt) else {
+                await socket.close(opened.opening)
+                return true
+            }
             follow(opened, attempt)
+            return true
+        } catch AgentsError.configuration(let problem) {
+            // Nobody to act for any more: no attempt would get through.
+            fail(attempt, AgentsError.configuration(problem))
             return true
         } catch AgentsError.http(let failure) where failure.isRefusal {
             guard isCurrent(attempt) else { return true }
+            if let sent {
+                refused(failure, sent)
+            }
             guard failure.code == HTTPFailure.expiredToken, !renewed else {
                 fail(attempt, AgentsError.http(failure))
                 return true
             }
-            do {
-                try await renew(after: sent)
-                // Only once renewed: a token the app could not give is asked for again next time.
-                renewed = true
-            } catch AgentsError.configuration(let problem) {
-                // Nobody to act for any more: no attempt would get through.
-                fail(attempt, AgentsError.configuration(problem))
-                return true
-            } catch {
-                // The app could not give a token, such as with no network: tried again.
-            }
+            // Tried once more, with the token the app gives next. One it could not give, as with
+            // no network, is asked for again on the attempt after.
+            renewed = true
             return !isCurrent(attempt)
         } catch {
             return !isCurrent(attempt)
@@ -369,6 +441,7 @@ final class ChatConnection {
         let failure = AgentsError(reporting: error) ?? Self.disconnected
         lifecycle = .failed(failure)
         settle(.failure(failure))
+        broadcast(.failed(failure))
     }
 
     private func settle(_ result: Result<String, any Error>) {

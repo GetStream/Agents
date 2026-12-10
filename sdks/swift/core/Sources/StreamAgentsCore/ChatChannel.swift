@@ -11,6 +11,10 @@ struct ChannelState: Sendable {
     private(set) var hasLoadedAllPrevious = false
     /// Each reply's thinking in full, from its live updates. A stored step keeps only its opening.
     private(set) var reasoning = LiveReasoning()
+    /// When Stream last changed each message the last watch read, by its id, until an event
+    /// replaces it: an event older than that came while the channel was read, and is already in
+    /// what was read.
+    private var read: [String: Double] = [:]
 
     /// Takes in the channel's newest messages, `page`, asked for `limit` at a time, as a channel
     /// reads them each time it is watched. What was loaded before them is kept when the page
@@ -20,6 +24,7 @@ struct ChannelState: Sendable {
     /// over from it. A page shorter than `limit` is the whole channel.
     mutating func load(latest page: [ChannelMessage], limit: Int) {
         let shown = page.filter { !$0.isThreadReply }
+        read = Dictionary(shown.compactMap { message in message.changedAt.map { (message.id, $0) } }) { _, last in last }
         if page.count < limit {
             messages = shown
             hasLoadedAllPrevious = true
@@ -46,11 +51,16 @@ struct ChannelState: Sendable {
     mutating func clear() {
         messages = []
         hasLoadedAllPrevious = false
+        read = [:]
     }
 
     /// Takes in one of the channel's events, saying whether what it shows changed. A new
     /// message joins the end; an update replaces the message, and carries the next window of a
-    /// reply's thinking; a message deleted for good goes, and one marked deleted is replaced.
+    /// reply's thinking; a message deleted for good goes, and one marked deleted is replaced. A
+    /// message older than what the last watch read of it, as an update that came while the
+    /// channel was read and is already in what was read, does not replace it. After the first
+    /// that does, events replace it in the order they come, which is Stream's, whatever their
+    /// timestamps say.
     mutating func apply(_ event: ChatEvent) -> Bool {
         guard let message = event.message else { return false }
         let held = messages.firstIndex { $0.id == message.id }
@@ -58,6 +68,7 @@ struct ChannelState: Sendable {
         case "message.new":
             guard !message.isThreadReply else { return false }
             if let held {
+                guard !isOlderThanRead(message) else { return false }
                 messages[held] = message
             } else {
                 messages.append(message)
@@ -68,11 +79,12 @@ struct ChannelState: Sendable {
             // carries its own window of the reply's thinking.
             let before = reasoning
             reasoning.read(message.custom, of: message.id)
-            guard let held else { return reasoning != before }
+            guard let held, !isOlderThanRead(message) else { return reasoning != before }
             messages[held] = message
             return true
         case "message.deleted":
             guard let held else { return false }
+            read[message.id] = nil
             if event.isHardDelete {
                 messages.remove(at: held)
             } else {
@@ -83,6 +95,15 @@ struct ChannelState: Sendable {
             return false
         }
     }
+
+    /// Whether Stream changed `message` before the last watch read it. One that is not replaces
+    /// what was read, so the next event is taken as it comes. One that does not say when is not.
+    private mutating func isOlderThanRead(_ message: ChannelMessage) -> Bool {
+        guard let since = read[message.id] else { return false }
+        if let changed = message.changedAt, changed < since { return true }
+        read[message.id] = nil
+        return false
+    }
 }
 
 /// A Stream Chat channel watched over the user's `ChatConnection`: its newest messages, older ones
@@ -91,31 +112,45 @@ struct ChannelState: Sendable {
 /// One sequential read: what the connection says while the channel waits on Stream queues behind
 /// it, so an update that arrives while a query is answered is applied after what the query says.
 /// Each time the connection's socket opens again, the channel is watched with it and its newest
-/// messages read again.
+/// messages read again. When Stream fails that, the channel waits to ask again without holding up
+/// the read: a socket that opens meanwhile is watched at once. The last channel following a
+/// channel to go stops watching it (`ChatConnection.leave`).
 @MainActor
 final class ChatChannel {
     let cid: ChannelID
     private let connection: ChatConnection
     private(set) var state = ChannelState()
-    /// Told each time `state` changes.
+    /// Why the channel stopped following Stream, until it is watched again: the connection was
+    /// refused for good, or Stream refused to watch the channel.
+    private(set) var failure: AgentsError?
+    /// Told each time `state` or `failure` changes.
     var changed: () -> Void = {}
     /// The socket the channel is watched over.
     private var watched = ""
     private var subscription: UUID?
     private var pump: Task<Void, Never>?
+    /// The waits before asking Stream again to watch the channel, started over once it is.
+    private var retries: any RetryStrategy
+    /// Waiting to ask again, which a socket that opens meanwhile cuts short.
+    private var reminder: Task<Void, Never>?
 
     /// How many messages a page holds, as Stream Chat's own channel loads them.
     static let pageSize = 25
 
-    init(_ cid: ChannelID, on connection: ChatConnection) {
+    init(_ cid: ChannelID, on connection: ChatConnection, retries: any RetryStrategy = DefaultRetryStrategy()) {
         self.cid = cid
         self.connection = connection
+        self.retries = retries
     }
 
     deinit {
         pump?.cancel()
+        reminder?.cancel()
         if let subscription {
-            Task { @MainActor [connection] in connection.unsubscribe(subscription) }
+            Task { @MainActor [connection, cid] in
+                connection.unsubscribe(subscription)
+                connection.leave(cid)
+            }
         }
     }
 
@@ -124,22 +159,20 @@ final class ChatChannel {
     func start() async throws {
         let (subscription, signals) = connection.subscribe()
         self.subscription = subscription
+        connection.join(cid)
         do {
             try await watch(try await connection.connected())
         } catch {
             connection.unsubscribe(subscription)
+            connection.leave(cid)
             self.subscription = nil
             throw error
         }
         pump = Task { [weak self] in
             for await signal in signals {
-                // Weakly, and only while a signal is handled, so a channel nobody holds stops, even
-                // while it waits to ask Stream again.
-                guard let socket = self?.handle(signal) else { continue }
-                var retries = DefaultRetryStrategy()
-                while let wait = await self?.watch(again: socket, &retries) {
-                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
-                }
+                // Weakly, and only while a signal is handled, so a channel nobody holds stops.
+                guard let self else { return }
+                await self.take(signal)
             }
         }
     }
@@ -158,38 +191,52 @@ final class ChatChannel {
         }
     }
 
-    /// Takes in what the connection says, answering the socket the channel is to be watched with
-    /// again, if it is: one that opened since, or the same one after the channel was truncated.
-    private func handle(_ signal: ChatConnection.Signal) -> String? {
+    /// Takes in what the connection says: an event is applied, and the channel is watched again
+    /// over a socket that opened since, or the same one after the channel was truncated.
+    private func take(_ signal: ChatConnection.Signal) async {
         switch signal {
         case .connected(let id):
-            return id == watched ? nil : id
+            guard id != watched else { return }
+            await rewatch(id)
         case .event(let event):
-            guard event.cid == cid.rawValue else { return nil }
+            guard event.cid == cid.rawValue else { return }
             if event.type == "channel.truncated" {
                 state.clear()
                 changed()
-                return watched
-            }
-            if state.apply(event) {
+                // Not watched as it is now until it is read again, over the socket open now: one
+                // truncated again while it waits to be read is read then too.
+                watched = ""
+                await rewatch(connection.connectionID ?? "")
+            } else if state.apply(event) {
                 changed()
             }
-            return nil
+        case .failed(let failure):
+            self.failure = failure
+            changed()
         }
     }
 
-    /// Watches the channel with the socket `id` and reads its newest messages, as `watch`,
-    /// answering how long to wait before asking again when Stream failed it, or nil once it is
-    /// watched, the socket is gone, or Stream refused it for good.
-    private func watch(again id: String, _ retries: inout DefaultRetryStrategy) async -> TimeInterval? {
-        guard connection.connectionID == id else { return nil }
+    /// Watches the channel with the socket `id` and reads its newest messages, as `watch`, unless
+    /// the socket is gone. Failed, it is asked again after a wait, which the connection ends by
+    /// saying the socket is open (`ChatConnection.remind`); refused for good, it says why.
+    private func rewatch(_ id: String) async {
+        reminder?.cancel()
+        reminder = nil
+        guard connection.connectionID == id else { return }
         do {
             try await watch(id)
-            return nil
-        } catch AgentsError.http(let failure) where failure.isRefusal {
-            return nil
+            retries.resetConsecutiveFailures()
+        } catch AgentsError.http(let refusal) where refusal.isRefusal {
+            failure = .http(refusal)
+            changed()
         } catch {
-            return connection.connectionID == id ? retries.getDelayAfterTheFailure() : nil
+            guard connection.connectionID == id, let subscription else { return }
+            let wait = retries.getDelayAfterTheFailure()
+            reminder = Task { [connection] in
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                connection.remind(subscription, of: id)
+            }
         }
     }
 
@@ -200,6 +247,7 @@ final class ChatChannel {
             ["watch": true, "state": true, "presence": false, "messages": ["limit": .number(Double(Self.pageSize))]],
             connectionID: id)
         watched = id
+        failure = nil
         state.load(latest: page, limit: Self.pageSize)
         changed()
     }

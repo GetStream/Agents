@@ -107,11 +107,20 @@ actor ChatSocket {
     }
 
     /// Closes the socket, ending its stream as a close asked for rather than a failure. Safe to
-    /// call more than once.
+    /// call more than once. An `open` still waiting on Stream throws, rather than going on with
+    /// a socket closed under it.
     func close() {
+        openings += 1
         end(nil)
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
+    }
+
+    /// Closes the socket if it is still the one `opening` opened, for an opening nobody wants any
+    /// more. One since replaced or closed is left alone.
+    func close(_ opening: Int) {
+        guard opening == openings else { return }
+        close()
     }
 
     /// Lets the socket of `opening` go as a connection that was lost: its stream ends with

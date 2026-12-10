@@ -226,6 +226,44 @@ import os
         #expect(state.reasoning[message: "probe-d4d47371", step: "r1"] == "Looking up the order")
         #expect(state.messages.isEmpty, "an update for a message not held does not add it")
     }
+
+    /// A message older than what the watch read of it, as an update that came while the channel
+    /// was read and is already in what was read, does not undo it, nor bring back one deleted
+    /// since. A newer one replaces it, and from then on events replace it in the order they come,
+    /// which is Stream's, whatever their timestamps say.
+    @Test func aMessageOlderThanWhatTheWatchReadDoesNotUndoIt() throws {
+        var state = ChannelState()
+        state.load(
+            latest: [
+                Wire.message("reply", text: "Order 1042 shipped", custom: ["generating": false], updated: 1_796_861_005_000_000_000),
+                Wire.message("gone", deleted: true, updated: 1_796_861_004_000_000_000),
+            ].compactMap { $0.dictionaryValue.flatMap(ChannelMessage.init) },
+            limit: 25)
+
+        let stale = try [
+            Wire.event(
+                "message.updated",
+                Wire.message("reply", text: "Order", custom: ["generating": true], updated: 1_796_861_004_900_000_000)),
+            Wire.event("message.new", Wire.message("reply", updated: 1_796_861_004_800_000_000)),
+            Wire.event("message.updated", Wire.message("gone", text: "back", updated: 1_796_861_005_000_000_000)),
+        ].map { state.apply(try Wire.read($0)) }
+
+        #expect(stale == [false, false, false])
+        #expect(state.messages.map(\.text) == ["Order 1042 shipped", ""])
+        #expect(state.messages.map(\.isDeleted) == [false, true])
+
+        let newer = try Wire.read(
+            Wire.event("message.updated", Wire.message("reply", text: "Order 1042 arrived", updated: 1_796_861_006_000_000_000)))
+        let applied = state.apply(newer)
+        #expect(applied)
+        #expect(state.messages.first?.text == "Order 1042 arrived")
+
+        let next = try Wire.read(
+            Wire.event("message.updated", Wire.message("reply", text: "Order 1042 arrived today", updated: 1_796_861_005_500_000_000)))
+        let appliedNext = state.apply(next)
+        #expect(appliedNext)
+        #expect(state.messages.first?.text == "Order 1042 arrived today")
+    }
 }
 
 @MainActor
@@ -303,7 +341,8 @@ import os
     }
 
     /// The app could not give a fresh token, as with no network: the expired one is not taken
-    /// for a token refused for good, and a fresh one is asked for on the next attempt.
+    /// for a token refused for good, nor sent again, and a fresh one is asked for on the next
+    /// attempt.
     @Test func aTokenTheAppCouldNotRenewIsAskedForAgainOnTheNextAttempt() async throws {
         let server = try ChatServer()
         let backend = try await Wire.backend(server, failing: [2])
@@ -314,7 +353,7 @@ import os
         server.drop()
 
         try await waitUntil { connection.connectionID.map { $0 != "conn-1" } ?? false }
-        #expect(server.auths.map { $0["token"] } == ["token-1", "token-1", "token-1", "token-3"])
+        #expect(server.auths.map { $0["token"] } == ["token-1", "token-1", "token-3"])
         #expect(connection.failure == nil)
     }
 
@@ -389,6 +428,77 @@ import os
         }
         #expect(failure.code == "43")
         #expect(server.auths.map { $0["token"] } == ["token-1"])
+    }
+
+    /// A token Stream refused for good is never sent again: a connection it left failed opens
+    /// again with the token the app gives next, whether asked for one or handed one by `setUser`
+    /// for the same user.
+    @Test func aConnectionRefusedForGoodOpensAgainWithTheTokenTheAppGivesNext() async throws {
+        let server = try ChatServer()
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+
+        server.revoke("token-1")
+        server.drop()
+        try await waitUntil { connection.failure != nil }
+        #expect(try await connection.connected() == "conn-3")
+        #expect(server.auths.last?["token"] == "token-2")
+
+        server.revoke("token-2")
+        server.drop()
+        try await waitUntil { connection.failure != nil }
+        backend.identity.set(User(id: "jlahey", name: "Jim")) { "token-fresh" }
+        #expect(try await connection.connected() == "conn-5")
+        #expect(server.auths.last?["token"] == "token-fresh")
+    }
+
+    /// A connection disconnected while the app gives it a token opens nothing once it has one: a
+    /// socket opened then would go on reading, and checking Stream's health, for nobody.
+    @Test func aConnectionDisconnectedWhileTheAppGivesATokenOpensNoSocket() async throws {
+        let server = try ChatServer()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let asked = OSAllocatedUnfairLock(initialState: false)
+        let backend = try await Wire.backend(server) { ask in
+            guard ask == 2 else { return }
+            asked.withLock { $0 = true }
+            for await _ in released { break }
+        }
+        let connection = try await Wire.connect(backend)
+        server.revoke("token-1")
+        server.drop()
+        try await waitUntil { connection.failure != nil }
+        let reopening = Task { try await connection.connected() }
+        try await waitUntil { asked.withLock { $0 } }
+
+        await connection.disconnect()
+        let upgrades = server.upgrades.count
+        release.yield()
+
+        await #expect(throws: AgentsError.self) { try await reopening.value }
+        #expect(server.upgrades.count == upgrades)
+    }
+
+    /// A socket closed while Stream has not answered its upgrade says it was closed, rather than
+    /// reading as the network failing, and goes no further.
+    @Test func aSocketClosedWhileItsUpgradeIsAnsweredSaysItWasClosed() async throws {
+        let server = try ChatServer(holdsUpgrades: true)
+        var address = try #require(URLComponents(url: try await server.url(), resolvingAgainstBaseURL: false))
+        address.scheme = "ws"
+        address.path = "/api/v2/connect"
+        let socket = ChatSocket(url: try #require(address.url), headers: [:], urlSession: Backend(apiKey: "key").urlSession)
+        let opening = Task { try await socket.open(auth: Data("{}".utf8)) }
+        try await waitUntil { server.upgrades.count == 1 }
+
+        await socket.close()
+
+        let thrown = await #expect(throws: AgentsError.self) { try await opening.value }
+        guard case .socketClosed(let code, _)? = thrown else {
+            Issue.record("\(String(describing: thrown)) is not the close")
+            return
+        }
+        #expect(code == 1000)
+        #expect(server.auths.isEmpty)
     }
 
     @Test func disconnectingClosesTheSocketAndEndsWhatFollowsIt() async throws {
@@ -549,6 +659,160 @@ import os
         try await waitUntil { released == nil }
     }
 
+    /// A channel waiting to ask Stream again, after Stream failed to watch it, is watched at once
+    /// over a socket that opens meanwhile, rather than once the wait is over.
+    @Test func aSocketThatOpensWhileTheChannelWaitsToAskAgainIsWatchedAtOnce() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        let waits = Waits([0, 60])
+        let channel = ChatChannel(try ChannelID("messaging:c1"), on: connection, retries: waits)
+        try await channel.start()
+        server.answerQueries { _ in (500, #"{"StatusCode":500,"code":-1,"message":"something went wrong"}"#, 0) }
+
+        server.drop()
+        try await waitUntil { waits.given.withLock { $0 } == [0, 60] }
+        server.page = [Wire.message("m1"), Wire.message("m2")]
+        server.answerQueries { [weak server] _ in (201, Wire.page(server?.page ?? []), 0) }
+        server.drop()
+
+        try await waitUntil { channel.state.messages.map(\.id) == ["m1", "m2"] }
+        #expect(server.requests.last?.query["connection_id"] == "conn-3")
+    }
+
+    /// A channel truncated again while it waits to be read again, after Stream failed that, is
+    /// read again then, rather than once the wait is over.
+    @Test func aChannelTruncatedAgainWhileItWaitsToBeReadIsReadThen() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        let waits = Waits([60])
+        let channel = ChatChannel(try ChannelID("messaging:c1"), on: connection, retries: waits)
+        try await channel.start()
+        server.answerQueries { _ in (500, #"{"StatusCode":500,"code":-1,"message":"something went wrong"}"#, 0) }
+
+        server.send(Wire.json(["type": "channel.truncated", "cid": "messaging:c1"]))
+        try await waitUntil { waits.given.withLock { $0 } == [60] }
+        server.page = [Wire.message("m2")]
+        server.answerQueries { [weak server] _ in (201, Wire.page(server?.page ?? []), 0) }
+        server.send(Wire.json(["type": "channel.truncated", "cid": "messaging:c1"]))
+
+        try await waitUntil { channel.state.messages.map(\.id) == ["m2"] }
+    }
+
+    /// A channel opened again over a socket that opened since does not wait for the stop sent
+    /// over the socket before, which cannot touch its watch.
+    @Test func aChannelOpenedAgainOverANewSocketDoesNotWaitForTheOldOnesStop() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        server.answerQueries { [weak server] request in
+            (201, Wire.page(server?.page ?? []), request.path.hasSuffix("/stop-watching") ? 3 : 0)
+        }
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        var left: ChatChannel? = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        try await left?.start()
+        left = nil
+        try await waitUntil { server.requests.contains { $0.path.hasSuffix("/stop-watching") } }
+        server.drop()
+        try await waitUntil { connection.connectionID == "conn-2" }
+
+        let reopened = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        try await reopened.start()
+
+        #expect(!server.answered.contains { $0.path.hasSuffix("/stop-watching") })
+        #expect(server.watching("conn-2") == ["messaging:c1"])
+    }
+
+    /// The last channel following a channel to go stops watching it, so Stream stops sending its
+    /// events over the socket. One another channel still follows stays watched.
+    @Test func theLastChannelFollowingAChannelToGoStopsWatchingIt() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        var first: ChatChannel? = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        var second: ChatChannel? = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        var other: ChatChannel? = ChatChannel(try ChannelID("messaging:c2"), on: connection)
+        try await first?.start()
+        try await second?.start()
+        try await other?.start()
+        #expect(server.watching("conn-1") == ["messaging:c1", "messaging:c2"])
+
+        first = nil
+        other = nil
+        try await waitUntil { server.watching("conn-1") == ["messaging:c1"] }
+        second = nil
+        try await waitUntil { server.watching("conn-1").isEmpty }
+
+        let stops = server.requests.filter { $0.path.hasSuffix("/stop-watching") }
+        #expect(stops.map(\.path).sorted() == ["/api/v2/chat/channels/messaging/c1/stop-watching", "/api/v2/chat/channels/messaging/c2/stop-watching"])
+        #expect(stops.allSatisfy { $0.query == ["api_key": "key", "connection_id": "conn-1"] })
+        #expect(stops.allSatisfy { $0.headers["authorization"] == "token-1" })
+    }
+
+    /// A channel opened again while the stop of one that went is on its way is watched only once
+    /// Stream took the stop, which taken after the watch would leave it unwatched.
+    @Test func aChannelOpenedAgainIsWatchedOnceTheStopBeforeItWasTaken() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        server.answerQueries { [weak server] request in
+            (201, Wire.page(server?.page ?? []), request.path.hasSuffix("/stop-watching") ? 0.5 : 0)
+        }
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        var left: ChatChannel? = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        try await left?.start()
+        left = nil
+        try await waitUntil { server.requests.contains { $0.path.hasSuffix("/stop-watching") } }
+
+        let reopened = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        try await reopened.start()
+
+        try await waitUntil { server.answered.contains { $0.path.hasSuffix("/stop-watching") } }
+        #expect(server.watching("conn-1") == ["messaging:c1"])
+        #expect(reopened.state.messages.map(\.id) == ["m1"])
+    }
+
+    /// A channel says why it stopped following Stream: its connection was refused for good, or
+    /// Stream refused to watch it again. It follows again, and says nothing, once the connection
+    /// opens again for another channel.
+    @Test func aChannelSaysWhyItStoppedFollowingAndFollowsAgainOnceItCan() async throws {
+        let server = try ChatServer(page: [Wire.message("m1")])
+        let backend = try await Wire.backend(server)
+        let connection = try await Wire.connect(backend)
+        defer { Task { await connection.disconnect() } }
+        let channel = ChatChannel(try ChannelID("messaging:c1"), on: connection)
+        try await channel.start()
+
+        server.revoke("token-1")
+        server.drop()
+        try await waitUntil { channel.failure != nil }
+        guard case .http(let refused)? = channel.failure else {
+            Issue.record("\(String(describing: channel.failure)) is not Stream's refusal")
+            return
+        }
+        #expect(refused.code == "43")
+
+        server.page = [Wire.message("m1"), Wire.message("m2")]
+        let other = ChatChannel(try ChannelID("messaging:c2"), on: connection)
+        try await other.start()
+        try await waitUntil { channel.failure == nil && channel.state.messages.map(\.id) == ["m1", "m2"] }
+
+        server.answerQueries { _ in
+            (403, #"{"StatusCode":403,"code":17,"message":"ReadChannel is not allowed"}"#, 0)
+        }
+        server.drop()
+        try await waitUntil { channel.failure != nil }
+        guard case .http(let forbidden)? = channel.failure else {
+            Issue.record("\(String(describing: channel.failure)) is not Stream's refusal")
+            return
+        }
+        #expect(forbidden.status == 403)
+    }
+
     @Test func olderMessagesAreAskedForBeforeTheOldestHeld() async throws {
         let newest = (26...50).map { Wire.message("m\($0)") }
         let server = try ChatServer(page: newest)
@@ -626,6 +890,39 @@ import os
         backend.setUser(User(id: "jane"), token: "token-jane")
         try await waitUntil { server.hungUp == 1 }
     }
+
+    /// A conversation whose chat Stream refused for good shows as failed rather than standing
+    /// still, and `retry()` opens it again, with the token the app gives next.
+    @Test func aChatStreamRefusedForGoodShowsAsFailedAndRetryOpensItAgain() async throws {
+        let server = try ChatServer(page: [Wire.message("question", text: "Where is my order?", author: "jlahey")])
+        let backend = try await Wire.backend(server)
+        let session = AgentSession(
+            backend: backend,
+            session: Session(
+                .init(
+                    agentId: "a1", callId: "", callType: "default", conversationId: "messaging:c1",
+                    createdAt: Date(timeIntervalSince1970: 0), id: "s1", modality: .text, projectId: "p1",
+                    state: .live, userId: "vision-agent")),
+            tools: [], watched: false)
+        let state = AgentSessionState.fromSession(session)
+        defer {
+            Task {
+                await state.close()
+                await backend.disconnectStream()
+            }
+        }
+        try await waitUntil { state.connection == .ready && state.messages.map(\.id) == ["question"] }
+
+        server.revoke("token-1")
+        server.drop()
+        try await waitUntil { state.connection.failedDetails != nil }
+
+        state.retry()
+        try await waitUntil { state.connection == .ready }
+        server.send(Wire.event("message.new", Wire.message("answer", text: "It shipped.")))
+        try await waitUntil { state.messages.map(\.id) == ["question", "answer"] }
+        #expect(server.auths.last?["token"] == "token-2")
+    }
 }
 
 /// How the tests write what Stream Chat sends, in the shape its v2 API sends it.
@@ -633,7 +930,8 @@ enum Wire {
     /// A message as Stream writes it, custom data and each attachment's under `custom`.
     static func message(
         _ id: String, text: String = "", author: String = "vision-agent", custom: [String: RawJSON] = [:],
-        attachments: [RawJSON] = [], parent: String? = nil, deleted: Bool = false, shadowed: Bool = false
+        attachments: [RawJSON] = [], parent: String? = nil, deleted: Bool = false, shadowed: Bool = false,
+        updated: Double? = nil
     ) -> RawJSON {
         var message: [String: RawJSON] = [
             "id": .string(id), "text": .string(text), "type": deleted ? "deleted" : "regular",
@@ -642,6 +940,7 @@ enum Wire {
         ]
         if let parent { message["parent_id"] = .string(parent) }
         if deleted { message["deleted_at"] = 1_796_861_010_916_609_000 }
+        if let updated { message["updated_at"] = .number(updated) }
         return .dictionary(message)
     }
 
@@ -673,13 +972,17 @@ enum Wire {
     }
 
     /// A backend acting for jlahey on `server`, whose tokens count up from `token-1` each time
-    /// one is asked for. The asks numbered in `failing` fail, as an app with no network does.
-    static func backend(_ server: ChatServer, failing: Set<Int> = []) async throws -> Backend {
+    /// one is asked for. The asks numbered in `failing` fail, as an app with no network does, and
+    /// each ask waits for `asking`, handed its number, before it is answered.
+    static func backend(
+        _ server: ChatServer, failing: Set<Int> = [], asking: @escaping @Sendable (Int) async -> Void = { _ in }
+    ) async throws -> Backend {
         var backend = Backend(apiKey: "key")
         backend.chatURL = try await server.url()
         let minted = OSAllocatedUnfairLock(initialState: 0)
         backend.identity.set(User(id: "jlahey", name: "Jim")) {
             let ask = minted.withLock { $0 += 1; return $0 }
+            await asking(ask)
             if failing.contains(ask) { throw URLError(.notConnectedToInternet) }
             return "token-\(ask)"
         }
@@ -703,9 +1006,10 @@ enum Wire {
 /// A Stream Chat a test drives, on 127.0.0.1: its v2 socket and its channel query.
 ///
 /// Each socket's first frame is taken as its auth and answered as `answers` says, and then with
-/// `connection.ok`, naming it `conn-N`, unless its token expired. A frame the client sends after it
-/// is answered with a health check, unless the server was made not to. A channel query is answered
-/// with `page`, unless the test answers queries itself.
+/// `connection.ok`, naming it `conn-N`, unless its token expired or was revoked. A frame the client
+/// sends after it is answered with a health check, unless the server was made not to. A channel
+/// query is answered with `page`, unless the test answers queries itself. Which channels each
+/// connection watches changes as a watch or a stop-watching is answered, as Stream's does.
 final class ChatServer: Sendable {
     struct Request: Sendable {
         let method: String
@@ -729,13 +1033,19 @@ final class ChatServer: Sendable {
         var answers: [Answer]
         var answersHealthChecks: Bool
         var refusesUpgrades: Int?
-        var expired: Set<String> = []
+        var holdsUpgrades: Bool
+        /// The code each token is refused with.
+        var refused: [String: Int] = [:]
         var page: [RawJSON]
         var queries: Queries?
         var upgrades: [Request] = []
         var auths: [[String: RawJSON]] = []
         var clientFrames: [String] = []
         var requests: [Request] = []
+        /// The requests answered, in the order they were.
+        var answered: [Request] = []
+        /// The channels each connection watches, by its id.
+        var watching: [String: Set<String>] = [:]
         /// The sockets connected, newest last.
         var sockets: [NWConnection] = []
         var hungUp = 0
@@ -746,14 +1056,19 @@ final class ChatServer: Sendable {
     private let state: OSAllocatedUnfairLock<State>
     private let queue = DispatchQueue(label: "chat-server")
 
-    /// `refusesUpgrades` answers every upgrade with that status rather than taking it.
-    init(answers: [Answer] = [], answersHealthChecks: Bool = true, refusesUpgrades: Int? = nil, page: [RawJSON] = []) throws {
+    /// `refusesUpgrades` answers every upgrade with that status rather than taking it, and
+    /// `holdsUpgrades` answers none.
+    init(
+        answers: [Answer] = [], answersHealthChecks: Bool = true, refusesUpgrades: Int? = nil,
+        holdsUpgrades: Bool = false, page: [RawJSON] = []
+    ) throws {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         listener = try NWListener(using: parameters)
         state = OSAllocatedUnfairLock(
             initialState: State(
-                answers: answers, answersHealthChecks: answersHealthChecks, refusesUpgrades: refusesUpgrades, page: page))
+                answers: answers, answersHealthChecks: answersHealthChecks, refusesUpgrades: refusesUpgrades,
+                holdsUpgrades: holdsUpgrades, page: page))
         let (addresses, address) = AsyncThrowingStream<URL, any Error>.makeStream()
         self.addresses = addresses
         listener.stateUpdateHandler = { [listener] state in
@@ -795,6 +1110,7 @@ final class ChatServer: Sendable {
     /// What the client sent after its auth frames, in order.
     var clientFrames: [String] { state.withLock { $0.clientFrames } }
     var requests: [Request] { state.withLock { $0.requests } }
+    var answered: [Request] { state.withLock { $0.answered } }
     /// How many sockets the client closed, or whose connection it ended.
     var hungUp: Int { state.withLock { $0.hungUp } }
 
@@ -804,9 +1120,19 @@ final class ChatServer: Sendable {
         set { state.withLock { $0.page = newValue } }
     }
 
+    /// The channels connection `id` watches.
+    func watching(_ id: String) -> Set<String> {
+        state.withLock { $0.watching[id] ?? [] }
+    }
+
     /// Refuses `token` from here on, as Stream refuses one that expired.
     func expire(_ token: String) {
-        state.withLock { _ = $0.expired.insert(token) }
+        state.withLock { $0.refused[token] = 40 }
+    }
+
+    /// Refuses `token` for good from here on, as Stream refuses one signed with another secret.
+    func revoke(_ token: String) {
+        state.withLock { $0.refused[token] = 43 }
     }
 
     /// Answers channel queries with `answer`'s status and body, after its wait.
@@ -853,13 +1179,13 @@ final class ChatServer: Sendable {
                     (target?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { _, last in last }),
                 headers: headers, body: (try? JSONDecoder().decode([String: RawJSON].self, from: body)) ?? [:])
             if let key = headers["sec-websocket-key"] {
-                let refused = self.state.withLock {
+                let (refused, held) = self.state.withLock {
                     $0.upgrades.append(request)
-                    return $0.refusesUpgrades
+                    return ($0.refusesUpgrades, $0.holdsUpgrades)
                 }
                 if let refused {
                     self.refuse(connection, status: refused)
-                } else {
+                } else if !held {
                     self.upgrade(connection, key: key)
                 }
             } else {
@@ -877,8 +1203,26 @@ final class ChatServer: Sendable {
         let answer =
             "HTTP/1.1 \(status) \(HTTPURLResponse.localizedString(forStatusCode: status))\r\n"
             + "Content-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n" + body
-        queue.asyncAfter(deadline: .now() + after) {
+        queue.asyncAfter(deadline: .now() + after) { [weak self] in
+            if (200..<300).contains(status) {
+                self?.watch(as: request)
+            }
+            self?.state.withLock { $0.answered.append(request) }
             connection.send(content: Data(answer.utf8), completion: .contentProcessed { _ in connection.cancel() })
+        }
+    }
+
+    /// What a channel request answered changes of what its connection watches.
+    private func watch(as request: Request) {
+        let parts = request.path.split(separator: "/").map(String.init)
+        guard parts.count == 7, parts[2] == "chat", let connection = request.query["connection_id"] else { return }
+        let cid = "\(parts[4]):\(parts[5])"
+        state.withLock {
+            switch parts[6] {
+            case "query" where request.body["watch"] == true: $0.watching[connection, default: []].insert(cid)
+            case "stop-watching": $0.watching[connection]?.remove(cid)
+            default: break
+            }
         }
     }
 
@@ -922,8 +1266,8 @@ final class ChatServer: Sendable {
                 let answer = state.withLock {
                     $0.auths.append(auth)
                     let answer = $0.answers.isEmpty ? .connect : $0.answers.removeFirst()
-                    guard case .string(let token)? = auth["token"], $0.expired.contains(token) else { return answer }
-                    return .refuse(code: 40, status: 401)
+                    guard case .string(let token)? = auth["token"], let code = $0.refused[token] else { return answer }
+                    return .refuse(code: code, status: 401)
                 }
                 switch answer {
                 case .connect:
