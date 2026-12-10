@@ -8,7 +8,8 @@ greeting:
   mode: exact
 # The restaurant's tools, hosted by the backend, and the phone's own (get_local_context and the
 # three that ask the person first). The phone's four are defined here as the app declares them
-# in app/agent/crewTools.ts: what the model is told, the arguments and the question asked first.
+# in app/agent/crewTools.ts: the description, the arguments and the question asked first. The
+# router stores them; the app still sends the tools it runs.
 tools:
   - name: crew
     loading: full

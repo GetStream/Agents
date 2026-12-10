@@ -131,7 +131,8 @@ greeting: Hi! I'm LIX, how can I help today?
 
 # Functions your own dispatch worker or client provides, in groups. A function no group names is never offered.
 # loading is full, summary (the first line until the tool is first called) or deferred (once the model finds it).
-# A definition is what the model is told about a function the app runs. Keep it the same as the app's own:
+# A definition holds the description, arguments and approval question of a function the app runs. The router
+# stores it; keep it the same as what the app declares:
 tools:
   - name: assistant
     loading: full

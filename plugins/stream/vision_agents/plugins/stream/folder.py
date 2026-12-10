@@ -193,7 +193,7 @@ class ToolApprovalSettings:
 
 @dataclass
 class ToolDefinitionSettings:
-    """What the model is told about one function of a tool group that a device runs."""
+    """The description, arguments, title and approval question of one function that a device runs."""
 
     name: str
     description: str = ""
