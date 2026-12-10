@@ -247,6 +247,7 @@ func (d *dispatcher) runLogin(ctx context.Context, l *login, call llm.ToolCall) 
 		return nil, err
 	}
 	if opened == nil {
+		reportRefused(ctx, l.binding.ConnectorID, store.InvocationCustomerAuth, instead)
 		return llm.TextParts(instead), nil
 	}
 	if verb == loginListTools {
@@ -262,6 +263,7 @@ func (d *dispatcher) runLogin(ctx context.Context, l *login, call llm.ToolCall) 
 	name := l.binding.Name + mcp.Separator + asked.Tool
 	found, ok := opened.routes[name]
 	if why, left := opened.leftOut[name]; !ok && left {
+		reportRefused(ctx, l.binding.ConnectorID, store.InvocationDenied, why)
 		return llm.TextParts(toolLeftOut(why)), nil
 	}
 	if !ok {

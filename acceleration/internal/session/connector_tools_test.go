@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
@@ -349,6 +350,23 @@ func (s *AttachConnectorsSuite) TestAToolWhoseSchemaChangedIsNotOffered() {
 		s.JSONEq(configWhoami, drifted)
 		s.Equal("the secret", kept)
 	}
+}
+
+// TestACallOfAToolWhoseSchemaChangedIsReportedAsRefused: the router answers the call itself and
+// sends nothing, so the agent's line must log it as a refused call of the connector, not as one
+// that worked. The model reads what it read before.
+func (s *AttachConnectorsSuite) TestACallOfAToolWhoseSchemaChangedIsReportedAsRefused() {
+	app := s.connection("", "primary")
+	stale := s.fixed("crm", app, "secret", "whoami")
+	stale.Tools[1].SchemaDigest = staleDigest
+	d, _, _, err := s.attach(s.spec(s.config(stale), "", nil))
+	s.Require().NoError(err)
+
+	said, report, err := s.reported(d, "crm__whoami", "{}")
+
+	s.Require().NoError(err)
+	s.JSONEq(configWhoami, said)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report)
 }
 
 // TestABindingWhoseEveryToolChangedOpensOnlyWhenOptional: with no tool left to offer a required

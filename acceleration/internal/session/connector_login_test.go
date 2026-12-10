@@ -178,6 +178,21 @@ func (s *ConnectorLoginSuite) TestALoginOpensTheBindingOnlyForTheConsentItBegan(
 	s.Error(ungranted, "a tool the grant does not name")
 }
 
+// TestACallWaitingForALoginIsReportedAsRefused: until the person logs in, the router answers the
+// call with the login and sends nothing, so the agent's line must log it as a refused call of the
+// connector, not as one that worked.
+func (s *ConnectorLoginSuite) TestACallWaitingForALoginIsReportedAsRefused() {
+	s.begun = Consent{ConnectionID: s.pending("alice", "primary"), AuthorizationID: "attempt-alice", Name: "CRM"}
+	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
+	s.Require().NoError(err)
+
+	said, report, err := s.reported(d, "crm__call_tool", `{"tool":"whoami"}`)
+
+	s.Require().NoError(err)
+	s.Contains(said, `"status":"authorization_required"`)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: said, Refused: true}, report)
+}
+
 // TestALoginTheConversationCannotShowIsNotAskedFor: with no reply to show it on, the model is
 // told the binding is not available rather than that a button was shown.
 func (s *ConnectorLoginSuite) TestALoginTheConversationCannotShowIsNotAskedFor() {
@@ -951,7 +966,7 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolOpensWithTheOtherTools() {
 	s.connect(mine, "primary")
 	_, finished, handed := d.loginFinished(s.ctx, "attempt-alice", mine)
 	got := s.answerOf(answer)
-	drifted, err := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
+	drifted, report, err := s.reported(d, "crm__call_tool", `{"tool":"whoami"}`)
 	s.Require().NoError(err)
 	listed, err := s.call(d, "crm__list_tools", `{}`)
 	s.Require().NoError(err)
@@ -963,6 +978,8 @@ func (s *ConnectorLoginSuite) TestALoginOnADriftedToolOpensWithTheOtherTools() {
 	s.Equal("you said hi", got.said)
 	s.Equal(persistent.AuthorizationConnected, s.endedOf("call-1"))
 	s.JSONEq(configWhoami, drifted)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report,
+		"the left-out tool's call is logged as refused")
 	s.JSONEq(`{"tools":[{"name":"echo","description":"Answers with the note it was sent.",`+
 		`"input_schema":{"type":"object","properties":{"note":{"type":"string"}}}}],`+
 		`"left_out":[{"name":"whoami","message":"`+configWhy+`"}]}`, listed)
