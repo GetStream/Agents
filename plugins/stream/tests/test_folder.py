@@ -940,6 +940,14 @@ class TestFolder:
                 "parameters can hold only",
             ),
             (
+                "      - {name: get_location, parameters: {maximum: .inf}}\n",
+                "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, parameters: {minimum: -.inf}}\n",
+                "parameters can hold only",
+            ),
+            (
                 "      - {name: get_location, parameters: {enum: !!set {a}}}\n",
                 "parameters can hold only",
             ),

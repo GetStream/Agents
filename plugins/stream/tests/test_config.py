@@ -839,6 +839,36 @@ class TestSyncAgent:
             sort_keys=True,
         )
 
+    async def test_each_group_is_sent_with_its_own_definitions(
+        self, router: Router, support_dir
+    ):
+        (support_dir / "agent.yaml").write_text(
+            "name: support\ntools:\n"
+            "  - name: booking\n    tools: [lookup_booking]\n"
+            "  - name: weather\n    tools: [get_weather]\n"
+            "    definitions:\n      - {name: get_weather, description: The weather.}\n"
+            "  - name: places\n    tools: [get_location]\n"
+            "    definitions:\n      - {name: get_location, description: Where.}\n"
+        )
+
+        await stream.sync_agent(
+            "support", path=str(support_dir), url=router.url, customer_id="acme"
+        )
+
+        assert router.bodies[-1]["tools"] == [
+            {"name": "booking", "tools": ["lookup_booking"]},
+            {
+                "name": "weather",
+                "tools": ["get_weather"],
+                "definitions": [{"name": "get_weather", "description": "The weather."}],
+            },
+            {
+                "name": "places",
+                "tools": ["get_location"],
+                "definitions": [{"name": "get_location", "description": "Where."}],
+            },
+        ]
+
     @pytest.mark.parametrize("definitions", ["", "    definitions: []\n"])
     async def test_a_group_without_definitions_is_sent_as_before(
         self, router: Router, support_dir, definitions: str
