@@ -1024,7 +1024,7 @@ pub struct AgentConnectorBinding {
     ///How long the sessions of the agent store the arguments, results and error texts of the tools of this binding. It has the same values as output_retention of a tool group. By default, the router stores them as long as the session.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub output_retention: ::std::option::Option<::std::string::String>,
-    ///How the tool calls of the binding behave during speech and interruptions. By default, a call continues when the turn is interrupted. The agent selects its own words while the call runs.
+    ///How the tool calls of the binding behave during speech and interruptions. By default, an interrupted call continues, and the model gets its result in a later message. Without pre_speech, the model writes its own short line while the call runs.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub policy: ::std::option::Option<ConnectorBindingPolicy>,
     ///The names or glob patterns of the tools of the binding that a person must approve for each call, for example create_issue or delete_*. The session user approves with tool_approval on the session socket. In a channel of a chat_channels type, the writer of the message that the reply answers approves. If nobody can approve, for example in an incognito session or a session for an MCP event, the router refuses the call at once. If the person declines or does not answer in 10 minutes, the router does not send the call. Each entry must match a tool of the binding. If sandbox is true, the list must be empty.
@@ -4293,7 +4293,7 @@ pub struct ConnectorBindingPolicy {
     ///If true, the router tells the provider to stop a call that the session no longer waits for. Set it to false for a tool that is not safe to stop, for example a payment. It has no effect if on_interrupt is wait. Defaults to true.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub cancellable: ::std::option::Option<bool>,
-    ///The behavior of a tool call that runs when the turn is interrupted. By default, the call continues and the router gives its result to the caller, unless the caller cancels the request.
+    ///The behavior of a tool call that runs when the turn is interrupted. By default, the call continues, and the model gets its result in a later message. The model can drop the call. An interrupt from the API or the socket stops every call.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub on_interrupt: ::std::option::Option<ConnectorOnInterrupt>,
     ///The text that the agent says while a tool of the binding runs, for example "Let me pull up your calendar.". It replaces the phrase that the agent selects when the model calls the tool with no words. A voice session that uses tts says it. Each session sends it in tool_started.
@@ -7587,7 +7587,7 @@ pub struct IndexedKnowledgeDocument {
     ///The content type of the uploaded file, or text/markdown for added text. It is empty for old documents.
     pub content_type: ::std::string::String,
     pub created_at: ::std::string::String,
-    ///The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete. Some passages can also come from a deleted version of the same source. The router sets it during the retries and after the last attempt.
+    ///The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete, or an older version of the document wrote over some passages. The router sets it during the retries and after the last attempt.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub error: ::std::option::Option<::std::string::String>,
     ///The code of the error, so that a caller can select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. With unavailable, the router could not read the document and reads it again. It is absent when error is absent. An older document can have error and no error_code.
@@ -12258,7 +12258,7 @@ pub struct SessionFilter {
 ///The memory settings of a session.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug, PartialEq, Default)]
 pub struct SessionMemory {
-    ///An ID that separates two deployments. The deployments share one memory account. A device can set it. It only limits recall and does not protect the other memories of the user.
+    ///The ID of one deployment of your app. The router stores each memory with this ID. Recall gives only the memories that have the same ID. Use a different ID for each deployment that uses the same memory account. This ID is not a security control, because a device can set it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub app_id: ::std::option::Option<::std::string::String>,
     ///If true, the session recalls and stores the memories of one user: the user in the token of a device, or the user_id from a server-side caller.

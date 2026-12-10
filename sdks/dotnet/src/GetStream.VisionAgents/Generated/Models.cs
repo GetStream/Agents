@@ -1591,7 +1591,7 @@ namespace GetStream.VisionAgents.Models
         public string? OutputRetention { get; set; } = default!;
 
         /// <summary>
-        /// How the tool calls of the binding behave during speech and interruptions. By default, a call continues when the turn is interrupted. The agent selects its own words while the call runs.
+        /// How the tool calls of the binding behave during speech and interruptions. By default, an interrupted call continues, and the model gets its result in a later message. Without pre_speech, the model writes its own short line while the call runs.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("policy")]
         public ConnectorBindingPolicy? Policy { get; set; } = default!;
@@ -5794,7 +5794,7 @@ namespace GetStream.VisionAgents.Models
         public bool? Cancellable { get; set; } = default!;
 
         /// <summary>
-        /// The behavior of a tool call that runs when the turn is interrupted. By default, the call continues and the router gives its result to the caller, unless the caller cancels the request.
+        /// The behavior of a tool call that runs when the turn is interrupted. By default, the call continues, and the model gets its result in a later message. The model can drop the call. An interrupt from the API or the socket stops every call.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("on_interrupt")]
         public string? OnInterrupt { get; set; } = default!;
@@ -9177,7 +9177,7 @@ namespace GetStream.VisionAgents.Models
         public System.DateTimeOffset CreatedAt { get; set; } = default!;
 
         /// <summary>
-        /// The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete. Some passages can also come from a deleted version of the same source. The router sets it during the retries and after the last attempt.
+        /// The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete, or an older version of the document wrote over some passages. The router sets it during the retries and after the last attempt.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("error")]
         public string? Error { get; set; } = default!;
@@ -14831,7 +14831,7 @@ namespace GetStream.VisionAgents.Models
     {
 
         /// <summary>
-        /// An ID that separates two deployments. The deployments share one memory account. A device can set it. It only limits recall and does not protect the other memories of the user.
+        /// The ID of one deployment of your app. The router stores each memory with this ID. Recall gives only the memories that have the same ID. Use a different ID for each deployment that uses the same memory account. This ID is not a security control, because a device can set it.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("app_id")]
         public string? AppId { get; set; } = default!;

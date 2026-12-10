@@ -7685,7 +7685,7 @@ type IndexedKnowledgeDocument struct {
 	ContentType string    `json:"content_type"`
 	CreatedAt   time.Time `json:"created_at"`
 
-	// Error The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete. Some passages can also come from a deleted version of the same source. The router sets it during the retries and after the last attempt.
+	// Error The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete, or an older version of the document wrote over some passages. The router sets it during the retries and after the last attempt.
 	Error *string `json:"error,omitempty"`
 
 	// ErrorCode The code of the error, so that a caller can select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. With unavailable, the router could not read the document and reads it again. It is absent when error is absent. An older document can have error and no error_code.
@@ -10192,7 +10192,7 @@ type SessionFilter struct {
 
 // SessionMemory The memory settings of a session.
 type SessionMemory struct {
-	// AppId An ID that separates two deployments. The deployments share one memory account. A device can set it. It only limits recall and does not protect the other memories of the user.
+	// AppId The ID of one deployment of your app. The router stores each memory with this ID. Recall gives only the memories that have the same ID. Use a different ID for each deployment that uses the same memory account. This ID is not a security control, because a device can set it.
 	AppId *string `json:"app_id,omitempty"`
 
 	// Enabled If true, the session recalls and stores the memories of one user: the user in the token of a device, or the user_id from a server-side caller.

@@ -22,8 +22,9 @@ class SessionMemory:
     Attributes:
         enabled (bool): If true, the session recalls and stores the memories of one user: the user in the token of a
             device, or the user_id from a server-side caller.
-        app_id (str | Unset): An ID that separates two deployments. The deployments share one memory account. A device
-            can set it. It only limits recall and does not protect the other memories of the user.
+        app_id (str | Unset): The ID of one deployment of your app. The router stores each memory with this ID. Recall
+            gives only the memories that have the same ID. Use a different ID for each deployment that uses the same memory
+            account. This ID is not a security control, because a device can set it.
         filter_ (SessionMemoryFilter | Unset): Your own labels that limit recall. The router applies the filter together
             with the user ID. A device can set it, so a filter does not separate the memories of users. To separate memories
             by group, use a different user_id for each group from your backend. The filter must not have a label that the

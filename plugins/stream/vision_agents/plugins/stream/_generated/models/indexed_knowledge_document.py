@@ -38,8 +38,8 @@ class IndexedKnowledgeDocument:
             or delete it.
         updated_at (datetime.datetime): The time of the last write.
         error (str | Unset): The reason why the document failed. It is for the person who added the document. The router
-            could not read the file, write all passages or finish a delete. Some passages can also come from a deleted
-            version of the same source. The router sets it during the retries and after the last attempt.
+            could not read the file, write all passages or finish a delete, or an older version of the document wrote over
+            some passages. The router sets it during the retries and after the last attempt.
         text (str | Unset): The text of the document in Markdown, from the last request that added it or the last read
             of its file. Each page of a file starts with a <!-- page N --> comment. Only getKnowledgeDocument returns it. It
             is absent for old documents.
