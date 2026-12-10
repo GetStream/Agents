@@ -7,6 +7,7 @@ import io.getstream.agents.android.core.StreamAgents
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -269,7 +270,7 @@ class AgentSessionStateTest {
             state.retry()
             val first = Json.parseToJsonElement(server.awaitResponseRequest().body).jsonObject
             assertEquals(JsonPrimitive("Track order 1042"), first["text"])
-            server.socketReady.await()
+            withTimeout(5_000) { server.socketReady.await() }
             server.send(
                 """{"type":"responding","turn_id":"t1"}""",
                 """{"type":"responded","turn_id":"t1","text":"It ships today."}""",
@@ -307,7 +308,7 @@ class AgentSessionStateTest {
             reachable.set(true)
             state.retry()
             server.awaitResponseRequest()
-            server.socketReady.await()
+            withTimeout(5_000) { server.socketReady.await() }
             withTimeout(5_000) {
                 state.messages.first { messages ->
                     messages.any { it.role == MessageRole.User && !it.id.startsWith(PENDING_MESSAGE_ID) }
@@ -354,8 +355,8 @@ class AgentSessionStateTest {
             }
             withTimeout(5_000) { state.status.first { it is ThinkingStatus.Thinking } }
 
-            thread.execute { held.await() }
-            server.socketReady.await()
+            thread.execute { held.await(5, TimeUnit.SECONDS) }
+            withTimeout(5_000) { server.socketReady.await() }
             server.send(
                 """{"type":"responding","turn_id":"t1"}""",
                 """{"type":"responded","turn_id":"t1","text":"It ships today."}""",

@@ -2839,7 +2839,7 @@ class AgentSessionTest {
         val watcher = launch(Dispatchers.Unconfined) {
             chat.conversation.first { it.state == Conversation.State.Responding }
             inside.countDown()
-            hold.await()
+            hold.await(5, TimeUnit.SECONDS)
         }
         try {
             router.script.send(Script.Send("""{"type":"responding","turn_id":"t1"}"""))
@@ -2851,7 +2851,7 @@ class AgentSessionTest {
         } finally {
             hold.countDown()
         }
-        watcher.join()
+        withTimeout(5.seconds) { watcher.join() }
 
         val ended = withTimeoutOrNull(1_000) { chat.conversation.first { it.state == Conversation.State.Ended } }
         assertNull(ended, "the reader held mid-frame ended a detached conversation")
@@ -2868,7 +2868,7 @@ class AgentSessionTest {
         Log.beforeLogged = { entry ->
             if (entry.message.orEmpty().startsWith("session ${chat.session.id}: socket dropped")) {
                 handling.countDown()
-                detached.await()
+                detached.await(5, TimeUnit.SECONDS)
             }
         }
         try {
