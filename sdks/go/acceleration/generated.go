@@ -4114,7 +4114,7 @@ type AgentConfig struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+	// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -4234,7 +4234,7 @@ type AgentConfigPatch struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+	// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -4372,7 +4372,7 @@ type AgentConfigRequest struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+	// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -4692,7 +4692,7 @@ type AnalyzeReviewsRequest struct {
 
 // AppSettings What the router does for the calling app. It never carries a secret.
 type AppSettings struct {
-	// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+	// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy RoutingPolicy `json:"routing_policy"`
 
 	// Stream Which Stream app the router writes the calling app's conversations, transcripts, calls and phone lines into, and whether that app holds the types they need.
@@ -6322,7 +6322,7 @@ type ConnectorOAuthClientRequest struct {
 	// ProviderAppId The provider's id for the app the client belongs to, such as a Slack app id (A012ABCD0A0). The app's events then reach POST /v1/connectors/events/{id}/{provider_app_id}. An app serves one customer: another customer's record naming it is a 409.
 	ProviderAppId *string `json:"provider_app_id,omitempty"`
 
-	// SigningSecret The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
+	// SigningSecret The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id. Only a connector that receives events from the app's own provider app takes it, such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
 	SigningSecret *string `json:"signing_secret,omitempty"`
 }
 
@@ -9700,7 +9700,7 @@ type RouterConfigRequest struct {
 	Tts *TtsOptions `json:"tts,omitempty"`
 }
 
-// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 type RoutingPolicy string
 
 // Run defines model for Run.
@@ -11124,7 +11124,7 @@ type SyncAgentRequest struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+	// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -11824,7 +11824,7 @@ type UpcomingPriceEntry struct {
 
 // UpdateAppSettings defines model for UpdateAppSettings.
 type UpdateAppSettings struct {
-	// RoutingPolicy Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+	// RoutingPolicy Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 }
 
@@ -14851,7 +14851,7 @@ type ClientInterface interface {
 
 	// ReceiveConnectorEvent Receive a connector's provider event
 	//
-	// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves every connection of that account to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
+	// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator's app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
 	//
 	// Corresponds with POST /v1/agents/connectors/events/{connector_id} (the `ReceiveConnectorEvent` operationId).
 	ReceiveConnectorEvent(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19136,7 +19136,7 @@ func (c *Client) CreateConnector(ctx context.Context, body CreateConnectorJSONRe
 
 // ReceiveConnectorEvent Receive a connector's provider event
 //
-// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves every connection of that account to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
+// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator's app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
 //
 // Corresponds with POST /v1/agents/connectors/events/{connector_id} (the `ReceiveConnectorEvent` operationId).
 func (c *Client) ReceiveConnectorEvent(ctx context.Context, connectorId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -38645,7 +38645,7 @@ type ClientWithResponsesInterface interface {
 
 	// ReceiveConnectorEventWithResponse Receive a connector's provider event
 	//
-	// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves every connection of that account to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
+	// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator's app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -70958,7 +70958,7 @@ func (c *ClientWithResponses) CreateConnectorWithResponse(ctx context.Context, b
 
 // ReceiveConnectorEventWithResponse Receive a connector's provider event
 //
-// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves every connection of that account to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
+// Where a provider delivers the events of a built-in connector: Slack's tokens_revoked and app_uninstalled to the operator's Slack app's Request URL, for one. Unauthenticated because the provider is not a customer: each request is checked by the verifier the connector's manifest names (channel.verifier) against the operator's secret, and an unsigned or stale one changes nothing. A URL verification is answered with its challenge as text/plain. A signal that a grant ended moves the connections of that account that the operator's app issued to needs_reauthorization; a message goes to the channel bridge. The body is at most 256 KiB. No SDK wraps it: only a provider calls it.
 //
 // Returns a wrapper object for the known response body format(s).
 //

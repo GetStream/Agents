@@ -4098,7 +4098,7 @@ pub struct Connector {
     ///If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub owner_email: ::std::option::Option<bool>,
-    ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are.
+    ///The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app: ::std::option::Option<ConnectorProviderAppFields>,
     ///The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector.
@@ -4680,7 +4680,7 @@ pub struct ConnectorOAuthClientRequest {
     ///The provider's id for the app the client belongs to, such as a Slack app id (A012ABCD0A0). The app's events then reach POST /v1/connectors/events/{id}/{provider_app_id}. An app serves one customer: another customer's record naming it is a 409.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider_app_id: ::std::option::Option<::std::string::String>,
-    ///The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id, and a connector whose events are verified with the app's own secret (channel.verifier.secret provider_app). Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
+    ///The secret the provider signs the app's events with, such as a Slack app's signing secret. Needs provider_app_id. Only a connector that receives events from the app's own provider app takes it, such as slack_bot or slack. Sealed at rest and never returned. Putting the client again without it removes it, as it does client_secret.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub signing_secret: ::std::option::Option<::std::string::String>,
 }
@@ -11149,7 +11149,7 @@ pub struct RouterConfigRequest {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tts: ::std::option::Option<TtsOptions>,
 }
-///Which regions work may be placed in. With closest or us_east, the work is done in the region your request reached. With us_only, eu_only and canada_only the work (sessions, calls, runs, reminders, dials and dispatch workers) stays in that geography: a request that reaches a region outside it is refused with 503 shard_unavailable, so send it to a region of that geography. Some data is still stored in the region holding the configs whatever the policy: configs, the global index of sessions, inbound message bodies, task instructions, knowledge and contacts. Empty is the app's own on an agent config, and closest on the app.
+///Where work runs: closest and us_east use the region the request reached, while us_only, eu_only and canada_only keep it in their geography and refuse a request to a region outside it. Empty means the app's policy on an agent config, and closest on the app.
 #[derive(
     ::serde::Deserialize, ::serde::Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd,
 )]
@@ -14209,7 +14209,7 @@ pub struct SyncAgentRequest {
     pub resume_history: ::std::option::Option<ResumeHistory>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub role: ::std::option::Option<AgentRole>,
-    ///agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, or when the agent's region is outside that geography: eu_only needs region eu. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy.
+    ///agent.yaml's routing_policy: the regions the agent's work may be placed in. An agent may narrow its app's policy but cannot loosen a strict one. A sync that changes the agent is refused (400) when the policy differs from the app's us_only or eu_only, when the policy in effect is canada_only, when it keeps work in a geography the app is not served from, when it keeps work in a geography this deployment has no region in, or when the agent's region is outside that geography: eu_only needs region eu. A repeat sync with nothing to write is answered unchanged first. Empty follows the app's. Left out, a new agent follows the app's and a stored one keeps its policy.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub routing_policy: ::std::option::Option<RoutingPolicy>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
