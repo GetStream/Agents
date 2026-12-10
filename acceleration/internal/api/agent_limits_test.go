@@ -69,6 +69,8 @@ func (s *AgentLimitsSuite) TestLimitsSurviveCreatePatchAndSync() {
 		"limits": map[string]any{},
 	}, &cleared)
 	s.Require().Equal(http.StatusOK, status)
+	s.Nil(cleared.Limits, "empty limits object resets stored limits back to defaults")
+
 	// Syncing with limits sets them, omitting leaves them, and {} clears them even on matching hash.
 	var synced SyncAgentResult
 	status = s.serverClient.do(http.MethodPost, "/v1/agents/sync", map[string]any{

@@ -791,3 +791,36 @@ func (s *SafetyLimitsSuite) TestReconcilePeopleTriggersHeldGreetingOnceAndKeepsT
 	}, 2*time.Second, 10*time.Millisecond, "unchanged periodic poll must not clear session timeout")
 	s.Equal(EndAgentFailed, created.EndReason())
 }
+
+func (s *SafetyLimitsSuite) TestInitialAloneStartDoesNotOverwriteLiveParticipantEvent() {
+	sess := &Session{
+		ctx:     s.ctx,
+		inVoice: true,
+		idle:    voiceIdle{timeout: time.Minute},
+		callParticipants: func(context.Context, string, string) (CallSnapshot, error) {
+			return CallSnapshot{}, nil
+		},
+		alone: aloneTimings{
+			timeout:    time.Hour,
+			pollEvery:  time.Hour,
+			retryAfter: time.Hour,
+		},
+	}
+	monitor := newAloneMonitor(sess, newPresence(), Spec{CallType: "default", CallID: "call-1", UserID: "agent"})
+	defer monitor.stop()
+	defer sess.stopVoiceLimits()
+
+	// Live leave arrives and wins monitor.mu before startVoiceLimits's initial setOccupied(true, false).
+	monitor.setOccupied(false, true)
+	monitor.setOccupied(true, false)
+
+	monitor.mu.Lock()
+	phase := monitor.phase
+	monitor.mu.Unlock()
+	s.Equal(phaseAloneCheck, phase, "startup setOccupied must not clobber a live leave event")
+
+	sess.mu.Lock()
+	idleActive := sess.idle.active
+	sess.mu.Unlock()
+	s.False(idleActive, "idle timer must stay inactive after live leave")
+}

@@ -362,8 +362,8 @@ type Spec struct {
 	Scheduling store.AgentScheduling
 	// Calls is the agent config's choice of which call tools the agent is offered.
 	Calls store.AgentCalls
-	// Limits bounds how many concurrent sessions the agent config may run and how long a
-	// voice session may last.
+	// Limits bounds how many concurrent sessions the agent config may run, how long a voice
+	// session may last, and how long a voice session may stay idle.
 	Limits store.AgentLimits
 	// Timezone is the end user's IANA zone for this session, from the session
 	// request. Empty resolves at tool time (the user's stored zone, then the

@@ -210,11 +210,12 @@ func newAloneMonitor(s *Session, run *presence, spec Spec) *aloneMonitor {
 }
 
 // setOccupied transitions the monitor between periodic verification (hasPeople) and the alone
-// countdown (!hasPeople), serializing setIdleActive under a.mu against verify.
+// countdown (!hasPeople), serializing setIdleActive under a.mu against verify. The initial
+// startup call (bumpGen=false) is a no-op if a live join/leave event already won a.mu.
 func (a *aloneMonitor) setOccupied(hasPeople, bumpGen bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.stopped {
+	if a.stopped || (!bumpGen && a.generation > 0) {
 		return
 	}
 	if bumpGen {
@@ -348,11 +349,12 @@ func (s *Session) startVoiceLimits(run *presence, spec Spec) {
 	}
 	run.alone = monitor
 	hasPeople := len(run.people) > 0
+	if monitor == nil && hasPeople {
+		s.setIdleActive(true)
+	}
 	run.mu.Unlock()
 	if monitor != nil {
 		monitor.setOccupied(hasPeople, false)
-	} else if hasPeople {
-		s.setIdleActive(true)
 	}
 }
 

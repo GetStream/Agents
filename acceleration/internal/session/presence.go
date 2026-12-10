@@ -206,7 +206,6 @@ func (s *Session) observe(run *presence, event Event) {
 	// Held through the timeout call, so a retire either comes first and drops this, or
 	// comes after and the ClearTimeout that follows it wins.
 	var notifyAlone func()
-	var idleChange *bool
 	run.mu.Lock()
 	if run.retired {
 		run.mu.Unlock()
@@ -223,8 +222,7 @@ func (s *Session) observe(run *presence, event Event) {
 		if alone := run.alone; alone != nil {
 			notifyAlone = func() { alone.setOccupied(true, true) }
 		} else {
-			active := true
-			idleChange = &active
+			s.setIdleActive(true)
 		}
 	case agent.ParticipantLeft:
 		if _, ok := run.people[reported.Participant.ID]; !ok {
@@ -239,8 +237,7 @@ func (s *Session) observe(run *presence, event Event) {
 		if alone := run.alone; alone != nil {
 			notifyAlone = func() { alone.setOccupied(hasPeople, true) }
 		} else if !hasPeople {
-			inactive := false
-			idleChange = &inactive
+			s.setIdleActive(false)
 		}
 	case agent.Joined:
 		run.settled = true
@@ -260,9 +257,6 @@ func (s *Session) observe(run *presence, event Event) {
 		}
 	}
 	run.mu.Unlock()
-	if idleChange != nil {
-		s.setIdleActive(*idleChange)
-	}
 	if notifyAlone != nil {
 		notifyAlone()
 	}

@@ -122,9 +122,10 @@ type AgentConfig struct {
 	// long a caller may wait once they stop, as the config chose. The zero value, NULL, is no
 	// choice: the router's default rules (session.FloorControlOf).
 	FloorControl FloorControl `bun:"floor_control,type:jsonb,nullzero"`
-	// Limits bounds how many concurrent sessions the config may run and how long a voice
-	// session may last. The zero value, NULL, applies the router's defaults (100 concurrent,
-	// 30m duration); 0 in either field means unlimited.
+	// Limits bounds how many concurrent sessions the config may run, how long a voice session
+	// may last, and how long a voice session may stay idle. The zero value, NULL, applies the
+	// router's defaults (100 concurrent, 30m duration, 60s idle); 0 in max_concurrent or
+	// max_duration_seconds means unlimited.
 	Limits AgentLimits `bun:"limits,type:jsonb,nullzero"`
 	// SyncHash is a fingerprint of the last directory written onto this config. Empty
 	// if it was never synced from a directory.
