@@ -3,12 +3,16 @@ package extract
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 
 	"golang.org/x/text/encoding/charmap"
 )
+
+// maxRTFDepth caps group nesting in RTF documents, matching maxXMLDepth for XML formats.
+const maxRTFDepth = maxXMLDepth
 
 // skipped are the RTF destinations that hold no text a reader sees: tables of fonts,
 // colours and styles, metadata, pictures, field codes, headers and footers, footnotes.
@@ -171,6 +175,9 @@ func rtfHeadingStyles(data []byte) (map[int]int, error) {
 		switch {
 		case t.open:
 			depth++
+			if depth > maxRTFDepth {
+				return fail(TooLarge, RTF, fmt.Errorf("the RTF document has groups nested more than %d deep", maxRTFDepth))
+			}
 			if sheet > 0 && depth == sheet+1 {
 				style, name = 0, strings.Builder{}
 			}
@@ -213,6 +220,9 @@ func (r *rtfReader) read(ctx context.Context, data []byte) error {
 		}
 		switch {
 		case t.open:
+			if len(r.stack) >= maxRTFDepth {
+				return overLimit{fmt.Errorf("the RTF document has groups nested more than %d deep", maxRTFDepth)}
+			}
 			r.stack = append(r.stack, r.state)
 			ignorable = false
 			return nil
