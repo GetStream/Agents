@@ -3245,6 +3245,30 @@ func (s *DataMoveSuite) TestAScopeSubsetMovesWithItsApp() {
 	s.ErrorIs(gone, ErrNoConnectorScopeSubset)
 }
 
+// An imported scope subset is held to what the API holds the same row to: a blank or repeated
+// scope is refused with the model's own message and writes nothing, and a valid one is written.
+func (s *DataMoveSuite) TestAnImportedScopeSubsetWithABlankOrRepeatedScopeIsRefused() {
+	row := func(scopes string) json.RawMessage {
+		return json.RawMessage(`{"customer_id": "moved", "connector_id": "slack", "scopes": ` + scopes +
+			`, "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z"}`)
+	}
+	for scopes, refusal := range map[string]string{
+		`["chat:write", " "]`:                        "has a blank scope",
+		`["chat:write", "files:read", "chat:write"]`: `lists "chat:write" twice`,
+	} {
+		err := s.destination.ImportRow(s.ctx, "moved", "connector_scope_subsets", row(scopes))
+
+		s.ErrorContains(err, refusal, scopes)
+		_, err = s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+		s.ErrorIs(err, ErrNoConnectorScopeSubset, scopes)
+	}
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "moved", "connector_scope_subsets", row(`["chat:write", "files:read"]`)))
+	written, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Equal([]string{"chat:write", "files:read"}, written.Scopes)
+}
+
 // TestAnImportedDefinitionNamingTheOperatorsClientIsRefused: the API refuses a custom connector
 // with registration operator, which would send the operator's client named by client.env to the
 // token endpoint the manifest names. An import refuses it too, and writes nothing.
