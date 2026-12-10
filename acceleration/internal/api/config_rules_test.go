@@ -149,6 +149,23 @@ func (s *ConfigsSuite) TestAPatchOfAnotherFieldKeepsMoreThan16StoredTags() {
 		map[string]any{"instructions": "Be brief."}, nil))
 }
 
+// The warning is said on every sync until the tags are fixed, also on one that writes nothing.
+func (s *ConfigsSuite) TestAnUnchangedSyncStillWarnsAboutAStoredIncorrectTag() {
+	declaration := map[string]any{"name": "assistant", "hash": "v1"}
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", declaration, nil))
+	config, err := s.store.AgentConfigs.GetByName(s.T().Context(), s.customerID(), "assistant")
+	s.Require().NoError(err)
+	config.Tags = map[string]string{"cost center": "finance"}
+	s.Require().NoError(s.store.AgentConfigs.Update(s.T().Context(), &config))
+
+	var result SyncAgentResult
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync", declaration, &result))
+
+	s.True(result.Unchanged)
+	s.Require().Len(result.Warnings, 1)
+	s.True(strings.HasPrefix(result.Warnings[0], badTagRefusal), result.Warnings[0])
+}
+
 // What the sync's warning says: a session of an agent with an incorrect tag does not start.
 func (s *ConfigsSuite) TestASessionOfAnAgentWithAStoredIncorrectTagIsRefused() {
 	id := s.storedWith(map[string]any{"name": "assistant", "mode": "text"}, func(config *store.AgentConfig) {

@@ -391,6 +391,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 				return nil, err
 			}
 			unchanged.Warnings = append(unchanged.Warnings, bindings...)
+			unchanged.Warnings = append(unchanged.Warnings, tagsWarning(existing.Tags)...)
 			return &syncAgentResponse{Body: unchanged}, nil
 		}
 	}
