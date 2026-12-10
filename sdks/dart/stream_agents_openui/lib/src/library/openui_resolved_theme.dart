@@ -24,7 +24,7 @@ final class OpenUIResolvedTheme {
 
   /// Fills [data]'s unset values from [stream].
   factory OpenUIResolvedTheme.fromData(OpenUIThemeData data, StreamTheme stream) {
-    return OpenUIResolvedTheme._(OpenUIThemeData.defaults(stream).merge(data));
+    return OpenUIResolvedTheme._(openUIStreamDefaults(stream).merge(data));
   }
 
   final OpenUIThemeData _data;

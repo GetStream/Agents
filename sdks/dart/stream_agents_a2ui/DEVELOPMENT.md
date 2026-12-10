@@ -65,6 +65,14 @@ Host rewiring (the host contract of `stream_agents_ui`, `AIToolDefinition` → `
 - `lib/src/catalog/basic/a2ui_text.dart`, `test/src/surface/a2ui_interactive_accessibility_test.dart`: comments no
   longer name `stream_chat_flutter_ai`.
 
+- `lib/src/catalog/a2ui_theme.dart`: gains `A2UIThemeData.fromAITheme(AITheme, ThemeData)`, the SDK's card look,
+  from `lib/src/catalog/a2ui_theme_ai_theme.dart` (new, as in GetStream/Agents#3277, tested in
+  `test/src/catalog/a2ui_theme_ai_theme_test.dart`). A surface does not default to it: an app passes it as the
+  renderer's `theme:` for that look. Its public docs name no `stream_core_flutter` type.
+
+The public API (every name the barrel exports, with each public member's signature) is identical to
+GetStream/Agents#3277's, so either implementation can replace the other without a breaking change.
+
 New:
 
 - `DEVELOPMENT.md`: this file.

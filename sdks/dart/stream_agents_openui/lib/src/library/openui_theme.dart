@@ -1,15 +1,18 @@
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
-import 'package:stream_core_flutter/core.dart';
+import 'package:flutter/material.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
+import 'package:stream_core_flutter/core.dart' show StreamTheme;
+
+part 'openui_theme_ai_theme.dart';
 
 /// Gives the OpenUI components below [child] the look in [data]: their
 /// colors, spacing, corner radii and text styles.
 ///
 /// A value [data] leaves `null` takes its default, read from the app's
-/// [StreamTheme], so OpenUI looks like the rest of the conversation unless an
-/// app changes it:
+/// `AITheme` and brightness, so OpenUI looks like the rest of the conversation
+/// unless an app changes it:
 ///
 /// ```dart
 /// OpenUITheme(
@@ -18,15 +21,9 @@ import 'package:stream_core_flutter/core.dart';
 /// )
 /// ```
 ///
-/// The components of the design system that OpenUI components are drawn with,
-/// such as its spinners, take the theme's colors, spacing, corner radii and
-/// text styles too, and still use the builders the app gives the design
-/// system through [StreamComponentFactory].
-///
-/// It does so through the design system's tokens inside a reply, so every
-/// Stream component there takes OpenUI's look, including the app's own
-/// components the agent places in the reply: they follow the theme's corner
-/// radii and spacing too. Outside a reply, the app's tokens are unchanged.
+/// The components of Stream's design system that OpenUI components are drawn
+/// with, which the package uses internally, take the theme's colors, spacing,
+/// corner radii and text styles too.
 ///
 /// Nesting one inside another replaces rather than layers, the way [IconTheme]
 /// does; use [OpenUITheme.merge] to add to an enclosing scope instead.
@@ -50,12 +47,12 @@ class OpenUITheme extends InheritedTheme {
   /// The data of the nearest [OpenUITheme] at [context].
   ///
   /// Never `null`; with no [OpenUITheme] above, every value is `null` and
-  /// takes its default from the [StreamTheme]. Builders of the components
+  /// takes its default from the app's `AITheme` and brightness. Builders of the components
   /// draw with the theme the view resolves from it, and an app that reads
   /// a value resolves it the same way:
   ///
   /// ```dart
-  /// final accent = OpenUITheme.of(context).accent ?? context.streamColorScheme.accentPrimary;
+  /// final accent = OpenUITheme.of(context).accent ?? AITheme.of(context).primaryColor;
   /// ```
   static OpenUIThemeData of(BuildContext context) {
     return context.dependOnInheritedWidgetOfExactType<OpenUITheme>()?.data ?? const OpenUIThemeData.empty();
@@ -165,51 +162,25 @@ class OpenUIThemeData with Diagnosticable {
       code = null,
       metric = null;
 
-  /// The look the [stream] theme gives: every value set from its tokens, but
+  /// The theme of [ai] and [material]: the look of the SDK's own cards, the
+  /// counterpart of Swift's `OpenUITheme(appearance:)`: every value set but
   /// [chartPalette], which a chart then takes from its own theme.
   ///
-  /// Internal to the package.
-  @internal
-  factory OpenUIThemeData.defaults(StreamTheme stream) {
-    final colors = stream.colorScheme;
-    final text = stream.textTheme;
-    final spacing = stream.spacing;
-    final radius = stream.radius;
-    return OpenUIThemeData(
-      accent: colors.accentPrimary,
-      onAccent: colors.textOnAccent,
-      text: colors.textPrimary,
-      secondaryText: colors.textSecondary,
-      tertiaryText: colors.textTertiary,
-      surface: colors.backgroundSurfaceCard,
-      sunkenSurface: colors.backgroundSurface,
-      subtleFill: colors.backgroundSurfaceSubtle,
-      border: colors.borderDefault,
-      success: colors.accentSuccess,
-      warning: colors.accentWarning,
-      error: colors.accentError,
-      info: colors.accentPrimary,
-      neutral: colors.accentNeutral,
-      xsSpacing: spacing.xxs,
-      sSpacing: spacing.xs,
-      mSpacing: spacing.sm,
-      lSpacing: spacing.md,
-      xlSpacing: spacing.xl,
-      xxlSpacing: spacing.xxl,
-      smallCornerRadius: radius.md.x,
-      mediumCornerRadius: radius.lg.x,
-      cornerRadius: radius.xl.x,
-      pillCornerRadius: radius.max.x,
-      title: _colorless(text.headingMd),
-      heading: _colorless(text.headingSm),
-      body: _colorless(text.bodyDefault),
-      bodyLarge: _colorless(text.headingMd.copyWith(fontWeight: text.bodyDefault.fontWeight)),
-      bodySmall: _colorless(text.captionDefault),
-      caption: _colorless(text.metadataDefault),
-      code: _defaultCode,
-      metric: _defaultMetric,
-    );
-  }
+  /// The colors are [ai]'s, and what [ai] leaves unset is [AITheme.light]'s
+  /// or [AITheme.dark]'s, by [material]'s brightness: pass
+  /// `AITheme.of(context)` for the one the SDK's views draw with. The body
+  /// style is [AITheme.assistantTextStyle], the other text styles
+  /// [material]'s [TextTheme], all without their colors. The spacing and
+  /// corner radii are those of the SDK's own cards.
+  ///
+  /// A reply defaults to the look of Stream's design system with the
+  /// [AITheme]'s colors; give this to the renderer's `theme:` to draw it with
+  /// the SDK's card look instead:
+  ///
+  /// ```dart
+  /// OpenUIThemeData.fromAITheme(AITheme.of(context), Theme.of(context)).copyWith(cornerRadius: 4)
+  /// ```
+  factory OpenUIThemeData.fromAITheme(AITheme ai, ThemeData material) => _fromAITheme(ai, material);
 
   /// The color of links, selected controls and primary buttons.
   ///
@@ -706,4 +677,50 @@ class OpenUIThemeData with Diagnosticable {
     code,
     metric,
   ]);
+}
+
+/// The look the [stream] theme gives: every value set from its tokens, but
+/// [OpenUIThemeData.chartPalette], which a chart then takes from its own theme.
+///
+/// Internal to the package.
+@internal
+OpenUIThemeData openUIStreamDefaults(StreamTheme stream) {
+  final colors = stream.colorScheme;
+  final text = stream.textTheme;
+  final spacing = stream.spacing;
+  final radius = stream.radius;
+  return OpenUIThemeData(
+    accent: colors.accentPrimary,
+    onAccent: colors.textOnAccent,
+    text: colors.textPrimary,
+    secondaryText: colors.textSecondary,
+    tertiaryText: colors.textTertiary,
+    surface: colors.backgroundSurfaceCard,
+    sunkenSurface: colors.backgroundSurface,
+    subtleFill: colors.backgroundSurfaceSubtle,
+    border: colors.borderDefault,
+    success: colors.accentSuccess,
+    warning: colors.accentWarning,
+    error: colors.accentError,
+    info: colors.accentPrimary,
+    neutral: colors.accentNeutral,
+    xsSpacing: spacing.xxs,
+    sSpacing: spacing.xs,
+    mSpacing: spacing.sm,
+    lSpacing: spacing.md,
+    xlSpacing: spacing.xl,
+    xxlSpacing: spacing.xxl,
+    smallCornerRadius: radius.md.x,
+    mediumCornerRadius: radius.lg.x,
+    cornerRadius: radius.xl.x,
+    pillCornerRadius: radius.max.x,
+    title: OpenUIThemeData._colorless(text.headingMd),
+    heading: OpenUIThemeData._colorless(text.headingSm),
+    body: OpenUIThemeData._colorless(text.bodyDefault),
+    bodyLarge: OpenUIThemeData._colorless(text.headingMd.copyWith(fontWeight: text.bodyDefault.fontWeight)),
+    bodySmall: OpenUIThemeData._colorless(text.captionDefault),
+    caption: OpenUIThemeData._colorless(text.metadataDefault),
+    code: OpenUIThemeData._defaultCode,
+    metric: OpenUIThemeData._defaultMetric,
+  );
 }

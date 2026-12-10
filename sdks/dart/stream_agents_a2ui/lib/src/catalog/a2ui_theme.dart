@@ -1,9 +1,9 @@
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart';
-// Imported for the doc links below only.
-import 'package:stream_core_flutter/core.dart';
+import 'package:flutter/material.dart';
+import 'package:stream_agents_a2ui/src/catalog/a2ui_theme_ai_theme.dart';
+import 'package:stream_agents_ui/stream_agents_ui.dart';
 
 /// Overrides for the look of a reply's A2UI: the colors, fonts and corners its
 /// components are drawn with.
@@ -20,14 +20,10 @@ import 'package:stream_core_flutter/core.dart';
 /// )
 /// ```
 ///
-/// Buttons, check boxes, fields, images and sheets are drawn with the Stream
-/// design system's components, such as [StreamButton] and
-/// [StreamNetworkImage], so the builders an app registers through
-/// [StreamComponentFactory] for buttons, check boxes, text inputs and network
-/// images draw them in A2UI too. Around each surface the design system's
+/// Buttons, check boxes, fields, images and sheets are drawn with Stream's
+/// design system, which the package uses internally: around each surface its
 /// colors, body text and corner radii are this theme's, so those components
-/// follow it; component themes the app sets for them still apply. A field for
-/// a secret never goes to the app's text input builder.
+/// follow it.
 ///
 /// [copyWith] cannot unset a field: a `null` argument keeps the current value.
 @immutable
@@ -55,6 +51,20 @@ class A2UIThemeData with Diagnosticable {
     this.controlCornerRadius,
   }) : assert(headings == null || headings.isNotEmpty, 'An A2UIThemeData needs at least one heading style.'),
        headings = headings == null ? null : List.unmodifiable(headings);
+
+  /// The theme of [ai] and [material], with every field set: the look of the
+  /// SDK's own cards, the counterpart of Swift's `A2UITheme(appearance:)`.
+  ///
+  /// Colors come from [ai], body text from [AITheme.assistantTextStyle] (else
+  /// [TextTheme.bodyMedium]), and headings, captions and labels from
+  /// [material]'s [TextTheme]. The text styles have no color, so text takes
+  /// [text], or [secondaryText] for captions. The corner radii are those of
+  /// `stream_agents_ui`'s own cards.
+  ///
+  /// A surface defaults to the look of Stream's design system with the
+  /// [AITheme]'s colors; give this to the renderer's `theme:` to draw it with
+  /// the SDK's card look instead.
+  factory A2UIThemeData.fromAITheme(AITheme ai, ThemeData material) => a2uiThemeDataFromAITheme(ai, material);
 
   /// An [A2UIThemeData] that overrides nothing.
   const A2UIThemeData.empty()

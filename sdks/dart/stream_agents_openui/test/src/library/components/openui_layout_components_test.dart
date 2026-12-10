@@ -14,7 +14,7 @@ import 'package:stream_core_flutter/core.dart';
 import '../../openui_test_app.dart';
 
 final _standard = OpenUILibrary.standard;
-final _theme = OpenUIThemeData.defaults(StreamTheme.light());
+final _theme = openUIStreamDefaults(StreamTheme.light());
 
 Future<(OpenUIRuntime, List<OpenUIActionEvent>)> _pump(
   WidgetTester tester,
@@ -192,7 +192,7 @@ void main() {
 
     for (final (name, stream) in [('light', StreamTheme.light()), ('dark', StreamTheme.dark())]) {
       testWidgets("draws the bar in the theme's subtle fill, outlined, in $name mode", (tester) async {
-        final theme = OpenUIThemeData.defaults(stream);
+        final theme = openUIStreamDefaults(stream);
         final runtime = testRuntime(library: _standard);
         addTearDown(runtime.dispose);
         await pumpOpenUI(tester, runtime, program: program, library: _standard, stream: stream);

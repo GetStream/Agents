@@ -99,6 +99,16 @@ Beyond the renames the copy script makes:
   `isSemantics`, as the deprecation asks.
 - `test/fixtures/README.md`: lists `gallery/`, the source example gallery's programs.
 
+- `lib/src/library/openui_theme.dart`: gains `OpenUIThemeData.fromAITheme(AITheme, ThemeData)`, the SDK's card look,
+  from `openui_theme_ai_theme.dart` (new, a part of it, as in GetStream/Agents#3277 with its own text-style helper,
+  so it returns the same values; tested in `test/src/library/openui_theme_ai_theme_test.dart`). A reply does not
+  default to it: an app passes it as the renderer's `theme:` for that look. The source's
+  `OpenUIThemeData.defaults(StreamTheme)` is the internal top-level `openUIStreamDefaults(StreamTheme)`, so no
+  public signature names a `stream_core_flutter` type; the public docs name none either.
+
+The public API (every name the barrel exports, with each public member's signature) is identical to
+GetStream/Agents#3277's, so either implementation can replace the other without a breaking change.
+
 ## Stream's design system
 
 The components are drawn with Stream's design system, `stream_core_flutter`, as in the source:
