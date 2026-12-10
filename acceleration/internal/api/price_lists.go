@@ -50,7 +50,7 @@ var (
 	errNothingToChange   = invalidRequest("entries must not be empty")
 )
 
-// priceChangeNotFound is the answer for a price change name that no change has.
+// priceChangeNotFound is the error for a price change name that no change has.
 func priceChangeNotFound(name string) APIError {
 	return notFound(fmt.Sprintf("the price change with the name %q does not exist", quote.Value(name)))
 }

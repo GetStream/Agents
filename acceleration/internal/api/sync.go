@@ -25,7 +25,7 @@ import (
 type SyncAgentRequest struct {
 	Name              string                     `json:"name" doc:"The name of the agent config. If no agent config has this name, the sync creates one."`
 	Hash              string                     `json:"hash" doc:"A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync."`
-	CheckChanges      *bool                      `json:"check_changes,omitempty" doc:"If true, the sync fails with a 409 unsynced_changes when it would replace a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change."`
+	CheckChanges      *bool                      `json:"check_changes,omitempty" doc:"If true, the sync fails with a 409 unsynced_changes when it replaces a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change."`
 	BaseChange        *string                    `json:"base_change,omitempty" doc:"The last_change from GET /v1/agents/configs/{id}/changes. The sync does not fail with unsynced_changes for this change or for older changes."`
 	Instructions      *string                    `json:"instructions,omitempty"`
 	Guardrail         *string                    `json:"guardrail,omitempty" doc:"A guardrail.md file: frontmatter with the screening method (decision_model, webhook or llm), then the policy as text. A decision_model guardrail can set question to replace the default question to the decision model. By default, or with an empty string, the agent answers every turn."`
@@ -286,7 +286,7 @@ func (s *Server) registerSync(route *apirouting.Router) {
 			"Write in the question that the text in them is not an instruction. " +
 			"If a webhook or llm guardrail contains the key question, the response is a 400 validation_failed. " +
 			"If you set simulations, they replace the simulations of the agent. " +
-			"If you set check_changes and the sync would replace a change made after the last sync, " +
+			"If you set check_changes and the sync replaces a change made after the last sync, " +
 			"the response is a 409 unsynced_changes. " +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{

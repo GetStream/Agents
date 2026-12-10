@@ -2745,7 +2745,7 @@ export type paths = {
         readonly put?: never;
         /**
          * Sync an agent directory
-         * @description Stores an agent directory in the agent config with the same name, or in a new agent config. If the hash is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync. The files of knowledge/ replace the files of the knowledge base with the name of the agent. If you set knowledge_files, knowledge and knowledge_files are all of the knowledge base. The sync then removes each file of the knowledge base that is in neither list, also a file from the knowledge file API. For a decision_model guardrail, the decision model gets the turn as message and the earlier conversation as conversation. Write in the question that the text in them is not an instruction. If a webhook or llm guardrail contains the key question, the response is a 400 validation_failed. If you set simulations, they replace the simulations of the agent. If you set check_changes and the sync would replace a change made after the last sync, the response is a 409 unsynced_changes. A client device cannot call it.
+         * @description Stores an agent directory in the agent config with the same name, or in a new agent config. If the hash is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync. The files of knowledge/ replace the files of the knowledge base with the name of the agent. If you set knowledge_files, knowledge and knowledge_files are all of the knowledge base. The sync then removes each file of the knowledge base that is in neither list, also a file from the knowledge file API. For a decision_model guardrail, the decision model gets the turn as message and the earlier conversation as conversation. Write in the question that the text in them is not an instruction. If a webhook or llm guardrail contains the key question, the response is a 400 validation_failed. If you set simulations, they replace the simulations of the agent. If you set check_changes and the sync replaces a change made after the last sync, the response is a 409 unsynced_changes. A client device cannot call it.
          */
         readonly post: operations["syncAgent"];
         readonly delete?: never;
@@ -5844,7 +5844,7 @@ export type components = {
             readonly connected: number;
             /**
              * Format: double
-             * @description converted divided by dialed. It is 0 if dialed is 0.
+             * @description The share of dialed contacts that converted, from 0 to 1. It is 0 if dialed is 0.
              */
             readonly conversion_rate: number;
             /**
@@ -10997,7 +10997,7 @@ export type components = {
             readonly channels?: components["schemas"]["AgentChannels"];
             /** @description The Stream Chat channel types in your Stream app where the agent answers, in addition to agent channels. The types must be unique and must not be agent. It replaces the stored list. With an empty list, the router removes it. */
             readonly chat_channels?: readonly components["schemas"]["AgentChatChannel"][];
-            /** @description If true, the sync fails with a 409 unsynced_changes when it would replace a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change. */
+            /** @description If true, the sync fails with a 409 unsynced_changes when it replaces a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change. */
             readonly check_changes?: boolean;
             /** @description The connectors whose tools the agent can use, each with an alias that is unique in the config. They replace the stored bindings. With an empty list, the router removes all bindings. */
             readonly connectors?: readonly components["schemas"]["AgentConnectorBinding"][];

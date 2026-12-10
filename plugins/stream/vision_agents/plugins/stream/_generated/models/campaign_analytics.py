@@ -22,7 +22,7 @@ class CampaignAnalytics:
         call_outcomes (CampaignAnalyticsCallOutcomes): The number of ended calls for each call outcome. A call that an
             answering machine took has the outcome completed.
         connected (int): The number of contacts that answered one call or more and spoke.
-        conversion_rate (float): converted divided by dialed. It is 0 if dialed is 0.
+        conversion_rate (float): The share of dialed contacts that converted, from 0 to 1. It is 0 if dialed is 0.
         converted (int): The number of contacts with a successful end.
         dialed (int): The number of contacts that got one call or more.
         dials_per_day (list[CampaignDialDay]): The calls for each day with one call or more. The oldest day is first.

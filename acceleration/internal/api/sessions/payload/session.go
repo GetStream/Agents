@@ -292,7 +292,7 @@ type Session struct {
 
 // SessionMemory turns memory on for a session and says whose memories it keeps.
 type SessionMemory struct {
-	AppId   *string            `json:"app_id,omitempty" doc:"An ID that separates two deployments. The deployments share one memory account. A device can set it. It only limits recall and does not protect the other memories of the user."`
+	AppId   *string            `json:"app_id,omitempty" doc:"The ID of one deployment of your app. The router stores each memory with this ID. Recall gives only the memories that have the same ID. Use a different ID for each deployment that uses the same memory account. This ID is not a security control, because a device can set it."`
 	Enabled bool               `json:"enabled" doc:"If true, the session recalls and stores the memories of one user: the user in the token of a device, or the user_id from a server-side caller."`
 	Filter  *map[string]string `json:"filter,omitempty" doc:"Your own labels that limit recall. The router applies the filter together with the user ID. A device can set it, so a filter does not separate the memories of users. To separate memories by group, use a different user_id for each group from your backend. The filter must not have a label that the router writes."`
 	UserId  *string            `json:"user_id,omitempty" doc:"The ID of the user whose memories the session recalls and stores. If enabled is true, a server-side caller must set it. Only a server-side caller can set it." serverside:"true"`

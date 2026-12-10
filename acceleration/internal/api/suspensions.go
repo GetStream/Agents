@@ -17,7 +17,7 @@ import (
 
 var errNoSuspensions = notConfigured("suspensions", "this deployment cannot store telephony suspensions")
 
-// telephonySuspensionNotFound is the answer for an app whose telephony is not suspended.
+// telephonySuspensionNotFound is the error for an app whose telephony is not suspended.
 func telephonySuspensionNotFound(id string) APIError {
 	return notFound(fmt.Sprintf("the telephony suspension of the app with ID %q does not exist", quote.Value(id)))
 }

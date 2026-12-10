@@ -66,9 +66,9 @@ class SyncAgentRequest:
                 that you set replaces all stored settings of that tool.
             channels (AgentChannels | Unset): The phone lines of the agent, in addition to its Stream Chat channel. Only one
                 agent config can use a number.
-            check_changes (bool | Unset): If true, the sync fails with a 409 unsynced_changes when it would replace a change
-                made after the last sync, for example in the dashboard. Get the changes with GET
-                /v1/agents/configs/{id}/changes. Then sync again with base_change.
+            check_changes (bool | Unset): If true, the sync fails with a 409 unsynced_changes when it replaces a change made
+                after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes.
+                Then sync again with base_change.
             connectors (list[AgentConnectorBinding] | Unset): The connectors whose tools the agent can use, each with an
                 alias that is unique in the config. They replace the stored bindings. With an empty list, the router removes all
                 bindings.

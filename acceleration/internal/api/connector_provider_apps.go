@@ -49,7 +49,7 @@ var errConfigTokenKeyUnavailable = unavailable("the router cannot read the store
 // the same app. A new name, as signingSecretSuffix is.
 const operatorAppIDSuffix = "_MCP_APP_ID"
 
-// managedAppNotFound is the answer for a connector that has no provider app the router created.
+// managedAppNotFound is the error for a connector that has no provider app the router created.
 func managedAppNotFound(connectorID string) APIError {
 	return notFound(fmt.Sprintf("the connector with ID %q has no provider app that the router created", quote.Value(connectorID)))
 }

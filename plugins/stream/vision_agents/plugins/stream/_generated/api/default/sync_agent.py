@@ -107,8 +107,8 @@ def sync_detailed(
     decision_model guardrail, the decision model gets the turn as message and the earlier conversation
     as conversation. Write in the question that the text in them is not an instruction. If a webhook or
     llm guardrail contains the key question, the response is a 400 validation_failed. If you set
-    simulations, they replace the simulations of the agent. If you set check_changes and the sync would
-    replace a change made after the last sync, the response is a 409 unsynced_changes. A client device
+    simulations, they replace the simulations of the agent. If you set check_changes and the sync
+    replaces a change made after the last sync, the response is a 409 unsynced_changes. A client device
     cannot call it.
 
     Args:
@@ -153,8 +153,8 @@ def sync(
     decision_model guardrail, the decision model gets the turn as message and the earlier conversation
     as conversation. Write in the question that the text in them is not an instruction. If a webhook or
     llm guardrail contains the key question, the response is a 400 validation_failed. If you set
-    simulations, they replace the simulations of the agent. If you set check_changes and the sync would
-    replace a change made after the last sync, the response is a 409 unsynced_changes. A client device
+    simulations, they replace the simulations of the agent. If you set check_changes and the sync
+    replaces a change made after the last sync, the response is a 409 unsynced_changes. A client device
     cannot call it.
 
     Args:
@@ -194,8 +194,8 @@ async def asyncio_detailed(
     decision_model guardrail, the decision model gets the turn as message and the earlier conversation
     as conversation. Write in the question that the text in them is not an instruction. If a webhook or
     llm guardrail contains the key question, the response is a 400 validation_failed. If you set
-    simulations, they replace the simulations of the agent. If you set check_changes and the sync would
-    replace a change made after the last sync, the response is a 409 unsynced_changes. A client device
+    simulations, they replace the simulations of the agent. If you set check_changes and the sync
+    replaces a change made after the last sync, the response is a 409 unsynced_changes. A client device
     cannot call it.
 
     Args:
@@ -238,8 +238,8 @@ async def asyncio(
     decision_model guardrail, the decision model gets the turn as message and the earlier conversation
     as conversation. Write in the question that the text in them is not an instruction. If a webhook or
     llm guardrail contains the key question, the response is a 400 validation_failed. If you set
-    simulations, they replace the simulations of the agent. If you set check_changes and the sync would
-    replace a change made after the last sync, the response is a 409 unsynced_changes. A client device
+    simulations, they replace the simulations of the agent. If you set check_changes and the sync
+    replaces a change made after the last sync, the response is a 409 unsynced_changes. A client device
     cannot call it.
 
     Args:

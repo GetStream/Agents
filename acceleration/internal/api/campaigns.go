@@ -832,7 +832,7 @@ type CampaignAnalytics struct {
 	Dialed         int               `json:"dialed" doc:"The number of contacts that got one call or more."`
 	Connected      int               `json:"connected" doc:"The number of contacts that answered one call or more and spoke."`
 	Converted      int               `json:"converted" doc:"The number of contacts with a successful end."`
-	ConversionRate float64           `json:"conversion_rate" doc:"converted divided by dialed. It is 0 if dialed is 0."`
+	ConversionRate float64           `json:"conversion_rate" doc:"The share of dialed contacts that converted, from 0 to 1. It is 0 if dialed is 0."`
 	Outcomes       map[string]int    `json:"outcomes" nullable:"false" doc:"The number of finished contacts for each outcome ID, including no_response."`
 	CallOutcomes   map[string]int    `json:"call_outcomes" nullable:"false" doc:"The number of ended calls for each call outcome. A call that an answering machine took has the outcome completed."`
 	DialsPerDay    []CampaignDialDay `json:"dials_per_day" nullable:"false" doc:"The calls for each day with one call or more. The oldest day is first."`

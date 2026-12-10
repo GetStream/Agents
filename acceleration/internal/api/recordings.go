@@ -122,7 +122,7 @@ func (s *Server) transcribeRecording(ctx context.Context, request *transcribeRec
 	}
 	if truthy(request.Body.Inline) {
 		if job.Callback != "" || len(source.Audio) > maxInlineAudio || source.URL != "" {
-			return nil, invalidRequest("an inline transcription must have source.audio of 8 MiB or smaller and must not have source.url or callback")
+			return nil, invalidRequest("an inline transcription takes only source.audio of 8 MiB or smaller: remove source.url and callback")
 		}
 		ctx, cancel := context.WithTimeout(ctx, inlineDeadline)
 		defer cancel()
@@ -246,7 +246,7 @@ func (s *Server) recordSpeech(ctx context.Context, request *recordSpeechRequest)
 	}
 	if truthy(request.Body.Inline) {
 		if job.Callback != "" || utf8.RuneCountInString(job.Text) > 16000 {
-			return nil, invalidRequest("an inline speech job must have text of 16000 characters or fewer and must not have callback")
+			return nil, invalidRequest("an inline speech job takes only text of 16000 characters or fewer: remove callback")
 		}
 		ctx, cancel := context.WithTimeout(ctx, inlineDeadline)
 		defer cancel()

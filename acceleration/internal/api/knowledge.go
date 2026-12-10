@@ -835,7 +835,7 @@ type IndexedKnowledgeDocument struct {
 	Bytes       int64                  `json:"bytes" doc:"The size of the uploaded file or of the added text, in bytes. It is 0 for old documents."`
 	ContentType string                 `json:"content_type" doc:"The content type of the uploaded file, or text/markdown for added text. It is empty for old documents." example:"application/pdf"`
 	CreatedAt   time.Time              `json:"created_at"`
-	Error       *string                `json:"error,omitempty" doc:"The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete. Some passages can also come from a deleted version of the same source. The router sets it during the retries and after the last attempt."`
+	Error       *string                `json:"error,omitempty" doc:"The reason why the document failed. It is for the person who added the document. The router could not read the file, write all passages or finish a delete, or an older version of the document wrote over some passages. The router sets it during the retries and after the last attempt."`
 	ErrorCode   *string                `json:"error_code,omitempty" doc:"The code of the error, so that a caller can select an action. It is a code of the error envelope, for example document_unreadable, document_too_large, insufficient_credits or unavailable. With unavailable, the router could not read the document and reads it again. It is absent when error is absent. An older document can have error and no error_code."`
 	Id          string                 `json:"id"`
 	Namespace   string                 `json:"namespace"`

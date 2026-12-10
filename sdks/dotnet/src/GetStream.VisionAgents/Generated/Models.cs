@@ -3631,7 +3631,7 @@ namespace GetStream.VisionAgents.Models
         public long Connected { get; set; } = default!;
 
         /// <summary>
-        /// converted divided by dialed. It is 0 if dialed is 0.
+        /// The share of dialed contacts that converted, from 0 to 1. It is 0 if dialed is 0.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("conversion_rate")]
         public double ConversionRate { get; set; } = default!;
@@ -16784,7 +16784,7 @@ namespace GetStream.VisionAgents.Models
         public System.Collections.Generic.List<AgentChatChannel>? ChatChannels { get; set; } = default!;
 
         /// <summary>
-        /// If true, the sync fails with a 409 unsynced_changes when it would replace a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change.
+        /// If true, the sync fails with a 409 unsynced_changes when it replaces a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("check_changes")]
         public bool? CheckChanges { get; set; } = default!;

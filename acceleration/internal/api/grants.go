@@ -27,7 +27,7 @@ const (
 	grantReasonMaximum = 500
 )
 
-// grantNotFound is the answer for a grant that does not exist or is of another organization.
+// grantNotFound is the error for a grant that does not exist or is of another organization.
 func grantNotFound(id int64) APIError {
 	return notFound(fmt.Sprintf("the grant with ID %q does not exist", strconv.FormatInt(id, 10)))
 }

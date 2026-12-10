@@ -2756,7 +2756,7 @@ pub struct CampaignAnalytics {
     pub call_outcomes: ::std::collections::BTreeMap<::std::string::String, i64>,
     ///The number of contacts that answered one call or more and spoke.
     pub connected: i64,
-    ///converted divided by dialed. It is 0 if dialed is 0.
+    ///The share of dialed contacts that converted, from 0 to 1. It is 0 if dialed is 0.
     pub conversion_rate: f64,
     ///The number of contacts with a successful end.
     pub converted: i64,
@@ -14145,7 +14145,7 @@ pub struct SyncAgentRequest {
     ///The Stream Chat channel types in your Stream app where the agent answers, in addition to agent channels. The types must be unique and must not be agent. It replaces the stored list. With an empty list, the router removes it.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub chat_channels: ::std::option::Option<::std::vec::Vec<AgentChatChannel>>,
-    ///If true, the sync fails with a 409 unsynced_changes when it would replace a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change.
+    ///If true, the sync fails with a 409 unsynced_changes when it replaces a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub check_changes: ::std::option::Option<bool>,
     ///The connectors whose tools the agent can use, each with an alias that is unique in the config. They replace the stored bindings. With an empty list, the router removes all bindings.

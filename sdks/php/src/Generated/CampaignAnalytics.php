@@ -16,7 +16,7 @@ final readonly class CampaignAnalytics
         public array $callOutcomes,
         // The number of contacts that answered one call or more and spoke.
         public int $connected,
-        // converted divided by dialed. It is 0 if dialed is 0.
+        // The share of dialed contacts that converted, from 0 to 1. It is 0 if dialed is 0.
         public float $conversionRate,
         // The number of contacts with a successful end.
         public int $converted,

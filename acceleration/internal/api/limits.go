@@ -39,7 +39,7 @@ var (
 	errLimitsManaged = forbidden("only Stream support can manage the spend limits of this app")
 )
 
-// limitNotFound is the answer for a limit that does not exist or is of another organization.
+// limitNotFound is the error for a limit that does not exist or is of another organization.
 func limitNotFound(id int64) APIError {
 	return notFound(fmt.Sprintf("the spend limit with ID %q does not exist", strconv.FormatInt(id, 10)))
 }
