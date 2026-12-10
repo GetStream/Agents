@@ -183,7 +183,7 @@ func rtfHeadingStyles(data []byte) (map[int]int, error) {
 			}
 		case t.close:
 			if depth == 0 {
-				return fail(Corrupt, RTF, errors.New("a group is closed that was never opened"))
+				return fail(Corrupt, RTF, errors.New("the file closes a group that it did not open"))
 			}
 			if sheet > 0 && depth == sheet+1 && style >= 0 {
 				label := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(name.String()), ";")))
@@ -207,9 +207,6 @@ func rtfHeadingStyles(data []byte) (map[int]int, error) {
 		}
 		return nil
 	})
-	if depth < 0 {
-		return nil, fail(Corrupt, RTF, errors.New("the file closes a group that it did not open"))
-	}
 	return headings, err
 }
 
