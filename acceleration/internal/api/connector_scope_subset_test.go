@@ -16,6 +16,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // ConnectorScopeSubsetSuite is PUT and DELETE /v1/agents/connectors/{id}/scopes and the consents
@@ -139,6 +140,38 @@ func (s *ConnectorScopeSubsetSuite) TestAnotherAppsConsentAsksForEveryScope() {
 
 	s.Equal(baseAuthorizeURL, s.consentURL())
 	s.Nil(s.connector("slack").ScopeSubset)
+}
+
+// A later revision of the connector can drop every scope the app chose. Its consent is
+// refused instead of asking for every scope, and setting the scopes again lets it start.
+func (s *ConnectorScopeSubsetSuite) TestASubsetThatNamesNoScopeOfTheConnectorRefusesTheConsent() {
+	s.Require().NoError(s.store.ConnectorScopeSubsets.Upsert(s.T().Context(), &store.ConnectorScopeSubset{
+		CustomerID: s.customerID(), ConnectorID: "slack", Scopes: []string{"chat:write.dropped"}}))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("scope_subset_outdated", answered.Error.Code)
+	s.Equal(`the app's scopes for the connector "slack" name none of the scopes it lists now: `+
+		`set them again with PUT /v1/agents/connectors/slack/scopes`, answered.Error.Message)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath("slack"), map[string]any{"scopes": []string{"chat:write"}}, nil))
+	s.Equal(authorizeURLAsking("chat%3Awrite"), s.consentURL())
+}
+
+// A failed read of the app's scopes refuses the consent: it never falls back to every scope.
+func (s *ConnectorScopeSubsetSuite) TestAConsentWhoseSubsetReadFailsIsRefused() {
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
+	s.failQueries("connector_scope_subsets")
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(body))
+	s.Contains(string(body), `"code":"internal_error"`)
 }
 
 func (s *ConnectorScopeSubsetSuite) TestAnEmptyListIsRefused() {

@@ -1072,39 +1072,26 @@ func (s *ManifestSuite) TestANarrowedPolicyAsksForTheSubsetInTheListsOrder() {
 	s.Equal([]string{"search:read", "chat:write", "files:read"}, policy.List, "the policy it was made from is unchanged")
 }
 
-func (s *ManifestSuite) TestASubsetThatNamesNoListedScopeLeavesTheListAsItIs() {
+// A consent refuses such a subset (consents.askedScopes), so it never falls back to every scope.
+func (s *ManifestSuite) TestASubsetThatNamesNoListedScopeLeavesNothingToAskFor() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Empty(policy.Narrowed([]string{"admin"}).List)
+	s.Empty(policy.Asked([]string{"admin"}).List)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyAsksForTheAppsSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Asked([]string{"chat:write"}).List)
+	s.Equal(policy, policy.Asked(nil), "no subset asks for every scope")
+}
+
+func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableAsksForItsListWhateverTheSubset() {
 	policy := ScopePolicy{List: []string{"search:read", "chat:write"}}
 
-	s.Equal(policy, policy.Narrowed([]string{"admin"}))
-	s.Equal(policy, policy.Narrowed(nil))
-}
-
-// On a narrowable manifest a tool needing a scope the grant lacks is unasked, and one whose
-// scopes the grant holds is not.
-func (s *ManifestSuite) TestANarrowablePolicyReadsTheGrantAsItsList() {
-	m, err := ParseManifest(toolSource("      - name: list_channels\n        needs_scopes: [channels:read]\n" +
-		"      - name: post_message\n        needs_scopes: [chat:write]\n"))
-	s.Require().NoError(err)
-	m.Scopes.Narrowable = true
-	rule := m.ToolSources[0]
-
-	granted := m.Scopes.ForGrant([]string{"chat:write"})
-
-	s.Equal([]string{"channels:read"}, rule.UnaskedScopes(granted, "list_channels"))
-	s.Empty(rule.UnaskedScopes(granted, "post_message"))
-}
-
-func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableKeepsItsListWhateverTheGrant() {
-	policy := ScopePolicy{List: []string{"chat:write", "channels:read"}}
-
-	s.Equal(policy, policy.ForGrant([]string{"chat:write"}))
-}
-
-// A connection with no stored grant is unknown, not one granted nothing, so it keeps every tool.
-func (s *ManifestSuite) TestAnEmptyGrantKeepsTheList() {
-	policy := ScopePolicy{List: []string{"chat:write", "channels:read"}, Narrowable: true}
-
-	s.Equal(policy, policy.ForGrant(nil))
+	s.Equal(policy, policy.Asked([]string{"chat:write"}))
+	s.Equal(policy, policy.Offered([]string{"chat:write"}, []string{"chat:write"}))
 }
 
 func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {

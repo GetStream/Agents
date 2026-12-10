@@ -571,20 +571,32 @@ func hostOf(raw string) string {
 	return u.Host
 }
 
-// askedScopes is what a consent of connection asks for: the app's subset of scopes when the
-// connector takes one (PUT /v1/agents/connectors/{id}/scopes), or scopes as they are.
+// askedScopes returns the scopes a consent of connection asks for: the app's subset if the
+// connector takes one (PUT /v1/agents/connectors/{id}/scopes), otherwise the full list.
 func (c consents) askedScopes(ctx context.Context, connection store.ConnectorConnection, scopes core.ScopePolicy) (core.ScopePolicy, error) {
-	if !scopes.Narrowable {
-		return scopes, nil
-	}
-	subset, err := c.store.ConnectorScopeSubsets.Get(ctx, connection.CustomerID, connection.ConnectorID)
-	if errors.Is(err, store.ErrNoConnectorScopeSubset) {
-		return scopes, nil
-	}
+	subset, err := c.store.ConnectorScopeSubsets.Asked(ctx, connection.CustomerID, connection.ConnectorID, scopes)
 	if err != nil {
 		return core.ScopePolicy{}, err
 	}
-	return scopes.Narrowed(subset.Scopes), nil
+	asked := scopes.Asked(subset)
+	// A later revision of the connector can drop every scope the app chose, and a consent that
+	// asks for nothing gets a token for nothing.
+	if len(asked.List) == 0 {
+		return core.ScopePolicy{}, scopeSubsetOutdated(fmt.Sprintf(
+			"the app's scopes for the connector %q name none of the scopes it lists now: set them again with %s",
+			quote.Value(connection.ConnectorID), scopesOperation(connection.ConnectorID)))
+	}
+	return asked, nil
+}
+
+// scopeSubsetOutdated refuses a request that the app's scopes for a connector do not cover.
+func scopeSubsetOutdated(message string) APIError {
+	return APIError{Type: ErrorTypeConflict, Code: codeScopeSubsetOutdated, Message: message}
+}
+
+// scopesOperation is the operation that sets the app's scopes for the connector.
+func scopesOperation(connectorID string) string {
+	return "PUT /v1/agents/connectors/" + quote.Value(connectorID) + "/scopes"
 }
 
 // steppedUp is manifest asking for what a step-up needs (AI-854):

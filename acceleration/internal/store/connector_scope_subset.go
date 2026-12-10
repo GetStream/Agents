@@ -11,6 +11,7 @@ import (
 
 	"github.com/uptrace/bun"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -90,6 +91,22 @@ func (r *ConnectorScopeSubsets) Get(ctx context.Context, customerID, connectorID
 		return ConnectorScopeSubset{}, stack.Wrap(fmt.Errorf("store: connector scope subset: %w", err))
 	}
 	return subset, nil
+}
+
+// Asked returns the scopes the customer asks for at the connector, nil when it asks for every
+// scope. A connector whose scopes are not narrowable takes no subset, so nothing is read for it.
+func (r *ConnectorScopeSubsets) Asked(ctx context.Context, customerID, connectorID string, scopes core.ScopePolicy) ([]string, error) {
+	if !scopes.Narrowable {
+		return nil, nil
+	}
+	subset, err := r.Get(ctx, customerID, connectorID)
+	if errors.Is(err, ErrNoConnectorScopeSubset) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return subset.Scopes, nil
 }
 
 // Delete removes the customer's subset for the connector, so its consents ask for the full
