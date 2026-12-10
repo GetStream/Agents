@@ -37,7 +37,7 @@ final readonly class AgentConfigPatch
         /** @var list<array<string, mixed>>|null */
         public ?array $mcpServers = null,
         public AgentMode|string|null $mode = null,
-        // The name of the agent config. It must be unique among your agent configs.
+        // The name of the agent config. It must be unique among your agent configs. The name must start with a letter...
         public ?string $name = null,
         // Deprecated: use connectors. The list must be empty.
         /** @var list<array<string, mixed>>|null */

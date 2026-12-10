@@ -59,7 +59,9 @@ class SyncAgentRequest:
             hash_ (str): A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A
                 change to the agent config after the last sync clears the stored hash, so the next sync writes. With
                 check_changes or base_change, the sync also writes if the agent changed after the last sync.
-            name (str): The name of the agent config. If no agent config has this name, the sync creates one.
+            name (str): The name of the agent config. If no agent config has this name, the sync creates one. The name of a
+                new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100
+                characters or fewer.
             base_change (str | Unset): The last_change from GET /v1/agents/configs/{id}/changes. The sync does not fail with
                 unsynced_changes for this change or for older changes.
             calls (AgentCalls | Unset): The tools of an agent on a phone call: end the call, press keys and transfer. A tool
@@ -133,8 +135,9 @@ class SyncAgentRequest:
                 text agent must not have a subagent. The router selects the subagent by default.
             tags (SyncAgentRequestTags | Unset): Cost labels that the router adds to each request of a session of this
                 agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value
-                of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of
-                the config with that ID.
+                of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z,
+                a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with
+                the tag draft_of is a test copy of the config with that ID.
             tools (list[ToolGroup] | Unset): The SDK functions that the agent can use, in named groups. The agent can use a
                 function only if a group lists it. They replace the stored groups. With an empty list, the router removes all
                 groups.

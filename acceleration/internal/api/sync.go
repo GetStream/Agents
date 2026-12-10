@@ -23,7 +23,7 @@ import (
 
 // SyncAgentRequest is an agent directory as it is on disk.
 type SyncAgentRequest struct {
-	Name              string                     `json:"name" doc:"The name of the agent config. If no agent config has this name, the sync creates one."`
+	Name              string                     `json:"name" doc:"The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer."`
 	Hash              string                     `json:"hash" doc:"A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync."`
 	CheckChanges      *bool                      `json:"check_changes,omitempty" doc:"If true, the sync fails with a 409 unsynced_changes when it replaces a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change."`
 	BaseChange        *string                    `json:"base_change,omitempty" doc:"The last_change from GET /v1/agents/configs/{id}/changes. The sync does not fail with unsynced_changes for this change or for older changes."`
@@ -63,7 +63,7 @@ type SyncAgentRequest struct {
 	Dispatch          *AgentDispatch             `json:"dispatch,omitempty"`
 	// SandboxOptions is how the sandbox is built. Left out keeps what is stored.
 	SandboxOptions *SandboxOptions    `json:"sandbox_options,omitempty"`
-	Tags           *map[string]string `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID."`
+	Tags           *map[string]string `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID."`
 	Agents         *[]ChildAgent      `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. Sync these agents first. It replaces the stored list. With an empty list, the router removes it."`
 	Tools          *[]ToolGroup       `json:"tools,omitempty" maxItems:"64" doc:"The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. They replace the stored groups. With an empty list, the router removes all groups."`
 	Calls          *AgentCalls        `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys and transfer. If you do not set a tool, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool."`
@@ -446,6 +446,21 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
+	}
+	// A sync finds the config by its name, so only a sync that creates one names it anew.
+	if !found {
+		if failure, refused := agentNameRefusal(config.Name, ""); refused {
+			return nil, failure
+		}
+	}
+	if failure, refused := tagsRefusal(config.Tags, existing.Tags); refused {
+		return nil, failure
+	}
+	warnings = append(warnings, tagsWarning(config.Tags)...)
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, existing.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
 	}
 	if message, ok := teamTagComplaint(config.Tags, existing.Tags); !ok {
 		return nil, invalidRequest(message)

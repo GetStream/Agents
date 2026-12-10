@@ -4205,7 +4205,7 @@ type AgentConfigPatch struct {
 	// Mode How a person talks to the agent. With voice, the agent joins a call and talks with speech. With text, the agent uses written messages and needs no call.
 	Mode *AgentMode `json:"mode,omitempty"`
 
-	// Name The name of the agent config. It must be unique among your agent configs.
+	// Name The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
 	Name *string `json:"name,omitempty"`
 
 	// PluginEvents Deprecated: use connectors. The list must be empty.
@@ -4343,7 +4343,7 @@ type AgentConfigRequest struct {
 	// Mode How a person talks to the agent. With voice, the agent joins a call and talks with speech. With text, the agent uses written messages and needs no call.
 	Mode *AgentMode `json:"mode,omitempty"`
 
-	// Name The name of the agent config. It must be unique among your agent configs.
+	// Name The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
 	Name string `json:"name"`
 
 	// PluginEvents Deprecated: use connectors. The list must be empty.
@@ -4398,7 +4398,7 @@ type AgentConfigRequest struct {
 	// Subagent The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default.
 	Subagent *string `json:"subagent,omitempty"`
 
-	// Tags Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID.
+	// Tags Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID.
 	Tags *map[string]string `json:"tags,omitempty"`
 
 	// Tools The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. If you do not set it in an update, the stored groups do not change.
@@ -4470,7 +4470,7 @@ type AgentConnectorBinding struct {
 	// ToolPatterns The names or glob patterns of the tools that the binding allows, for example search or linear_*. If you set it, tools must be empty. The first session of a connection pins the schema digest of each matching tool. A later session gets the tool only while the digest is the same.
 	ToolPatterns *[]string `json:"tool_patterns,omitempty"`
 
-	// Tools The tools that the binding allows. The tool names must be unique. With an empty list, the binding allows no tools. If you set tool_patterns, the list must be empty.
+	// Tools The tools that the binding allows. The tool names must be unique. If you set tool_patterns, the list must be empty. The list must not be empty unless the binding has tool_patterns, events or sandbox, or the connector is a channel.
 	Tools []ConnectorToolGrant `json:"tools"`
 }
 
@@ -11103,7 +11103,7 @@ type SyncAgentRequest struct {
 	// Mode How a person talks to the agent. With voice, the agent joins a call and talks with speech. With text, the agent uses written messages and needs no call.
 	Mode *AgentMode `json:"mode,omitempty"`
 
-	// Name The name of the agent config. If no agent config has this name, the sync creates one.
+	// Name The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer.
 	Name string `json:"name"`
 
 	// PluginEvents Deprecated: use connectors. The list must be empty.
@@ -11156,7 +11156,7 @@ type SyncAgentRequest struct {
 	// Subagent The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default.
 	Subagent *string `json:"subagent,omitempty"`
 
-	// Tags Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID.
+	// Tags Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID.
 	Tags *map[string]string `json:"tags,omitempty"`
 
 	// Tools The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. They replace the stored groups. With an empty list, the router removes all groups.

@@ -11,7 +11,7 @@ use GetStream\VisionAgents\Json;
 final readonly class AgentConfigRequest
 {
     public function __construct(
-        // The name of the agent config. It must be unique among your agent configs.
+        // The name of the agent config. It must be unique among your agent configs. The name must start with a letter...
         public string $name,
         // The tools of the agent on a phone call: end the call, press keys and transfer. If you do not set a tool in...
         public ?AgentCalls $calls = null,

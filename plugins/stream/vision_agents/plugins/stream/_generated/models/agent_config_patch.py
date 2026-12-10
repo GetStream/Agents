@@ -82,7 +82,9 @@ class AgentConfigPatch:
             The list must be empty.
         mode (AgentMode | Unset): How a person talks to the agent. With voice, the agent joins a call and talks with
             speech. With text, the agent uses written messages and needs no call.
-        name (str | Unset): The name of the agent config. It must be unique among your agent configs.
+        name (str | Unset): The name of the agent config. It must be unique among your agent configs. The name must
+            start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A
+            stored name that does not follow this rule can stay.
         plugin_events (list[AgentConfigPatchPluginEventsItem] | Unset): Deprecated: use connectors. The list must be
             empty.
         plugins (list[AgentConfigPatchPluginsItemType1 | str] | Unset): Deprecated: use connectors. The list must be

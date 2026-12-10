@@ -780,7 +780,7 @@ pub struct AgentConfigPatch {
     >,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub mode: ::std::option::Option<AgentMode>,
-    ///The name of the agent config. It must be unique among your agent configs.
+    ///The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub name: ::std::option::Option<::std::string::String>,
     ///Deprecated: use connectors. The list must be empty.
@@ -921,7 +921,7 @@ pub struct AgentConfigRequest {
     >,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub mode: ::std::option::Option<AgentMode>,
-    ///The name of the agent config. It must be unique among your agent configs.
+    ///The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
     pub name: ::std::string::String,
     ///Deprecated: use connectors. The list must be empty.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -970,7 +970,7 @@ pub struct AgentConfigRequest {
     ///The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub subagent: ::std::option::Option<::std::string::String>,
-    ///Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID.
+    ///Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID.
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"
@@ -1045,7 +1045,7 @@ pub struct AgentConnectorBinding {
     ///The names or glob patterns of the tools that the binding allows, for example search or linear_*. If you set it, tools must be empty. The first session of a connection pins the schema digest of each matching tool. A later session gets the tool only while the digest is the same.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tool_patterns: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
-    ///The tools that the binding allows. The tool names must be unique. With an empty list, the binding allows no tools. If you set tool_patterns, the list must be empty.
+    ///The tools that the binding allows. The tool names must be unique. If you set tool_patterns, the list must be empty. The list must not be empty unless the binding has tool_patterns, events or sandbox, or the connector is a channel.
     pub tools: ::std::vec::Vec<ConnectorToolGrant>,
 }
 ///The connection that the tools of a binding use.
@@ -14194,7 +14194,7 @@ pub struct SyncAgentRequest {
     >,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub mode: ::std::option::Option<AgentMode>,
-    ///The name of the agent config. If no agent config has this name, the sync creates one.
+    ///The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer.
     pub name: ::std::string::String,
     ///Deprecated: use connectors. The list must be empty.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14242,7 +14242,7 @@ pub struct SyncAgentRequest {
     ///The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default.
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub subagent: ::std::option::Option<::std::string::String>,
-    ///Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID.
+    ///Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID.
     #[serde(
         default,
         skip_serializing_if = ":: std :: collections :: BTreeMap::is_empty"

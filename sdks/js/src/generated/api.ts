@@ -4931,7 +4931,7 @@ export type components = {
                 readonly [key: string]: unknown;
             }[];
             readonly mode?: components["schemas"]["AgentMode"];
-            /** @description The name of the agent config. It must be unique among your agent configs. */
+            /** @description The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay. */
             readonly name?: string;
             /**
              * @deprecated
@@ -5025,7 +5025,7 @@ export type components = {
                 readonly [key: string]: unknown;
             }[];
             readonly mode?: components["schemas"]["AgentMode"];
-            /** @description The name of the agent config. It must be unique among your agent configs. */
+            /** @description The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay. */
             readonly name: string;
             /**
              * @deprecated
@@ -5067,7 +5067,7 @@ export type components = {
             readonly stt?: string;
             /** @description The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default. */
             readonly subagent?: string;
-            /** @description Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID. */
+            /** @description Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID. */
             readonly tags?: {
                 readonly [key: string]: string;
             };
@@ -5118,7 +5118,7 @@ export type components = {
             readonly timeout_ms?: number;
             /** @description The names or glob patterns of the tools that the binding allows, for example search or linear_*. If you set it, tools must be empty. The first session of a connection pins the schema digest of each matching tool. A later session gets the tool only while the digest is the same. */
             readonly tool_patterns?: readonly string[];
-            /** @description The tools that the binding allows. The tool names must be unique. With an empty list, the binding allows no tools. If you set tool_patterns, the list must be empty. */
+            /** @description The tools that the binding allows. The tool names must be unique. If you set tool_patterns, the list must be empty. The list must not be empty unless the binding has tool_patterns, events or sandbox, or the connector is a channel. */
             readonly tools: readonly components["schemas"]["ConnectorToolGrant"][];
         };
         /** @description The connection that the tools of a binding use. */
@@ -11032,7 +11032,7 @@ export type components = {
                 readonly [key: string]: unknown;
             }[];
             readonly mode?: components["schemas"]["AgentMode"];
-            /** @description The name of the agent config. If no agent config has this name, the sync creates one. */
+            /** @description The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. */
             readonly name: string;
             /**
              * @deprecated
@@ -11073,7 +11073,7 @@ export type components = {
             readonly stt?: string;
             /** @description The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default. */
             readonly subagent?: string;
-            /** @description Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID. */
+            /** @description Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID. */
             readonly tags?: {
                 readonly [key: string]: string;
             };

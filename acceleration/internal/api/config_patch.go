@@ -14,7 +14,7 @@ import (
 // AgentConfigPatch is what changes about an agent config. Every field is optional, and one
 // left out keeps what is stored.
 type AgentConfigPatch struct {
-	Name               *string                  `json:"name,omitempty" minLength:"1" doc:"The name of the agent config. It must be unique among your agent configs."`
+	Name               *string                  `json:"name,omitempty" minLength:"1" doc:"The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay."`
 	Region             *string                  `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router runs the agent. Available regions: \"us\", \"eu\". The models, the knowledge base and the sandbox of the agent must be available in this region."`
 	Role               *AgentRole               `json:"role,omitempty"`
 	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. It overrides the routing_policy of the app. If the routing_policy of the app is us_only, eu_only or canada_only, this value must be empty or the same. With an empty value, the router uses the policy of the app."`
@@ -289,6 +289,17 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 		return nil, invalidRequest(message)
 	}
 	config.Tags = override(config.Tags, patch.Tags)
+	if failure, refused := agentNameRefusal(config.Name, original.Name); refused {
+		return nil, failure
+	}
+	if failure, refused := tagsRefusal(config.Tags, original.Tags); refused {
+		return nil, failure
+	}
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, original.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok := teamTagComplaint(config.Tags, original.Tags); !ok {
 		return nil, invalidRequest(message)
 	}
