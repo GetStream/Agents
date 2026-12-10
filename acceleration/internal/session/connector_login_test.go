@@ -179,8 +179,8 @@ func (s *ConnectorLoginSuite) TestALoginOpensTheBindingOnlyForTheConsentItBegan(
 }
 
 // TestACallWaitingForALoginIsReportedAsRefused: until the person logs in, the router answers the
-// call with the login and sends nothing, so the agent's line must log it as a refused call of the
-// connector, not as one that worked.
+// call with the login and sends nothing. The agent's line must log it as refused, not as a call
+// that worked, and with the answer's status only, since its message is for the model.
 func (s *ConnectorLoginSuite) TestACallWaitingForALoginIsReportedAsRefused() {
 	s.begun = Consent{ConnectionID: s.pending("alice", "primary"), AuthorizationID: "attempt-alice", Name: "CRM"}
 	d, _, _, err := s.attachWithConsents(s.persisted(s.spec(s.config(s.chosen("crm", "whoami")), "alice", nil)))
@@ -190,7 +190,7 @@ func (s *ConnectorLoginSuite) TestACallWaitingForALoginIsReportedAsRefused() {
 
 	s.Require().NoError(err)
 	s.Contains(said, `"status":"authorization_required"`)
-	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: said, Refused: true}, report)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: authorizationRequired, Refused: true}, report)
 }
 
 // TestALoginTheConversationCannotShowIsNotAskedFor: with no reply to show it on, the model is
@@ -875,6 +875,23 @@ func (s *ConnectorLoginSuite) TestADeclinedLoginEndsTheCallWithoutRunningIt() {
 		rows, err := s.store.ConnectorInvocations.Select(s.ctx, s.customerID, store.InvocationFilter{ConnectionID: mine, Limit: 0, After: nil})
 		return err != nil || len(rows) > 0
 	}, 300*time.Millisecond, 50*time.Millisecond, "nothing reached the provider")
+}
+
+// TestADeclinedLoginIsReportedWithItsStatusOnly: the line of a call the person declined says
+// "declined", not the message the model reads.
+func (s *ConnectorLoginSuite) TestADeclinedLoginIsReportedWithItsStatusOnly() {
+	mine := s.pending("alice", "primary")
+	s.begun = Consent{ConnectionID: mine, AuthorizationID: "attempt-alice", Name: "CRM", ExpiresAt: time.Now().Add(10 * time.Minute)}
+	d := s.held()
+	ctx, report := agent.WithToolReport(s.ctx)
+
+	answer := s.callInBackground(ctx, d, "call-1", "crm__call_tool", `{"tool":"whoami"}`)
+	s.Require().Eventually(func() bool { return s.stepOf("call-1") != nil }, 5*time.Second, 10*time.Millisecond)
+	s.True(d.declineLogin("call-1"))
+	got := s.answerOf(answer)
+
+	s.Require().NoError(got.err)
+	s.Equal(agent.ToolReport{Connector: s.connectorID, ErrorCode: store.InvocationCustomerAuth, Error: persistent.AuthorizationDeclined, Refused: true}, *report)
 }
 
 // The provider refused, or the person came back as another account. The attempt is spent, so
