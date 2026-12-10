@@ -33,11 +33,12 @@ func deviceTools(title string) []any {
 }
 
 func (s *ApprovalTitleSuite) TestACreateWithABlankApprovalTitleIsRefused() {
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "assistant", "tools": deviceTools("  ")})
 
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, blankTitleRefusal)
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, detail.Code)
+	s.Equal(blankTitleRefusal, detail.Message)
 }
 
 func (s *ApprovalTitleSuite) TestAnUpdateThatBlanksAnApprovalTitleIsRefused() {
