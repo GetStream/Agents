@@ -139,7 +139,7 @@ func (w *approval) answeredBy(speaker stt.Participant, native bool) bool {
 	if w.userID != "" && speaker.UserID == w.userID {
 		return true
 	}
-	if w.participant != "" && speaker.ID == typedCaller && speaker.UserID == w.participant {
+	if w.participant != "" && w.userID == "" && speaker.ID == typedCaller && speaker.UserID == w.participant {
 		return true
 	}
 	return false
@@ -259,7 +259,9 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 		userID = a.lastParticipant.UserID
 	}
 	if participant == typedCaller && userID == "" {
-		if a.lastWriter.id != "" {
+		if native && a.nativeSender.UserID != "" {
+			userID = a.nativeSender.UserID
+		} else if a.lastWriter.id != "" {
 			userID = a.lastWriter.id
 		} else if a.sender.UserID != "" {
 			userID = a.sender.UserID

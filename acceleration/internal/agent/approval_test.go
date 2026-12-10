@@ -1504,3 +1504,33 @@ func (s *AgentSuite) TestAnotherParticipantTypingCannotConfirmATypedApproval() {
 		s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "alice's typed yes must confirm her typed-origin approval")
 	})
 }
+
+// On native STS, a typed turn stores its sender in nativeSender; askApproval must bind the wait
+// to that caller's user ID, and answeredBy must not fall back to matching w.participant once
+// w.userID is explicitly known.
+func (s *AgentSuite) TestNativeTypedApprovalBindsToNativeSenderAndRejectsCollision() {
+	s.onFakeClock(func() {
+		s.agentAsksAndWaits(time.Minute)
+		s.agent.nativeMode.Store(true)
+		defer s.agent.nativeMode.Store(false)
+		s.agent.mu.Lock()
+		s.agent.lastParticipant = stt.Participant{ID: typedCaller}
+		s.agent.nativeSender = routing.Caller{UserID: "alice"}
+		s.agent.mu.Unlock()
+
+		s.agent.askApproval(llm.ToolCall{ID: "call-native", TurnID: "turn-1", Name: "lookup_order", Arguments: `{"order":"12"}`}, "Book order 12?")
+
+		s.agent.mu.Lock()
+		w := s.agent.approvals["call-native"]
+		s.agent.mu.Unlock()
+		s.Require().NotNil(w)
+		s.Equal("alice", w.userID)
+		s.False(w.answeredBy(stt.Participant{ID: typedCaller, UserID: "bob"}, true))
+		s.True(w.answeredBy(stt.Participant{ID: typedCaller, UserID: "alice"}, true))
+
+		// Explicit w.userID must not allow a typed speaker whose UserID happens to match w.participant.
+		explicit := &approval{participant: "sess-1", userID: "alice"}
+		s.False(explicit.answeredBy(stt.Participant{ID: typedCaller, UserID: "sess-1"}, false))
+		s.True(explicit.answeredBy(stt.Participant{ID: typedCaller, UserID: "alice"}, false))
+	})
+}
