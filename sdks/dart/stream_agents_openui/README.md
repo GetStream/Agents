@@ -183,13 +183,13 @@ out, and reported in debug builds.
 
 ## The look
 
-A reply's OpenUI is drawn with Stream's design system (`stream_core_flutter`): its values come from the app's
-`StreamTheme`, or the design system's light or dark default, with the colors the app's `AITheme` sets over it, so it
-follows the app's brand and light and dark mode. `primaryColor` is the accent, `onPrimaryColor` the text on it,
-`surfaceSubtleColor` a card, `surfaceColor` what is set into a card, and the text, border, error, success and warning
-colors are the `AITheme` colors of the same name. Text styles, spacing and corner radii are the Stream theme's. An
-`OpenUIThemeData` given to the renderer, or an `OpenUITheme` above the conversation, overrides any of its colors,
-spacing, corner radii and text styles; the values it leaves unset still come from the Stream theme:
+A reply's OpenUI is drawn from the app's `AITheme` and brightness, so it follows the app's brand and light and dark
+mode: `primaryColor` is the accent, `onPrimaryColor` the text on it, `surfaceSubtleColor` a card, `surfaceColor` what
+is set into a card, and the text, border, error, success and warning colors are the `AITheme` colors of the same
+name. What the `AITheme` leaves unset, and the text styles, spacing and corner radii, are the defaults of Stream's
+design system, which the renderer uses internally. `AITheme` is the only theme an app sets. An `OpenUIThemeData`
+given to the renderer, or an `OpenUITheme` above the conversation, overrides any of its colors, spacing, corner radii
+and text styles; the values it leaves unset still come from the `AITheme`:
 
 ```dart
 final renderer = OpenUIRenderer(
@@ -197,10 +197,8 @@ final renderer = OpenUIRenderer(
 );
 ```
 
-Buttons, check boxes, switches, fields, list tiles, images, spinners, sheets and the image viewer are the design
-system's components, drawn with this theme, so the component builders an app registers with `StreamComponentFactory`
-apply to them too, and icons are the design system's. To draw one another way, replace the component's builder in the
-library.
+Buttons, check boxes, switches, fields, list tiles, images, spinners, sheets, the image viewer and the icons are Stream's
+design system's, drawn with this theme. To draw one another way, replace the component's builder in the library.
 
 Images load only from web links contained in the program text or given by one of its tools, so an image can't send
 what the person types to a server. They load through the renderer's `mediaUrl`, which loads web links unless it is

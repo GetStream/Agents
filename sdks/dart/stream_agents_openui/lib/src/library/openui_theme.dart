@@ -78,7 +78,7 @@ class OpenUITheme extends InheritedTheme {
 /// spacing, the corner radii and the text styles they are drawn with.
 ///
 /// Every field is nullable, and `null` means "use the default", which derives
-/// from the app's Stream theme ([StreamTheme]) at build time, so one instance
+/// from the app's `AITheme` and brightness at build time, so one instance
 /// covers light and dark mode.
 ///
 /// ```dart

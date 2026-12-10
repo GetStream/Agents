@@ -99,8 +99,8 @@ final class A2UIRenderer extends AIUIRenderer {
   /// Overrides for the look of every reply's surfaces, layered over the
   /// nearest [A2UITheme], or `null` for none.
   ///
-  /// What neither sets comes from the app's Stream theme, with the colors the
-  /// app's `AITheme` sets over it, when the reply is built.
+  /// What neither sets comes from the app's `AITheme` and brightness when the
+  /// reply is built.
   final A2UIThemeData? theme;
 
   /// The function that gives the URL each image, video and audio clip loads

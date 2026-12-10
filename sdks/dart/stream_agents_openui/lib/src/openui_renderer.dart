@@ -84,8 +84,8 @@ final class OpenUIRenderer extends AIUIRenderer {
   /// Overrides for the look of every reply's components, layered over the
   /// nearest [OpenUITheme], or `null` for none.
   ///
-  /// What neither sets comes from the app's Stream theme when the reply is
-  /// built, with the colors the app's `AITheme` sets over it.
+  /// What neither sets comes from the app's `AITheme` and brightness when the
+  /// reply is built.
   final OpenUIThemeData? theme;
 
   /// The function that gives the URL each image loads from, or `null` to not

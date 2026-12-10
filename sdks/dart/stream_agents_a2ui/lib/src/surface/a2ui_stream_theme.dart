@@ -6,20 +6,20 @@ import 'package:stream_agents_ui/stream_agents_ui.dart' show AITheme;
 import 'package:stream_core_flutter/core.dart';
 
 /// Makes the Stream design system's components below [child] draw with
-/// [theme]: its colors and its body text replace the app's in the design
-/// system's theme, and its colors the app's Material colors.
+/// [theme]: its colors and its body text replace those of the package's own
+/// Stream theme ([a2uiStreamThemeOf]), which replaces any the app has, and its
+/// colors the app's Material colors.
 ///
 /// The corner radii [data] sets shape the design system's buttons, fields and
 /// sheets, through their component themes; one it leaves unset leaves them as
-/// the app draws them. The design system's radius tokens stay the app's, so
-/// its other components keep their corners.
+/// the design system draws them. The design system's radius tokens stay its
+/// own, so its other components keep their corners.
 ///
 /// The components are drawn under Material 3 even in a Material 2 app, as
 /// the design system's components that are built on Material ones, such as
 /// its checkbox, draw their look only there.
 ///
-/// Everything else of the app's themes stays, the component themes the app
-/// sets among it.
+/// Everything else of the app's themes stays, but its Stream theme.
 ///
 /// Internal to the package.
 @internal
@@ -66,16 +66,18 @@ class A2UIStreamTheme extends StatelessWidget {
   }
 }
 
-/// The app's Stream theme at [context] ([StreamTheme.of]), with the colors
-/// the app's `AITheme` sets ([AITheme.maybeOf]) over it.
+/// The Stream theme the components are drawn with at [context]: the design
+/// system's default for the app's brightness, with the colors the app's
+/// `AITheme` sets ([AITheme.maybeOf]) over it.
 ///
-/// The SDK's views are themed with an `AITheme`, so its brand reaches the
-/// components here too. Without an `AITheme`, it is the Stream theme as is.
+/// An app themes the SDK with an `AITheme` only, so the design system is the
+/// package's own detail: a `StreamTheme` the app placed above is not read,
+/// and the one built here replaces it below the components.
 ///
 /// Internal to the package.
 @internal
 StreamTheme a2uiStreamThemeOf(BuildContext context) {
-  final stream = StreamTheme.of(context);
+  final stream = StreamTheme(brightness: Theme.of(context).brightness);
   final ai = AITheme.maybeOf(context);
   if (ai == null) return stream;
   final colors = stream.colorScheme;

@@ -255,13 +255,8 @@ void main() {
     expect(outline.borderSide.color, border);
   });
 
-  testWidgets("an obscured field is drawn with the text input theme's text, hint and cursor", (tester) async {
-    const style = StreamTextInputStyle(
-      textStyle: TextStyle(fontSize: 17),
-      hintStyle: TextStyle(fontSize: 13),
-      cursorColor: Color(0xFF0000AA),
-      cursorWidth: 3,
-    );
+  testWidgets("an app's own text input theme in its Stream theme doesn't reach an obscured field", (tester) async {
+    const style = StreamTextInputStyle(cursorColor: Color(0xFF0000AA), cursorWidth: 3);
     await pumpSurface(
       tester,
       components: [_field(variant: 'obscured', placeholder: 'Password')],
@@ -270,29 +265,8 @@ void main() {
 
     final field = tester.widget<TextField>(find.byType(TextField));
 
-    expect(field.style?.fontSize, 17);
-    expect(field.decoration!.hintStyle?.fontSize, 13);
-    expect(field.cursorColor, const Color(0xFF0000AA));
-    expect(field.cursorWidth, 3);
-  });
-
-  testWidgets("an obscured field whose check fails has the text input theme's error cursor", (tester) async {
-    await pumpSurface(
-      tester,
-      components: [
-        _field(variant: 'obscured', checks: [_longEnough]),
-      ],
-      streamTheme: StreamTheme(
-        textInputTheme: const StreamTextInputThemeData(
-          style: StreamTextInputStyle(cursorErrorColor: Color(0xFFAA0000)),
-        ),
-      ),
-    );
-
-    await tester.enterText(find.byType(TextField), 'A');
-    await tester.pump();
-
-    expect(tester.widget<TextField>(find.byType(TextField)).cursorColor, const Color(0xFFAA0000));
+    expect(field.cursorColor, isNot(const Color(0xFF0000AA)));
+    expect(field.cursorWidth, isNot(3));
   });
 
   testWidgets('an obscured field whose check fails is outlined in the error color', (tester) async {

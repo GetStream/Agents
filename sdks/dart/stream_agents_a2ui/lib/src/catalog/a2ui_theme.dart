@@ -9,7 +9,7 @@ import 'package:stream_core_flutter/core.dart';
 /// components are drawn with.
 ///
 /// Every field is nullable, and `null` means "use the default", which derives
-/// from the app's Stream theme ([StreamTheme]) at build time, so one instance
+/// from the app's `AITheme` and brightness at build time, so one instance
 /// covers light and dark mode. Without any overrides, A2UI looks like the rest
 /// of the conversation.
 ///
@@ -317,7 +317,7 @@ class A2UIThemeData with Diagnosticable {
 /// Overrides the A2UI theme for the widgets below it.
 ///
 /// A reply's A2UI reads its look from the nearest [A2UITheme], and takes each
-/// value it doesn't set from the app's Stream theme:
+/// value it doesn't set from the app's `AITheme`:
 ///
 /// ```dart
 /// A2UITheme(

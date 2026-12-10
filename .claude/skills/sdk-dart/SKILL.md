@@ -432,13 +432,15 @@ source, so an app's `StreamComponentFactory` builders apply; OpenUI's `@Sort` us
 `normalizeStringForSort`. The two renderers share nothing with each other. Golden tests were
 removed on purpose.
 
-**Theme.** A card's defaults come from the app's `StreamTheme` (or the design system's light or
-dark default), with the colours the app's `AITheme` sets over it: `a2uiStreamThemeOf` /
-`openUIStreamThemeOf` in each renderer's `*_stream_theme.dart`. Accent and on-accent are
-`primaryColor` / `onPrimaryColor`; a card is `surfaceSubtleColor` and what is set into it
-`surfaceColor`; text, border, error, success and warning are the `AITheme` colours of the same
-name; text styles, radii and spacing stay the Stream theme's. An `A2UITheme` / `OpenUITheme` (or
-the renderer's `theme:`) overrides any value. Dark mode follows. (GetStream/Agents#3277 is the
+**Theme.** `AITheme` is the only theme an app sets; nothing of `stream_core_flutter` is public.
+Each renderer builds the `StreamTheme` its controls need (`a2uiStreamThemeOf` /
+`openUIStreamThemeOf` in its `*_stream_theme.dart`): the design system's default for the app's
+brightness, with the `AITheme`'s colours over it, installed around the card's subtree only, in
+place of any `StreamTheme` the app has. Accent and on-accent are `primaryColor` /
+`onPrimaryColor`; a card is `surfaceSubtleColor` and what is set into it `surfaceColor`; text,
+border, error, success and warning are the `AITheme` colours of the same name; text styles, radii
+and spacing are the design system's defaults. An `A2UITheme` / `OpenUITheme` (or the renderer's
+`theme:`) overrides any value. Dark mode follows. (GetStream/Agents#3277 is the
 alternative without the design system: Material 3 control kits and `fromAITheme`.)
 
 **Conformance.** `stream_agents_a2ui_conformance` (A2UI's upstream suites at `b3ac429`) and

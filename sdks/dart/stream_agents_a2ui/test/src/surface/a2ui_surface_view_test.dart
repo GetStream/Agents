@@ -197,6 +197,49 @@ void main() {
     expect(stream.colorScheme.accentError, StreamTheme.light().colorScheme.accentError);
   });
 
+  testWidgets("an AITheme's brand and dark mode reach a design system control, over an app's own Stream theme", (
+    tester,
+  ) async {
+    const brand = Color(0xFF8E24AA);
+    const red = Color(0xFFFF0000);
+    await pumpSurface(
+      tester,
+      components: inColumn([
+        {'id': 'label', 'component': 'Text', 'text': 'Send'},
+        {
+          'id': 'button',
+          'component': 'Button',
+          'child': 'label',
+          'action': {
+            'event': {'name': 'send'},
+          },
+        },
+      ]),
+      // The app's own dark Stream theme, whose accent and card are red.
+      streamTheme: StreamTheme(
+        colorScheme: StreamColorScheme.dark(accentPrimary: red, backgroundSurfaceCard: red),
+      ),
+      aiTheme: const AITheme(primaryColor: brand),
+    );
+
+    final colors = StreamTheme.of(tester.element(find.byType(StreamButton))).colorScheme;
+    expect(colors.accentPrimary, brand);
+    expect(colors.backgroundSurfaceCard, StreamTheme(brightness: Brightness.dark).colorScheme.backgroundSurfaceCard);
+  });
+
+  testWidgets("without an AITheme, an app's own Stream theme doesn't restyle the surface", (tester) async {
+    const red = Color(0xFFFF0000);
+    await pumpSurface(
+      tester,
+      components: [
+        {'id': 'root', 'component': 'Text', 'text': 'Ohrid'},
+      ],
+      streamTheme: StreamTheme(colorScheme: StreamColorScheme.light(textPrimary: red)),
+    );
+
+    expect(_colorOf(tester, 'Ohrid'), StreamTheme(brightness: Brightness.light).colorScheme.textPrimary);
+  });
+
   testWidgets("a given theme's values are used instead of the AITheme's", (tester) async {
     await pumpSurface(
       tester,

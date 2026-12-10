@@ -4,8 +4,8 @@
 /// An `A2UIRenderer` added to a conversation's `AIUIHost` shows each reply's
 /// A2UI in place of its text: surfaces drawn from a catalog of components,
 /// such as text, images, rows, columns, cards and tabs, and the fields,
-/// choices and buttons a person uses, with a theme made from the app's Stream
-/// design system and the colors of its `AITheme`. The agent can place the app's own components, the host's
+/// choices and buttons a person uses, with a theme made from the app's
+/// `AITheme`. The agent can place the app's own components, the host's
 /// `components`, among them. What the person does in them reaches the agent
 /// as their next message.
 ///
@@ -18,14 +18,14 @@
 /// ```
 ///
 /// An `A2UIThemeData` overrides the look of the components, whose unset values
-/// come from the Stream theme and the `AITheme`'s colors, and an `A2UICatalog` holds their builders, each of which can be drawn another way. A builder draws
+/// come from the `AITheme`, and an `A2UICatalog` holds their builders, each of which can be drawn another way. A builder draws
 /// with the surface's theme through `A2UITheme.of`:
 ///
 /// ```dart
 /// // In a `static final` field: a catalog made in `build` is a new one each
 /// // time, so everything drawn with it is built again.
 /// static final catalog = A2UICatalog.basic.replacing('Divider', (context, scope) {
-///   final border = A2UITheme.of(context).border ?? context.streamColorScheme.borderDefault;
+///   final border = A2UITheme.of(context).border ?? AITheme.of(context).borderColor;
 ///   return Container(height: 1, color: border);
 /// });
 ///

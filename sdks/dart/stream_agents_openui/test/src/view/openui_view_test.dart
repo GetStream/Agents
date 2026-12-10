@@ -212,6 +212,29 @@ void main() {
     expect(colors.accentError, StreamTheme.light().colorScheme.accentError);
   });
 
+  testWidgets("an AITheme's brand and dark mode reach the design system components, over an app's own Stream theme", (
+    tester,
+  ) async {
+    final runtime = testRuntime();
+    addTearDown(runtime.dispose);
+    const brand = Color(0xFF8E24AA);
+    const red = Color(0xFFFF0000);
+    await pumpOpenUI(
+      tester,
+      runtime,
+      // The app's own dark Stream theme, whose accent and card are red.
+      stream: StreamTheme(
+        colorScheme: StreamColorScheme.dark(accentPrimary: red, backgroundSurfaceCard: red),
+      ),
+      aiTheme: const AITheme(primaryColor: brand),
+      program: '$_card\nq = Query("list", {}, null)',
+    );
+
+    final colors = _spinnerTheme(tester).colorScheme;
+    expect(colors.accentPrimary, brand);
+    expect(colors.backgroundSurfaceCard, StreamTheme(brightness: Brightness.dark).colorScheme.backgroundSurfaceCard);
+  });
+
   testWidgets("the view theme's colors win over the AITheme's", (tester) async {
     final runtime = testRuntime();
     addTearDown(runtime.dispose);
@@ -278,15 +301,26 @@ void main() {
     );
   });
 
-  testWidgets('without a theme, the design system components inside are unchanged', (tester) async {
+  testWidgets("without a theme, the design system components inside get the design system's defaults", (
+    tester,
+  ) async {
     final runtime = testRuntime();
     addTearDown(runtime.dispose);
     await pumpOpenUI(tester, runtime, program: '$_card\nq = Query("list", {}, null)');
 
-    final inside = _spinnerTheme(tester);
-    final outside = StreamTheme.of(tester.element(find.byType(OpenUIView)));
-    expect(inside, isNot(same(outside)));
-    expect(inside.colorScheme, outside.colorScheme);
+    final inside = Theme.of(tester.element(find.byType(StreamLoadingSpinner))).extension<StreamTheme>()!;
+    final outside = StreamTheme(brightness: Brightness.light);
+    for (final color in [
+      (StreamColorScheme c) => c.accentPrimary,
+      (StreamColorScheme c) => c.textPrimary,
+      (StreamColorScheme c) => c.textSecondary,
+      (StreamColorScheme c) => c.backgroundSurfaceCard,
+      (StreamColorScheme c) => c.backgroundSurface,
+      (StreamColorScheme c) => c.borderDefault,
+      (StreamColorScheme c) => c.accentError,
+    ]) {
+      expect(color(inside.colorScheme), color(outside.colorScheme));
+    }
     expect(inside.spacing, outside.spacing);
     expect(inside.radius, outside.radius);
     expect(inside.textTheme.bodyDefault, outside.textTheme.bodyDefault);

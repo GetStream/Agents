@@ -24,9 +24,10 @@ class A2UISurfaceView extends StatelessWidget {
   /// Creates the view of [surface].
   ///
   /// The surface is drawn with [theme] layered over the nearest [A2UITheme],
-  /// and takes each value neither sets from the [StreamTheme] around it, with
-  /// the colors the app's [AITheme] sets over it, so it follows the app's
-  /// brand and light and dark mode.
+  /// and takes each value neither sets from the app's [AITheme] and the
+  /// design system's defaults for the app's brightness, so it follows the
+  /// app's brand and light and dark mode. A [StreamTheme] the app has is not
+  /// read.
   ///
   /// Media whose URL has a scheme loads from the URL [mediaUrl] gives for it:
   /// an image, a video's poster, a video and an audio clip. Only web links

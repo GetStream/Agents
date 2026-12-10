@@ -22,9 +22,9 @@ OpenUIRuntime testRuntime({OpenUILibrary? library, FakeTools? tools}) {
   );
 }
 
-/// [child] in an app themed with [stream] (light by default) and the app's
-/// [aiTheme] and, when given, the app's [builders] for the design system's
-/// components.
+/// [child] in an app of [stream]'s brightness (light by default), with
+/// [stream] as the app's own Stream theme, the app's [aiTheme] and, when
+/// given, the app's [builders] for the design system's components.
 Widget testApp(Widget child, {StreamTheme? stream, AITheme? aiTheme, StreamComponentBuilders? builders}) {
   Widget body = Align(
     alignment: Alignment.topLeft,
@@ -32,7 +32,10 @@ Widget testApp(Widget child, {StreamTheme? stream, AITheme? aiTheme, StreamCompo
   );
   if (builders != null) body = StreamComponentFactory(builders: builders, child: body);
   return MaterialApp(
-    theme: ThemeData(extensions: [stream ?? StreamTheme.light(), ?aiTheme]),
+    theme: ThemeData(
+      brightness: stream?.colorScheme.brightness ?? Brightness.light,
+      extensions: [stream ?? StreamTheme.light(), ?aiTheme],
+    ),
     home: Material(child: body),
   );
 }

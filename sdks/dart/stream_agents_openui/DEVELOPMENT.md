@@ -29,14 +29,14 @@ Beyond the renames the copy script makes:
   `tel` link opens when the host's `linkSchemes` has `tel`, as in Kotlin, and not by default.
 - `lib/src/library/openui_translations.dart`: gains `uiActionUntitled` (`Continue`), which was
   Chat AI's `AITranslations.uiActionUntitled`; `lib/src/view/openui_view.dart` reads it there.
-- `lib/src/view/openui_stream_theme.dart`: gains `openUIStreamThemeOf(context)`, the app's
-  `StreamTheme.of(context)` with the colors the app's `AITheme` sets over it (accent, text on it,
-  the three text colors, background, card and surface, both borders, error, success and
-  warning); without an `AITheme` it is the Stream theme as is. `OpenUIStreamTheme`,
-  `OpenUIResolvedTheme.resolve` and `OpenUIView` build on it. This is how an Agents app's brand
-  reaches the cards: Chat AI's apps set a `StreamTheme`, the SDK's views are themed with an
-  `AITheme`. A card is `surfaceSubtleColor` and what is set into it `surfaceColor`, as the SDK's
-  own cards.
+- `lib/src/view/openui_stream_theme.dart`: gains `openUIStreamThemeOf(context)`, the Stream theme
+  the components are drawn with: the design system's default for the app's Material brightness, with the colors
+  the app's `AITheme` sets over it (accent, text on it, the three text colors, background, card and surface, both
+  borders, error, success and warning). `OpenUIStreamTheme` installs it, restyled by the renderer's theme, around the card's
+  subtree only, in place of any `StreamTheme` the app has, so `AITheme` is the only theme an app sets and an app's
+  own `StreamTheme` (as `flutter_assistant` has) does not reach the cards. A card is `surfaceSubtleColor` and what
+  is set into it `surfaceColor`, as the SDK's own cards. The precedence is the renderer's theme (`theme:`, the
+  nearest `OpenUITheme`), then the `AITheme`, then the design system's defaults. Nothing of `stream_core_flutter` or `stream_core` is exported.
 - `lib/src/library/support/openui_support.dart`: `OpenUIMarkdownText` draws the SDK's
   `AIMarkdownBody` under an `AITheme` made from the OpenUI's tokens, since the SDK's markdown
   reads `AITheme` where Chat AI's read the Stream theme.
@@ -83,12 +83,18 @@ Beyond the renames the copy script makes:
   `AITheme`'s brand on a card and an `OpenUIThemeData` over it; a `tel` link opens from a button,
   markdown and a source under an `AIUIHost` whose `linkSchemes` has `tel`),
   `test/src/library/openui_translations_test.dart`.
-- `test/src/openui_test_app.dart`: `testApp` and `pumpOpenUI` take the app's `aiTheme`.
+- `lib/src/openui_renderer.dart`, `lib/src/library/openui_theme.dart`, `lib/src/view/openui_view.dart`: docs say
+  the defaults come from the `AITheme` and the app's brightness.
+- `test/src/openui_test_app.dart`: `testApp` and `pumpOpenUI` take the app's `aiTheme`; the app's
+  brightness is its `stream` theme's.
 - `test/src/view/openui_view_test.dart`: an `AITheme`'s colors reach the design system's
-  components and an `OpenUIThemeData` wins over them; the partial text style test reads the
-  installed `StreamTheme` rather than `StreamTheme.of`, which since `stream_core_flutter` 0.5.5
-  adds the app's Material font. `test/src/library/openui_theme_test.dart` compares the default
-  text styles with the Stream theme `resolve` read, for the same reason.
+  components, an `OpenUIThemeData` wins over them, and an `AITheme`'s brand and dark mode reach
+  them under an app's own red dark `StreamTheme`; without a theme the components get the design
+  system's defaults (the source compared them with the app's `StreamTheme`); the partial text
+  style test reads the installed `StreamTheme` rather than `StreamTheme.of`, which since
+  `stream_core_flutter` 0.5.5 adds the app's Material font.
+- `test/src/library/openui_theme_test.dart`: the spacing and radius token test resolves with
+  `fromData`, since an app's own `StreamTheme` is no longer read.
 - `test/src/library/components/openui_form_components_test.dart`: `containsSemantics` is
   `isSemantics`, as the deprecation asks.
 - `test/fixtures/README.md`: lists `gallery/`, the source example gallery's programs.

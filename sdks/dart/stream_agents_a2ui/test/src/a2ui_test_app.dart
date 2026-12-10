@@ -75,7 +75,7 @@ Widget surfaceApp(
 }) {
   return MaterialApp(
     theme: ThemeData(
-      brightness: brightness,
+      brightness: streamTheme?.colorScheme.brightness ?? brightness,
       extensions: [
         streamTheme ?? StreamTheme(brightness: brightness),
         ?aiTheme,

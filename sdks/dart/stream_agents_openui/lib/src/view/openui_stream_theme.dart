@@ -14,8 +14,9 @@ import 'package:stream_core_flutter/core.dart';
 /// design system's components that are built on Material ones, such as its
 /// checkbox, draw their look only there.
 ///
-/// So a [theme] of defaults only, as the design system's theme around gives
-/// them, changes nothing. Everything else of the app's themes stays, the
+/// The theme it starts from is the package's own ([openUIStreamThemeOf]),
+/// which replaces any Stream theme the app has; a [theme] of its defaults only
+/// changes nothing. Everything else of the app's themes stays, the
 /// component builders the app gives the design system among it.
 ///
 /// Internal to the package.
@@ -52,16 +53,18 @@ class OpenUIStreamTheme extends StatelessWidget {
   }
 }
 
-/// The app's Stream theme at [context] ([StreamTheme.of]), with the colors
-/// the app's `AITheme` sets ([AITheme.maybeOf]) over it.
+/// The Stream theme the components are drawn with at [context]: the design
+/// system's default for the app's brightness, with the colors the app's
+/// `AITheme` sets ([AITheme.maybeOf]) over it.
 ///
-/// The SDK's views are themed with an `AITheme`, so its brand reaches the
-/// components here too. Without an `AITheme`, it is the Stream theme as is.
+/// An app themes the SDK with an `AITheme` only, so the design system is the
+/// package's own detail: a `StreamTheme` the app placed above is not read,
+/// and the one built here replaces it below the components.
 ///
 /// Internal to the package.
 @internal
 StreamTheme openUIStreamThemeOf(BuildContext context) {
-  final stream = StreamTheme.of(context);
+  final stream = StreamTheme(brightness: Theme.of(context).brightness);
   final ai = AITheme.maybeOf(context);
   if (ai == null) return stream;
   final colors = stream.colorScheme;
