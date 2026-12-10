@@ -86,7 +86,7 @@ getstream agents sync ./examples/voice_agents/crew_assistant
 (cd examples/voice_agents/crew_assistant/backend && GOWORK=off go run .)
 ```
 
-The Python plugin cannot sync this folder yet: it reads tool `definitions` once AI-4979 lands.
+The Python plugin cannot sync this folder yet, because it does not read the definitions of the phone's tools in `agent.yaml`.
 
 `configure` runs after the sync, every time: it uploads the documents in `knowledge/` the CLI
 skips, and sets the visible tools and the skills (`think`, `recall`, `explain`, `vision`), which
