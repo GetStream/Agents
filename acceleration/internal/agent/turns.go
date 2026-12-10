@@ -450,6 +450,22 @@ func (t *turnTracker) begin(turnID string, participant stt.Participant, readyAt,
 	}
 }
 
+// setOriginUserID records the user ID behind a typed caller turn without altering the
+// participant ID reported on Turn events.
+func (t *turnTracker) setOriginUserID(turnID, userID string) {
+	if t == nil || turnID == "" || userID == "" {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if started, known := t.origins[turnID]; known {
+		started.userID = userID
+		t.origins[turnID] = started
+	} else {
+		t.remember(turnID, origin{participant: typedCaller, userID: userID})
+	}
+}
+
 // screened keeps the guardrail's check of a turn, to be reported with it.
 func (t *turnTracker) screened(turnID string, check *store.GuardrailCheck) {
 	t.mu.Lock()

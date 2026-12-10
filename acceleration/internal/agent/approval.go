@@ -107,10 +107,9 @@ type approval struct {
 	// reply after it was told to ask spoke. cut is set once the caller talked over it, or the
 	// voice failed, before it finished playing (Agent.interrupted).
 	said, cut bool
-	// played is set once the question finished playing, with heard the caller's turns then: a
-	// yes counts only once the asked participant speaks or types a turn after it (answered).
+	// played is set once the question finished playing: a yes counts only once the asked
+	// participant speaks or types a turn after it (answered).
 	played   bool
-	heard    int
 	answered bool
 	// expires is when silence declines the call, set once the question finished playing.
 	expires time.Time
@@ -119,12 +118,20 @@ type approval struct {
 // answeredBy reports whether a turn from speaker can count as an answer to w. In a
 // multi-party call, another participant speaking or typing cannot satisfy the caller's
 // approval gate.
-func (w *approval) answeredBy(speaker stt.Participant) bool {
+func (w *approval) answeredBy(speaker stt.Participant, native bool) bool {
 	if w.participant == "" && w.userID == "" {
 		return true
 	}
 	if speaker.ID == "" && speaker.UserID == "" {
-		return true
+		return native
+	}
+	// Typed turns share the synthetic typedCaller ID ("caller"), so typed-origin approvals
+	// must bind to w.userID rather than matching speaker.ID == typedCaller across users.
+	if w.participant == typedCaller {
+		if w.userID == "" {
+			return speaker.ID == typedCaller
+		}
+		return speaker.UserID == w.userID || (speaker.ID != "" && speaker.ID != typedCaller && speaker.ID == w.userID)
 	}
 	if w.participant != "" && speaker.ID == w.participant {
 		return true
@@ -251,6 +258,13 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 	} else if userID == "" && a.lastParticipant.ID == participant {
 		userID = a.lastParticipant.UserID
 	}
+	if participant == typedCaller && userID == "" {
+		if a.lastWriter.id != "" {
+			userID = a.lastWriter.id
+		} else if a.sender.UserID != "" {
+			userID = a.sender.UserID
+		}
+	}
 	if participant != "" {
 		if _, departed := a.departed[participant]; departed {
 			a.mu.Unlock()
@@ -279,9 +293,9 @@ func (a *Agent) askApproval(call llm.ToolCall, question string) ([]llm.ContentPa
 // participant who owns a played approval marks it answered. The caller holds the lock.
 func (a *Agent) heardLocked(drained bool, speaker stt.Participant) {
 	a.playedLocked(drained && a.quietLocked())
-	a.callerTurns++
+	native := a.native()
 	for _, waiting := range a.approvals {
-		if waiting.state.pending() && waiting.played && waiting.answeredBy(speaker) {
+		if waiting.state.pending() && waiting.played && waiting.answeredBy(speaker, native) {
 			waiting.answered = true
 		}
 	}
@@ -307,7 +321,7 @@ func (a *Agent) playedLocked(quiet bool) {
 	}
 	for _, waiting := range a.approvals {
 		if waiting.state.pending() && waiting.said && !waiting.played {
-			waiting.played, waiting.heard = true, a.callerTurns
+			waiting.played = true
 		}
 	}
 }

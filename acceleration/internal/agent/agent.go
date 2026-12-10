@@ -364,9 +364,6 @@ type Agent struct {
 	// approvalQuestions are what a cascade owes the caller as written, each paired with the
 	// approval entry that asked it.
 	approvalQuestions []approvalQuestion
-	// callerTurns counts the turns a caller spoke (approval.go), so a yes runs a call only once
-	// one came after its question played.
-	callerTurns int
 	// approvedRuns is the confirmation each approved call runs under, by the call's own id.
 	approvedRuns map[string]approvedRun
 	// toolsRunning names each tool still running, by call, so a caller left waiting can
@@ -3013,16 +3010,19 @@ func (a *Agent) respondTurn(
 	}
 	// A spoken turn, or one the caller typed, is counted before its reply starts, so that reply
 	// is not taken for a question still playing.
+	typedUserID := ""
+	if listened.typed {
+		typedUserID = sender.UserID
+		if listened.writer.id != "" {
+			typedUserID = listened.writer.id
+		} else if listened.author != "" {
+			typedUserID = listened.author
+		}
+	}
 	if !listened.typed || callerTyped(sender, scheduled) {
 		speaker := participant
 		if listened.typed {
-			userID := sender.UserID
-			if listened.writer.id != "" {
-				userID = listened.writer.id
-			} else if listened.author != "" {
-				userID = listened.author
-			}
-			speaker = stt.Participant{ID: typedCaller, UserID: userID}
+			speaker = stt.Participant{ID: typedCaller, UserID: typedUserID}
 		}
 		a.heardLocked(drained, speaker)
 	}
@@ -3068,6 +3068,9 @@ func (a *Agent) respondTurn(
 		a.turns.scheduledTurn(turnID)
 	}
 	a.turns.begin(turnID, participant, listened.at, listened.revisedAt, listened.sttLatencyMs)
+	if typedUserID != "" {
+		a.turns.setOriginUserID(turnID, typedUserID)
+	}
 	a.emitter.Send(Responding{TurnID: turnID, Participant: participant, Prompt: text,
 		Client: listened.client, Scheduled: scheduled, Photos: listened.photos})
 

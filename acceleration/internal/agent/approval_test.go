@@ -1465,3 +1465,42 @@ func (s *AgentSuite) TestAnotherParticipantTypingCannotConfirmACallersApproval()
 		s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "alice's typed yes must confirm her approval")
 	})
 }
+
+// A typed turn that opens an approval must bind to that caller's user ID, not the shared
+// synthetic typedCaller ID ("caller"), so another user typing cannot confirm it.
+func (s *AgentSuite) TestAnotherParticipantTypingCannotConfirmATypedApproval() {
+	s.onFakeClock(func() {
+		s.agentAsksAndWaits(time.Minute)
+		// Speak once first so the voice call has heard a caller and offers tools on typed turns.
+		s.model.reply = []string{"Hello."}
+		alice := stt.Participant{ID: "alice"}
+		s.speak(alice)
+		s.says(alice, "hi")
+		s.eventually(func() bool { return s.spokenText("Hello.") }, "greeting never spoken")
+		s.replyWentOut()
+
+		s.model.mu.Lock()
+		s.model.reply = []string{"Sure."}
+		s.model.calls = []llm.ToolCall{{ID: "call-1", Name: "lookup_order", Arguments: `{"order":"12"}`}}
+		s.model.callsOn = len(s.model.asked) + 1
+		s.model.mu.Unlock()
+		_, err := s.agent.RespondTo(routing.WithCaller(s.ctx, routing.Caller{UserID: "alice"}), "book order 12", nil, options.LLM{})
+		s.Require().NoError(err)
+		s.eventually(func() bool { return s.spokenText("Book order 12?") }, "approval question was never spoken")
+		s.replyWentOut()
+		time.Sleep(time.Second)
+
+		// Bob types yes: must NOT satisfy Alice's typed-origin approval.
+		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
+		_, err = s.agent.RespondTo(routing.WithCaller(s.ctx, routing.Caller{UserID: "bob"}), "yes", nil, options.LLM{})
+		s.Require().NoError(err)
+		s.confirmationSays("call-2", "has not spoken since they were asked about lookup_order")
+		s.Empty(s.runner.asked(), "bob's typed yes must not confirm alice's typed-origin approval")
+
+		// Alice types yes: satisfies her own approval.
+		s.confirms(`{"tool_call_id":"call-1","allowed":true}`)
+		_, err = s.agent.RespondTo(routing.WithCaller(s.ctx, routing.Caller{UserID: "alice"}), "yes", nil, options.LLM{})
+		s.Require().NoError(err)
+		s.eventually(func() bool { return len(s.runner.asked()) == 1 }, "alice's typed yes must confirm her typed-origin approval")
+	})
+}
