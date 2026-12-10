@@ -393,7 +393,7 @@
     },
     "tools": {
       "type": "array",
-      "description": "The functions your own dispatch worker provides, in groups. A function no group names is never offered. Sent, the list replaces the groups stored.",
+      "description": "The functions your code provides, in groups: registered with an SDK, declared on a session or hosted in a dispatch worker. A function no group names is never offered. Sent, the list replaces the groups stored.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -435,7 +435,8 @@
           },
           "definitions": {
             "type": "array",
-            "description": "The description, arguments and approval question of each function in tools that a device runs, at most one for each name.",
+            "maxItems": 128,
+            "description": "One definition for each function in tools that a device runs: its description, its arguments, a title for a call and an approval question. At most one for each name.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -460,7 +461,7 @@
                 "display_title": {
                   "type": "string",
                   "maxLength": 80,
-                  "description": "A short title shown while the function runs, such as \"Checking your location\"."
+                  "description": "A short title for a call of the function, such as \"Checking your location\"."
                 },
                 "approval": {
                   "type": "object",
@@ -468,10 +469,11 @@
                   "required": [
                     "title"
                   ],
-                  "description": "The question a person answers before each call runs. Leave it out to ask nothing.",
+                  "description": "The approval question for a call of the function: a title, and optionally what the call shares, the argument that holds the reason and the labels of the two buttons. Leave it out for no question.",
                   "properties": {
                     "title": {
                       "type": "string",
+                      "minLength": 1,
                       "maxLength": 80,
                       "description": "The question, such as \"Share your location?\"."
                     },
@@ -483,7 +485,7 @@
                     "reason_argument": {
                       "type": "string",
                       "maxLength": 64,
-                      "description": "The string argument in which the model says why it wants the call. Its text is shown as the reason."
+                      "description": "The name of one of the function's string arguments, in which the model says why it wants the call."
                     },
                     "allow_title": {
                       "type": "string",
