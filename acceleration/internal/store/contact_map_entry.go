@@ -91,7 +91,7 @@ func (r *ContactMapEntries) Map(ctx context.Context, entry *ContactMapEntry) (cr
 	proposed := entry.ConversationID
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	entry.CreatedAt, entry.UpdatedAt = now, now
-	// This proposes a new id every time, for the reason Upsert gives.
+	// Use a new id on every insert, so a missed address conflict cannot fail on the primary key.
 	entry.ID = newID()
 	// The update is there only so RETURNING hands back the row that won: DO NOTHING returns
 	// none.

@@ -59,8 +59,7 @@ func (s *StoreSuite) TestTheSameNumberForAnotherAgentIsAnotherContact() {
 	s.True(created)
 }
 
-// A contact read back and given another agent is mapped as a contact of its own, so a caller
-// never has to clear the id it read.
+// A contact read back and mapped for another agent becomes a new contact with its own id.
 func (s *StoreSuite) TestAContactReadBackForAnotherAgentIsMappedAsANewContact() {
 	first := contact("+15550100", "agent:omni-one")
 	_, err := s.store.ContactMapEntries.Map(s.ctx, first)
@@ -204,9 +203,8 @@ func (s *StoreSuite) TestWhoANumberIsCanBeRecordedAndItsConversationMovedOn() {
 	s.Equal("phone:"+address, held.UserID)
 }
 
-// Routers answering a number's first messages at once each open a conversation: the one
-// recorded first is kept, and each is handed it. Four routers record theirs at the same moment,
-// on many numbers, because a clash between them shows only now and then.
+// Four routers record the same number's first message at once, and all must end in one
+// conversation. A clash is rare, so the test tries 100 numbers.
 func (s *StoreSuite) TestFirstMessagesFromOneNumberAtOnceEndInOneConversation() {
 	customerID, configID := newID(), newID()
 	for range 100 {
@@ -254,8 +252,7 @@ func (s *StoreSuite) TestAFirstSightingOfANumberKeepsTheConversationRecordedMean
 	s.Equal("agent:omni-first", held.ConversationID)
 }
 
-// A row read back and given another agent is recorded as a row of its own, so a caller never
-// has to clear the id it read.
+// A row read back and upserted for another agent becomes a new row with its own id.
 func (s *StoreSuite) TestARowReadBackForAnotherAgentIsRecordedAsANewRow() {
 	customerID, address := newID(), "+1347"+newID()[:7]
 	first := ContactMapEntry{CustomerID: customerID, ConfigID: newID(), Kind: "sms", Address: address,
