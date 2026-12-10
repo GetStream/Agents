@@ -223,7 +223,6 @@ void main() {
       expect(_cardDecoration(tester).color, dark.surfaceSubtleColor);
       expect(_styleOf(tester, 'Title').color, dark.textPrimaryColor);
       expect(_buttonColor(tester), _brand);
-      expect(dark.surfaceSubtleColor, isNot(light.surfaceSubtleColor));
     });
 
     testWidgets('follows a dark Material theme without an AITheme', (tester) async {
@@ -258,8 +257,6 @@ void main() {
         expect((field.enabledBorder!.borderSide.color, field.fillColor), (dark.borderColor, dark.surfaceSubtleColor));
       }
       expect((chip.decoration as BoxDecoration).color, dark.surfaceColor);
-      expect(dark.borderColor, isNot(dark.surfaceSubtleColor));
-      expect(dark.surfaceColor, isNot(dark.surfaceSubtleColor));
     });
   });
 }

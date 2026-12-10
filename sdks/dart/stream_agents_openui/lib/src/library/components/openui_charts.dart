@@ -141,6 +141,19 @@ Widget _slices(BuildContext context, OpenUIComponentScope scope, USpecKind kind)
   return _chart(context, spec);
 }
 
+// The colors of a chart's series when the theme has no chart palette, as on
+// iOS and Android: a fixed set that a brand does not change, cycled in order.
+const _defaultPalette = [
+  Color(0xFF4078F5),
+  Color(0xFF1CB59E),
+  Color(0xFFFA9E29),
+  Color(0xFFE04A75),
+  Color(0xFF8C61ED),
+  Color(0xFF29ADE0),
+  Color(0xFF9EB833),
+  Color(0xFFED6945),
+];
+
 // The plot heights a chart accepts, as on Android.
 const _minHeight = 60.0;
 const _maxHeight = 1000.0;
@@ -153,6 +166,7 @@ Widget _chart(BuildContext context, USpec spec, {double? height}) {
   return ChartView(
     spec: spec,
     defaults: ChartThemeData(
+      seriesColors: _defaultPalette,
       axisLabelStyle: TextStyle(color: theme.secondaryText),
       legendTextStyle: TextStyle(color: theme.secondaryText),
       titleTextStyle: theme.body.copyWith(fontWeight: FontWeight.w600, color: theme.text),

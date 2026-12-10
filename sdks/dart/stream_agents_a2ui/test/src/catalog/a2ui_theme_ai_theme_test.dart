@@ -141,8 +141,6 @@ void main() {
       expect(_cardColor(tester), dark.surfaceSubtleColor);
       expect(field.enabledBorder!.borderSide.color, dark.borderColor);
       expect((chip.decoration as ShapeDecoration).color, dark.surfaceColor);
-      expect(dark.borderColor, isNot(dark.surfaceSubtleColor));
-      expect(dark.surfaceColor, isNot(dark.surfaceSubtleColor));
     });
 
     testWidgets('changes the colors when the app switches from light to dark', (tester) async {

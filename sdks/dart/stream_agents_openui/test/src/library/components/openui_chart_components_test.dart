@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart' as fl;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stream_agents_openui/src/chart/chart.dart';
@@ -355,6 +356,38 @@ void main() {
 
       expect(tester.widget<ChartView>(find.byType(ChartView)).theme!.seriesColors, palette);
       expect(tester.renderObject(painted), partsIn(palette));
+    });
+
+    // A BarChart of nine series, one bar each, so the palette has to wrap.
+    final nine = 'BarChart(["A"], [${[for (var i = 0; i < 9; i++) 'Series("S$i", [${i + 1}])'].join(', ')}])';
+
+    // The colors the drawn bars are in, series by series.
+    List<Color> barColors(WidgetTester tester) => [
+      for (final rod in tester.widget<fl.BarChart>(find.byType(fl.BarChart)).data.barGroups.single.barRods) rod.color!,
+    ];
+
+    testWidgets("without a chart palette or a surrounding one, the series take iOS's and Android's palette, wrapping", (
+      tester,
+    ) async {
+      await _draw(tester, nine);
+
+      const kotlin = [
+        Color(0xFF4078F5),
+        Color(0xFF1CB59E),
+        Color(0xFFFA9E29),
+        Color(0xFFE04A75),
+        Color(0xFF8C61ED),
+        Color(0xFF29ADE0),
+        Color(0xFF9EB833),
+        Color(0xFFED6945),
+      ];
+      expect(barColors(tester), [...kotlin, kotlin.first]);
+    });
+
+    testWidgets('a chart palette in the renderer theme takes the place of the default one', (tester) async {
+      await _draw(tester, nine, theme: OpenUIThemeData(chartPalette: palette));
+
+      expect(barColors(tester), [for (var i = 0; i < 9; i++) palette[i % palette.length]]);
     });
 
     testWidgets("the legend's text and the chart's chrome take the renderer theme's colors", (tester) async {

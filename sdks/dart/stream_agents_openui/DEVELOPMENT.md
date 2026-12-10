@@ -118,6 +118,9 @@ Beyond the renames the copy script makes:
 - `test/src/openui_renderer_test.dart`: a `tel` link opens from a button, markdown and a source
   under an `AIUIHost` whose `linkSchemes` has `tel`.
 - `test/fixtures/README.md`: lists `gallery/`, the source example gallery's programs.
+- `lib/src/library/components/openui_charts.dart`, `lib/src/library/openui_theme.dart`: with no
+  `chartPalette` (and no enclosing `ChartTheme` palette), a chart's series take iOS's and Android's
+  eight fixed colors rather than the chart's own default palette.
 
 ## Control kit
 
