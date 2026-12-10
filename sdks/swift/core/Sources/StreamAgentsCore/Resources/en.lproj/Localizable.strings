@@ -7,6 +7,8 @@
 "composer.button.stop_generating" = "Stop generating";
 "composer.button.start_dictation" = "Dictate";
 "composer.button.stop_dictation" = "Stop dictation";
+"composer.button.cancel_dictation" = "Cancel dictation";
+"composer.dictation.started" = "Dictation started";
 "streaming.code_block.language_fallback" = "plain text";
 "streaming.image_link" = "Image: %@";
 "conversation.button.scroll_to_latest" = "Scroll to latest";

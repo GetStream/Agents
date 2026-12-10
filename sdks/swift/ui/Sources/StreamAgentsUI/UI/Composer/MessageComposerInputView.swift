@@ -140,12 +140,13 @@ public struct MessageComposerInputView<TrailingView: View>: View {
     }
 
     // The trailing view, the send button and the stop button share one spot and only fade in
-    // and out, so the field never changes width as you type.
+    // and out, so the field never changes width as you type. While it dictates, the trailing view
+    // stays in place, hidden, since it writes what is heard into the field.
     private var actions: some View {
         ZStack {
             trailingView
-                .opacity(composerState.isGenerating ? 0 : (canSend ? 0 : 1))
-                .accessibilityHidden(composerState.isGenerating || canSend)
+                .opacity(composerState.isGenerating ? 0 : (showsSend ? 0 : 1))
+                .accessibilityHidden(composerState.isGenerating || showsSend)
 
             Button {
                 send()
@@ -154,15 +155,16 @@ public struct MessageComposerInputView<TrailingView: View>: View {
                     .resizable()
                     .scaledToFit()
                     .font(fonts.composerSendButtonIcon)
-                    .foregroundStyle(Color(colors.composerSendButtonIcon))
+                    .foregroundStyle(Color(canSend ? colors.composerSendButtonIcon : colors.composerSendButtonDisabledIcon))
                     .frame(width: layout.iconSizeMd, height: layout.iconSizeMd)
                     .padding(layout.buttonPaddingYSm)
-                    .background(Circle().fill(Color(colors.composerSendButtonBackground)))
+                    .background(Circle().fill(Color(canSend ? colors.composerSendButtonBackground : colors.composerSendButtonDisabledBackground)))
                     .contentShape(Circle())
             }
-            .opacity(composerState.isGenerating ? 0 : (canSend ? 1 : 0))
+            .disabled(!canSend)
+            .opacity(composerState.isGenerating ? 0 : (showsSend ? 1 : 0))
             .accessibilityLabel(L10n.Composer.send)
-            .accessibilityHidden(composerState.isGenerating || !canSend)
+            .accessibilityHidden(composerState.isGenerating || !showsSend)
 
             Button {
                 onStopGenerating?()
@@ -196,6 +198,11 @@ public struct MessageComposerInputView<TrailingView: View>: View {
     // Something to send: text, or files without text.
     private var canSend: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerState.attachments.isEmpty
+    }
+
+    // While it dictates, the send button shows before there are words, disabled until there are.
+    private var showsSend: Bool {
+        canSend || speechHandler.isRecording
     }
 }
 

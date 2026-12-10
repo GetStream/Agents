@@ -30,6 +30,15 @@ extension AIAppearance {
         /// The chips of the selected chat option and of the message being edited.
         public lazy var composerChatOptionBackground: UIColor = colors.backgroundCoreInverse
         public lazy var composerChatOptionText: UIColor = colors.textOnInverse
+        /// The send button while there is nothing to send, such as while dictation waits for words.
+        public lazy var composerSendButtonDisabledBackground: UIColor = colors.backgroundUtilityDisabled
+        public lazy var composerSendButtonDisabledIcon: UIColor = colors.textDisabled
+        /// The bars of the microphone's level while the composer dictates.
+        public lazy var composerDictationLevel: UIColor = colors.accentPrimary
+        /// The level's bars before they hear anything, and its unlit bars with Reduce Motion on.
+        public lazy var composerDictationLevelTrack: UIColor = colors.borderCoreDefault
+        /// How long the composer has been dictating.
+        public lazy var composerDictationTimer: UIColor = colors.textSecondary
 
         // MARK: - Attachment Picker
 

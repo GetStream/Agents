@@ -65,6 +65,24 @@ public final class MessageComposerInputTrailingViewOptions {
     }
 }
 
+/// Configuration passed to ``MessageComposerFactory/makeComposerRecordingView(options:)``.
+@available(iOS 15.0, macOS 12.0, *)
+public final class MessageComposerRecordingViewOptions {
+    /// The shared speech handler owned by ``MessageComposer``. Read its
+    /// ``SpeechHandler/audioLevel`` on a timeline to show the microphone's level.
+    public let speechHandler: SpeechHandler
+    /// When dictation started recording.
+    public let startedAt: Date
+    /// Stops dictating and puts the text back to what it was before dictation started.
+    public let onCancel: () -> Void
+
+    public init(speechHandler: SpeechHandler, startedAt: Date, onCancel: @escaping () -> Void) {
+        self.speechHandler = speechHandler
+        self.startedAt = startedAt
+        self.onCancel = onCancel
+    }
+}
+
 /// Configuration passed to ``MessageComposerFactory/makeComposerPickerView(options:)``.
 @available(iOS 15.0, macOS 12.0, *)
 public final class MessageComposerPickerViewOptions {

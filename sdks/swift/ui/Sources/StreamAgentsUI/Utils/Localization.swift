@@ -42,6 +42,14 @@ enum L10n {
         static var stopDictation: String {
             localized("composer.button.stop_dictation", comment: "Accessibility label of the button that stops dictating into the composer.")
         }
+
+        static var cancelDictation: String {
+            localized("composer.button.cancel_dictation", comment: "Accessibility label of the button that stops dictating and puts back the text from before.")
+        }
+
+        static var dictationStarted: String {
+            localized("composer.dictation.started", comment: "Announced to VoiceOver when the composer starts dictating what the person says into its text field.")
+        }
     }
     
     enum StreamingMessage {

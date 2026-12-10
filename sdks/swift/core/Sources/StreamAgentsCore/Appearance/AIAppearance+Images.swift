@@ -18,6 +18,7 @@ extension AIAppearance {
         public var composerSend = Image(systemName: "arrow.up")
         public var composerStopGenerating = Image(systemName: "stop.circle")
         public var composerStartDictation = Image(systemName: "mic")
+        public var composerCancelDictation = Image(systemName: "xmark")
         public var composerStopDictation = Image(systemName: "stop.circle")
         public var composerRemove = Image(systemName: "xmark")
 

@@ -29,6 +29,8 @@ extension AIAppearance {
         public lazy var chatOptionTitle: Font = fonts.headline
         public lazy var chatOptionDescription: Font = fonts.subheadline
         public lazy var suggestion: Font = fonts.subheadline
+        /// How long the composer has been dictating, in digits of one width so it doesn't jitter.
+        public lazy var composerDictationTimer: Font = fonts.footnote.monospacedDigit()
 
         // MARK: - Attachment Picker
 
