@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 from vision_agents.plugins.stream.folder import (
     ChannelSettings,
     ConnectorSettings,
@@ -1470,6 +1471,27 @@ class TestFolder:
         )
 
         with pytest.raises(ValueError, match=re.escape(str(root / says))):
+            load(root)
+
+    @pytest.mark.parametrize(
+        ("parameters", "says"),
+        [
+            ('{"1": a, 1: b}', "parameters can hold only"),
+            ("{? [a]: b}", "unhashable key"),
+        ],
+    )
+    def test_keys_that_are_not_the_same_text_are_not_a_repeat(
+        self, tmp_path: Path, parameters: str, says: str
+    ):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+            f"    definitions:\n      - {{name: get_location, parameters: {parameters}}}\n",
+        )
+
+        with pytest.raises((ValueError, yaml.YAMLError), match=says):
             load(root)
 
     def test_a_key_given_twice_outside_definitions_is_read_as_before(
