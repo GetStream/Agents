@@ -6,7 +6,7 @@ description: How the Go SDK in sdks/go is built, tested and released. Read befor
 # Go SDK conventions
 
 The per-language half of [sdk](../sdk/SKILL.md) for [`sdks/go`](../../../sdks/go), module
-`github.com/GetStream/Agents/sdks/go`. Go goes first (AGENTS.md "SDK changes"), so a
+`github.com/GetStream/agents-go` (mirrored to `GetStream/agents-go` from `sdks/go`). Go goes first (AGENTS.md "SDK changes"), so a
 shared API change lands here before the other SDKs. Write the Go itself by the
 [go](../go/SKILL.md) and [go-testing](../go-testing/SKILL.md) skills.
 
@@ -120,7 +120,7 @@ is copied. While 0.x, a minor may break a signature; a patch only fixes.
    `X-Stream-Client` (`stream-agents-go-vX.Y.Z`), and nothing else sets it. `release-sdk-go.yml` fails a tag whose `Version` differs. If the change breaks a
    signature or field, add one line under `# Unreleased` → **Breaking Changes** in the root
    `CHANGELOG.md`. The `Go SDK` steps of the `CI (SDKs)` workflow (`.github/workflows/ci-sdks.yml`)
-   check `sdks/go` alone on Go 1.25, as a consumer gets it.
+   check `sdks/go` alone on Go 1.24, the oldest it supports, as a consumer gets it.
 2. Check out the commit to tag (`git switch --detach <the main commit>`), run the smoke set
    from `sdks/go` with `E2E_REQUIRED=1`, as above, and keep its output, so the result is the
    tagged commit's.
@@ -139,13 +139,13 @@ is copied. While 0.x, a minor may break a signature; a patch only fixes.
    git push origin sdks/go/vX.Y.Z
    ```
 
-4. `release-sdk-go.yml` runs on the tag: it checks the tag is on `main`, checks the tagged copy
-   and builds the quickstart in an empty module through proxy.golang.org. By hand, with
-   `GOPRIVATE` cleared:
+4. `release-sdk-go.yml` runs on the tag: it checks the tag is on `main`, checks the tagged copy,
+   mirrors `sdks/go` and pushes tag `vX.Y.Z` to `GetStream/agents-go`, and builds the quickstart
+   in an empty module through proxy.golang.org. By hand, with `GOPRIVATE` cleared:
 
    ```bash
    GOPRIVATE= GONOSUMDB= GOFLAGS=-mod=mod GOPROXY=https://proxy.golang.org \
-     go list -m -versions github.com/GetStream/Agents/sdks/go
+     go list -m -versions github.com/GetStream/agents-go
    ```
 
 A version found broken is never moved or deleted: the proxy and the checksum database keep it.
