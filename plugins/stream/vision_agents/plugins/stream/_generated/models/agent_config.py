@@ -124,9 +124,9 @@ class AgentConfig:
             when there are none.
         image (str | Unset):
         ui_instructions (str | Unset): Absent when the agent is taught no UI.
-        routing_policy (RoutingPolicy | Unset): With closest or us_east, work runs in the region the request reached.
-            With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with
-            503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+        routing_policy (RoutingPolicy | Unset): closest and us_east run work in the region the request reached, while
+            us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503
+            shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
         identity (AgentIdentity | Unset): Who an agent config's agent is in Stream Chat, set by the app's backend. An
             unknown field is refused rather than ignored.
         prompt_cache_ttl (PromptCacheTtl | Unset): How long the model keeps the agent's tools and instructions cached

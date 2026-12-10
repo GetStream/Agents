@@ -4114,7 +4114,7 @@ type AgentConfig struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+	// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -4234,7 +4234,7 @@ type AgentConfigPatch struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+	// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -4372,7 +4372,7 @@ type AgentConfigRequest struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+	// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -4692,7 +4692,7 @@ type AnalyzeReviewsRequest struct {
 
 // AppSettings What the router does for the calling app. It never carries a secret.
 type AppSettings struct {
-	// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+	// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy RoutingPolicy `json:"routing_policy"`
 
 	// Stream Which Stream app the router writes the calling app's conversations, transcripts, calls and phone lines into, and whether that app holds the types they need.
@@ -9700,7 +9700,7 @@ type RouterConfigRequest struct {
 	Tts *TtsOptions `json:"tts,omitempty"`
 }
 
-// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 type RoutingPolicy string
 
 // Run defines model for Run.
@@ -11124,7 +11124,7 @@ type SyncAgentRequest struct {
 	// Role What the agent is for in the app, beyond answering people. agent_moderator is the app's moderator agent, which reviews flagged messages. One live agent per app holds a role: giving it to a second is refused, and a test copy (tagged draft_of) may share the role of the agent it copies. Left out on an update or a sync, the stored role stays. Omit it for an ordinary agent.
 	Role *AgentRole `json:"role,omitempty"`
 
-	// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+	// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 
 	// Sandbox Where the agent may run code it writes. A text agent runs it itself; a voice agent hands it to the subagent, since running code takes seconds a call has none of. Omit it and the agent works everything out in its head.
@@ -11824,7 +11824,7 @@ type UpcomingPriceEntry struct {
 
 // UpdateAppSettings defines model for UpdateAppSettings.
 type UpdateAppSettings struct {
-	// RoutingPolicy With closest or us_east, work runs in the region the request reached. With us_only, eu_only or canada_only, work stays in that geography and a request to another region fails with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
+	// RoutingPolicy closest and us_east run work in the region the request reached, while us_only, eu_only and canada_only keep it in that geography and refuse a request to another region with 503 shard_unavailable. Empty means the app's policy on an agent config, and closest on the app.
 	RoutingPolicy *RoutingPolicy `json:"routing_policy,omitempty"`
 }
 
