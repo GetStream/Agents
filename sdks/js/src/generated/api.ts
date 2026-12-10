@@ -6688,7 +6688,7 @@ export type components = {
             readonly name: string;
             /** @description If true, a user's first consent must sign in with the email you gave for that user. Shown only on a custom connector. */
             readonly owner_email?: boolean;
-            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret, as Slack's are. */
+            /** @description The customer's own provider app, which signs this channel's events. Put its id and signing secret on the connector's OAuth client as provider_app_id and signing_secret, then point the provider at events_url_prefix followed by the id. Absent when the connector is not a channel, or when its events are signed with the operator's secret. */
             readonly provider_app?: components["schemas"]["ConnectorProviderAppFields"];
             /** @description The calls that pause after the provider answers 429. app pauses every connection of the app, tenant every connection with the same first identity claim, and user every connection to the same account. Without identity, tenant and user pause only the connection that got the 429. Shown only on a custom connector. */
             readonly rate_limit_per?: components["schemas"]["ConnectorRateLimitScope"];
