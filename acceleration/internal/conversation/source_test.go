@@ -23,7 +23,7 @@ func TestSourceSuite(t *testing.T) {
 	suite.Run(t, new(SourceSuite))
 }
 
-// sourcedAs checks that custom marks a message as the router's under both names, as source.
+// sourcedAs checks that custom carries source under both field names, the new one and the old one.
 func (s *SourceSuite) sourcedAs(source string, custom map[string]any) {
 	s.Equal(source, custom[SourceField])
 	s.Equal(source, custom[LegacySourceField], "clients that read only the old name must still see it")

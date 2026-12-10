@@ -319,9 +319,8 @@ func (s *EpisodeReadingSuite) TestAChatSessionReadsNoCardsForAMessageByAnotherUs
 	}
 }
 
-// Defect: the agent's own replies in the chat count as somebody else's lines, so Anya reads none
-// of her cards once the agent answered her. A reply stored before the mark had its own name has
-// only the old name, and a newer one has the new name, and neither is a person's line.
+// The agent's own replies are not a person's lines, so Anya still reads her cards after the agent
+// answered her. A reply stored before the rename has only the old field name; a newer one has the new name.
 func (s *EpisodeReadingSuite) TestAChatSessionReadsCardsAfterTheAgentsRepliesUnderEitherName() {
 	s.at(-3600)
 	earlier := s.chatChannel("anya_123")

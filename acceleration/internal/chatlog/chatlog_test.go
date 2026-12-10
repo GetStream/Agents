@@ -53,7 +53,7 @@ func (s *ChatLogSuite) useChat() *chattest.Server {
 	return chat
 }
 
-// sourcedAs checks that custom marks a message as the router's under both names, as source.
+// sourcedAs checks that custom carries source under both field names, the new one and the old one.
 func (s *ChatLogSuite) sourcedAs(source string, custom map[string]any) {
 	s.Equal(source, custom[conversation.SourceField])
 	s.Equal(source, custom[conversation.LegacySourceField], "clients that read only the old name must still see it")
