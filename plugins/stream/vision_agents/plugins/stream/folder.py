@@ -3,6 +3,7 @@
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import asdict, dataclass, field, fields
@@ -179,6 +180,31 @@ TOOL_LOADINGS = ("full", "summary", "deferred")
 
 
 @dataclass
+class ToolApprovalSettings:
+    """The question a person answers before a call of a function runs."""
+
+    title: str = ""
+    message: str = ""
+    reason_argument: str = ""
+    """The argument in which the model says why it wants the call."""
+    allow_title: str = ""
+    decline_title: str = ""
+
+
+@dataclass
+class ToolDefinitionSettings:
+    """What the model is told about one function of a tool group that a device runs."""
+
+    name: str
+    description: str = ""
+    parameters: dict[str, object] | None = None
+    """A JSON Schema object of the function's arguments. None when it takes none."""
+    display_title: str = ""
+    approval: ToolApprovalSettings | None = None
+    """The question a person answers before a call runs. None asks nothing."""
+
+
+@dataclass
 class ToolGroupSettings:
     """One group of the agent's functions, and how they are offered."""
 
@@ -189,6 +215,8 @@ class ToolGroupSettings:
     output_retention: str = ""
     """How long sessions keep what the group's tools were given and gave back: none, or a
     duration such as 30d. Empty is as long as the session."""
+    definitions: list[ToolDefinitionSettings] = field(default_factory=list)
+    """The definitions of functions in tools that a device runs, at most one for each name."""
 
 
 @dataclass
@@ -765,7 +793,13 @@ def _tools(path: Path, value: object) -> list[ToolGroupSettings] | None:
             raise ValueError(
                 f"{path}: a tool group is a mapping with a name and its tools"
             )
-        extra = set(item) - {"name", "loading", "tools", "output_retention"}
+        extra = set(item) - {
+            "name",
+            "loading",
+            "tools",
+            "output_retention",
+            "definitions",
+        }
         if extra:
             raise ValueError(f"{path} unknown tool group setting: {sorted(extra)[0]}")
         name = _text(item.get("name"))
@@ -784,9 +818,117 @@ def _tools(path: Path, value: object) -> list[ToolGroupSettings] | None:
                 tools=list(tools),
                 loading=_loading(path, f'tool group "{name}"', item.get("loading")),
                 output_retention=_text(item.get("output_retention")),
+                definitions=_tool_definitions(path, name, tools, item),
             )
         )
     return groups
+
+
+def _tool_definitions(
+    path: Path, group: str, tools: list[str], item: dict[str, object]
+) -> list[ToolDefinitionSettings]:
+    """A group's definitions, each checked the way the Go reader and the router check it."""
+    if "definitions" not in item:
+        return []
+    declared = item["definitions"]
+    owner = f'tool group "{group}"'
+    if not isinstance(declared, list):
+        raise ValueError(
+            f"{path}: {owner}: definitions must be a list, one mapping for each function"
+        )
+    definitions: list[ToolDefinitionSettings] = []
+    defined: set[str] = set()
+    for entry in declared:
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"{path}: {owner}: a tool definition is a mapping with a name and a"
+                " description"
+            )
+        extra = set(entry) - {key.name for key in fields(ToolDefinitionSettings)}
+        if extra:
+            raise ValueError(
+                f"{path} unknown tool definition setting: {sorted(extra)[0]}"
+            )
+        name = _definition_text(path, owner, "name", entry)
+        if not name:
+            raise ValueError(f"{path}: {owner}: a tool definition needs a name")
+        if name not in tools:
+            raise ValueError(
+                f"{path}: {owner} has a definition of {name}, but its tools do not name"
+                f" it. Add {name} to tools or remove the definition."
+            )
+        if name in defined:
+            raise ValueError(
+                f"{path}: {owner} defines {name} twice. Keep one definition."
+            )
+        defined.add(name)
+        definition = f'tool definition "{name}"'
+        parameters = entry.get("parameters")
+        if "parameters" in entry and not isinstance(parameters, dict):
+            raise ValueError(
+                f"{path}: {definition}: parameters must be a JSON Schema object, such as"
+                " {type: object}"
+            )
+        if parameters is not None and not _plain_json(parameters):
+            raise ValueError(
+                f"{path}: {definition}: parameters can hold only text, numbers, true,"
+                " false, null, lists and mappings with text keys. Put quotes around a"
+                ' date, such as "2026-01-01".'
+            )
+        definitions.append(
+            ToolDefinitionSettings(
+                name=name,
+                description=_definition_text(path, definition, "description", entry),
+                parameters=parameters,
+                display_title=_definition_text(
+                    path, definition, "display_title", entry
+                ),
+                approval=_tool_approval(path, definition, entry),
+            )
+        )
+    return definitions
+
+
+def _tool_approval(
+    path: Path, definition: str, entry: dict[str, object]
+) -> ToolApprovalSettings | None:
+    if "approval" not in entry:
+        return None
+    approval = entry["approval"]
+    if not isinstance(approval, dict):
+        raise ValueError(
+            f"{path}: {definition}: approval must be a mapping with a title"
+        )
+    extra = set(approval) - {key.name for key in fields(ToolApprovalSettings)}
+    if extra:
+        raise ValueError(f"{path} unknown approval setting: {sorted(extra)[0]}")
+    return ToolApprovalSettings(
+        **{key: _definition_text(path, definition, key, approval) for key in approval}
+    )
+
+
+def _definition_text(path: Path, owner: str, key: str, entry: dict[str, object]) -> str:
+    """One text setting of a definition or its approval, empty when it gives none."""
+    value = entry.get(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"{path}: {owner}: {key} must be text")
+    return value
+
+
+def _plain_json(value: object) -> bool:
+    """Whether the value is one JSON can hold, since YAML also reads dates, sets and
+    numbers as keys, which the sync request cannot send."""
+    if isinstance(value, dict):
+        return all(
+            isinstance(key, str) and _plain_json(item) for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return all(_plain_json(item) for item in value)
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return value is None or isinstance(value, (str, int, bool))
 
 
 def _loading(path: Path, owner: str, value: object) -> str:

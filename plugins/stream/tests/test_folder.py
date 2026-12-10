@@ -7,6 +7,8 @@ from vision_agents.plugins.stream.folder import (
     ConnectorSettings,
     FloorControlSettings,
     GreetingSettings,
+    ToolApprovalSettings,
+    ToolDefinitionSettings,
     ToolGroupSettings,
     SandboxSettings,
     find,
@@ -791,6 +793,177 @@ class TestFolder:
                 output_retention="30d",
             ),
         ]
+
+    def test_a_tool_group_reads_the_definitions_of_its_functions(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n"
+            "  - name: device\n"
+            "    tools: [get_location, get_local_context, list_events]\n"
+            "    definitions:\n"
+            "      - name: get_location\n"
+            "        description: Where the person is, as a city.\n"
+            "        display_title: Checking your location\n"
+            "        parameters:\n"
+            "          type: object\n"
+            "          properties:\n"
+            "            purpose: {type: string}\n"
+            "            radius: {type: integer, minimum: 1, maximum: 2.5}\n"
+            "          required: [purpose]\n"
+            "          additionalProperties: false\n"
+            "        approval:\n"
+            "          title: Share your location?\n"
+            "          message: Juno gets your city, once.\n"
+            "          reason_argument: purpose\n"
+            "          allow_title: Share\n"
+            "          decline_title: Not now\n"
+            "\n"
+            "      - name: get_local_context\n"
+            "        description: The time on the phone.\n"
+            "        parameters: {}\n"
+            "      - {name: list_events, description: The day's events.}\n",
+        )
+
+        assert load(root).settings.tools == [
+            ToolGroupSettings(
+                name="device",
+                tools=["get_location", "get_local_context", "list_events"],
+                definitions=[
+                    ToolDefinitionSettings(
+                        name="get_location",
+                        description="Where the person is, as a city.",
+                        display_title="Checking your location",
+                        parameters={
+                            "type": "object",
+                            "properties": {
+                                "purpose": {"type": "string"},
+                                "radius": {
+                                    "type": "integer",
+                                    "minimum": 1,
+                                    "maximum": 2.5,
+                                },
+                            },
+                            "required": ["purpose"],
+                            "additionalProperties": False,
+                        },
+                        approval=ToolApprovalSettings(
+                            title="Share your location?",
+                            message="Juno gets your city, once.",
+                            reason_argument="purpose",
+                            allow_title="Share",
+                            decline_title="Not now",
+                        ),
+                    ),
+                    ToolDefinitionSettings(
+                        name="get_local_context",
+                        description="The time on the phone.",
+                        parameters={},
+                    ),
+                    ToolDefinitionSettings(
+                        name="list_events", description="The day's events."
+                    ),
+                ],
+            )
+        ]
+
+    def test_an_empty_list_of_definitions_reads_as_none(self, tmp_path: Path):
+        root = tmp_path / "triage"
+        write(
+            root,
+            "agent.yaml",
+            "name: triage\ntools:\n"
+            "  - name: booking\n    tools: [lookup_booking]\n    definitions: []\n",
+        )
+
+        assert load(root).settings.tools == [
+            ToolGroupSettings(name="booking", tools=["lookup_booking"])
+        ]
+
+    @pytest.mark.parametrize(
+        ("definitions", "says"),
+        [
+            ("    definitions: get_location\n", "definitions must be a list"),
+            ("    definitions:\n", "definitions must be a list"),
+            ("      - get_location\n", "a tool definition is a mapping"),
+            ("      - {description: Where.}\n", "a tool definition needs a name"),
+            ('      - {name: ""}\n', "a tool definition needs a name"),
+            ("      - {name: 7}\n", "name must be text"),
+            (
+                "      - {name: get_location, summary: Where.}\n",
+                "unknown tool definition setting: summary",
+            ),
+            (
+                "      - {name: get_weather, description: The weather.}\n",
+                "has a definition of get_weather, but its tools do not name it",
+            ),
+            (
+                "      - {name: get_location, description: Where.}\n"
+                "      - {name: get_location, description: Where else.}\n",
+                "defines get_location twice",
+            ),
+            (
+                "      - {name: get_location, description: [Where.]}\n",
+                "description must be text",
+            ),
+            (
+                "      - {name: get_location, display_title: 3}\n",
+                "display_title must be text",
+            ),
+            (
+                "      - {name: get_location, parameters: object}\n",
+                "parameters must be a JSON Schema object",
+            ),
+            (
+                "      - {name: get_location, parameters: }\n",
+                "parameters must be a JSON Schema object",
+            ),
+            (
+                "      - {name: get_location, parameters: [type, object]}\n",
+                "parameters must be a JSON Schema object",
+            ),
+            (
+                "      - {name: get_location, parameters: {default: 2026-01-01}}\n",
+                "Put quotes around a date",
+            ),
+            (
+                "      - {name: get_location, parameters: {properties: {1: x}}}\n",
+                "mappings with text keys",
+            ),
+            (
+                "      - {name: get_location, parameters: {maximum: .nan}}\n",
+                "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, parameters: {enum: !!set {a}}}\n",
+                "parameters can hold only",
+            ),
+            (
+                "      - {name: get_location, approval: Share it}\n",
+                "approval must be a mapping with a title",
+            ),
+            (
+                "      - {name: get_location, approval: {title: Share it, button: Yes}}\n",
+                "unknown approval setting: button",
+            ),
+            (
+                "      - {name: get_location, approval: {title: [Share it]}}\n",
+                "title must be text",
+            ),
+        ],
+    )
+    def test_a_tool_definition_that_cannot_be_read_is_refused(
+        self, tmp_path: Path, definitions: str, says: str
+    ):
+        root = tmp_path / "triage"
+        group = "name: triage\ntools:\n  - name: device\n    tools: [get_location]\n"
+        if definitions.startswith("      "):
+            group += "    definitions:\n"
+        write(root, "agent.yaml", group + definitions)
+
+        with pytest.raises(ValueError, match=re.escape(says)):
+            load(root)
 
     def test_the_tool_settings_of_before_groups_say_where_they_went(
         self, tmp_path: Path

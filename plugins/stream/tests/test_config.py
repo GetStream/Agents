@@ -1,3 +1,4 @@
+import json
 from pathlib import PurePosixPath
 from typing import Any, AsyncIterator
 
@@ -760,6 +761,108 @@ class TestSyncAgent:
 
         assert router.configs[result.config.id]["tools"] == [
             {"name": "booking", "loading": "summary", "tools": ["lookup_booking"]}
+        ]
+
+    async def test_tool_definitions_are_sent_with_the_types_yaml_gave_them(
+        self, router: Router, support_dir
+    ):
+        (support_dir / "agent.yaml").write_text(
+            "name: support\ntools:\n"
+            "  - name: device\n"
+            "    tools: [get_location, get_local_context, list_events]\n"
+            "    definitions:\n"
+            "      - name: get_location\n"
+            "        description: Where the person is, as a city.\n"
+            "        display_title: Checking your location\n"
+            "        parameters:\n"
+            "          type: object\n"
+            "          properties:\n"
+            "            radius: {type: integer, minimum: 1, maximum: 2.5}\n"
+            "          additionalProperties: false\n"
+            "        approval:\n"
+            "          title: Share your location?\n"
+            "          message: Juno gets your city, once.\n"
+            "          reason_argument: purpose\n"
+            "          allow_title: Share\n"
+            "          decline_title: Not now\n"
+            "      - name: get_local_context\n"
+            "        description: The time on the phone.\n"
+            "        parameters: {}\n"
+            "        approval: {title: Read the time}\n"
+            "      - {name: list_events, description: The day's events.}\n"
+        )
+
+        await stream.sync_agent(
+            "support", path=str(support_dir), url=router.url, customer_id="acme"
+        )
+
+        # Compared as JSON, since 1 == True in Python and the types are what is checked.
+        assert json.dumps(router.bodies[-1]["tools"], sort_keys=True) == json.dumps(
+            [
+                {
+                    "name": "device",
+                    "tools": ["get_location", "get_local_context", "list_events"],
+                    "definitions": [
+                        {
+                            "name": "get_location",
+                            "description": "Where the person is, as a city.",
+                            "display_title": "Checking your location",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "radius": {
+                                        "type": "integer",
+                                        "minimum": 1,
+                                        "maximum": 2.5,
+                                    }
+                                },
+                                "additionalProperties": False,
+                            },
+                            "approval": {
+                                "title": "Share your location?",
+                                "message": "Juno gets your city, once.",
+                                "reason_argument": "purpose",
+                                "allow_title": "Share",
+                                "decline_title": "Not now",
+                            },
+                        },
+                        {
+                            "name": "get_local_context",
+                            "description": "The time on the phone.",
+                            "parameters": {},
+                            "approval": {"title": "Read the time"},
+                        },
+                        {"name": "list_events", "description": "The day's events."},
+                    ],
+                }
+            ],
+            sort_keys=True,
+        )
+
+    @pytest.mark.parametrize("definitions", ["", "    definitions: []\n"])
+    async def test_a_group_without_definitions_is_sent_as_before(
+        self, router: Router, support_dir, definitions: str
+    ):
+        (support_dir / "agent.yaml").write_text(
+            "name: support\ntools:\n"
+            "  - name: booking\n    loading: summary\n    tools: [lookup_booking]\n"
+            + definitions
+            + "  - name: refunds\n    output_retention: 30d\n"
+            "    tools: [refund_booking, cancel]\n"
+        )
+
+        await stream.sync_agent(
+            "support", path=str(support_dir), url=router.url, customer_id="acme"
+        )
+
+        # What the sync sent before tool groups had definitions.
+        assert router.bodies[-1]["tools"] == [
+            {"loading": "summary", "name": "booking", "tools": ["lookup_booking"]},
+            {
+                "name": "refunds",
+                "output_retention": "30d",
+                "tools": ["refund_booking", "cancel"],
+            },
         ]
 
     async def test_a_file_saying_nothing_about_tools_sends_nothing(
