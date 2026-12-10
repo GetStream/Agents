@@ -2218,11 +2218,11 @@ func (*ToolGroup) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Sc
 
 // ToolDefinition holds the description and arguments of one function of a tool group.
 type ToolDefinition struct {
-	Name         string               `json:"name" doc:"The name of the function, as the group's tools names it."`
-	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"A text that says what the function does."`
-	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments."`
-	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"A short title for a call of the function, such as \"Checking your location\". If you do not send it, the function has no title."`
-	Approval     *SessionToolApproval `json:"approval,omitempty" doc:"The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question."`
+	Name         string               `json:"name" doc:"The name of the function. It must be one of the names in the tools of the group."`
+	Description  string               `json:"description" validate:"notblank" maxLength:"4096" doc:"The description of what the function does."`
+	Parameters   *map[string]any      `json:"parameters,omitempty" doc:"A JSON Schema object for the arguments of the function. It must be 64 KiB or less as JSON and have 32 levels or fewer. Do not set it for a function that has no arguments."`
+	DisplayTitle *string              `json:"display_title,omitempty" maxLength:"80" doc:"A short title for a call of the function, such as \"Checking your location\". By default, the function has no title."`
+	Approval     *SessionToolApproval `json:"approval,omitempty" doc:"The question that a person answers before the function runs. By default, the definition has no approval question."`
 }
 
 func (*ToolDefinition) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -2247,9 +2247,9 @@ func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
 			named := at + ".name"
 			switch {
 			case !slices.Contains(group.Tools, definition.Name):
-				errs = append(errs, *field.Invalid(named, "must be one of the names in the group's tools", definition.Name))
+				errs = append(errs, *field.Invalid(named, "must be one of the names in the tools of the group", definition.Name))
 			case defined[definition.Name]:
-				errs = append(errs, *field.Invalid(named, "is defined twice in the group: keep one definition", definition.Name))
+				errs = append(errs, *field.Invalid(named, "must have only one definition in the group", definition.Name))
 			}
 			defined[definition.Name] = true
 			if definition.Parameters != nil {
@@ -2267,10 +2267,10 @@ func parametersErrors(at string, parameters map[string]any) field.Errors {
 	encoder := json.NewEncoder(&encoded)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(parameters); err == nil && encoded.Len()-1 > maxToolParametersBytes {
-		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be at most %d bytes as JSON", maxToolParametersBytes), nil))
+		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must be %d bytes or less as JSON", maxToolParametersBytes), nil))
 	}
 	if jsonDepth(parameters) > maxToolParametersDepth {
-		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must nest at most %d levels", maxToolParametersDepth), nil))
+		errs = append(errs, *field.Invalid(at, fmt.Sprintf("must have %d levels or fewer", maxToolParametersDepth), nil))
 	}
 	return errs
 }

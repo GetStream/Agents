@@ -279,12 +279,12 @@ var errHomeShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnava
 // errConversationShardDown refuses an approval in a conversation that a node of another shard runs.
 // A router cannot reach a node there.
 var errConversationShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
-	Message: "this conversation runs in another region"}
+	Message: "the conversation runs in a different region"}
 
 // errSessionInAnotherShard refuses a request about a session that a node of another shard runs.
 // A router cannot reach a node there.
 var errSessionInAnotherShard = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,
-	Message: "this session runs in another region"}
+	Message: "the session runs in a different region"}
 
 // errCallShardDown is a call whose shard has no node answering: its rows are there alone.
 var errCallShardDown = APIError{Type: ErrorTypeUnavailable, Code: codeShardUnavailable,

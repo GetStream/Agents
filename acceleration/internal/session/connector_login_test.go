@@ -276,7 +276,7 @@ func (s *ConnectorLoginSuite) TestALoginWhoseEndpointIsRefusedLogsWhy() {
 	said, _ := s.call(d, "crm__call_tool", `{"tool":"whoami"}`)
 
 	s.NotContains(said, "the test's reason")
-	s.Contains(logged.String(), "that resolves: the test's reason")
+	s.Contains(logged.String(), "that has a DNS record: the test's reason")
 }
 
 // refusedWithReason is an error whose message quotes the provider and whose log text is the

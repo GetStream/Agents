@@ -76,13 +76,13 @@ type Connector struct {
 
 // ConnectorBindingUse is one binding of an agent config that names a connector.
 type ConnectorBindingUse struct {
-	ConfigId   string `json:"config_id" doc:"The agent config's id."`
-	ConfigName string `json:"config_name" doc:"The agent config's name."`
-	Name       string `json:"name" doc:"The alias the config binds the connector under."`
+	ConfigId   string `json:"config_id" doc:"The ID of the agent config."`
+	ConfigName string `json:"config_name" doc:"The name of the agent config."`
+	Name       string `json:"name" doc:"The alias of the connector binding in the agent config."`
 }
 
 func (*ConnectorBindingUse) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "A binding of an agent config that names a connector."
+	schema.Description = "A connector binding of an agent config that uses the connector."
 	return schema
 }
 

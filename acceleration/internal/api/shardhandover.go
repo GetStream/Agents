@@ -194,7 +194,7 @@ func (s *Server) refusedAtForeignEdge(w http.ResponseWriter, r *http.Request) bo
 	}
 	w.Header().Set(regionURLHeader, s.callbackURL)
 	s.refuseLogged(w, r, APIError{Type: ErrorTypePermission, Code: codeWrongRegion,
-		Message: fmt.Sprintf("this app takes requests only through its own region: send them to %q", s.callbackURL)})
+		Message: fmt.Sprintf("the routing_policy of the app does not allow the region of this request: send the request again to %q", s.callbackURL)})
 	return true
 }
 

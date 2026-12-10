@@ -167,8 +167,8 @@ func (s *Server) residencyRefusal(policy *RoutingPolicy) (APIError, bool) {
 	if allowed := s.shards.Allowed(shardmap.Policy(*policy)); allowed == nil || len(allowed) > 0 {
 		return APIError{}, true
 	}
-	message := fmt.Sprintf("routing_policy %s keeps work in %s, and this deployment has no region there: %s",
-		*policy, geographyName(shardmap.Policy(*policy).Residency()), chooseAnotherPolicy)
+	message := fmt.Sprintf("this deployment has no region in %s, where the routing_policy %q keeps the work: %s",
+		geographyName(shardmap.Policy(*policy).Residency()), *policy, chooseAnotherPolicy)
 	return bodyFieldRefusal(routingPolicyField, message, string(*policy)), false
 }
 

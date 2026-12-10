@@ -317,7 +317,7 @@ func (s *ServiceSuite) TestANameThatIsNotTheirsIsRefusedWhenTheProviderDoesNotHa
 	_, err := NewResolver(s.store, catalogue).ResolveVoice(s.ctx, "acme", "elevenlabs", "Sara")
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.Contains(err.Error(), "(EXAVITQu4vr4xnSDxMaL)")
+	s.Contains(err.Error(), `with ID "EXAVITQu4vr4xnSDxMaL"`)
 }
 
 func (s *ServiceSuite) TestTheirOwnVoiceIsNeverLookedUpInTheProvidersLibrary() {

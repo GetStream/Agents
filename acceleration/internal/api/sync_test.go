@@ -185,7 +185,7 @@ func (s *SyncSuite) TestSyncingADefinitionOfAFunctionTheGroupDoesNotNameIsRefuse
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the group's tools"},
+	s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the tools of the group"},
 		failure.ExceptionFields)
 	s.Empty(s.configsNamed("concierge"))
 }
@@ -248,7 +248,7 @@ func (s *SyncSuite) TestSyncingParametersThatNestTooDeepIsRefused() {
 	})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(map[string]string{"tools.0.definitions.0.parameters": "must nest at most 32 levels"}, failure.ExceptionFields)
+	s.Equal(map[string]string{"tools.0.definitions.0.parameters": "must have 32 levels or fewer"}, failure.ExceptionFields)
 	s.Empty(s.configsNamed("concierge"))
 }
 

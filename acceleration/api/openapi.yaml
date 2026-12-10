@@ -3835,16 +3835,16 @@ components:
           type: string
       type: object
     ConnectorBindingUse:
-      description: A binding of an agent config that names a connector.
+      description: A connector binding of an agent config that uses the connector.
       properties:
         config_id:
-          description: The agent config's id.
+          description: The ID of the agent config.
           type: string
         config_name:
-          description: The agent config's name.
+          description: The name of the agent config.
           type: string
         name:
-          description: The alias the config binds the connector under.
+          description: The alias of the connector binding in the agent config.
           type: string
       required:
         - config_id
@@ -6472,7 +6472,7 @@ components:
         - connector_id
       type: object
     LeftOutReason:
-      description: 'connector_not_found: the app has no connector by the id agent.yaml names, such as one that was deleted. connection_not_found: the connector exists, and the app has no connection of it by the id or label agent.yaml names.'
+      description: The reason why the client did not add a connector to the sync. With connector_not_found, the app has no connector with the ID in agent.yaml, for example because someone deleted it. With connection_not_found, the app has the connector but no connection of it with the ID or label in agent.yaml.
       enum:
         - connector_not_found
         - connection_not_found
@@ -11961,23 +11961,23 @@ components:
       properties:
         approval:
           $ref: '#/components/schemas/SessionToolApproval'
-          description: The question a person answers before a call of the function runs. If you do not send it, the definition has no approval question.
+          description: The question that a person answers before the function runs. By default, the definition has no approval question.
         description:
-          description: A text that says what the function does.
+          description: The description of what the function does.
           maxLength: 4096
           pattern: '[^\t\n\v\f\r \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]'
           patternDescription: not blank
           type: string
         display_title:
-          description: A short title for a call of the function, such as "Checking your location". If you do not send it, the function has no title.
+          description: A short title for a call of the function, such as "Checking your location". By default, the function has no title.
           maxLength: 80
           type: string
         name:
-          description: The name of the function, as the group's tools names it.
+          description: The name of the function. It must be one of the names in the tools of the group.
           type: string
         parameters:
           additionalProperties: {}
-          description: A JSON Schema object that describes the arguments of the function, at most 64 KiB as JSON and 32 levels deep. Leave it out for a function that takes no arguments.
+          description: A JSON Schema object for the arguments of the function. It must be 64 KiB or less as JSON and have 32 levels or fewer. Do not set it for a function that has no arguments.
           type: object
       required:
         - name

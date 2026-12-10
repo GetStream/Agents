@@ -637,7 +637,7 @@ func (s *ConfigsSuite) TestADefinitionOfAFunctionTheGroupDoesNotNameIsRefused() 
 
 		s.Equal(http.StatusBadRequest, status, method)
 		s.Equal("validation_failed", failure.Code, method)
-		s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the group's tools"},
+		s.Equal(map[string]string{"tools.0.definitions.0.name": "must be one of the names in the tools of the group"},
 			failure.ExceptionFields, method)
 	}
 	s.JSONEq(`[]`, s.readToolGroups(created.Id), "nothing was stored")
@@ -651,7 +651,7 @@ func (s *ConfigsSuite) TestTwoDefinitionsOfOneFunctionAreRefused() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("validation_failed", failure.Code)
-	s.Equal(map[string]string{"tools.0.definitions.2.name": "is defined twice in the group: keep one definition"},
+	s.Equal(map[string]string{"tools.0.definitions.2.name": "must have only one definition in the group"},
 		failure.ExceptionFields)
 }
 
@@ -729,7 +729,7 @@ func (s *ConfigsSuite) TestADefinitionOfAFunctionOnlyAnotherGroupNamesIsRefused(
 		}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(map[string]string{"tools.1.definitions.0.name": "must be one of the names in the group's tools"},
+	s.Equal(map[string]string{"tools.1.definitions.0.name": "must be one of the names in the tools of the group"},
 		failure.ExceptionFields)
 }
 
@@ -800,7 +800,7 @@ func (s *ConfigsSuite) TestADefinitionHoldsParametersOf64KiBAndNoMore() {
 			continue
 		}
 		s.Equal(http.StatusBadRequest, status, size)
-		s.Equal("must be at most 65536 bytes as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
+		s.Equal("must be 65536 bytes or less as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
 	}
 }
 
@@ -816,7 +816,7 @@ func (s *ConfigsSuite) TestADefinitionCountsAngleBracketsAndAmpersandsAsOneByteE
 			continue
 		}
 		s.Equal(http.StatusBadRequest, status, size)
-		s.Equal("must be at most 65536 bytes as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
+		s.Equal("must be 65536 bytes or less as JSON", failure.ExceptionFields["tools.0.definitions.0.parameters"], size)
 	}
 }
 
@@ -831,7 +831,7 @@ func (s *ConfigsSuite) TestADefinitionHoldsParametersNested32LevelsAndNoMore() {
 				continue
 			}
 			s.Equal(http.StatusBadRequest, status, "%d arrays %v", depth, arrays)
-			s.Equal("must nest at most 32 levels", failure.ExceptionFields["tools.0.definitions.0.parameters"], "%d arrays %v", depth, arrays)
+			s.Equal("must have 32 levels or fewer", failure.ExceptionFields["tools.0.definitions.0.parameters"], "%d arrays %v", depth, arrays)
 		}
 	}
 }
@@ -3477,8 +3477,8 @@ func (s *ConfigsSuite) TestAResidencyPolicyOfAGeographyWithNoShardIsRefusedAtThe
 				map[string]any{"name": "resident-" + s.utils.uuid(), "routing_policy": refused.policy})
 
 			message := s.refusedAt("routing_policy", writeAnswer{write: write.method, status: status, body: body})
-			reason := "routing_policy " + refused.policy + " keeps work in " + refused.place +
-				", and this deployment has no region there: choose another routing_policy"
+			reason := "this deployment has no region in " + refused.place + `, where the routing_policy "` + refused.policy +
+				`" keeps the work: set a different routing_policy`
 			s.Contains(message, reason, label)
 			s.Contains(message, "(body.routing_policy: "+refused.policy+")", label)
 			s.NotContains(message, "shard_routing", label)
