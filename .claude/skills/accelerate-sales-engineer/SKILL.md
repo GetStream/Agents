@@ -46,7 +46,7 @@ If it needs a login, run `getstream login` and send the user the URL immediately
 Follow the agents guide rather than this file. Fetch it and do what it says:
 
 ```bash
-curl -fsSL https://getstream.io/SKILL-agents.md
+curl -fsSL https://getstream.io/SKILL.md
 ```
 
 That means `getstream init`, then `getstream agents init` with a template that matches the modality, then `getstream docs` for the platform quickstart. Read `-h` before inventing a flag.
