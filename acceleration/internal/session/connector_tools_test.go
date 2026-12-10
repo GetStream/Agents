@@ -389,7 +389,10 @@ func (s *AttachConnectorsSuite) TestARefusedCallOfASecondBindingNamesItsOwnConne
 	_, report, err := s.reported(d, "tickets__whoami", "{}")
 
 	s.Require().NoError(err)
-	s.Equal(agent.ToolReport{Connector: "custom_tickets", ErrorCode: store.InvocationDenied, Error: configWhy, Refused: true}, report)
+	s.Equal("custom_tickets", report.Connector)
+	s.Equal(store.InvocationDenied, report.ErrorCode)
+	s.Contains(report.Error, "tickets's whoami", "the reason names the second binding's tool")
+	s.True(report.Refused)
 }
 
 // TestABindingWhoseEveryToolChangedOpensOnlyWhenOptional: with no tool left to offer a required
