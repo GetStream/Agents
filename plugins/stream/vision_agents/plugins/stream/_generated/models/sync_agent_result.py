@@ -23,7 +23,7 @@ class SyncAgentResult:
         config (AgentConfig):
         unchanged (bool): If true, the sync wrote nothing.
         warnings (list[str] | None | Unset): Problems with the stored settings, for example a channel line that the app
-            did not connect.
+            did not connect, or a session connector binding that no user can sign in to.
         changes (list[SyncChange] | Unset): The parts of the agent that the sync added, changed or removed, sorted by
             kind and then by name. The first sync adds each part of the directory. It is empty if unchanged is true.
         knowledge_files_to_upload (list[str] | Unset): The sources of the knowledge_files that the knowledge base does

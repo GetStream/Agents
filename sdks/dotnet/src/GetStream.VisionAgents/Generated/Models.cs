@@ -17033,7 +17033,7 @@ namespace GetStream.VisionAgents.Models
         public bool Unchanged { get; set; } = default!;
 
         /// <summary>
-        /// Problems with the stored settings, for example a channel line that the app did not connect.
+        /// Problems with the stored settings, for example a channel line that the app did not connect, or a session connector binding that no user can sign in to.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("warnings")]
         public System.Collections.Generic.List<string>? Warnings { get; set; } = default!;
