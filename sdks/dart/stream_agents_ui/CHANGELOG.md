@@ -3,6 +3,14 @@
 🔄 Changed
 
 - Finished tool calls go once the agent writes; a reply keeps its failures.
+- A reply's Markdown loads no image unless `imageLoading` allows it: each other one shows as an
+  "Image: …" link to its address, or as text when that is not a web address.
+
+✅ Added
+
+- `AIMarkdownImageLoading` (`never`, the default, `hosts`, `custom`; HTTPS only) and an
+  `imageLoading` parameter on `AgentSessionView`, `MessageList`, `AssistantMessageItem`,
+  `StreamingMessageView` and `AIMarkdownBody`.
 
 ## 0.9.0
 
