@@ -140,10 +140,14 @@ use its MCP server: «Only Marketplace apps and internal apps can use the Slack 
 4. **Connect.** New `slack` connections now sign in through your app.
 
 An app without its own client keeps Stream's app, and Stream's events still arrive at
-`/v1/agents/connectors/events/slack`. A connection made through Stream's app keeps working
-after you put your own; it moves to your app the next time its person logs in. Stream's own
-deployment needs `SLACK_MCP_CLIENT_ID`, `SLACK_MCP_CLIENT_SECRET` and
-`SLACK_MCP_SIGNING_SECRET` for that.
+`/v1/agents/connectors/events/slack`. Stream's own deployment needs `SLACK_MCP_CLIENT_ID`,
+`SLACK_MCP_CLIENT_SECRET` and `SLACK_MCP_SIGNING_SECRET` for that.
+
+Each Slack app's events end only the logins that app made. An event at
+`/v1/agents/connectors/events/slack` ends logins made through Stream's app. An event at
+`/v1/connectors/events/slack/<slack app id>` ends that app's logins in your app alone. So a
+connection made through Stream's app keeps working after you put your own app. It moves to
+your app the next time its person logs in.
 
 ## 3. Give an agent the tools
 
