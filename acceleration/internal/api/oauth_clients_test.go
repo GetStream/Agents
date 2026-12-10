@@ -361,8 +361,12 @@ func (s *OAuthClientsSuite) TestAClientIDOutsidePrintableASCIIIsRefused() {
 }
 
 func (s *OAuthClientsSuite) TestAnUnknownConnectorIsNotFound() {
-	s.Equal(http.StatusNotFound, s.serverClient.do(http.MethodPut, oauthClientPath("custom_nothing_"+strings.ReplaceAll(s.utils.uuid(), "-", "")),
-		confidentialClient("secret"), nil))
+	id := "custom_nothing_" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+
+	status, failure := s.serverClient.failure(http.MethodPut, oauthClientPath(id), confidentialClient("secret"))
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(`the connector with ID "`+id+`" does not exist`, failure)
 }
 
 // An app Stream marks internal saves the client its staff registered for the internal

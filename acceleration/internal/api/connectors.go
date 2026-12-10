@@ -554,7 +554,7 @@ func (s *Server) getConnector(ctx context.Context, request *getConnectorRequest)
 	}
 	definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, request.ID)
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
-		return nil, connectorNotFound(request.ID)
+		return nil, apierr.ConnectorNotFound(quote.Value(request.ID))
 	}
 	if err != nil {
 		return nil, err

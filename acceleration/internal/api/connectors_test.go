@@ -915,9 +915,10 @@ func (s *ConnectorsSuite) TestASearchForAWildcardMatchesOnlyItself() {
 }
 
 func (s *ConnectorsSuite) TestAnUnknownConnectorIsNotFound() {
-	status, _ := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/custom_nobody", nil)
+	status, failure := s.serverClient.failure(http.MethodGet, "/v1/agents/connectors/custom_nobody", nil)
 
 	s.Equal(http.StatusNotFound, status)
+	s.Equal(`the connector with ID "custom_nobody" does not exist`, failure)
 }
 
 func (s *ConnectorsSuite) TestOnlyTheAppsBackendMayListConnectors() {

@@ -49,7 +49,7 @@ func (c SetConnectorScopeSubset) Handle(ctx context.Context, in *payload.SetConn
 	}
 	definition, err := c.Deps.Store().ConnectorDefinitions.Latest(ctx, identity.AppID, in.ID)
 	if err != nil {
-		return nil, apierr.UnknownOr(err, store.ErrNoConnectorDefinition, unknownConnector(in.ID))
+		return nil, apierr.UnknownOr(err, store.ErrNoConnectorDefinition, apierr.ConnectorNotFound(quote.Value(in.ID)))
 	}
 	scopes := definition.Manifest.Scopes
 	if !scopes.Narrowable {

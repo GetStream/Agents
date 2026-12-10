@@ -29,6 +29,12 @@ func AgentConfigNotFound(id string) APIError {
 	return NotFound(fmt.Sprintf("the agent config with ID %q does not exist", id))
 }
 
+// ConnectorNotFound refuses an ID that is neither a built-in connector nor one of the app's own.
+// The caller cuts id with quote.Value, which this package does not import.
+func ConnectorNotFound(id string) APIError {
+	return NotFound(fmt.Sprintf("the connector with ID %q does not exist", id))
+}
+
 // ErrNoSessions is what every session path says on a deployment that only inspects routing.
 var ErrNoSessions = NotConfigured("sessions", "this deployment does not run sessions")
 

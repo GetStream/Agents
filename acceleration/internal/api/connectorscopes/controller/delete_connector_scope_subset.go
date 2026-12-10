@@ -7,6 +7,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/connectorscopes/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -42,7 +43,7 @@ func (c DeleteConnectorScopeSubset) Handle(ctx context.Context, in *payload.Dele
 	}
 	definition, err := c.Deps.Store().ConnectorDefinitions.Latest(ctx, identity.AppID, in.ID)
 	if err != nil {
-		return nil, apierr.UnknownOr(err, store.ErrNoConnectorDefinition, unknownConnector(in.ID))
+		return nil, apierr.UnknownOr(err, store.ErrNoConnectorDefinition, apierr.ConnectorNotFound(quote.Value(in.ID)))
 	}
 	if err := c.Deps.Store().ConnectorScopeSubsets.Delete(ctx, identity.AppID, definition.ID); err != nil {
 		return nil, err
