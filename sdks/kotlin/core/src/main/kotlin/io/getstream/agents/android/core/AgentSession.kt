@@ -1123,8 +1123,8 @@ public class AgentSession internal constructor(
 
     private fun stopped(error: AgentsException?) {
         synchronized(lifecycle) {
-            // A reader that was still running when detach() or close() let go of the session gets here once
-            // its socket closes. The session did not end, so a detached conversation keeps the state it had.
+            // A reader that was still running when detach() or close() let go of the session reaches this
+            // once its socket closes. The stop that ran first decides the state, so this later one does nothing.
             if (phase == Phase.Closed) return
             // Before isConnected turns false, so a collector of it that reads failure sees why.
             stoppedBy.value = error

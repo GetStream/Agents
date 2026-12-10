@@ -337,7 +337,7 @@ class AgentSessionStateTest {
     fun theFirstReplyOfAConversationEndsTheWaitEvenWhenItStartsAndEndsUnseen() = runBlocking {
         val server = LocalAgentServer()
         val agents = StreamAgents(url = server.url, customerId = "acme")
-        // One thread, so the test can hold it and the state reads the conversation only once the reply ended.
+        // The state runs on one thread. The test blocks that thread, so the state reads nothing until the whole reply has come.
         val thread = Executors.newSingleThreadExecutor()
         val scope = CoroutineScope(SupervisorJob() + thread.asCoroutineDispatcher())
         val held = CountDownLatch(1)
