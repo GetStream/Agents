@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -581,8 +582,37 @@ func (s *Server) addCredit(ctx context.Context, input *addCreditInput) (*addCred
 	status := http.StatusOK
 	if written {
 		status = http.StatusCreated
+		s.logCredit(ctx, entry)
 	}
 	return &addCreditOutput{Status: status, Body: entry.Contract()}, nil
+}
+
+// CreditLogger is the name of the logger credit entries are logged on (Options.CreditLogger),
+// which a log pipeline routes by, as it does the router's turn log.
+const CreditLogger = "credit"
+
+// CreditLine is the message of a credit entry's line.
+const CreditLine = "credit entry"
+
+// logCredit logs an entry just written. The note, the reference and the idempotency key stay
+// out: a note is a person's free text and a reference a payment id, neither of which a log
+// pipeline needs to tell who was given what.
+func (s *Server) logCredit(ctx context.Context, entry ledger.CreditEntry) {
+	attrs := []slog.Attr{
+		slog.Int64("id", entry.ID),
+		slog.String("organization_id", entry.OrganizationID),
+		slog.String("kind", string(entry.Kind)),
+		slog.Int64("amount_micros", entry.AmountMicros),
+		slog.String("actor", entry.Actor),
+		slog.Time("created_at", entry.CreatedAt.UTC()),
+	}
+	if entry.ActorName != "" {
+		attrs = append(attrs, slog.String("actor_name", entry.ActorName))
+	}
+	if entry.ReversesID != 0 {
+		attrs = append(attrs, slog.Int64("reverses_id", entry.ReversesID))
+	}
+	s.creditLogger.LogAttrs(ctx, slog.LevelInfo, CreditLine, attrs...)
 }
 
 // CreditEntryPage is one page of an organization's credit entries.
