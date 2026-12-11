@@ -841,7 +841,7 @@ type NamedCall struct {
 	// Holder, when set, is the customer whose running session is on the call, or empty. It is
 	// asked under the call's lock. A session holds the call before it has a leg or a row.
 	Holder func(context.Context) (string, error)
-	// Alone refuses the call when any running session is on it, the customer's own too.
+	// Alone refuses the call when any running session or call leg is on it, the customer's own too.
 	Alone bool
 }
 
@@ -939,7 +939,7 @@ func (r *CallLegs) claim(ctx context.Context, customerID, callType, callID strin
 		if err != nil {
 			return err
 		}
-		if owner != "" && owner != customerID {
+		if owner != "" && (on.Alone || owner != customerID) {
 			return ErrCallTaken
 		}
 		if owner == "" {

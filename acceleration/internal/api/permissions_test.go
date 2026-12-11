@@ -337,6 +337,46 @@ func (s *PermissionsSuite) TestADevicesVoiceSessionCannotJoinACallAnotherSession
 	}
 }
 
+// The app's own phone call on the call is as much on it as a session: no device's session joins it
+// either, and the app's own customer is no exception.
+func (s *PermissionsSuite) TestADevicesSessionCannotJoinACallOfTheAppsOwnPhoneLeg() {
+	for _, device := range []func() *testClient{s.data.createGuest, s.data.createAnonymous, s.data.createUser} {
+		call := s.callOfAnOwnPhoneLeg()
+		device := device()
+
+		status, code, message := s.refusedWith(device, http.MethodPost, "/v1/agents/sessions",
+			CreateSessionRequest{Id: &call, StartVoice: pointerTo(true)})
+
+		s.Equal(http.StatusConflict, status, device.kind)
+		s.Equal(errcode.Conflict, code, device.kind)
+		s.Equal(fmt.Sprintf(`the session with ID %q already exists`, call), message, device.kind)
+	}
+}
+
+// A text session of a device is refused the same way: a signed-in user may turn it into a voice session
+// later, and that takes no hold on the call, so the id is refused here.
+func (s *PermissionsSuite) TestADevicesTextSessionCannotJoinACallAnotherSessionIsOn() {
+	for _, device := range []func() *testClient{s.data.createGuest, s.data.createUser} {
+		call := s.callOfABackendSession(streamapp.AgentCallType)
+		device := device()
+
+		status, code, _ := s.refusedWith(device, http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{Id: &call})
+
+		s.Equal(http.StatusConflict, status, device.kind)
+		s.Equal(errcode.Conflict, code, device.kind)
+	}
+}
+
+// The control: with nothing on the call, a device's text session opens on it.
+func (s *PermissionsSuite) TestADevicesTextSessionOpensOnACallNoSessionIsOn() {
+	call := s.callNoSessionIsOn()
+
+	opened := s.data.createGuest().createSession(CreateSessionRequest{Id: &call})
+
+	s.Equal(call, opened.Id)
+	s.True(s.heldSession(opened.Id).Spec().Text)
+}
+
 // The control: with no session on the call, the same request opens the device's session.
 func (s *PermissionsSuite) TestADevicesVoiceSessionOpensOnACallNoSessionIsOn() {
 	call := s.callNoSessionIsOn()
@@ -370,6 +410,18 @@ func (s *PermissionsSuite) callOfABackendSession(callType string) string {
 	s.serverClient.createSession(CreateSessionRequest{
 		Call: &SessionCall{Type: callType, Id: call}, StartVoice: pointerTo(true),
 	})
+	return call
+}
+
+// callOfAnOwnPhoneLeg is the id of an agent call that the test app's own phone leg is on, with no session.
+func (s *PermissionsSuite) callOfAnOwnPhoneLeg() string {
+	call := s.callNoSessionIsOn()
+	at := time.Now()
+	s.Require().NoError(s.store.CallLegs.PlaceOn(context.Background(), &store.CallLeg{
+		Token: s.utils.uuid(), CustomerID: s.customerID(), OrganizationID: s.utils.uuid(), StreamAppPK: s.appID(),
+		CallType: streamapp.AgentCallType, CallID: call, Vendor: "telnyx", Direction: store.Outbound,
+		LocalNumber: s.utils.number(), RemoteNumber: s.utils.number(), PlacedAt: &at,
+	}, store.NamedCall{Scope: store.AppOf(s.appID(), 0)}, nil))
 	return call
 }
 
