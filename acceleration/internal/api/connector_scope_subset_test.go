@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -358,12 +357,10 @@ func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narro
 	_, tail, found := strings.Cut(rest, "\n# [proto]:3-5\n")
 	s.Require().True(found)
 	file = head + "\n# [proto]:3-5\n" + tail
-	file = strings.Replace(file, "\nid: slack\n", "\nid: "+id+"\n", 1)
-	file = slackAtRevision(file, revision, "")
 	if !narrowable {
 		file = strings.Replace(file, "  narrowable: true\n", "", 1)
 	}
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+	seedSlackAs(s.T(), s.store, file, id, revision, "")
 	s.T().Cleanup(func() {
 		_, err := s.store.GlobalDB().ExecContext(context.Background(), "DELETE FROM connector_definitions WHERE customer_id = ? AND id = ?", store.BuiltinCustomer, id)
 		s.NoError(err)

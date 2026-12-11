@@ -203,9 +203,7 @@ func (s *ConnectionTokenSuite) slackRevisionNine() string {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)
 	id := "slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	file := slackAtRevision(string(raw), 9, "[operator, customer]")
-	file = strings.Replace(file, "\nid: slack\n", "\nid: "+id+"\n", 1)
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+	seedSlackAs(s.T(), s.store, string(raw), id, 9, "[operator, customer]")
 	return id
 }
 

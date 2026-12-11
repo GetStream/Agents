@@ -1386,12 +1386,11 @@ func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWi
 
 // seedSlackRevisionAtFake seeds providers/slack.yaml as the given revision of the built-in id,
 // with its endpoints at the fake and a refresh margin that makes every resolve refresh.
-// A registration other than "" replaces the file's client.registration.
 func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
-	file := slackAtRevision(s.slackFileAtFake(id), revision, registration)
+	file := s.slackFileAtFake(id)
 	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
 	file = strings.Replace(file, "\nrefresh:\n", "\nrefresh:\n  margin: 24h\n", 1)
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+	seedSlackAs(s.T(), s.store, file, id, revision, registration)
 }
 
 func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUsesTheOneItPut() {
@@ -2291,14 +2290,21 @@ func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 	return id
 }
 
-// slackAtRevision returns a slack.yaml file as the given revision. A registration other than ""
+// seedSlackAs seeds a slack.yaml file as the built-in id at revision. A registration other than ""
 // replaces its client.registration, which lets a test seed a revision that listed the operator.
-func slackAtRevision(file string, revision int, registration string) string {
-	file = regexp.MustCompile(`(?m)^revision: \d+$`).ReplaceAllString(file, fmt.Sprintf("revision: %d", revision))
-	if registration != "" {
-		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllString(file, "registration: "+registration)
+func seedSlackAs(t testing.TB, st *store.Store, file, id string, revision int, registration string) {
+	for _, rewrite := range []struct{ pattern, with string }{
+		{`(?m)^id: .*$`, "id: " + id},
+		{`(?m)^revision: \d+$`, fmt.Sprintf("revision: %d", revision)},
+	} {
+		pattern := regexp.MustCompile(rewrite.pattern)
+		require.Len(t, pattern.FindAllString(file, -1), 1, rewrite.pattern)
+		file = pattern.ReplaceAllLiteralString(file, rewrite.with)
 	}
-	return file
+	if registration != "" {
+		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllLiteralString(file, "registration: "+registration)
+	}
+	require.NoError(t, st.ConnectorDefinitions.Seed(t.Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
 }
 
 // slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake
