@@ -172,8 +172,8 @@ type ClientError struct {
 
 func (e *ClientError) Error() string { return e.Reason }
 
-// errClientChanged is clientSecret when the record names another client_id. A consent says so
-// as it is; a refresh turns it into ClientChangedError.
+// errClientChanged is what clientSecret returns when the record names another client_id. A
+// consent returns it as it is, and a refresh turns it into ClientChangedError.
 var errClientChanged = &ClientError{Reason: "the OAuth client changed during the consent: start the consent again"}
 
 // clientSecret is c with the secret the token request needs: a preregistered client's is

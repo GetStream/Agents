@@ -270,7 +270,7 @@ type Server struct {
 	// lostOnce is set when LostResponseOnce has dropped its one answer.
 	lostOnce bool
 	// refreshRefusal and refreshRefusalCode are what every refresh grant is answered with
-	// (RefuseRefreshes); a zero status answers them.
+	// (RefuseRefreshes). With a zero status, refreshes are answered as usual.
 	refreshRefusal     int
 	refreshRefusalCode string
 	// beforeRevoke runs before each revoke is answered (BeforeRevoke).
