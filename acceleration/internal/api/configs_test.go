@@ -2814,7 +2814,8 @@ func (s *ConfigsSuite) TestGmailWithOnlyItsReadToolsOrItsSendingToolsHeldForAppr
 
 // The assistant sample binds gmail with create_draft held for approval, and linear by the names
 // of its read tools. Every other way of writing those two bindings is refused, so the sample
-// would not store.
+// would not store. The bindings mirror examples/voice_agents/assistant/agent.yaml and must change
+// with it.
 func (s *ConfigsSuite) TestTheAssistantSampleConnectorsAreAcceptedAndWithoutApprovalOrByPatternAreNot() {
 	gmail := sessionGranting("gmail", "gmail", "search_threads", "get_thread", "get_message", "list_labels",
 		"list_drafts", "create_draft")
