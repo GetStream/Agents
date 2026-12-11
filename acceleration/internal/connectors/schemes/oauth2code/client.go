@@ -138,7 +138,7 @@ type ClientRemovedError struct {
 }
 
 func (e *ClientRemovedError) Error() string {
-	return "oauth2code: the " + whose(e.Registration) + " OAuth client for this connector was removed; the connection needs a reconnect"
+	return theClient(e.Registration) + " was removed; the connection needs a reconnect"
 }
 
 // ClientChangedError is a preregistered client whose record now names another client_id than
@@ -149,15 +149,17 @@ type ClientChangedError struct {
 }
 
 func (e *ClientChangedError) Error() string {
-	return "oauth2code: the " + whose(e.Registration) + " OAuth client for this connector changed after this connection was made, so the connection needs a reconnect"
+	return theClient(e.Registration) + " changed after this connection was made, so the connection needs a reconnect"
 }
 
-// whose names who set up a preregistered client: the operator, or else the app.
-func whose(registration core.ClientRegistrationMethod) string {
+// theClient names a connector's preregistered client by who set it up: the operator, or else
+// the app.
+func theClient(registration core.ClientRegistrationMethod) string {
+	whose := "app's"
 	if registration == core.ClientOperator {
-		return "operator's"
+		whose = "operator's"
 	}
-	return "app's"
+	return "oauth2code: the " + whose + " OAuth client for this connector"
 }
 
 // ClientError is a preregistered client the scheme cannot use as it is: it changed during the
