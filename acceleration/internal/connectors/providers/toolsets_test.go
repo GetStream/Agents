@@ -124,11 +124,10 @@ var gmailTools = []string{"apply_sensitive_message_label", "apply_sensitive_thre
 	"unmark_message_spam", "unmark_thread_spam", "untrash_message", "untrash_thread", "update_draft",
 	"update_label", "update_message_labels"}
 
-// TestGmailOffersOnlyTheToolsItsScopesReach: against a server listing every tool of Google's
-// reference, revision 6 offers the 11 tools gmail.readonly or gmail.compose can run. The label,
-// trash, spam, forward and filter tools need gmail.modify or gmail.settings.basic, which the
-// consent never asks for, so they are left out. Of the 11, the 7 the reference marks «Read Only
-// Hint» are read_only_tools, and the 4 that write drafts or send mail are not.
+// Against a server that lists every tool, gmail offers the 11 tools that gmail.readonly or
+// gmail.compose can run. The label, trash, spam, forward and filter tools need gmail.modify or
+// gmail.settings.basic, so they are left out. Seven of the 11 are read_only_tools, and the 4 that
+// write drafts or send mail are not.
 func (s *ToolsetSuite) TestGmailOffersOnlyTheToolsItsScopesReach() {
 	srv := s.listing("gmail", gmailTools...)
 	manifest := s.manifest("gmail")

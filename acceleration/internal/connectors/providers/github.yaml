@@ -118,19 +118,14 @@ client:
   # [proto]:84
   env: GITHUB
 scopes:
-  # We ask only for what the tools of the default and actions toolsets need, since those are
-  # the toolsets X-MCP-Toolsets below asks for. [toolscopes] lists the «OAuth Challenge Scopes»
-  # of each tool, and those tools ask for repo and read:org, plus workflow or delete_repo for a
-  # workflow file or a repository delete, which we do not ask for. gist, notifications and
-  # project belong to toolsets we do not ask for, and no tool asks for write:packages. The
-  # other read scopes of [prm] stay, since code in the sandbox and a backend calling the REST
-  # API may read with them. An OAuth App takes these scopes; a GitHub App's user token has
-  # fine-grained permissions instead and its scope «will always be an empty string» ([user]).
-  # offline_access is [as]'s one scope: with it «you will receive an expiring access token
-  # and a refresh token even if your app is not configured to use expiring tokens», and it
-  # «will not alter the scope behavior» ([oauth], opened October 2, 2026). So an OAuth App
-  # gets the 8-hour token and rotating refresh token below rather than a token that never
-  # expires. What a GitHub App does with it is not on [user]. # unverified
+  # We ask only for the scopes the default and actions toolsets use, since X-MCP-Toolsets below
+  # asks for those two ([toolscopes]). Their tools need repo and read:org, and only a workflow
+  # file or a repository delete needs workflow or delete_repo, so we leave those out. The other
+  # read scopes of [prm] stay, since code in the sandbox and a backend calling the REST API
+  # may read with them. An OAuth App takes these scopes; a GitHub App's scope «will always be
+  # an empty string» ([user]). offline_access gives an OAuth App an expiring token and a
+  # refresh token ([oauth], opened October 2, 2026). What a GitHub App does with it is not
+  # on [user]. # unverified
   list:
     - repo
     - read:org

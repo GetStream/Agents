@@ -94,8 +94,8 @@ func (s *ConsentSuite) TestGitHubConnectsWithThePreregisteredClientAndRegistersN
 	query := s.query(out.AuthorizeURL)
 	s.True(strings.HasPrefix(out.AuthorizeURL, srv.URL+fakeprovider.PathAuthorize+"?"), "the authorize endpoint from the issuer's metadata")
 	s.Equal(srv.ClientID, query.Get("client_id"))
-	// Revision 12 asks only for what the default and actions toolsets use: no write:packages,
-	// project, gist or notifications.
+	// GitHub asks only for the scopes its default and actions toolsets use, so no write:packages,
+	// project, gist or notifications. read:project stays with the other read scopes.
 	s.Equal("repo read:org read:user user:email read:packages read:project offline_access", query.Get("scope"))
 	s.Equal(srv.URL+fakeprovider.PathMCP, query.Get("resource"))
 

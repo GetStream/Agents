@@ -45,10 +45,8 @@ func (s *SandboxSuite) TestGitHubGivesASandboxItsTokenForTheRESTAPIAndGitHosts()
 	}
 }
 
-// Revisions 8, 9 and 11 add reads alone, which a session takes from the latest revision, so the
-// file without its reads, pinned as revision 7, reads as the latest one and is not marked outdated,
-// as on 10, which adds read_only_tools. The LFS read's download host rides in the read, so it needs
-// no reconnect either.
+// A revision that only adds reads takes effect for every session, since a session takes them from
+// the latest revision. So the file without them, pinned as revision 7, is not marked outdated.
 func (s *SandboxSuite) TestGitHubsReadsNeedNoReconnect() {
 	raw, err := fs.ReadFile(providers.FS, "github.yaml")
 	s.Require().NoError(err)

@@ -75,9 +75,8 @@ authorize_params:
 scopes:
   # The server has two tools ([tools]), and documents serves both: read_doc takes it ([read]),
   # and update_doc «Requires one of the following OAuth scopes» drive, drive.file and
-  # documents ([update]). We no longer ask for drive.readonly, since no tool needs it. It is
-  # also a restricted scope, and Google asks an app that holds one for a security assessment
-  # ([scopes]).
+  # documents ([update]). We no longer ask for drive.readonly, since no tool needs it and it is
+  # a restricted scope ([scopes]).
   list:
     - https://www.googleapis.com/auth/documents
   # drive, «See, edit, create, and delete all of your Google Drive files», gives all documents,

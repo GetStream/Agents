@@ -2698,11 +2698,10 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideOnlyTheReadOnlyToolsOfGmailC
 	s.Len(value(created.Connectors), 5)
 }
 
-// A tool the four sources leave out of read_only_tools may send data out: one that writes, and
-// linear's extract_images, which fetches URLs from markdown the model passes. A binding granting one
-// is refused and named; a binding granting only listed tools is not, and the same write tool
-// held by require_approval is accepted. Gmail is sensitive itself, and the last sensitive binding
-// is the one the answer names.
+// A tool missing from read_only_tools may send data out, such as one that writes or linear's
+// extract_images, which fetches URLs from markdown the model passes. A binding that grants one is
+// refused and named; a binding that grants only listed tools is accepted, and so is the same tool
+// held by require_approval. When two bindings are sensitive, the message names the last one in the list.
 func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolGmailCalendarLinearOrSlackLeaveOutNamesEachBindingGrantingOne() {
 	s.useInternalApp()
 	send := sessionGranting("gmail", "mail_send", "search_threads", "send_message")
@@ -2733,9 +2732,8 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolGmailCalendarLinearOrSl
 }
 
 // Gmail and Google Calendar have no golden, so this pins the tools their read_only_tools leave out
-// (AI-2756): a binding granting every other tool of each is refused, and the 400 names exactly these.
-// A tool added to either list drops out of the message and fails the test. Gmail's are the tools
-// it offers (gmail.yaml revision 6) that write drafts or send mail.
+// (AI-2756): a binding that grants all of them is refused, and the 400 must name exactly these
+// tools. A tool added to either list drops out of the message and fails the test.
 func (s *ConfigsSuite) TestASensitiveConnectorBesideEveryToolGmailAndCalendarLeaveOutNamesExactlyThoseTools() {
 	s.useInternalApp()
 	gmail := gmailSends
@@ -2760,10 +2758,8 @@ var (
 	gmailSends = []string{"create_draft", "update_draft", "send_message", "reply"}
 )
 
-// Gmail reads a person's mail and sends it with send_message and reply, so gmail.yaml revision 6
-// marks it sensitive: a config that lets the agent send with no person's approval is refused, as
-// is one that binds another connector's tool that sends. The base, 122aa795a, answered 201 to
-// each (checked by running this test on that commit).
+// Gmail reads a person's mail and can send it with send_message and reply. A config that lets the
+// agent send without approval is refused, and so is one that binds another connector's sending tool.
 func (s *ConfigsSuite) TestGmailBesideAToolThatSendsWithNoApprovalIsRefused() {
 	every := sessionGranting("gmail", "mail")
 	every["tool_patterns"] = []string{"*"}
@@ -2845,9 +2841,8 @@ func (s *ConfigsSuite) TestTheAssistantSampleConnectorsAreAcceptedAndWithoutAppr
 	}
 }
 
-// gmail.yaml revision 6 says the label, trash, spam, forward and filter tools need a scope the
-// consent never asks for, so a binding that grants one by name is refused. The base, 122aa795a,
-// answered 201 (checked by running this test on that commit).
+// The label, trash, spam, forward and filter tools need a scope the consent never asks for, so a
+// binding that grants one by name is refused.
 func (s *ConfigsSuite) TestAGmailBindingGrantingAToolThatNeedsAScopeGmailDoesNotAskForIsRefused() {
 	for tool, scope := range map[string]string{
 		"label_thread":  "https://www.googleapis.com/auth/gmail.modify",
@@ -3296,8 +3291,8 @@ func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOf
 }
 
 // TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarLinearAndSlack is the
-// control: the base, 90167d722, answered 201 to the same request (checked by running this
-// test on that commit). Gmail is sensitive since gmail.yaml revision 6, so it is not here.
+// control: a config with no sensitive connector keeps the write tools of Calendar, Linear and
+// Slack. Gmail is sensitive, so it is not here.
 func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarLinearAndSlack() {
 	created := s.createConfig(map[string]any{"name": "builder", "connectors": []map[string]any{
 		sessionGranting("google_calendar", "calendar", "create_event", "delete_event"),
