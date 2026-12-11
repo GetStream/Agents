@@ -45,6 +45,33 @@ func (s *transcribing) holding(ms int, voiced bool) (stt.Transcript, time.Durati
 	return stt.Transcript{}, 0, false
 }
 
+// A held check that fails waits the policy's interval (every) before another is asked rather
+// than hammering the server on every voiced frame.
+func (s *PausesSuite) TestAFailedHeldCheckWaitsBeforeTryingAgain() {
+	s.server.mu.Lock()
+	s.server.failDecide = true
+	s.server.mu.Unlock()
+	s.writes(1, stt.ModeFinal, "Two tickets to Bilbao, please.")
+	attempts := func() int {
+		s.server.mu.Lock()
+		defer s.server.mu.Unlock()
+		return len(s.server.decidesAt)
+	}
+	_, _, ended := s.holding(int(stillFor/time.Millisecond)+40, true)
+	s.Require().False(ended, "a failed held check ends nothing")
+	s.Require().Equal(1, attempts(), "first held check fires once words have held still for stillFor")
+
+	// Inside the policy's interval (300 ms), voiced frames must not re-fire a failed held check.
+	_, _, ended = s.holding(240, true)
+	s.Require().False(ended)
+	s.Equal(1, attempts(), "a failed held check waits the policy interval before trying again")
+
+	// Past the interval, another held check is tried.
+	_, _, ended = s.holding(100, true)
+	s.Require().False(ended)
+	s.Equal(2, attempts(), "a failed held check retries once the policy interval has passed")
+}
+
 // freeChecks counts the decisions the server was asked for with the floor free, held checks and
 // pauses' checks.
 func (s *PausesSuite) freeChecks() int {

@@ -56,9 +56,8 @@ type fakeServer struct {
 	known      map[string]bool
 	infos      int
 	turns      []Turn
-	audio      [][]byte
-	types      []string
-	languages  []string
+	audio [][]byte
+	types []string
 	// refuse is the status /v1/agents answers an agent with tools, fail has /v1/decide
 	// answer 500, info is /v1/info's body, and noPolicy has /v1/info answer 501, as a
 	// server started without a policy for its model does.
