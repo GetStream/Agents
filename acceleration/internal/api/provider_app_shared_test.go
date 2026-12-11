@@ -260,6 +260,7 @@ func (s *SharedProviderAppSuite) TestAWhatsAppEventNoAppsSecretVerifiesIsRefused
 	s.Equal(http.StatusUnauthorized, status)
 	s.Equal(errNotSigned, failure)
 	s.reachedNone(first, second)
+	s.NotContains(s.logged.String(), "provider_app="+s.app+" apps=", "no app's secret verified it")
 }
 
 func (s *SharedProviderAppSuite) TestATelnyxEventNoAccountsKeyVerifiesIsRefused() {
@@ -274,6 +275,7 @@ func (s *SharedProviderAppSuite) TestATelnyxEventNoAccountsKeyVerifiesIsRefused(
 	s.Equal(http.StatusUnauthorized, status)
 	s.Equal(errNotSigned, failure)
 	s.reachedNone(first, second)
+	s.NotContains(s.logged.String(), "provider_app="+s.app+" apps=", "no account's key verified it")
 }
 
 // Two apps that saved the same secret cannot be told apart, so neither gets the event. A third app's own secret still
