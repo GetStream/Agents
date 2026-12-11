@@ -136,8 +136,8 @@ func (s *PermissionSuite) TestMissingNamesOnlyWhatIsMissing() {
 }
 
 func (s *PermissionSuite) TestDeniedErrorNamesEachPermissionAndWhatToDo() {
-	err := &DeniedError{Kind: auth.KindGuest, Missing: []Name{SessionVoice, SearchRun}}
-	s.Equal(`the permissions of a guest do not include "session.voice", "search.run": sign the user in, or send the request from your server`,
+	err := &DeniedError{Kind: auth.KindGuest, Missing: []Name{SessionVideo, SearchRun}}
+	s.Equal(`the permissions of a guest do not include "session.video", "search.run": sign the user in, or send the request from your server`,
 		err.Error())
 }
 
