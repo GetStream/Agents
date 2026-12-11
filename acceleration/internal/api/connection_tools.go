@@ -139,7 +139,7 @@ func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
 
 // ConnectionValidationRequest is what a validate may be asked to check beyond the credential.
 type ConnectionValidationRequest struct {
-	Tools []string `json:"tools,omitempty" doc:"The names of the tools for which the router checks the granted scopes. Each name must be a tool of the connection, or a tool of the connector that the provider lists only after a grant of its scopes. By default, the router checks all tools of the connection. If the app set its scopes with PUT /v1/agents/connectors/{id}/scopes, the router also checks those tools of the connector."`
+	Tools []string `json:"tools,omitempty" doc:"The names of the tools to check the granted scopes for. Leave it out to check every tool the connection lists. A name may also be a tool that the provider lists only once the grant has its scopes. If the app set its scopes with PUT /v1/agents/connectors/{id}/scopes, leaving it out also checks those hidden tools. An empty list checks no tool."`
 }
 
 func (*ConnectionValidationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {

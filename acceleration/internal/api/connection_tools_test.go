@@ -1209,6 +1209,21 @@ func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutAHiddenToolHalfO
 	s.Empty(validation.MissingScopes)
 }
 
+// An empty tools list checks no tool, while a body that leaves tools out checks every tool.
+func (s *ConnectionToolsSuite) TestAnEmptyToolsListChecksNoTool() {
+	id, connector := s.hiding("channels:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	var validation ConnectionValidation
+	status := s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate", map[string]any{"tools": []string{}}, &validation)
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.MissingScopes)
+	s.Equal(validationNeedsScopes, string(s.validate(id).Status), "a body without tools")
+}
+
 // A failed read of the app's scopes fails the validate. It never lists every tool instead.
 func (s *ConnectionToolsSuite) TestAValidateWhoseSubsetReadFailsFails() {
 	id, _ := s.narrowable("chat:write", "channels:read")
