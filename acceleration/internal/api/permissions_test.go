@@ -403,7 +403,7 @@ func (s *PermissionsSuite) TestASignedInUsersSettingsAndFileAreNotRefused() {
 	}
 }
 
-// A voice note needs session.voice, which a guest has: it may talk to the agent.
+// A guest may talk to the agent, so its voice note is heard and answered.
 func (s *PermissionsSuite) TestAGuestsVoiceNoteIsHeardAndAnswered() {
 	s.useApp(s.data.createApp())
 	opened := s.guestClient.createSession(CreateSessionRequest{})
