@@ -80,3 +80,41 @@ func TestAMissingProviderAppFieldIsNamedByItsOwnRefusal(t *testing.T) {
 		require.Equal(t, map[string]string{missing: "send it: this connector gets no events without it"}, failure.ExceptionFields(), missing)
 	}
 }
+
+// A put with neither field names both, so each is refused on its own and not only when the
+// other is sent.
+func TestAPutWithNeitherProviderAppFieldNamesBoth(t *testing.T) {
+	raw, err := fs.ReadFile(providers.FS, "linq.yaml")
+	require.NoError(t, err)
+	manifest, err := core.ParseManifest(raw)
+	require.NoError(t, err)
+
+	failure, ok := errors.AsType[APIError](checkOAuthClient(manifest, ConnectorOAuthClientRequest{}))
+
+	require.True(t, ok)
+	require.Equal(t, map[string]string{
+		"provider_app_id": "send it: this connector gets no events without it",
+		"signing_secret":  "send it: this connector gets no events without it",
+	}, failure.ExceptionFields())
+}
+
+// Only the operator's registration on a channel signed with the provider app's secret counts as
+// the app's own. dcr lets a user sign in without a client, and a channel signed with the
+// operator's secret gives every app the environment's client.
+func TestTheOperatorsClientIsTheAppsOwnOnlyOnAChannelSignedByTheProviderApp(t *testing.T) {
+	channel := func(secret core.SecretSource) *core.ChannelRule {
+		rule := &core.ChannelRule{Messages: core.MessageRule{Text: "$.text"}}
+		rule.Verifier.Secret = secret
+		return rule
+	}
+	manifest := func(secret core.SecretSource, registration ...core.ClientRegistrationMethod) core.Manifest {
+		return core.Manifest{Schemes: []string{"oauth2_code"}, Channel: channel(secret),
+			Client: core.ClientPolicy{Registration: registration}}
+	}
+
+	require.True(t, usesOwnClient(manifest(core.SecretProviderApp, core.ClientOperator, core.ClientCustomer)))
+	require.False(t, usesOwnClient(manifest(core.SecretProviderApp, core.ClientCustomer, core.ClientDCR)),
+		"dcr lets a user sign in without the app's client")
+	require.False(t, usesOwnClient(manifest(core.SecretOperator, core.ClientOperator, core.ClientCustomer)),
+		"the operator's secret: every app gets the environment's client")
+}
