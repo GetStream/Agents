@@ -23,7 +23,7 @@ Verify(r, body, m, secret)
 - **Signatures are compared in constant time** with `hmac.Equal`, as the specification asks («use a constant time comparison function»). `GuardSuite` reads `verifier.go`'s source, as hmacheader's does: one `hmac.Equal`, and no `==`, `!=` or `bytes.Equal` on a conversion. Check: `go test -run TestGuardSuite ./internal/connectors/verifiers/standardwebhooks`.
 - **Any one `v1` signature may match.** The header is a space-delimited list, so a provider rotating its secret signs with both. `v1a`, the asymmetric variant, is not read: Linq names only `v1`.
 - **The age is checked both ways**, as hmacheader checks it. Linq: «Reject if the timestamp is more than 5 minutes old». Check: `go test -run 'TestVerifierSuite/TestARequestSigned' ./internal/connectors/verifiers/standardwebhooks`.
-- **The secret comes from the caller**, the provider app's on T38's route (`api.ProviderApp`), as the customer put it: `whsec_` and base64, or the base64 alone, as `internal/channels/linq.go` reads it.
+- **The secret comes from the caller**, the provider app's on T38's route (`api.openSigningSecret`), as the customer put it: `whsec_` and base64, or the base64 alone, as `internal/channels/linq.go` reads it.
 - **Errors say nothing a forger can use.** `ErrUnsigned` covers a missing, malformed or wrong signature and a missing secret alike, and no error or log carries a signature, a digest or the secret.
 
 ## Tests

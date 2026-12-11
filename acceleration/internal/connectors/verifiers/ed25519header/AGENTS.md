@@ -21,7 +21,7 @@ Verify(r, body, m, secret)
 
 - **Nothing is read before the signature checks.** `Read` runs on the body only after the signature verified, so an unsigned body is never parsed. Check: `go test -run 'TestVerifierSuite/(TestAnUnsigned|TestASignatureBy|TestABodyChanged)' ./internal/connectors/verifiers/ed25519header`.
 - **The timestamp is signed and its age is checked both ways**, as hmacheader checks it. Telnyx: «reject webhooks where `telnyx-timestamp` is more than 5 minutes old». Check: `go test -run 'TestVerifierSuite/TestARequestSigned|TestATimestamp' ./internal/connectors/verifiers/ed25519header`.
-- **The secret is a public key**, the provider app's on T38's route (`api.ProviderApp`), as the customer put it: base64 of 32 bytes (RFC 8032, section 5.1.5). Anything else takes nothing. Being public, it needs no constant-time comparison; the signature check is `crypto/ed25519`'s.
+- **The secret is a public key**, the provider app's on T38's route (`api.openSigningSecret`), as the customer put it: base64 of 32 bytes (RFC 8032, section 5.1.5). Anything else takes nothing. Being public, it needs no constant-time comparison; the signature check is `crypto/ed25519`'s.
 - **Errors say nothing a forger can use.** `ErrUnsigned` covers a missing, malformed or wrong signature and an unusable key alike, and no error or log carries a signature or the key.
 
 ## Tests
