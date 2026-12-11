@@ -1325,22 +1325,79 @@ func (s *AuthorizationsSuite) TestASlackConsentGoesThroughTheAppsOwnSlackApp() {
 	s.Equal("synthetic-apps-slack-client", authorize.Query().Get("client_id"))
 }
 
-// The control: an app with no Slack app of its own signs its users in through Stream's, as it
-// did before an app could put one. The fake knows only Stream's client here.
-func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppGoesThroughStreams() {
+// An app with no Slack app of its own is asked for one at Connect, although Stream's Slack app is
+// in the environment: Slack's MCP server takes only Marketplace and internal apps, and Stream's
+// app installs only in Stream's workspace.
+func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppIsNoOAuthClient() {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	connector := s.slackBuiltInAtFake()
+	authorizes := s.provider.Hits(fakeprovider.PathAuthorize)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeNoOAuthClient,
+		Message: `the connector with ID "` + connector + `" has no OAuth client: ` +
+			"set your own OAuth client with PUT /v1/agents/connectors/" + connector + "/oauth-client (client_id, client_secret, " +
+			`provider_app_id, signing_secret), and add the redirect URI "` + consentPublicURL + ConnectorCallbackPath + `" to the client`},
+		failure)
+	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
+}
+
+// The control: a connection made on revision 9 of slack, which listed Stream's client, keeps
+// refreshing with it once revision 10 is the latest, since the resolver reads the revision the
+// connection pins. A reconnect runs on revision 10 and asks for the app's own client; with it,
+// the connection moves to revision 10.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWithStreamsClient() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
-	b := s.browser()
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 10, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
 
-	authorize := b.handOff(s.start(created.ID))
+	_, err := s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
 
-	parsed, err := url.Parse(authorize)
 	s.Require().NoError(err)
-	s.Equal(s.provider.ClientID, parsed.Query().Get("client_id"))
-	s.Equal(s.landing(created.ID, consentConnected), b.finish(s.consent(authorize)).Header.Get("Location"))
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(created.ID).Status)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
+	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID}, kept.Client)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, answered.Error.Code)
+	s.Contains(answered.Error.Message, `the connector with ID "`+connector+`" has no OAuth client: set your own OAuth client with PUT`)
+
+	s.putClient(connector, s.provider.ClientSecret)
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(10, moved.DefinitionRevision)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+}
+
+// seedSlackRevisionAtFake seeds providers/slack.yaml as revision of the built-in id with its
+// endpoints at the fake and a refresh margin longer than the fake's access token, so every
+// resolve refreshes. A registration other than "" replaces the file's client.registration, which
+// lets a test seed the revision that listed the operator.
+func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
+	file := regexp.MustCompile(`(?m)^revision: \d+$`).ReplaceAllString(s.slackFileAtFake(id), fmt.Sprintf("revision: %d", revision))
+	if registration != "" {
+		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllString(file, "registration: "+registration)
+	}
+	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
+	file = strings.Replace(file, "\nrefresh:\n", "\nrefresh:\n  margin: 24h\n", 1)
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
 }
 
 func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUsesTheOneItPut() {
@@ -2224,8 +2281,6 @@ func (s *AuthorizationsSuite) slackAtFake() string {
 	manifest, _, found := strings.Cut(s.slackFileAtFake(id), "\nchannel:\n")
 	s.Require().True(found)
 	manifest = regexp.MustCompile(`(?m)^broken_revisions:\n(  .*\n)+`).ReplaceAllString(manifest, "")
-	s.Require().Equal(1, strings.Count(manifest, "registration: [operator, customer]\n"))
-	manifest = strings.Replace(manifest, "registration: [operator, customer]\n", "registration: [customer]\n", 1)
 	parsed, err := core.ParseManifest([]byte(manifest))
 	s.Require().NoError(err)
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), parsed)
