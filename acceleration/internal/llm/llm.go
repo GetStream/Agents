@@ -98,7 +98,7 @@ type Message struct {
 	// reply's own screen leaves it out.
 	Document bool
 	// Relayed says a System turn is the caller's own, sent as one over the language-model
-	// socket, rather than a note the router wrote. A model that follows a caller's system
+	// socket by a caller asking for per-turn control, rather than a note the router wrote. A model that follows a caller's system
 	// turns but not the router's notes is sent it as a system message.
 	Relayed bool
 }

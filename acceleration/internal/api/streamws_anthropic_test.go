@@ -27,19 +27,54 @@ func TestRespondCarriesTheCallersAnthropicFieldsToClaude(t *testing.T) {
 		"thinking":{"type":"adaptive"},
 		"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}
 	}`), &decoded))
-	params, err := decoded.params(options.LLM{})
-	require.NoError(t, err)
+	got := sendToSonnet(t, decoded)
+	require.Equal(t, "interleaved-thinking-2025-05-14,per-turn-control-2026-07-01", strings.Join(got.header.Values("anthropic-beta"), ","))
+	require.Equal(t, map[string]any{"type": "adaptive"}, got.body["thinking"])
+	require.Equal(t, map[string]any{"edits": []any{map[string]any{"type": "clear_thinking_20251015", "keep": "all"}}}, got.body["context_management"])
+	require.Equal(t, []string{"user", "assistant", "user", "system"}, got.roles(), "the caller's system turn stays one on Sonnet 5.5")
+	require.Equal(t, true, got.body["tools"].([]any)[0].(map[string]any)["defer_loading"])
+}
 
-	type request struct {
-		header http.Header
-		body   map[string]any
+// A caller that does not ask for per-turn control has its mid-conversation system message
+// told on the user's side on Sonnet 5.5, as before.
+func TestRespondTellsASystemMessageOnTheUsersSideWithoutPerTurnControl(t *testing.T) {
+	var decoded respond
+	require.NoError(t, json.Unmarshal([]byte(`{"type":"respond","id":"r1",
+		"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"Hello."},
+			{"role":"user","content":"Review it."},{"role":"system","content":"Launch agents in parallel."}]
+	}`), &decoded))
+
+	got := sendToSonnet(t, decoded)
+
+	require.NotContains(t, got.roles(), "system")
+	require.Empty(t, got.header.Values("anthropic-beta"))
+}
+
+type sentRequest struct {
+	header http.Header
+	body   map[string]any
+}
+
+func (r sentRequest) roles() []string {
+	var roles []string
+	for _, message := range r.body["messages"].([]any) {
+		roles = append(roles, message.(map[string]any)["role"].(string))
 	}
-	sent := make(chan request, 1)
+	return roles
+}
+
+// sendToSonnet sends the frame's response to a stand-in Anthropic API serving Sonnet 5.5
+// and returns the request it got.
+func sendToSonnet(t *testing.T, frame respond) sentRequest {
+	t.Helper()
+	params, err := frame.params(options.LLM{})
+	require.NoError(t, err)
+	sent := make(chan sentRequest, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
-		sent <- request{header: r.Header.Clone(), body: body}
+		sent <- sentRequest{header: r.Header.Clone(), body: body}
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	}))
@@ -49,15 +84,5 @@ func TestRespondCarriesTheCallersAnthropicFieldsToClaude(t *testing.T) {
 	stream, err := provider.Create(t.Context(), params)
 	require.NoError(t, err)
 	_, _ = llm.Collect(stream)
-
-	got := <-sent
-	require.Equal(t, "interleaved-thinking-2025-05-14,per-turn-control-2026-07-01", strings.Join(got.header.Values("anthropic-beta"), ","))
-	require.Equal(t, map[string]any{"type": "adaptive"}, got.body["thinking"])
-	require.Equal(t, map[string]any{"edits": []any{map[string]any{"type": "clear_thinking_20251015", "keep": "all"}}}, got.body["context_management"])
-	var roles []string
-	for _, message := range got.body["messages"].([]any) {
-		roles = append(roles, message.(map[string]any)["role"].(string))
-	}
-	require.Equal(t, []string{"user", "assistant", "user", "system"}, roles, "the caller's system turn stays one on Sonnet 5.5")
-	require.Equal(t, true, got.body["tools"].([]any)[0].(map[string]any)["defer_loading"])
+	return <-sent
 }

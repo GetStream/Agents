@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1074,13 +1075,16 @@ type respond struct {
 // anything it did not name.
 func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 	messages := make([]llm.Message, 0, len(r.Messages))
+	// A caller asking for per-turn control wrote its system turns as turns; any other
+	// caller's are told on the user's side, as they always were.
+	relayed := slices.Contains(r.AnthropicBeta, "per-turn-control-2026-07-01")
 	for _, message := range r.Messages {
 		text, parts, err := parseContent(message.Content)
 		if err != nil {
 			return llm.ResponseParams{}, err
 		}
 		item := llm.Message{Role: llm.Role(message.Role), ToolCallID: message.ToolCallID}
-		item.Relayed = item.Role == llm.System
+		item.Relayed = relayed && item.Role == llm.System
 		if len(message.ToolCalls) > 0 && item.Role != llm.Assistant {
 			return llm.ResponseParams{}, errors.New("only a message with the role assistant can have tool_calls")
 		}
