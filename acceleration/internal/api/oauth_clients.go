@@ -420,8 +420,8 @@ func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorC
 // is the one a consent would use: the client's, else the manifest's (preregisteredMethod in
 // oauth2code/client.go).
 func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) error {
-	// Only oauth2_code reads a client (ConnectorClients). Without it, the record is only a
-	// provider app, so a connector that gets no provider app's events has nothing to store.
+	// Only oauth2_code reads a client (ConnectorClients). Without it, the record holds only the
+	// provider app, so a connector that reads no provider app's events has nothing to store.
 	if !slices.Contains(manifest.Client.Registration, core.ClientCustomer) ||
 		(!slices.Contains(manifest.Schemes, oauth2code.Name) && !manifest.ReadsProviderAppEvents()) {
 		return stack.Wrap(fmt.Errorf("the connector with ID %q does not accept your own OAuth client", quote.Value(manifest.ID)))
@@ -509,10 +509,10 @@ var errClientUnreadable = errors.New("api: read the stored OAuth client")
 // nil when no KMS key wraps data keys.
 //
 // The operator's client comes from a record or from the environment (oauth2code.EnvClients),
-// and only for a built-in connector (m.Builtin). A custom manifest belongs to its customer,
-// whose client.env could name any of the operator's clients. A channel signed with the
-// provider app's own secret sends its events to the one app whose record names that provider
-// app. For any other app, the environment's client would connect a bot that never answers.
+// and only for a built-in connector (m.Builtin), since a custom manifest could name any
+// operator client in client.env. The environment's client is used only when the connector has
+// no channel or its channel is signed with the operator's secret. For any other secret, its bot
+// would never get the events of an app that has no record.
 func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
 	getenv func(string) string) oauth2code.ClientLookup {
 	environment := oauth2code.EnvClients(getenv)

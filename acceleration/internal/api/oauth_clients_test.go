@@ -329,7 +329,7 @@ func (s *OAuthClientsSuite) TestAWhatsAppPutWithAClientAndNoSigningSecretNamesBo
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
-// The control: the provider app alone is created and then replaced, as on base.
+// A put with only the provider app creates the record, and a second put replaces it.
 func (s *OAuthClientsSuite) TestAProviderAppAloneIsCreatedThenReplaced() {
 	sent := ConnectorOAuthClientRequest{ProviderAppID: "profile-" + s.utils.uuid(), SigningSecret: "c2lnbmluZw=="}
 
@@ -342,7 +342,7 @@ func (s *OAuthClientsSuite) TestAProviderAppAloneIsCreatedThenReplaced() {
 	s.Equal("cm90YXRlZA==", secret)
 }
 
-// The control for an oauth2_code connector: the put without client_id answers as on base.
+// A put without client_id on an oauth2_code connector still answers with the same 400.
 func (s *OAuthClientsSuite) TestAnOAuth2CodePutWithoutAClientIDAnswersAsOnBase() {
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("slack_bot"),
 		ConnectorOAuthClientRequest{ProviderAppID: s.slackAppID()})
@@ -610,10 +610,9 @@ func (s *OAuthClientsSuite) TestTheAppsOwnClientNeverStandsInForTheOperators() {
 	s.False(ok, "no operator client in an empty environment")
 }
 
-// slack_bot's events are signed with the Slack app's own secret, and the events route gives
-// them to the one app whose record names that Slack app. So Stream's bot from the environment
-// goes only to the app staff gave it. github has no channel and slack's events are signed with
-// Stream's own secret, so both keep the environment's client.
+// slack_bot's events are signed with the Slack app's own secret, so they reach only the app
+// whose record names that Slack app. Stream's bot from the environment therefore goes only to
+// the app staff gave it. slack and github keep the environment's client.
 func (s *OAuthClientsSuite) TestStreamsBotFromTheEnvironmentGoesOnlyToTheAppWithItsRecord() {
 	environment := map[string]string{
 		"SLACK_BOT_MCP_CLIENT_ID": "streams-bot", "SLACK_BOT_MCP_CLIENT_SECRET": "streams-bot-secret",
