@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/nyaruka/phonenumbers"
@@ -43,7 +42,7 @@ func sold(country string) error {
 		return stack.Wrap(Invalid(errors.New("numbers outside the US and Canada are not for sale")))
 	}
 	return stack.Wrap(Invalid(fmt.Errorf("numbers in the country %q are not for sale: use %s",
-		quote.Value(country), oneOf(soldIn))))
+		quote.Value(country), quote.OneOf(soldIn))))
 }
 
 // calledIn lists the countries the vendor accounts may call. It is separate from soldIn,
@@ -64,21 +63,9 @@ func called(vendor, to string) error {
 	if country == "" && strings.HasPrefix(to, "+1") {
 		return nil
 	}
-	refused := "to must be a number in " + oneOf(calledIn)
+	refused := "to must be a number in " + quote.OneOf(calledIn)
 	if country != "" {
 		refused += fmt.Sprintf(", not in %q", country)
 	}
 	return stack.Wrap(notDialable{marked{errors.New(refused), ErrDestinationRefused}})
-}
-
-// oneOf writes countries for a message: "US", "CA" or "GB".
-func oneOf(countries []string) string {
-	quoted := make([]string, len(countries))
-	for i, country := range countries {
-		quoted[i] = strconv.Quote(country)
-	}
-	if len(quoted) < 2 {
-		return strings.Join(quoted, "")
-	}
-	return strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }

@@ -21,12 +21,6 @@ func (s *PhoneSuite) TestCountryReadsTheRegionOfANumber() {
 	}
 }
 
-func (s *PhoneSuite) TestAListOfCountriesNamesEachOne() {
-	s.Equal(`"US"`, oneOf([]string{"US"}))
-	s.Equal(`"US" or "CA"`, oneOf([]string{"US", "CA"}))
-	s.Equal(`"US", "CA" or "GB"`, oneOf([]string{"US", "CA", "GB"}))
-}
-
 func (s *PhoneSuite) TestASearchOutsideTheUSAndCanadaIsRefusedBeforeAVendorIsAsked() {
 	vendor := &stub{vendor: "twilio", offers: []Available{{E164: "+442071838750", Vendor: "twilio"}}}
 	service := s.serviceWith(vendor)
