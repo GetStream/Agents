@@ -30,7 +30,7 @@ func TestSandboxSuite(t *testing.T) {
 // (https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md), and fetches the objects from
 // the host its answer names, which gets no token.
 func (s *SandboxSuite) TestGitHubGivesASandboxItsTokenForTheRESTAPIAndGitHosts() {
-	github := s.manifest("github")
+	github := builtInManifest(s.T(), "github")
 	s.Equal(11, github.Revision)
 
 	for _, scheme := range github.Schemes {
@@ -59,12 +59,12 @@ func (s *SandboxSuite) TestGitHubsReadsNeedNoReconnect() {
 	s.Equal(7, seven.Revision)
 	s.Nil(seven.Sandbox.Reads)
 
-	s.True(seven.ReadsAsConnection(s.manifest("github")))
+	s.True(seven.ReadsAsConnection(builtInManifest(s.T(), "github")))
 }
 
 // From revision 5, Google Drive's REST API host (AI-1958).
 func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
-	drive := s.manifest("google_drive")
+	drive := builtInManifest(s.T(), "google_drive")
 	s.Equal(7, drive.Revision)
 	s.Require().NotEmpty(drive.Schemes)
 
@@ -80,7 +80,7 @@ func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
 // (https://linear.app/developers/file-storage-authentication), for linear_app's OAuth token
 // (AI-2082). Revisions 3 and 4 keep them.
 func (s *SandboxSuite) TestLinearAppGivesASandboxItsTokenForQueriesOfTheGraphQLAPI() {
-	linear := s.manifest("linear_app")
+	linear := builtInManifest(s.T(), "linear_app")
 	s.Equal(4, linear.Revision)
 	s.Require().NotEmpty(linear.Schemes)
 
@@ -106,7 +106,7 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 	s.Equal(1, one.Revision)
 	s.Nil(one.Sandbox)
 
-	latest := s.manifest("linear_app")
+	latest := builtInManifest(s.T(), "linear_app")
 	s.False(one.ReadsAsConnection(latest))
 	latest.Sandbox = nil
 	s.True(one.ReadsAsConnection(latest))
@@ -115,7 +115,7 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 // From revision 4, BigQuery's REST API host, read with GETs and with one SELECT per jobs.query
 // POST (AI-2114).
 func (s *SandboxSuite) TestBigQueryGivesASandboxItsTokenForSELECTsOfTheRESTAPI() {
-	bigquery := s.manifest("bigquery")
+	bigquery := builtInManifest(s.T(), "bigquery")
 	s.Equal(5, bigquery.Revision)
 	s.Require().NotEmpty(bigquery.Schemes)
 
@@ -141,7 +141,7 @@ func (s *SandboxSuite) TestABigQueryConnectionOfRevisionThreeNeedsAReconnect() {
 	s.Equal(3, three.Revision)
 	s.Nil(three.Sandbox)
 
-	latest := s.manifest("bigquery")
+	latest := builtInManifest(s.T(), "bigquery")
 	s.False(three.ReadsAsConnection(latest))
 	latest.Sandbox = nil
 	s.True(three.ReadsAsConnection(latest))
@@ -155,7 +155,7 @@ func (s *SandboxSuite) TestNoTwoBuiltInsShareASandboxEnv() {
 	owner := map[string]string{}
 	for _, file := range files {
 		id := strings.TrimSuffix(file, ".yaml")
-		rule := s.manifest(id).Sandbox
+		rule := builtInManifest(s.T(), id).Sandbox
 		if rule == nil {
 			continue
 		}
@@ -179,14 +179,6 @@ func (s *SandboxSuite) TestNoOtherBuiltInHasASandbox() {
 		if id == "github" || id == "google_drive" || id == "linear_app" || id == "bigquery" {
 			continue
 		}
-		s.Nil(s.manifest(id).Sandbox, id)
+		s.Nil(builtInManifest(s.T(), id).Sandbox, id)
 	}
-}
-
-func (s *SandboxSuite) manifest(id string) core.Manifest {
-	raw, err := fs.ReadFile(providers.FS, id+".yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(raw)
-	s.Require().NoError(err)
-	return manifest
 }

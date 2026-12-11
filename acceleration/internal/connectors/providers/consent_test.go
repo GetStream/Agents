@@ -237,13 +237,7 @@ func (s *ConsentSuite) TestGongUsesTheCustomersClientBeforeRegisteringOne() {
 func (s *ConsentSuite) TestGongRefusesACustomersClientWithoutASecret() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.atFake(srv, s.resolve("gong", nil))
-	withoutSecret := func(_ context.Context, _ core.ConnectionRef, _ core.ResolvedManifest, asked core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
-		if asked != core.ClientCustomer {
-			return oauth2code.Client{}, false, nil
-		}
-		return oauth2code.Client{ID: srv.ClientID}, true, nil
-	}
-	scheme := s.scheme(srv, withoutSecret)
+	scheme := s.scheme(srv, s.answering(core.ClientCustomer, oauth2code.Client{ID: srv.ClientID}))
 	out := s.begin(scheme, resolved)
 
 	_, _, err := s.complete(srv, scheme, resolved, out)
@@ -727,11 +721,16 @@ func (s *ConsentSuite) atFake(srv *fakeprovider.Server, m core.ResolvedManifest)
 // preregistered answers the fake's preregistered client for source, and no client for any
 // other source.
 func (s *ConsentSuite) preregistered(srv *fakeprovider.Server, source core.ClientRegistrationMethod) oauth2code.ClientLookup {
+	return s.answering(source, oauth2code.Client{ID: srv.ClientID, Secret: srv.ClientSecret})
+}
+
+// answering answers client for source, and no client for any other source.
+func (s *ConsentSuite) answering(source core.ClientRegistrationMethod, client oauth2code.Client) oauth2code.ClientLookup {
 	return func(_ context.Context, _ core.ConnectionRef, _ core.ResolvedManifest, asked core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
 		if asked != source {
 			return oauth2code.Client{}, false, nil
 		}
-		return oauth2code.Client{ID: srv.ClientID, Secret: srv.ClientSecret}, true, nil
+		return client, true, nil
 	}
 }
 

@@ -1,13 +1,9 @@
 package providers_test
 
 import (
-	"io/fs"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
-
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 )
 
 // SetupStepsSuite reads the setup steps of the connectors whose client the app creates by hand
@@ -20,14 +16,6 @@ func TestSetupStepsSuite(t *testing.T) {
 	suite.Run(t, new(SetupStepsSuite))
 }
 
-func (s *SetupStepsSuite) manifest(id string) core.Manifest {
-	raw, err := fs.ReadFile(providers.FS, id+".yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(raw)
-	s.Require().NoError(err)
-	return manifest
-}
-
 // A person who reads only the steps must learn where the provider's client goes. Defects caught:
 // a step list that leaves out the redirect URI, or the PUT that stores the client.
 func (s *SetupStepsSuite) TestTheStepsOfGongAndLinearAppTellWhereTheClientGoes() {
@@ -35,7 +23,7 @@ func (s *SetupStepsSuite) TestTheStepsOfGongAndLinearAppTellWhereTheClientGoes()
 		"gong":       "https://help.gong.io/docs/create-an-integration-to-connect-to-the-mcp-server",
 		"linear_app": "https://linear.app/settings/api/applications/new",
 	} {
-		manifest := s.manifest(id)
+		manifest := builtInManifest(s.T(), id)
 
 		s.Equal(page, manifest.Setup.URL, id)
 		var text string
