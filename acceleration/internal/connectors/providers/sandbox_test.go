@@ -78,10 +78,10 @@ func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
 
 // From revision 2, Linear's GraphQL API read with queries alone, and its file storage
 // (https://linear.app/developers/file-storage-authentication), for linear_app's OAuth token
-// (AI-2082). Revision 3 keeps them.
+// (AI-2082). Revisions 3 and 4 keep them.
 func (s *SandboxSuite) TestLinearAppGivesASandboxItsTokenForQueriesOfTheGraphQLAPI() {
 	linear := s.manifest("linear_app")
-	s.Equal(3, linear.Revision)
+	s.Equal(4, linear.Revision)
 	s.Require().NotEmpty(linear.Schemes)
 
 	for _, scheme := range linear.Schemes {
@@ -101,7 +101,7 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "\nsandbox:\n")
 	s.Require().True(found)
-	one, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 3\n", "revision: 1\n", 1)))
+	one, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 4\n", "revision: 1\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(1, one.Revision)
 	s.Nil(one.Sandbox)

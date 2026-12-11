@@ -232,6 +232,28 @@ func (s *ConsentSuite) TestGongUsesTheCustomersClientBeforeRegisteringOne() {
 	s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
 }
 
+// Gong's token endpoint takes a client secret, so a customer's client without one never gets
+// a token: the consent ends in a refusal, and the router registers no other client in its place.
+func (s *ConsentSuite) TestGongRefusesACustomersClientWithoutASecret() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.atFake(srv, s.resolve("gong", nil))
+	withoutSecret := func(_ context.Context, _ core.ConnectionRef, _ core.ResolvedManifest, asked core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
+		if asked != core.ClientCustomer {
+			return oauth2code.Client{}, false, nil
+		}
+		return oauth2code.Client{ID: srv.ClientID}, true, nil
+	}
+	scheme := s.scheme(srv, withoutSecret)
+	out := s.begin(scheme, resolved)
+
+	_, _, err := s.complete(srv, scheme, resolved, out)
+
+	var refused *oauth2code.ClientError
+	s.Require().ErrorAs(err, &refused)
+	s.Contains(refused.Reason, `no client_secret for the client authentication "client_secret_post"`)
+	s.Equal(0, srv.Hits(fakeprovider.PathRegister))
+}
+
 func (s *ConsentSuite) TestGongRegistersAClientWhenTheCustomerHasNone() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.atFake(srv, s.resolve("gong", nil))
