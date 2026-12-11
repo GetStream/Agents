@@ -185,7 +185,9 @@ type Options struct {
 	// Mirror's retries, for a test that waits on one; zero takes the defaults.
 	RetryEvery time.Duration
 	Logger     *slog.Logger
-	Now        func() time.Time
+	// CreditLogger gets the service's credit entries; nil logs none.
+	CreditLogger *slog.Logger
+	Now          func() time.Time
 }
 
 // Manage calls the service's management API as an operator does, under an idempotency key of
@@ -296,7 +298,10 @@ func Start(t testing.TB, options Options) *Service {
 	service.Ledger = opened
 	t.Cleanup(func() { _ = opened.Close() })
 
-	api, err := server.New(server.Options{Ledger: opened, IngestToken: service.Token, ManageKey: options.ManageKey, Logger: options.Logger, Now: options.Now})
+	api, err := server.New(server.Options{
+		Ledger: opened, IngestToken: service.Token, ManageKey: options.ManageKey, Logger: options.Logger,
+		CreditLogger: options.CreditLogger, Now: options.Now,
+	})
 	require.NoError(t, err)
 	httpServer := httptest.NewServer(api.Handler())
 	t.Cleanup(httpServer.Close)

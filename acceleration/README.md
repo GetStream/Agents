@@ -2749,6 +2749,12 @@ changes nothing, writes no audit row and answers the standing as it is now. The 
 space across the four writes: a key already used for another operation, organization or body
 is a 409 `idempotency_key_reused`. Keys are kept in `manage_requests`, for good.
 
+Each credit entry written is also logged once, as JSON on stdout, on the `credit` logger
+(`logger=credit`, `msg="credit entry"`): its `id`, `organization_id`, `kind`, `amount_micros`,
+`actor`, `actor_name`, `reverses_id` and `created_at`, so a log pipeline can follow who was
+given trial, granted or topped-up credit as it follows the router's turns. A replay under the same key logs nothing. The note, the
+reference and the idempotency key stay out of the line.
+
 **The customer view.** `GET /v1/accounts/{organization_id}`, `/credits`, `/teams` and `/usage`
 take the ingest token and write nothing: the standing without `status_reason`, with the
 low-balance threshold in force and whose it is (`tier` or `account`) and `own_limits`, the

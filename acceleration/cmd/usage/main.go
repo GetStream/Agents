@@ -26,6 +26,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/slowclient"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
@@ -332,7 +333,12 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 	if err := opened.Migrate(ctx); err != nil {
 		return err
 	}
-	api, err := server.New(server.Options{Ledger: opened, IngestToken: settings.IngestToken, ManageKey: settings.ManageKey, Logger: logger})
+	credits := logging.New(logging.Options{
+		Levels: logging.Levels{Default: slog.LevelInfo}, Stdout: os.Stdout, ReplaceAttr: store.RedactLogAttr,
+	}).Named(server.CreditLogger)
+	api, err := server.New(server.Options{
+		Ledger: opened, IngestToken: settings.IngestToken, ManageKey: settings.ManageKey, Logger: logger, CreditLogger: credits,
+	})
 	if err != nil {
 		return err
 	}
