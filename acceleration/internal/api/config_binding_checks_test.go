@@ -309,9 +309,8 @@ func (s *SyncSuite) TestASyncDoesNotWarnOfAConnectorAUserCanSignInToWithoutTheAp
 	s.Empty(synced.Warnings)
 }
 
-// TestASyncWarnsOfASlackUserConnectionWithoutTheAppsOAuthClient catches slack still passing as a
-// connector with a client of Stream's: it lists only the app's own, so each user would be
-// refused at Connect.
+// TestASyncWarnsOfASlackUserConnectionWithoutTheAppsOAuthClient: slack lists only the app's own
+// client, so a sync must warn that each user would be refused at Connect.
 func (s *SyncSuite) TestASyncWarnsOfASlackUserConnectionWithoutTheAppsOAuthClient() {
 	synced := s.sync(map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{sessionSlack("inbox")}})
 

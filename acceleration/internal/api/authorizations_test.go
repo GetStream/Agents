@@ -1344,10 +1344,8 @@ func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppIsNoOAut
 	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
 }
 
-// The control: a connection made on revision 9 of slack, which listed Stream's client, keeps
-// refreshing with it once revision 10 is the latest, since the resolver reads the revision the
-// connection pins. A reconnect runs on revision 10 and asks for the app's own client; with it,
-// the connection moves to revision 10.
+// A connection made on revision 9 keeps refreshing with Stream's client, because it pins that revision.
+// A reconnect runs on revision 10, needs the app's own client, and moves the connection to revision 10.
 func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWithStreamsClient() {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
@@ -1387,9 +1385,8 @@ func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWi
 }
 
 // seedSlackRevisionAtFake seeds providers/slack.yaml as the given revision of the built-in id,
-// with its endpoints at the fake and a refresh margin longer than the fake's access token, so
-// every resolve refreshes. A registration other than "" replaces the file's client.registration,
-// which lets a test seed the revision that listed the operator.
+// with its endpoints at the fake and a refresh margin that makes every resolve refresh.
+// A registration other than "" replaces the file's client.registration.
 func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
 	file := slackAtRevision(s.slackFileAtFake(id), revision, registration)
 	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
