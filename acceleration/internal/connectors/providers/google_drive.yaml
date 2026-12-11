@@ -45,7 +45,7 @@ setup:
     - title: Set up the consent screen
       # [oauth]: an External app in Testing «is issued a refresh token expiring in 7 days».
       # [scopes]: drive.readonly is restricted.
-      description: Under Google Auth Platform, Branding, name the app and give a support email. Choose Internal to let only your Workspace's accounts in, without Google's review. Choose External to let other Google accounts in, and publish the app, since Google ends each refresh token after 7 days while the app is in Testing. drive.readonly is a restricted scope, so before you publish, Google must verify the app and it must pass a security assessment.
+      description: Under Google Auth Platform, Branding, name the app and give a support email. Choose Internal to let only your Workspace's accounts in, without Google's review. Choose External to let other Google accounts in. While an External app is in Testing, Google ends each refresh token after 7 days, so publish the app. drive.readonly is a restricted scope. Before you publish, Google must verify the app, and the app must pass a security assessment.
     - title: Add the scopes
       # [setup] (opened 2026-10-23, «Last updated 2026-10-12»): «paste the scopes for the
       # Google Drive MCP server», drive.readonly and drive.file.

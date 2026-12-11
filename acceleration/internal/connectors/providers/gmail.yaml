@@ -54,7 +54,7 @@ setup:
     - title: Set up the consent screen
       # [oauth]: an External app in Testing «is issued a refresh token expiring in 7 days».
       # [scopes]: both scopes are restricted.
-      description: Under Google Auth Platform, Branding, name the app and give a support email. Choose Internal to let only your Workspace's accounts in, without Google's review. Choose External to let other Google accounts in, and publish the app, since Google ends each refresh token after 7 days while the app is in Testing. gmail.readonly and gmail.compose are restricted scopes, so before you publish, Google must verify the app and it must pass a security assessment.
+      description: Under Google Auth Platform, Branding, name the app and give a support email. Choose Internal to let only your Workspace's accounts in, without Google's review. Choose External to let other Google accounts in. While an External app is in Testing, Google ends each refresh token after 7 days, so publish the app. gmail.readonly and gmail.compose are restricted scopes. Before you publish, Google must verify the app, and the app must pass a security assessment.
     - title: Add the scope
       # [setup] adds gmail.readonly and gmail.compose.
       description: Under Data Access, add https://www.googleapis.com/auth/gmail.readonly and https://www.googleapis.com/auth/gmail.compose, which writes drafts and sends mail.

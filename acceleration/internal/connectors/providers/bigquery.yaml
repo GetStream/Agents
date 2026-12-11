@@ -36,7 +36,7 @@ setup:
       description: Give each person who will connect MCP Tool User (roles/mcp.toolUser), BigQuery Job User (roles/bigquery.jobUser) and BigQuery Data Viewer (roles/bigquery.dataViewer) on the project.
     - title: Set up the consent screen
       # [oauth]: an External app in Testing «is issued a refresh token expiring in 7 days».
-      description: Under Google Auth Platform, Branding, name the app and give a support email. Choose Internal to let only your Workspace's accounts in, without Google's review. Choose External to let other Google accounts in, and publish the app, since Google ends each refresh token after 7 days while the app is in Testing.
+      description: Under Google Auth Platform, Branding, name the app and give a support email. Choose Internal to let only your Workspace's accounts in, without Google's review. Choose External to let other Google accounts in. While an External app is in Testing, Google ends each refresh token after 7 days, so publish the app.
     - title: Add the scope
       description: Under Data Access, add https://www.googleapis.com/auth/bigquery.
     - title: Create a web client
