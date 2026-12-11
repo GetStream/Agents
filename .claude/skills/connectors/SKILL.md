@@ -140,7 +140,7 @@ refused with a 400 `no_oauth_client` until the app puts one (step 2).
    uninstalls it, the router then asks that person to log in again.
 4. **Connect.** New `slack` connections now sign in through your app.
 
-A connection made on revision 9 or earlier through Stream's app keeps working: it refreshes
+A connection made on revisions 5 to 9 through Stream's app keeps working: it refreshes
 with Stream's client, and Stream's events still arrive at `/v1/agents/connectors/events/slack`.
 Stream's own deployment keeps `SLACK_MCP_CLIENT_ID`, `SLACK_MCP_CLIENT_SECRET` and
 `SLACK_MCP_SIGNING_SECRET` for those connections.
