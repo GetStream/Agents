@@ -512,8 +512,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		Manifest:   manifest,
 		HTTP:       &client,
 	}
-	// The binding carries no grant, so the router cuts no tool by it. The provider can still hide a
-	// tool until the grant has its scopes, and missingScopes reports those scopes as needs_scopes too.
+	// The binding has no grant, so the router removes no tool from the list. The provider may still hide
+	// a tool until the grant has its scopes, and missingScopes reports those scopes as needs_scopes.
 	binding.Connection.ScopeSubset = subset
 	// The source's requests carry an Exchange, which redacts the provider's words for the log
 	// line of a refused credential, as a session's tool call does (session.dispatcher.send).
@@ -704,12 +704,9 @@ func changedTools(specs []core.ToolSpec, pins map[string]string) []string {
 	return changed
 }
 
-// missingScopes is the scopes the checked tools need that granted does not meet, sorted
-// (architecture doc, «Add» item 11: «granted_scopes against the union of needs_scopes of the
-// granted tools»): a scope is met when granted holds it or one of the manifest's scopes that
-// covers it (core.ScopePolicy.Meets). No names checks every tool; a name the connection does
-// not offer is an error. A tool the provider may hide (stepUpTools) is checked by name, and by a check
-// of every tool when the app asks for a subset, since scopes added there are not in older grants.
+// missingScopes returns the scopes that the checked tools need and granted does not meet, sorted.
+// With no names it checks every tool, and with a subset also the tools the provider hides. A name
+// the connection does not offer is an error, unless the provider hides that tool until a grant (stepUpTools).
 func missingScopes(specs []core.ToolSpec, names, granted []string, manifest core.ResolvedManifest, subset []string) ([]string, error) {
 	needs := map[string][]string{}
 	for _, spec := range specs {
@@ -741,9 +738,9 @@ func missingScopes(specs []core.ToolSpec, names, granted []string, manifest core
 	return missing, nil
 }
 
-// stepUpTools is the needs_scopes of each tool that the mcp source declares, when the app asks for
-// those scopes and granted lacks one. A consent can then bring the tool even if the provider does
-// not list it now, since Slack's MCP server lists a tool only once the token has its scopes.
+// stepUpTools returns the needs_scopes of each tool that the mcp source declares, if the app asks for
+// all of the tool's scopes and granted lacks one. The provider may not list such a tool yet, but a
+// consent adds its scopes and Slack's MCP server then lists it.
 func stepUpTools(manifest core.ResolvedManifest, subset, granted []string) map[string][]string {
 	rule := core.MCPSource(manifest.ToolSources)
 	if rule == nil {

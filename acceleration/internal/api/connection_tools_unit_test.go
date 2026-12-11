@@ -69,8 +69,8 @@ func (s *StepUpToolsSuite) TestAConnectorWithoutAnMCPSourceHasNone() {
 	s.Empty(stepUpTools(manifest, []string{"read"}, nil))
 }
 
-// A grant of drive covers drive.file, so a consent cannot bring create_file and naming it is
-// refused as a tool the connection does not offer.
+// A grant of drive already covers drive.file, so create_file is no hidden tool that a consent could
+// bring. Naming it is refused as a tool the connection does not offer.
 func (s *StepUpToolsSuite) TestAToolWhoseScopeACoveringGrantMeetsIsNotATool() {
 	manifest := core.ResolvedManifest{
 		Scopes: core.ScopePolicy{List: []string{"drive", "drive.file"},

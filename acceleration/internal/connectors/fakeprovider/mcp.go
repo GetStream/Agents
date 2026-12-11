@@ -84,8 +84,8 @@ func (s *Server) InstructMCP(instructions string) {
 	s.mcpInstructions = instructions
 }
 
-// ListOnlyWithScope has tools/list leave tool out for a token without scope, until
-// ListOnlyWithScope("", ""). Slack's MCP server lists only the tools that the token's scopes allow.
+// ListOnlyWithScope makes tools/list leave tool out for a token without scope, as Slack's MCP
+// server does. Call it with two empty strings to list every tool again.
 func (s *Server) ListOnlyWithScope(tool, scope string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

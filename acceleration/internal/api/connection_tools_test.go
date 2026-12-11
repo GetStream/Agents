@@ -1043,9 +1043,8 @@ func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverListsIsNot
 	s.Contains(string(body), `the connection has no tool with the name \"fail\"`)
 }
 
-// The provider lists fail only once the grant has groups:read, as Slack lists only the tools that
-// a token's scopes allow. A validate that names fail tells the app to start a consent, and after a
-// grant with groups:read the provider lists fail and the validate passes.
+// The provider lists fail only to a token with groups:read, as Slack does. Validating the name fail
+// answers needs_scopes, and after a grant with groups:read it passes.
 func (s *ConnectionToolsSuite) TestAToolTheProviderHidesUntilTheGrantHasItsScopesValidatesAsNeedsScopes() {
 	id, connector := s.hiding("chat:write")
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
@@ -1127,8 +1126,8 @@ func (s *ConnectionToolsSuite) TestAToolTheProviderHidesOutsideTheSubsetIsRefuse
 		answered.Error.Message)
 }
 
-// A validate of every tool, with a subset, also counts the tools the provider hides: echo lacks
-// chat:write and the hidden fail lacks groups:read.
+// Validating every tool with a subset also checks the tools the provider hides: the grant has
+// neither chat:write, which echo needs, nor groups:read, which the hidden fail needs.
 func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithASubsetNamesTheScopesOfHiddenTools() {
 	id, connector := s.hiding("channels:read")
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
@@ -1144,8 +1143,8 @@ func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithASubsetNamesTheScopes
 	s.Equal([]string{"echo"}, s.toolNames(id))
 }
 
-// fail needs groups:read, which the app does not ask for, so a validate of every tool leaves it out
-// as base a1e122d20 does, where the answer was connected.
+// fail needs groups:read, which the app does not ask for, so validating every tool leaves it out
+// and answers connected.
 func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutHiddenToolsOutsideTheSubset() {
 	id, connector := s.hiding("chat:write")
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
@@ -1159,8 +1158,8 @@ func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutHiddenToolsOutsi
 	s.Equal([]string{"echo"}, s.toolNames(id))
 }
 
-// The control: with no subset, a validate of every tool answers as on base a1e122d20 though the
-// provider hides fail. Base's answer was connected on both connectors.
+// The control: with no subset, validating every tool answers connected on both connectors, although
+// the provider hides fail.
 func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithNoSubsetIgnoresHiddenToolsAsBefore() {
 	narrowable, _ := s.hiding("chat:write")
 	s.hideFailWithout("channels:read")
@@ -1540,8 +1539,8 @@ func (s *ConnectionToolsSuite) narrowable(granted, failNeeds string) (string, st
 	return created.ID, id
 }
 
-// hiding is narrowable's connection, granted granted, whose fail needs groups:read. The fake
-// lists fail only to a token with groups:read, and the connection's token has no scope.
+// hiding is the narrowable connection whose grant has the scopes in granted. Its fail needs
+// groups:read, and the fake lists fail only to a token with that scope, so the provider hides fail.
 func (s *ConnectionToolsSuite) hiding(granted string) (string, string) {
 	s.hideFailWithout("groups:read")
 	return s.narrowable(granted, "groups:read")
