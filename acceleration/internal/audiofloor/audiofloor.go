@@ -28,10 +28,12 @@
 // than maxInlineAgent goes inline only when a decision is asked again after a miss. Every
 // decision and transcription says in X-Timeout-Ms how many milliseconds the router will go on
 // waiting for its answer, from when it was sent: for a decision, its own deadline, the first
-// line with ?transcript=true, whose words the router waits for on a clock of their own. A 503 or
-// a 429 with Retry-After has the client send only what decides turns, the pauses' checks and
-// their words, until it has passed: checks over the agent are held back for at most
-// maxOverAgentBackOff of it, and interims for at most maxBackOff.
+// line with ?transcript=true, whose words the router waits for on a clock of their own. A
+// decision about a growing utterance within Window carries X-Session-Id (printable ASCII, at
+// most 128 bytes) so a causal streaming server reuses incremental KV caches across ticks of the
+// same utterance. A 503 or a 429 with Retry-After has the client send only what decides turns,
+// the pauses' checks and their words, until it has passed: checks over the agent are held back
+// for at most maxOverAgentBackOff of it, and interims for at most maxBackOff.
 //
 // The server writes the model's prompt, because the model knows only the words it was
 // trained on. The server says what to do with the words; whether a turn with the floor free
@@ -44,9 +46,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -306,16 +306,9 @@ type Turn struct {
 	Unfinished   bool   `json:"unfinished,omitempty"`
 	Conversation []Line `json:"conversation,omitempty"`
 	// SessionID identifies the caller's streaming utterance for the server's
-	// causal KV cache; sent in SessionHeader, never inside the turn JSON body.
+	// causal KV cache; sent in SessionHeader (printable ASCII, at most 128 bytes),
+	// never inside the turn JSON body.
 	SessionID string `json:"-"`
-}
-
-// newSessionPrefix returns 16 random ASCII hex characters so session IDs stay
-// collision-free across router replicas and restarts without exposing PII.
-func newSessionPrefix() string {
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return hex.EncodeToString(b[:])
 }
 
 // Ruling is what to do once the turn has ended, in the flow controller's terms. Tool and
@@ -377,12 +370,14 @@ type Client struct {
 	mu sync.Mutex
 	// policy is the last one read, nextRead when it is to be read again, and reading says a
 	// read is out, in the background. inline says the server read last takes a decision's agent
-	// with it (GET /v1/info's inline_agents).
-	policy   *Policy
-	nextRead time.Time
-	reading  bool
-	inline   bool
-	agents   map[[sha256.Size]byte]registration
+	// with it (GET /v1/info's inline_agents), and decisionOnly says it serves decisions alone
+	// without transcription (GET /v1/info's decision_only).
+	policy       *Policy
+	nextRead     time.Time
+	reading      bool
+	inline       bool
+	decisionOnly bool
+	agents       map[[sha256.Size]byte]registration
 	// overUntil and interimsUntil are, by now, when the last Retry-After the server answered a
 	// 503 or 429 with stops holding back the checks over the agent and the interims, and
 	// heldSince when the run of them began, zero once it is over.
@@ -484,6 +479,7 @@ func (c *Client) readPolicy(ctx context.Context) (Policy, error) {
 	var info struct {
 		EndOfTurn    json.RawMessage `json:"end_of_turn"`
 		InlineAgents bool            `json:"inline_agents"`
+		DecisionOnly bool            `json:"decision_only"`
 	}
 	sent := time.Now()
 	_, err = c.do(req, &info)
@@ -501,9 +497,16 @@ func (c *Client) readPolicy(ctx context.Context) (Policy, error) {
 		return Policy{}, stack.Wrap(fmt.Errorf("%w: its end_of_turn is incomplete", ErrUnsupported))
 	}
 	c.mu.Lock()
-	c.policy, c.nextRead, c.inline = &policy, c.now().Add(policyTTL), info.InlineAgents
+	c.policy, c.nextRead, c.inline, c.decisionOnly = &policy, c.now().Add(policyTTL), info.InlineAgents, info.DecisionOnly
 	c.mu.Unlock()
 	return policy, nil
+}
+
+// DecisionOnly reports whether the server advertised decision_only: true in its last GET /v1/info.
+func (c *Client) DecisionOnly() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.decisionOnly
 }
 
 // Decide asks about audio under the moment turn. The agent is registered first if it is
@@ -653,12 +656,12 @@ func (c *Client) decideWords(ctx, wordsCtx context.Context, target string, body 
 		return Answer{}, nil, 0, stack.Wrap(err)
 	}
 	req.Header.Set("Content-Type", contentType)
-	if sessionID != "" {
-		req.Header.Set(SessionHeader, sessionID)
-	}
 	// What the server is told it has is the decision's deadline, ctx's: past it, nobody
 	// waits for the words either.
 	setDeadline(req.Header, ctx)
+	if sessionID != "" {
+		req.Header.Set(SessionHeader, sessionID)
+	}
 	given := func(err error) error {
 		// The decision's deadline, rather than the request's own, is what ran out.
 		if ctx.Err() != nil {
