@@ -424,6 +424,7 @@ func (s *Server) Use(personalities ...Personality) {
 
 // RefuseRefreshes makes every later refresh grant fail with status and {"error": code}, before the
 // client is authenticated, as a provider that dropped the client does with 401 invalid_client.
+// With CommaScopes the answer is 200 and {"ok": false, "error": code}, whatever the status.
 // RefuseRefreshes(0, "") restores the normal answers.
 func (s *Server) RefuseRefreshes(status int, code string) {
 	s.mu.Lock()
