@@ -2815,6 +2815,35 @@ func (s *ConfigsSuite) TestGmailWithOnlyItsReadToolsOrItsSendingToolsHeldForAppr
 	}
 }
 
+// The assistant sample binds gmail with create_draft held for approval, and linear by the names
+// of its read tools. Every other way of writing those two bindings is refused, so the sample
+// would not store.
+func (s *ConfigsSuite) TestTheAssistantSampleConnectorsAreAcceptedAndWithoutApprovalOrByPatternAreNot() {
+	gmail := sessionGranting("gmail", "gmail", "search_threads", "get_thread", "get_message", "list_labels",
+		"list_drafts", "create_draft")
+	gmail["require_approval"] = []string{"create_draft"}
+	linear := sessionGranting("linear", "linear", "list_issues", "get_issue", "list_comments", "list_projects",
+		"list_teams", "list_users")
+	patterns := sessionGranting("linear", "linear")
+	patterns["tool_patterns"] = []string{"list_*", "get_*", "search_*"}
+	unheld := sessionGranting("gmail", "gmail", "search_threads", "create_draft")
+
+	created := s.createConfig(map[string]any{"name": "assistant", "connectors": []map[string]any{gmail, linear}})
+	s.Len(value(created.Connectors), 2)
+	for name, connectors := range map[string][]map[string]any{
+		"gmail draft without approval": {unheld, linear},
+		"linear by pattern":            {gmail, patterns},
+	} {
+		s.Run(name, func() {
+			status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+				map[string]any{"name": name, "connectors": connectors})
+
+			s.Equal(http.StatusBadRequest, status)
+			s.Contains(failure, "can send data out with no person's approval")
+		})
+	}
+}
+
 // gmail.yaml revision 6 says the label, trash, spam, forward and filter tools need a scope the
 // consent never asks for, so a binding that grants one by name is refused. The base, 122aa795a,
 // answered 201 (checked by running this test on that commit).
