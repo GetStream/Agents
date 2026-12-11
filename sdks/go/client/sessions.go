@@ -476,21 +476,21 @@ func (s *Sessions) Responses(id string) *Responses {
 // requestOf renders the options as the session request, with the agent named by name.
 func (s *Sessions) requestOf(options SessionOptions) acceleration.CreateSessionRequest {
 	request := acceleration.CreateSessionRequest{
-		Id:              pointer(options.ID),
-		Agent:           pointer(s.agent.name),
-		Title:           pointer(options.Title),
-		Description:     pointer(options.Description),
-		ProjectId:       pointer(options.ProjectID),
-		Incognito:       pointer(options.Incognito),
-		ModelOverwrites: options.ModelOverwrites,
+		Id:                 pointer(options.ID),
+		Agent:              pointer(s.agent.name),
+		Title:              pointer(options.Title),
+		Description:        pointer(options.Description),
+		ProjectId:          pointer(options.ProjectID),
+		Incognito:          pointer(options.Incognito),
+		ModelOverwrites:    options.ModelOverwrites,
 		StartVoice:         pointer(options.StartVoice),
 		MaxDurationSeconds: options.MaxDurationSeconds,
 		Call:               options.Call,
-		Instructions:    pointer(options.Instructions),
-		UserId:          pointer(options.UserID),
-		Team:            pointer(options.Team),
-		ReturnUrl:       pointer(options.ReturnURL),
-		Timezone:        pointer(options.Timezone),
+		Instructions:       pointer(options.Instructions),
+		UserId:             pointer(options.UserID),
+		Team:               pointer(options.Team),
+		ReturnUrl:          pointer(options.ReturnURL),
+		Timezone:           pointer(options.Timezone),
 	}
 	if len(options.Custom) > 0 {
 		custom := options.Custom
