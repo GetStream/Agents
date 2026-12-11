@@ -50,9 +50,7 @@ T = TypeVar("T", bound="AgentConfigRequest")
 class AgentConfigRequest:
     """
     Attributes:
-        name (str): The name of the agent config. It must be unique among your agent configs. The name must start with a
-            letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that
-            does not follow this rule can stay.
+        name (str): The name of the agent config. It must be unique among your agent configs.
         calls (AgentCalls | Unset): The tools of an agent on a phone call: end the call, press keys and transfer. A tool
             that you set replaces all stored settings of that tool.
         channels (AgentChannels | Unset): The phone lines of the agent, in addition to its Stream Chat channel. Only one

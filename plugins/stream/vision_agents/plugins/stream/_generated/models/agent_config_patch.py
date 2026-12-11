@@ -82,9 +82,7 @@ class AgentConfigPatch:
             The list must be empty.
         mode (AgentMode | Unset): How a person talks to the agent. With voice, the agent joins a call and talks with
             speech. With text, the agent uses written messages and needs no call.
-        name (str | Unset): The name of the agent config. It must be unique among your agent configs. The name must
-            start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A
-            stored name that does not follow this rule can stay.
+        name (str | Unset): The name of the agent config. It must be unique among your agent configs.
         plugin_events (list[AgentConfigPatchPluginEventsItem] | Unset): Deprecated: use connectors. The list must be
             empty.
         plugins (list[AgentConfigPatchPluginsItemType1 | str] | Unset): Deprecated: use connectors. The list must be
@@ -109,7 +107,10 @@ class AgentConfigPatch:
         stt (str | Unset):
         subagent (str | Unset): The slower model that runs the skills of a voice agent. A text agent must not have a
             subagent. If you change mode to text, the router removes it.
-        tags (AgentConfigPatchTags | Unset):
+        tags (AgentConfigPatchTags | Unset): The cost labels of the agent config. They replace the stored tags. Each key
+            must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config
+            can have 16 tags or fewer. A tag that the config already has with the same value can stay, and so can a count
+            over 16 that does not grow.
         tools (list[ToolGroup] | Unset): The SDK functions that the agent can use, in named groups. They replace the
             stored groups. With an empty list, the router removes all groups.
         tts (str | Unset):

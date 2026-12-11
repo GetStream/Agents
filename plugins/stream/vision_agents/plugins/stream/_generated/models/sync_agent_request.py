@@ -59,9 +59,7 @@ class SyncAgentRequest:
             hash_ (str): A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A
                 change to the agent config after the last sync clears the stored hash, so the next sync writes. With
                 check_changes or base_change, the sync also writes if the agent changed after the last sync.
-            name (str): The name of the agent config. If no agent config has this name, the sync creates one. The name of a
-                new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100
-                characters or fewer.
+            name (str): The name of the agent config. If no agent config has this name, the sync creates one.
             base_change (str | Unset): The last_change from GET /v1/agents/configs/{id}/changes. The sync does not fail with
                 unsynced_changes for this change or for older changes.
             calls (AgentCalls | Unset): The tools of an agent on a phone call: end the call, press keys and transfer. A tool

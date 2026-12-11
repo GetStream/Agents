@@ -37,7 +37,7 @@ final readonly class AgentConfigPatch
         /** @var list<array<string, mixed>>|null */
         public ?array $mcpServers = null,
         public AgentMode|string|null $mode = null,
-        // The name of the agent config. It must be unique among your agent configs. The name must start with a letter...
+        // The name of the agent config. It must be unique among your agent configs.
         public ?string $name = null,
         // Deprecated: use connectors. The list must be empty.
         /** @var list<array<string, mixed>>|null */
@@ -60,6 +60,7 @@ final readonly class AgentConfigPatch
         public ?string $stt = null,
         // The slower model that runs the skills of a voice agent. A text agent must not have a subagent. If you chang...
         public ?string $subagent = null,
+        // The cost labels of the agent config. They replace the stored tags. Each key must have 1 to 64 characters fr...
         /** @var array<string, string>|null */
         public ?array $tags = null,
         // The SDK functions that the agent can use, in named groups. They replace the stored groups. With an empty li...

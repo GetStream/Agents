@@ -23,7 +23,7 @@ import (
 
 // SyncAgentRequest is an agent directory as it is on disk.
 type SyncAgentRequest struct {
-	Name              string                     `json:"name" doc:"The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer."`
+	Name              string                     `json:"name" doc:"The name of the agent config. If no agent config has this name, the sync creates one."`
 	Hash              string                     `json:"hash" doc:"A hash of the directory. If it is the same as the hash of the last sync, the sync writes nothing. A change to the agent config after the last sync clears the stored hash, so the next sync writes. With check_changes or base_change, the sync also writes if the agent changed after the last sync."`
 	CheckChanges      *bool                      `json:"check_changes,omitempty" doc:"If true, the sync fails with a 409 unsynced_changes when it replaces a change made after the last sync, for example in the dashboard. Get the changes with GET /v1/agents/configs/{id}/changes. Then sync again with base_change."`
 	BaseChange        *string                    `json:"base_change,omitempty" doc:"The last_change from GET /v1/agents/configs/{id}/changes. The sync does not fail with unsynced_changes for this change or for older changes."`
@@ -458,12 +458,6 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	}
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
-	}
-	// A sync finds the config by its name, so only a sync that creates one names it anew.
-	if !found {
-		if failure, refused := agentNameRefusal(config.Name, ""); refused {
-			return nil, failure
-		}
 	}
 	if failure, refused := tagsRefusal(config.Tags, existing.Tags); refused {
 		return nil, failure

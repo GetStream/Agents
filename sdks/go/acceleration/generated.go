@@ -4205,7 +4205,7 @@ type AgentConfigPatch struct {
 	// Mode How a person talks to the agent. With voice, the agent joins a call and talks with speech. With text, the agent uses written messages and needs no call.
 	Mode *AgentMode `json:"mode,omitempty"`
 
-	// Name The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
+	// Name The name of the agent config. It must be unique among your agent configs.
 	Name *string `json:"name,omitempty"`
 
 	// PluginEvents Deprecated: use connectors. The list must be empty.
@@ -4250,8 +4250,10 @@ type AgentConfigPatch struct {
 	Stt        *string          `json:"stt,omitempty"`
 
 	// Subagent The slower model that runs the skills of a voice agent. A text agent must not have a subagent. If you change mode to text, the router removes it.
-	Subagent *string            `json:"subagent,omitempty"`
-	Tags     *map[string]string `json:"tags,omitempty"`
+	Subagent *string `json:"subagent,omitempty"`
+
+	// Tags The cost labels of the agent config. They replace the stored tags. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A tag that the config already has with the same value can stay, and so can a count over 16 that does not grow.
+	Tags *map[string]string `json:"tags,omitempty"`
 
 	// Tools The SDK functions that the agent can use, in named groups. They replace the stored groups. With an empty list, the router removes all groups.
 	Tools *[]ToolGroup `json:"tools,omitempty"`
@@ -4343,7 +4345,7 @@ type AgentConfigRequest struct {
 	// Mode How a person talks to the agent. With voice, the agent joins a call and talks with speech. With text, the agent uses written messages and needs no call.
 	Mode *AgentMode `json:"mode,omitempty"`
 
-	// Name The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
+	// Name The name of the agent config. It must be unique among your agent configs.
 	Name string `json:"name"`
 
 	// PluginEvents Deprecated: use connectors. The list must be empty.
@@ -11103,7 +11105,7 @@ type SyncAgentRequest struct {
 	// Mode How a person talks to the agent. With voice, the agent joins a call and talks with speech. With text, the agent uses written messages and needs no call.
 	Mode *AgentMode `json:"mode,omitempty"`
 
-	// Name The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer.
+	// Name The name of the agent config. If no agent config has this name, the sync creates one.
 	Name string `json:"name"`
 
 	// PluginEvents Deprecated: use connectors. The list must be empty.

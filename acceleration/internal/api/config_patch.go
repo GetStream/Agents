@@ -14,7 +14,7 @@ import (
 // AgentConfigPatch is what changes about an agent config. Every field is optional, and one
 // left out keeps what is stored.
 type AgentConfigPatch struct {
-	Name               *string                  `json:"name,omitempty" minLength:"1" doc:"The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay."`
+	Name               *string                  `json:"name,omitempty" minLength:"1" doc:"The name of the agent config. It must be unique among your agent configs."`
 	Region             *string                  `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router runs the agent. Available regions: \"us\", \"eu\". The models, the knowledge base and the sandbox of the agent must be available in this region."`
 	Role               *AgentRole               `json:"role,omitempty"`
 	RoutingPolicy      *RoutingPolicy           `json:"routing_policy,omitempty" doc:"The regions where the router can place the work of the agent. It overrides the routing_policy of the app. If the routing_policy of the app is us_only, eu_only or canada_only, this value must be empty or the same. With an empty value, the router uses the policy of the app."`
@@ -57,7 +57,7 @@ type AgentConfigPatch struct {
 	ResumeHistory      *ResumeHistory           `json:"resume_history,omitempty"`
 	FloorControl       *FloorControl            `json:"floor_control,omitempty" doc:"The floor control settings: the model that decides when the agent speaks (the floor), and the maximum wait. It replaces the stored value. With an empty object, the router uses its default rules. With {model: flow-controller}, the router always uses the flow controller, the model that decides whether the agent answers a turn."`
 	EndOfTurn          any                      `json:"end_of_turn,omitempty" hidden:"true"` // refused: floor_control's max_wait_ms replaced it
-	Tags               *map[string]string       `json:"tags,omitempty"`
+	Tags               *map[string]string       `json:"tags,omitempty" doc:"The cost labels of the agent config. They replace the stored tags. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A tag that the config already has with the same value can stay, and so can a count over 16 that does not grow."`
 	Video              *SessionVideo            `json:"video,omitempty"`
 	UpdatedAt          *time.Time               `json:"updated_at,omitempty" doc:"The updated_at of the agent config that you base the change on. If the agent config changed after this time, the request fails with a 409 conflict. By default, the router makes the change with no check."`
 }
@@ -289,9 +289,6 @@ func (s *Server) tryPatchAgentConfig(ctx context.Context, request *patchAgentCon
 		return nil, invalidRequest(message)
 	}
 	config.Tags = override(config.Tags, patch.Tags)
-	if failure, refused := agentNameRefusal(config.Name, original.Name); refused {
-		return nil, failure
-	}
 	if failure, refused := tagsRefusal(config.Tags, original.Tags); refused {
 		return nil, failure
 	}

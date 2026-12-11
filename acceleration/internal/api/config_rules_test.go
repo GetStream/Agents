@@ -12,7 +12,7 @@ import (
 
 // Rules that every write of an agent config (create, update, patch and sync) holds a new or
 // changed value to, and that let through a value the config already held: the tags a session
-// takes, a connector binding that grants something, and a name that can be a folder in code.
+// takes, and a connector binding that grants something.
 
 // badTag is a tag whose key a session refuses as it starts (routing.Tags.Validate).
 var badTag = map[string]any{"cost center": "finance"}
@@ -306,127 +306,6 @@ func (s *ConfigsSuite) TestATestCopyOfAConfigWithAStoredBindingThatAllowsNoTools
 	}, nil))
 }
 
-const nameRefusal = `name "Customer Support" must start with a letter or a digit, have only letters, digits, _, . and -, ` +
-	`and have 100 characters or fewer`
-
-func (s *ConfigsSuite) TestACreateWithANameThatCannotBeAFolderIsRefused() {
-	status, detail := s.serverClient.failureDetail(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "Customer Support"})
-
-	s.Equal(http.StatusBadRequest, status)
-	s.Equal(codeValidationFailed, detail.Code)
-	s.Equal(nameRefusal, detail.Message)
-}
-
-func (s *ConfigsSuite) TestACreateWithANameLongerThan100CharactersIsRefused() {
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{"name": strings.Repeat("a", 101)})
-
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, "have 100 characters or fewer")
-}
-
-// The CLI takes a folder name with capital letters, and syncs it as the agent's name.
-func (s *ConfigsSuite) TestANameWithCapitalLettersIsSaved() {
-	s.createConfig(map[string]any{"name": "Support.Bot_2-" + strings.Repeat("a", 86)})
-}
-
-func (s *ConfigsSuite) TestAnUpdateThatRenamesToANameThatCannotBeAFolderIsRefused() {
-	id := s.createConfig(map[string]any{"name": "assistant"}).Id
-
-	status, message := s.serverClient.failure(http.MethodPut, "/v1/agents/configs/"+id, map[string]any{"name": "Customer Support"})
-
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal(nameRefusal, message)
-}
-
-func (s *ConfigsSuite) TestAPatchThatRenamesToANameThatCannotBeAFolderIsRefused() {
-	id := s.createConfig(map[string]any{"name": "assistant"}).Id
-
-	status, message := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+id, map[string]any{"name": "Customer Support"})
-
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal(nameRefusal, message)
-}
-
-func (s *ConfigsSuite) TestASyncThatCreatesAConfigWithANameThatCannotBeAFolderIsRefused() {
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{"name": "Customer Support", "hash": "v1"})
-
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal(nameRefusal, message)
-}
-
-func (s *ConfigsSuite) TestAnUpdateOfAnotherFieldKeepsAStoredNameThatCannotBeAFolder() {
-	id := s.storedNamedCustomerSupport()
-
-	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+id,
-		map[string]any{"name": "Customer Support", "instructions": "Be brief."}, nil))
-}
-
-func (s *ConfigsSuite) TestAPatchOfAnotherFieldKeepsAStoredNameThatCannotBeAFolder() {
-	id := s.storedNamedCustomerSupport()
-
-	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+id,
-		map[string]any{"name": "Customer Support", "instructions": "Be brief."}, nil))
-}
-
-func (s *ConfigsSuite) TestASyncOfAConfigWithAStoredNameThatCannotBeAFolderIsWritten() {
-	s.storedNamedCustomerSupport()
-
-	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/sync",
-		map[string]any{"name": "Customer Support", "hash": "v2", "instructions": "Be brief."}, nil))
-}
-
-// The dashboard names a test copy after the agent: "Customer Support-test-a1b2c3".
-func (s *ConfigsSuite) TestATestCopyOfAConfigWithAStoredNameThatCannotBeAFolderIsCreated() {
-	id := s.storedNamedCustomerSupport()
-
-	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "Customer Support-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
-	}, nil))
-}
-
-func (s *ConfigsSuite) TestATestCopyOfAConfigWithAStoredNameThatCannotBeAFolderIsHeldToTheRuleOnAnotherName() {
-	id := s.storedNamedCustomerSupport()
-
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "Customer Support", "tags": map[string]any{store.DraftOfTag: id},
-	})
-	otherStatus, otherMessage := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "Sales Team-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
-	})
-
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal(nameRefusal, message)
-	s.Equal(http.StatusBadRequest, otherStatus, otherMessage)
-}
-
-// The dashboard cuts the name so that the copy's name has 100 characters or fewer.
-func (s *ConfigsSuite) TestATestCopyOfAConfigWithALongStoredNameIsHeldTo100Characters() {
-	long := "Customer Support " + strings.Repeat("a", 100)
-	id := s.storedWith(map[string]any{"name": "assistant"}, func(config *store.AgentConfig) { config.Name = long })
-
-	cut := s.serverClient.do(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": long[:88] + "-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
-	}, nil)
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": long[:89] + "-test-a1b2c3", "tags": map[string]any{store.DraftOfTag: id},
-	})
-
-	s.Equal(http.StatusCreated, cut)
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Contains(message, "have 100 characters or fewer")
-}
-
-func (s *ConfigsSuite) TestATestCopyOfAConfigWithACorrectNameIsHeldToTheRule() {
-	id := s.createConfig(map[string]any{"name": "assistant"}).Id
-
-	status, message := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
-		"name": "Customer Support", "tags": map[string]any{store.DraftOfTag: id},
-	})
-
-	s.Equal(http.StatusBadRequest, status, message)
-	s.Equal(nameRefusal, message)
-}
-
 // storedWith is the id of a config created with body and then changed by edit through the store,
 // past the API, as a config written before a rule holds it.
 func (s *ConfigsSuite) storedWith(body map[string]any, edit func(*store.AgentConfig)) string {
@@ -445,12 +324,5 @@ func (s *ConfigsSuite) storedWithToollessBinding() string {
 	granting["tool_patterns"] = []string{"*"}
 	return s.storedWith(map[string]any{"name": "assistant", "connectors": []map[string]any{granting}}, func(config *store.AgentConfig) {
 		config.Connectors[0].ToolPatterns = nil
-	})
-}
-
-// storedNamedCustomerSupport is the id of a config named "Customer Support".
-func (s *ConfigsSuite) storedNamedCustomerSupport() string {
-	return s.storedWith(map[string]any{"name": "assistant"}, func(config *store.AgentConfig) {
-		config.Name = "Customer Support"
 	})
 }

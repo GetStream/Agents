@@ -4931,7 +4931,7 @@ export type components = {
                 readonly [key: string]: unknown;
             }[];
             readonly mode?: components["schemas"]["AgentMode"];
-            /** @description The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay. */
+            /** @description The name of the agent config. It must be unique among your agent configs. */
             readonly name?: string;
             /**
              * @deprecated
@@ -4965,6 +4965,7 @@ export type components = {
             readonly stt?: string;
             /** @description The slower model that runs the skills of a voice agent. A text agent must not have a subagent. If you change mode to text, the router removes it. */
             readonly subagent?: string;
+            /** @description The cost labels of the agent config. They replace the stored tags. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A tag that the config already has with the same value can stay, and so can a count over 16 that does not grow. */
             readonly tags?: {
                 readonly [key: string]: string;
             };
@@ -5025,7 +5026,7 @@ export type components = {
                 readonly [key: string]: unknown;
             }[];
             readonly mode?: components["schemas"]["AgentMode"];
-            /** @description The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay. */
+            /** @description The name of the agent config. It must be unique among your agent configs. */
             readonly name: string;
             /**
              * @deprecated
@@ -11032,7 +11033,7 @@ export type components = {
                 readonly [key: string]: unknown;
             }[];
             readonly mode?: components["schemas"]["AgentMode"];
-            /** @description The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. */
+            /** @description The name of the agent config. If no agent config has this name, the sync creates one. */
             readonly name: string;
             /**
              * @deprecated

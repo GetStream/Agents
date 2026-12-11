@@ -1187,7 +1187,7 @@ namespace GetStream.VisionAgents.Models
         public string? Mode { get; set; } = default!;
 
         /// <summary>
-        /// The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
+        /// The name of the agent config. It must be unique among your agent configs.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string? Name { get; set; } = default!;
@@ -1257,6 +1257,9 @@ namespace GetStream.VisionAgents.Models
         [System.Text.Json.Serialization.JsonPropertyName("subagent")]
         public string? Subagent { get; set; } = default!;
 
+        /// <summary>
+        /// The cost labels of the agent config. They replace the stored tags. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A tag that the config already has with the same value can stay, and so can a count over 16 that does not grow.
+        /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("tags")]
         public System.Collections.Generic.Dictionary<string, string>? Tags { get; set; } = default!;
 
@@ -1409,7 +1412,7 @@ namespace GetStream.VisionAgents.Models
         public string? Mode { get; set; } = default!;
 
         /// <summary>
-        /// The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay.
+        /// The name of the agent config. It must be unique among your agent configs.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;
@@ -16875,7 +16878,7 @@ namespace GetStream.VisionAgents.Models
         public string? Mode { get; set; } = default!;
 
         /// <summary>
-        /// The name of the agent config. If no agent config has this name, the sync creates one. The name of a new agent config must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer.
+        /// The name of the agent config. If no agent config has this name, the sync creates one.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("name")]
         public string Name { get; set; } = default!;

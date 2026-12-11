@@ -12,12 +12,10 @@ import (
 	"net/url"
 	"path"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/agentconfig"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
@@ -191,13 +189,6 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	testCopy, err := s.testCopyOf(ctx, customerID, config.Tags)
 	if err != nil {
 		return nil, err
-	}
-	// A test copy is named after the config it copies, so a name the copied config holds from
-	// before the rule is let through on the copy too, and only on the copy's own name.
-	if testCopy.ID == "" || agentNameFits(testCopy.Name) || !testCopyNamed(config.Name, testCopy.Name) {
-		if failure, refused := agentNameRefusal(config.Name, ""); refused {
-			return nil, failure
-		}
 	}
 	if failure, refused := tagsRefusal(config.Tags, testCopy.Tags); refused {
 		return nil, failure
@@ -398,9 +389,6 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	}
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
-	}
-	if failure, refused := agentNameRefusal(config.Name, existing.Name); refused {
-		return nil, failure
 	}
 	if failure, refused := tagsRefusal(config.Tags, existing.Tags); refused {
 		return nil, failure
@@ -2210,7 +2198,7 @@ type AgentConfigRequest struct {
 	Llm                *string                  `json:"llm,omitempty" doc:"The model that answers in the conversation, as a provider/model or a shortcut."`
 	LlmFallbacks       *[]string                `json:"llm_fallbacks,omitempty" maxItems:"5" doc:"Fallback models, tried in order if the llm model fails. Each model is a provider/model, a shortcut or one of your custom/ models. If you do not set it in an update, the stored list does not change."`
 	Mode               *AgentMode               `json:"mode,omitempty"`
-	Name               string                   `json:"name" doc:"The name of the agent config. It must be unique among your agent configs. The name must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer. A stored name that does not follow this rule can stay."`
+	Name               string                   `json:"name" doc:"The name of the agent config. It must be unique among your agent configs."`
 	PromptCacheTtl     *PromptCacheTtl          `json:"prompt_cache_ttl,omitempty" doc:"How long the provider stores the prompt in its cache. The provider sets the time by default. If you do not set it in an update, the stored value does not change."`
 	Region             *string                  `json:"region,omitempty" pattern:"^[a-z][a-z0-9-]{0,31}$" patternDescription:"a letter and up to 31 of a-z, 0-9 and hyphens, such as us or eu" example:"eu" doc:"The region where the router runs the agent. Available regions: \"us\", \"eu\". The models, the knowledge base and the sandbox of the agent must be available in this region. Defaults to us. If you do not set it in an update, the stored region does not change."`
 	Role               *AgentRole               `json:"role,omitempty"`
@@ -2856,44 +2844,6 @@ func (s *Server) testCopyOf(ctx context.Context, customerID string, tags map[str
 		return store.AgentConfig{}, nil
 	}
 	return copied, err
-}
-
-// agentNamePattern is a name that can also be the name of the agent's folder in code
-// (agents/<name>/), as the CLI reads a folder.
-var agentNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
-
-// maxAgentNameLength is the longest name the dashboard writes.
-const maxAgentNameLength = 100
-
-// testCopySuffix ends the name the dashboard gives a test copy: <name>-test-<6 hex digits>,
-// with the trimmed name cut so the whole has 100 characters or fewer.
-var testCopySuffix = regexp.MustCompile(`-test-[0-9a-f]{6}$`)
-
-// testCopyNamed is whether name is the name the dashboard gives a test copy of a config named
-// copied.
-func testCopyNamed(name, copied string) bool {
-	suffix := testCopySuffix.FindStringIndex(name)
-	if suffix == nil || suffix[0] == 0 || utf8.RuneCountInString(name) > maxAgentNameLength {
-		return false
-	}
-	return strings.HasPrefix(strings.TrimSpace(copied), name[:suffix[0]])
-}
-
-func agentNameFits(name string) bool {
-	return len(name) <= maxAgentNameLength && agentNamePattern.MatchString(name)
-}
-
-// agentNameRefusal refuses a name that cannot be the name of the agent's folder in code. The
-// name the config already had (was) is let through, so a config named before the rule, such as
-// "Customer Support", can still be saved.
-func agentNameRefusal(name, was string) (APIError, bool) {
-	if name == was || agentNameFits(name) {
-		return APIError{}, false
-	}
-	const rule = "must start with a letter or a digit, have only letters, digits, _, . and -, and have 100 characters or fewer"
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-		Message: fmt.Sprintf("name %q %s", quote.Value(name), rule)}.
-		WithExceptionFields(map[string]string{"name": rule}), true
 }
 
 // tagsRefusal refuses tags that every session of the agent would refuse as it starts
