@@ -19,7 +19,6 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
-	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -292,7 +291,6 @@ type Requests struct {
 // InsertMany writes rows that are not written yet, in one transaction in this shard's
 // database, and returns the usage ids it wrote. A row whose usage id is already there is
 // skipped, so writing a batch again after a failure whose commit did land writes nothing twice.
-// Each element of requests is sanitized in place (via Request.Sanitize) before insert.
 // A row InsertMany wrote has its ID set, and one with an agent a provider_request agent log
 // row, in the same transaction. With one database each row it wrote also counts toward the
 // grants it names in it (addGrantUses); with shards the grants are the caller's to count, apart.
@@ -411,143 +409,9 @@ type writtenRequest struct {
 	UsageID uuid.UUID `bun:"usage_id"`
 }
 
-const (
-	// maxRequestIDBytes matches usage.MaxIDLength so indexed identifier columns never hit
-	// Postgres btree limits (SQLSTATE 54000) or inflate a usage event past MaxBodyBytes.
-	maxRequestIDBytes            = 255
-	maxRequestTagKeyBytes        = 64
-	maxRequestTagValueBytes      = 256
-	maxRequestAttrKeyBytes       = 128
-	maxRequestAttrValueBytes     = 1024
-	maxRequestUsageCategories    = 10
-	maxRequestUsageCategoryBytes = 64
-)
-
-// Sanitize strips NUL bytes (which Postgres rejects with SQLSTATE 22021/22P05 and the usage
-// service rejects with ReasonText) and bounds caller-influenced identifier and metadata fields
-// so a billable usage row is never dropped on insert or permanently refused on shipment.
-func (r *Request) Sanitize() {
-	r.CustomerID = stripNUL(r.CustomerID)
-	r.Modality = stripNUL(r.Modality)
-	r.OrganizationID = stripNUL(r.OrganizationID)
-	r.OrganizationTier = stripNUL(r.OrganizationTier)
-	r.APIKey = stripNUL(r.APIKey)
-	r.UserID = stripNUL(r.UserID)
-	r.AgentID = cleanRequestText(r.AgentID, maxRequestIDBytes)
-	r.SessionID = cleanRequestText(r.SessionID, maxRequestIDBytes)
-	r.CallID = cleanRequestText(r.CallID, maxRequestIDBytes)
-	r.Purpose = stripNUL(r.Purpose)
-	r.Provider = stripNUL(r.Provider)
-	r.Model = stripNUL(r.Model)
-	r.Region = stripNUL(r.Region)
-	r.ErrorCode = stripNUL(r.ErrorCode)
-	r.ErrorMessage = stripNUL(r.ErrorMessage)
-	r.SKU = stripNUL(r.SKU)
-	r.PriceVersion = stripNUL(r.PriceVersion)
-
-	r.UsageCategories = cleanUsageCategories(r.UsageCategories)
-	r.Tags = cleanRequestMap(r.Tags, 16, maxRequestTagKeyBytes, maxRequestTagValueBytes)
-	r.Attributes = cleanRequestMap(r.Attributes, 64, maxRequestAttrKeyBytes, maxRequestAttrValueBytes)
-}
-
-func validUsageCategory(category string) bool {
-	if category == "" || len(category) > maxRequestUsageCategoryBytes {
-		return false
-	}
-	for i := range len(category) {
-		c := category[i]
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-			c == '_' || c == '.' || c == ':' || c == '-') {
-			return false
-		}
-	}
-	return true
-}
-
-func cleanUsageCategories(categories []string) []string {
-	if len(categories) == 0 {
-		return categories
-	}
-	dirty := len(categories) > maxRequestUsageCategories
-	if !dirty {
-		for _, cat := range categories {
-			if !validUsageCategory(cat) {
-				dirty = true
-				break
-			}
-		}
-	}
-	if !dirty {
-		return categories
-	}
-	cleaned := make([]string, 0, min(len(categories), maxRequestUsageCategories))
-	for _, cat := range categories {
-		cat = stripNUL(cat)
-		if !validUsageCategory(cat) {
-			continue
-		}
-		cleaned = append(cleaned, cat)
-		if len(cleaned) == maxRequestUsageCategories {
-			break
-		}
-	}
-	return cleaned
-}
-
-func stripNUL(s string) string {
-	if !strings.ContainsRune(s, 0) {
-		return s
-	}
-	return strings.ReplaceAll(s, "\x00", "")
-}
-
-func cleanRequestText(s string, maxBytes int) string {
-	s = stripNUL(s)
-	if len(s) <= maxBytes {
-		return s
-	}
-	return quote.CutAtRune(s, maxBytes)
-}
-
-func cleanRequestMap(m map[string]string, maxEntries, maxKey, maxVal int) map[string]string {
-	if len(m) == 0 {
-		return m
-	}
-	dirty := len(m) > maxEntries
-	if !dirty {
-		for k, v := range m {
-			if k == "" || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) || len(k) > maxKey || len(v) > maxVal {
-				dirty = true
-				break
-			}
-		}
-	}
-	if !dirty {
-		return m
-	}
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	cleaned := make(map[string]string, min(len(keys), maxEntries))
-	for _, k := range keys {
-		ck := cleanRequestText(k, maxKey)
-		if ck == "" {
-			continue
-		}
-		cleaned[ck] = cleanRequestText(m[k], maxVal)
-		if len(cleaned) == maxEntries {
-			break
-		}
-	}
-	return cleaned
-}
-
 // prepareRequest checks a request before it is written and fills what defaults.
 func prepareRequest(request *Request) error {
 	request.ErrorMessage = SafeLogText(request.ErrorMessage)
-	request.Sanitize()
 	if err := request.Validate(); err != nil {
 		return stack.Wrap(err)
 	}
