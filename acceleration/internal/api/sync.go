@@ -63,7 +63,7 @@ type SyncAgentRequest struct {
 	Dispatch          *AgentDispatch             `json:"dispatch,omitempty"`
 	// SandboxOptions is how the sandbox is built. Left out keeps what is stored.
 	SandboxOptions *SandboxOptions    `json:"sandbox_options,omitempty"`
-	Tags           *map[string]string `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID."`
+	Tags           *map[string]string `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID."`
 	Agents         *[]ChildAgent      `json:"agents,omitempty" maxItems:"16" doc:"The text agents of the app that this text agent can give work to, as tools of its model. Each agent must be a text agent that has no agents. The list must not contain this agent. Sync these agents first. It replaces the stored list. With an empty list, the router removes it."`
 	Tools          *[]ToolGroup       `json:"tools,omitempty" maxItems:"64" doc:"The SDK functions that the agent can use, in named groups. The agent can use a function only if a group lists it. They replace the stored groups. With an empty list, the router removes all groups."`
 	Calls          *AgentCalls        `json:"calls,omitempty" doc:"The tools of the agent on a phone call: end the call, press keys and transfer. If you do not set a tool, the stored settings of that tool do not change. A tool that you set replaces all stored settings of that tool."`
@@ -210,7 +210,7 @@ func (*SimulationDeclaration) TransformSchema(_ huma.Registry, schema *huma.Sche
 type SyncAgentResult struct {
 	Unchanged bool         `json:"unchanged" doc:"If true, the sync wrote nothing."`
 	Config    AgentConfig  `json:"config"`
-	Warnings  []string     `json:"warnings,omitempty" doc:"Problems with the stored settings, for example a channel line that the app did not connect."`
+	Warnings  []string     `json:"warnings,omitempty" doc:"Problems with the stored settings. Each sync lists each session connector binding that no user can use and each declared knowledge file that the router could not read. A sync that writes also lists other problems, for example a channel line that the app did not connect."`
 	Changes   []SyncChange `json:"changes" required:"false" nullable:"false" doc:"The parts of the agent that the sync added, changed or removed, sorted by kind and then by name. The first sync adds each part of the directory. It is empty if unchanged is true."`
 	// A pointer, so a sync that declared files is answered with an empty list when the
 	// knowledge base holds them all, and a client can tell that from a router that does not
@@ -385,6 +385,13 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 				unchanged.KnowledgeFilesToUpload = &[]string{}
 				unchanged.Warnings = held.unreadable
 			}
+			// Said on every sync, not only the one that wrote them, until they are fixed.
+			bindings, err := s.bindingWarnings(ctx, customerID, existing.Connectors)
+			if err != nil {
+				return nil, err
+			}
+			unchanged.Warnings = append(unchanged.Warnings, bindings...)
+			unchanged.Warnings = append(unchanged.Warnings, tagsWarning(existing.Tags)...)
 			return &syncAgentResponse{Body: unchanged}, nil
 		}
 	}
@@ -394,7 +401,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if groups == nil && found {
 		groups = renderedToolGroups(existing.ToolGroups)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors, groups); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors, groups, existing.Connectors); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -433,6 +440,11 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if !ok {
 		return nil, invalidRequest(message)
 	}
+	bindings, err := s.bindingWarnings(ctx, customerID, config.Connectors)
+	if err != nil {
+		return nil, err
+	}
+	warnings = append(warnings, bindings...)
 	if message, ok := schedulingComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}
@@ -447,9 +459,22 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
 	}
+	if failure, refused := tagsRefusal(config.Tags, existing.Tags); refused {
+		return nil, failure
+	}
+	warnings = append(warnings, tagsWarning(config.Tags)...)
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, existing.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok := teamTagComplaint(config.Tags, existing.Tags); !ok {
 		return nil, invalidRequest(message)
 	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
+	}
+	warnings = append(warnings, approvalTitleWarnings(config.ToolGroups)...)
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
 	}

@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/channelbridge"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sensitive"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/egress"
@@ -158,7 +159,11 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if refusal, ok := s.residencyRefusal(request.Body.RoutingPolicy); !ok {
 		return nil, refusal
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools); err != nil {
+	copied, err := s.copiedBindings(ctx, customerID, request.Body.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools, copied); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -181,8 +186,23 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
 	}
+	testCopy, err := s.testCopyOf(ctx, customerID, config.Tags)
+	if err != nil {
+		return nil, err
+	}
+	if failure, refused := tagsRefusal(config.Tags, testCopy.Tags); refused {
+		return nil, failure
+	}
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, testCopy.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok := teamTagComplaint(config.Tags, nil); !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, testCopy.ToolGroups); refused {
+		return nil, failure
 	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
@@ -280,7 +300,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if groups == nil {
 		groups = renderedToolGroups(existing.ToolGroups)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups, existing.Connectors); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -370,8 +390,19 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if message, ok := callsComplaint(config.Calls); !ok {
 		return nil, invalidRequest(message)
 	}
+	if failure, refused := tagsRefusal(config.Tags, existing.Tags); refused {
+		return nil, failure
+	}
+	if failure, refused, err := s.toollessBindingRefusal(ctx, customerID, config.Connectors, existing.Connectors); err != nil {
+		return nil, err
+	} else if refused {
+		return nil, failure
+	}
 	if message, ok := teamTagComplaint(config.Tags, existing.Tags); !ok {
 		return nil, invalidRequest(message)
+	}
+	if failure, refused := approvalTitleRefusal(config.ToolGroups, existing.ToolGroups); refused {
+		return nil, failure
 	}
 	if message, ok := toolsComplaint(config); !ok {
 		return nil, invalidRequest(message)
@@ -1042,14 +1073,16 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 // fails when its connector is not one the app can see (built-in, or the app's own), or when it
 // is fixed to anything but a live connection the app owns. A user's connection is theirs to use
 // in their own sessions, and a fixed binding would hand it to every session the config runs.
-// The error is a store failure, or noWABA, which callers return as it is. groups are the
-// config's tool groups, which say when a binding names one of their functions instead.
+// A user connection to a channel is refused too, unless stored is already holding it, so an
+// unrelated save of a config stored before the rule is kept (a sync warns: bindingWarnings).
+// The error is a store failure, noWABA or userChannel, which callers return as it is. groups
+// are the config's tool groups, which say when a binding names one of their functions instead.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
-	groups *[]ToolGroup) (string, bool, error) {
+	groups *[]ToolGroup, stored []store.ConnectorBinding) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
 	}
-	for _, binding := range *bindings {
+	for index, binding := range *bindings {
 		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorId)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
 			return fmt.Sprintf("the connector %q of the connector binding %q does not exist: %s",
@@ -1062,6 +1095,9 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 			return message, false, nil
 		}
 		if binding.Connection.Type != AgentConnectorSelectionTypeFixed {
+			if definition.Manifest.IsChannel() && !holdsUserChannel(stored, binding) {
+				return "", false, userChannel(index, binding.Name, binding.ConnectorId)
+			}
 			continue
 		}
 		id := value(binding.Connection.ConnectionId)
@@ -1090,6 +1126,92 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 		}
 	}
 	return "", true, nil
+}
+
+// copiedBindings are the bindings of the config that a test copy names in its draft_of tag, so
+// that the copy of an agent stored before unboundConnectors refused a user connection to a
+// channel can still be made and tested. They are none when the tag names no config of the app.
+func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *map[string]string) ([]store.ConnectorBinding, error) {
+	source := value(tags)[store.DraftOfTag]
+	if source == "" {
+		return nil, nil
+	}
+	config, err := s.store.AgentConfigs.Get(ctx, customerID, source)
+	if errors.Is(err, store.ErrNoAgentConfig) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return config.Connectors, nil
+}
+
+// userChannel refuses a user connection to a channel. A channel answers messages on one
+// account of the app, so no message reaches a binding that waits for each user's own.
+func userChannel(index int, binding, connector string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: fmt.Sprintf(
+		"the connector binding %q is a user connection to the channel %q: "+
+			"set connection.type to fixed and connection.connection_id to an app connection",
+		quote.Value(binding), quote.Value(connector))}.
+		WithExceptionFields(map[string]string{
+			fmt.Sprintf("connectors.%d.connection.type", index): "a channel takes an app connection",
+		})
+}
+
+// holdsUserChannel is whether stored already has binding as a user connection, under the same
+// name and connector.
+func holdsUserChannel(stored []store.ConnectorBinding, binding AgentConnectorBinding) bool {
+	return slices.ContainsFunc(stored, func(held store.ConnectorBinding) bool {
+		return held.Name == binding.Name && held.ConnectorID == binding.ConnectorId &&
+			held.Connection.Type != string(AgentConnectorSelectionTypeFixed)
+	})
+}
+
+// bindingWarnings are what a sync says about the user connections of bindings that no session
+// can use: one to a channel, stored before unboundConnectors refused it, and one whose users sign
+// in with the app's own OAuth client when the app has not set one (usesOwnClient). err is a
+// store failure.
+func (s *Server) bindingWarnings(ctx context.Context, customerID string, bindings []store.ConnectorBinding) ([]string, error) {
+	var warnings []string
+	for _, binding := range bindings {
+		if binding.Connection.Type == string(AgentConnectorSelectionTypeFixed) {
+			continue
+		}
+		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if definition.Manifest.IsChannel() {
+			warnings = append(warnings, userChannel(0, binding.Name, binding.ConnectorID).Message)
+			continue
+		}
+		if !usesOwnClient(definition.Manifest) {
+			continue
+		}
+		if _, err := s.store.ConnectorOAuthClients.Get(ctx, customerID, binding.ConnectorID); err == nil {
+			continue
+		} else if !errors.Is(err, store.ErrNoConnectorOAuthClient) {
+			return nil, err
+		}
+		warnings = append(warnings, fmt.Sprintf("the connector binding %q is a user connection to %q, whose users "+
+			"sign in with the app's own OAuth client, and the app has none: set it with PUT /v1/agents/connectors/%s/oauth-client",
+			quote.Value(binding.Name), quote.Value(definition.Name), definition.ID))
+	}
+	return warnings, nil
+}
+
+// usesOwnClient is whether each user signs in to the connector only with the app's own OAuth
+// client: the consent is oauth2_code and every registration is the app's (customer, managed).
+// With operator, dcr or cimd listed, a user may sign in without one.
+func usesOwnClient(manifest core.Manifest) bool {
+	registrations := manifest.Client.Registration
+	return slices.Contains(manifest.Schemes, oauth2code.Name) && slices.Contains(registrations, core.ClientCustomer) &&
+		!slices.ContainsFunc(registrations, func(method core.ClientRegistrationMethod) bool {
+			return method != core.ClientCustomer && method != core.ClientManaged
+		})
 }
 
 // noWABA refuses templates on a binding whose connection has no waba_id. The binding is an
@@ -2100,7 +2222,7 @@ type AgentConfigRequest struct {
 	Skills             *[]string                `json:"skills,omitempty" doc:"The names of the skills that the agent can use: your skills or the built-in think, recall and explain. The agent uses the built-in skills by default."`
 	Sts                *string                  `json:"sts,omitempty" doc:"The speech-to-speech model that hears the caller and speaks the answer, in place of stt, tts and llm. By default, a new voice config with no stt, tts, llm, llm_fallbacks, keyterms, floor_control or guardrail uses sts-fast where it is available. With an empty string, the router selects stt, tts and llm."`
 	Stt                *string                  `json:"stt,omitempty" doc:"The speech-to-text model, as a provider/model or a shortcut. A text agent does not use it. The router selects the model by default."`
-	Tags               *map[string]string       `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. A config with the tag draft_of is a test copy of the config with that ID."`
+	Tags               *map[string]string       `json:"tags,omitempty" doc:"Cost labels that the router adds to each request of a session of this agent. The team tag also sets the team of these sessions if the session and its token do not set one. The value of the team tag must be 1 to 59 letters, digits, _, . and -. Each key must have 1 to 64 characters from A-Z, a-z, 0-9, _, . and -. Each value must have 256 bytes or fewer. A config can have 16 tags or fewer. A config with the tag draft_of is a test copy of the config with that ID."`
 	Subagent           *string                  `json:"subagent,omitempty" doc:"The slower model that runs the skills of a voice agent while the voice model speaks. A text agent must not have a subagent. The router selects the subagent by default."`
 	Tts                *string                  `json:"tts,omitempty"`
 	UiInstructions     *string                  `json:"ui_instructions,omitempty" doc:"The instructions that teach the model to answer with UI, for example the section that the SDK makes from the ui key of agent.yaml. The router adds them after the instructions, unless the session sets ui to false. If you do not set it in an update, the stored instructions do not change."`
@@ -2260,6 +2382,50 @@ func toolDefinitionErrors(groups *[]ToolGroup) field.Errors {
 		}
 	}
 	return errs
+}
+
+// approvalTitleRefusal refuses a function definition whose approval has a blank title. A
+// function whose definition already had a blank title in prior is let through, so a config
+// stored before the check can still be changed in other ways: a session asks with the
+// function's name instead (harness.Tool.ApprovalTitle).
+func approvalTitleRefusal(groups, prior []store.ToolGroup) (APIError, bool) {
+	held := map[string]bool{}
+	for _, group := range prior {
+		for _, definition := range group.Definitions {
+			held[definition.Name] = held[definition.Name] || blankApprovalTitle(definition)
+		}
+	}
+	for i, group := range groups {
+		for j, definition := range group.Definitions {
+			if blankApprovalTitle(definition) && !held[definition.Name] {
+				return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+					Message: fmt.Sprintf("tools[%d].definitions[%d].approval.title must not be blank", i, j)}.
+					WithExceptionFields(map[string]string{
+						fmt.Sprintf("tools.%d.definitions.%d.approval.title", i, j): "must not be blank",
+					}), true
+			}
+		}
+	}
+	return APIError{}, false
+}
+
+// approvalTitleWarnings name each function definition whose approval has a blank title, for a
+// sync to say about one that approvalTitleRefusal let through.
+func approvalTitleWarnings(groups []store.ToolGroup) []string {
+	var warnings []string
+	for i, group := range groups {
+		for j, definition := range group.Definitions {
+			if blankApprovalTitle(definition) {
+				warnings = append(warnings, fmt.Sprintf("tools[%d].definitions[%d].approval.title is blank, so the approval "+
+					"asks with the name of the function %q: set a title", i, j, quote.Value(definition.Name)))
+			}
+		}
+	}
+	return warnings
+}
+
+func blankApprovalTitle(definition store.ToolGroupDefinition) bool {
+	return definition.Approval != nil && strings.TrimSpace(definition.Approval.Title) == ""
 }
 
 func parametersErrors(at string, parameters map[string]any) field.Errors {
@@ -2664,6 +2830,94 @@ func callsComplaint(calls store.AgentCalls) (string, bool) {
 	return "", true
 }
 
+// testCopyOf is the config that a new test copy (store.DraftOfTag) copies, if it is one of the
+// customer's. The dashboard tests the unsaved changes of an agent on a copy that it creates
+// with the stored values of the agent, so a rule that lets a stored value through on an
+// update lets it through on the copy too.
+func (s *Server) testCopyOf(ctx context.Context, customerID string, tags map[string]string) (store.AgentConfig, error) {
+	id := tags[store.DraftOfTag]
+	if id == "" {
+		return store.AgentConfig{}, nil
+	}
+	copied, err := s.store.AgentConfigs.Get(ctx, customerID, id)
+	if errors.Is(err, store.ErrNoAgentConfig) {
+		return store.AgentConfig{}, nil
+	}
+	return copied, err
+}
+
+// tagsRefusal refuses tags that every session of the agent would refuse as it starts
+// (routing.Tags.Validate in session.Spec.Normalize). A tag the config already held with the same
+// value is let through, as is a count over the limit but no higher than the count it had, so a
+// config stored before the rule can still be saved (a sync warns: tagsWarning).
+func tagsRefusal(tags, prior map[string]string) (APIError, bool) {
+	changed := routing.Tags{}
+	for key, value := range tags {
+		if held, kept := prior[key]; !kept || held != value {
+			changed[key] = value
+		}
+	}
+	// Each changed tag is checked alone, so the count is checked only when it grew.
+	var err error
+	for _, key := range slices.Sorted(maps.Keys(changed)) {
+		if err = (routing.Tags{key: changed[key]}).Validate(); err != nil {
+			break
+		}
+	}
+	if err == nil && len(tags) > routing.TagLimit && len(tags) > len(prior) {
+		err = routing.Tags(tags).Validate()
+	}
+	if err == nil {
+		return APIError{}, false
+	}
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: "tags: " + err.Error()}.
+		WithExceptionFields(map[string]string{"tags": err.Error()}), true
+}
+
+// tagsWarning is what a sync says about tags that tagsRefusal let through and a session refuses.
+func tagsWarning(tags map[string]string) []string {
+	if err := routing.Tags(tags).Validate(); err != nil {
+		return []string{"tags: " + err.Error() + ": a session of the agent cannot start until you change the tags"}
+	}
+	return nil
+}
+
+// grantsNothing is a binding that gives the agent nothing: no tools, no tool_patterns, no events
+// and no sandbox access.
+func grantsNothing(binding store.ConnectorBinding) bool {
+	return len(binding.Tools) == 0 && (binding.ToolPatterns == nil || len(*binding.ToolPatterns) == 0) &&
+		len(binding.Events) == 0 && !binding.Sandbox
+}
+
+// toollessBindingRefusal refuses a new or changed connector binding that grants nothing. A
+// binding of a connector that answers messages (a channel) grants no tools on purpose: it is
+// how the agent answers on that line. A binding the config already held under the same name and
+// connector, granting nothing too, is let through. err is a store failure.
+func (s *Server) toollessBindingRefusal(ctx context.Context, customerID string, bindings, prior []store.ConnectorBinding) (APIError, bool, error) {
+	for index, binding := range bindings {
+		if !grantsNothing(binding) || slices.ContainsFunc(prior, func(held store.ConnectorBinding) bool {
+			return held.Name == binding.Name && held.ConnectorID == binding.ConnectorID && grantsNothing(held)
+		}) {
+			continue
+		}
+		definition, err := s.store.ConnectorDefinitions.Latest(ctx, customerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue // unboundConnectors refuses it
+		}
+		if err != nil {
+			return APIError{}, false, err
+		}
+		if definition.Manifest.IsChannel() {
+			continue
+		}
+		const rule = "must not be empty: set tools or tool_patterns"
+		return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+			Message: fmt.Sprintf("the connector binding %q allows no tools: set tools or tool_patterns", quote.Value(binding.Name))}.
+			WithExceptionFields(map[string]string{fmt.Sprintf("connectors.%d.tools", index): rule}), true, nil
+	}
+	return APIError{}, false, nil
+}
+
 // teamTagComplaint refuses a team tag that cannot be a team's name, since the tag is the team
 // the agent's sessions are counted under (session.TeamTag). One the config already held is let
 // through, so a config saved before the tag was a team can still be changed in other ways.
@@ -2692,7 +2946,7 @@ type AgentConnectorBinding struct {
 	Name            string                   `json:"name" pattern:"^[a-z]([a-z0-9_-]{0,61}[a-z0-9-])?$" doc:"The alias of the binding. It must be unique in the config, must not contain __ and must not end with _. The model gets each tool as <name>__<tool>."`
 	ConnectorId     string                   `json:"connector_id" doc:"The ID of a connector that the app can see. It is a built-in connector or one of your custom connectors, whose ID starts with custom_."`
 	Connection      AgentConnectorSelection  `json:"connection"`
-	Tools           []ConnectorToolGrant     `json:"tools" maxItems:"128" nullable:"false" doc:"The tools that the binding allows. The tool names must be unique. With an empty list, the binding allows no tools. If you set tool_patterns, the list must be empty."`
+	Tools           []ConnectorToolGrant     `json:"tools" maxItems:"128" nullable:"false" doc:"The tools that the binding allows. The tool names must be unique. If you set tool_patterns, the list must be empty. The list must not be empty unless the binding has tool_patterns, events or sandbox, or the connector is a channel."`
 	ToolPatterns    *[]string                `json:"tool_patterns,omitempty" minItems:"1" maxItems:"128" doc:"The names or glob patterns of the tools that the binding allows, for example search or linear_*. If you set it, tools must be empty. The first session of a connection pins the schema digest of each matching tool. A later session gets the tool only while the digest is the same."`
 	Required        *bool                    `json:"required,omitempty" default:"false" doc:"If true, a session fails if it cannot open the connector."`
 	TimeoutMs       *int                     `json:"timeout_ms,omitempty" minimum:"1" maximum:"30000" doc:"The maximum duration of one tool call, in milliseconds. By default, the session sets the limit."`
@@ -2797,7 +3051,7 @@ func (AgentConnectorSelectionType) Schema(registry huma.Registry) *huma.Schema {
 		"The end user selects the connection when the session starts. If the user selects none, the session uses the only "+
 		"connection of the user to the connector. A session that the router opens for an MCP event has "+
 		"no end user. For a WhatsApp or SMS message, the end user is the sender (phone:+E164) or the user that "+
-		"the number is linked to.",
+		"the number is linked to. A new or changed binding to a connector with channel true must be fixed.",
 		string(AgentConnectorSelectionTypeFixed), string(AgentConnectorSelectionTypeSession))
 }
 
