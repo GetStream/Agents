@@ -244,7 +244,7 @@ func (s *ConsentSuite) TestGongRefusesACustomersClientWithoutASecret() {
 
 	var refused *oauth2code.ClientError
 	s.Require().ErrorAs(err, &refused)
-	s.Contains(refused.Reason, `no client_secret for the client authentication "client_secret_post"`)
+	s.Contains(refused.Reason, `no client_secret for the client authentication "client_secret_basic"`)
 	s.Equal(0, srv.Hits(fakeprovider.PathRegister))
 }
 

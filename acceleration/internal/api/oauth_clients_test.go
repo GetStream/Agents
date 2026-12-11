@@ -662,7 +662,7 @@ func (s *OAuthClientsSuite) TestAGongClientNeedsASecret() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "invalid_request",
-		Message: `client_secret must not be empty for the auth method "client_secret_post"`}, failure)
+		Message: `client_secret must not be empty for the auth method "client_secret_basic"`}, failure)
 	_, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "gong")
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	s.Equal(http.StatusCreated, s.serverClient.do(http.MethodPut, oauthClientPath("gong"), confidentialClient("secret"), nil))
