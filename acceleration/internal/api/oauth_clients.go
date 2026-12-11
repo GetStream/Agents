@@ -13,6 +13,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apirouting "github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation/field"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/appkeys"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
@@ -245,6 +246,9 @@ func (s *Server) setConnectorOAuthClient(ctx context.Context, request *oauthClie
 	}
 	sent := request.Body
 	if err := checkOAuthClient(definition.Manifest, sent); err != nil {
+		if failure, ok := errors.AsType[APIError](err); ok {
+			return nil, failure
+		}
 		return nil, invalidRequest(err.Error())
 	}
 
@@ -419,11 +423,35 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	if !slices.Contains(manifest.Client.Registration, core.ClientCustomer) {
 		return stack.Wrap(fmt.Errorf("the connector with ID %q does not accept your own OAuth client", quote.Value(manifest.ID)))
 	}
-	// A record without a client is only a provider app (AI-863), whose signing secret the events
-	// route reads. oauth2_code reads the client at every consent and refresh (ConnectorClients),
-	// so a connector that lists it needs one, and a client secret or a method is a client's.
-	if sent.ClientID == "" && (sent.SigningSecret == "" || sent.ClientSecret != "" || sent.AuthMethod != "" ||
-		slices.Contains(manifest.Schemes, oauth2code.Name)) {
+	// Only oauth2_code reads a client (ConnectorClients). A connector without it keeps only its
+	// provider app, and without the signing secret its events route answers 404.
+	if !slices.Contains(manifest.Schemes, oauth2code.Name) {
+		unused := fmt.Sprintf("the connector with ID %q takes no OAuth client: send only provider_app_id and signing_secret",
+			quote.Value(manifest.ID))
+		noEventsWithout := func(name string) string {
+			return fmt.Sprintf("the connector with ID %q gets no events without %s: send provider_app_id and signing_secret",
+				quote.Value(manifest.ID), name)
+		}
+		var errs field.Errors
+		for _, sentField := range []struct {
+			name    string
+			refused bool
+			message string
+		}{
+			{"client_id", sent.ClientID != "", unused},
+			{"client_secret", sent.ClientSecret != "", unused},
+			{"auth_method", sent.AuthMethod != "", unused},
+			{"provider_app_id", sent.ProviderAppID == "", noEventsWithout("provider_app_id")},
+			{"signing_secret", sent.SigningSecret == "", noEventsWithout("signing_secret")},
+		} {
+			if sentField.refused {
+				errs = append(errs, field.Error{Field: "body." + sentField.name, Message: sentField.message})
+			}
+		}
+		if len(errs) > 0 {
+			return validationError(errs)
+		}
+	} else if sent.ClientID == "" {
 		return stack.Wrap(fmt.Errorf("client_id must not be empty: for a connector that does not use %q, "+
 			"you can set only provider_app_id and signing_secret", oauth2code.Name))
 	}
@@ -479,7 +507,9 @@ var errClientUnreadable = errors.New("api: read the stored OAuth client")
 //
 // The operator's client comes from a record or from the environment (oauth2code.EnvClients),
 // and only for a built-in connector (m.Builtin). A custom manifest belongs to its customer,
-// whose client.env could name any of the operator's clients.
+// whose client.env could name any of the operator's clients. A channel signed with the
+// provider app's own secret sends its events to the one app whose record names that provider
+// app. For any other app, the environment's client would connect a bot that never answers.
 func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
 	getenv func(string) string) oauth2code.ClientLookup {
 	environment := oauth2code.EnvClients(getenv)
@@ -500,11 +530,17 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 				return client, ok, nil
 			}
 		}
-		if registration == core.ClientOperator {
+		if registration == core.ClientOperator && !signedByProviderApp(m.Channel) {
 			return environment(ctx, ref, m, registration)
 		}
 		return oauth2code.Client{}, false, nil
 	}
+}
+
+// signedByProviderApp is whether the provider signs the channel's events with the secret of
+// the app's own provider app, rather than with the operator's.
+func signedByProviderApp(channel *core.ChannelRule) bool {
+	return channel != nil && channel.Verifier.Secret == core.SecretProviderApp
 }
 
 // openOAuthClient returns the record in the form oauth2code takes, with its secret opened. A

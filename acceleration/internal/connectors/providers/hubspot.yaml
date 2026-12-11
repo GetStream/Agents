@@ -15,8 +15,8 @@
 #         code_challenge_methods_supported [S256], no revocation_endpoint.
 id: hubspot
 # A new revision for any change to what this file says; see AGENTS.md. 2 lists the tools that
-# only read.
-revision: 2
+# only read. 3 sets client.auth_method, so a client without a secret is refused when it is put.
+revision: 3
 # [plugin]
 name: HubSpot
 category: Customers
@@ -42,9 +42,11 @@ schemes: [oauth2_code]
 client:
   # An app the customer, or the operator, creates by hand: [setup], and [as] has no
   # registration_endpoint. [plugin] is client_required, with an agent's own client before
-  # the deployment's. No auth_method: [as] lists client_secret_post alone, which is what the
-  # plugin sends.
+  # the deployment's.
   registration: [operator, customer]
+  # [as] lists client_secret_post alone, which is what the plugin sends. Fetched again on
+  # December 11, 2026, with the same answer.
+  auth_method: client_secret_post
   # [plugin]: HUBSPOT_MCP_CLIENT_ID and HUBSPOT_MCP_CLIENT_SECRET.
   env: HUBSPOT
 # No scopes: «you don't explicitly define the connector's scopes»: [setup]; [prm] lists none;
