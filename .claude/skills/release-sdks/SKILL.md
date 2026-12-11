@@ -11,22 +11,19 @@ own workflow, so one can also be released alone, between releases of the repo.
 
 | SDK | Package | Registry | Workflow | On a release `vX.Y.Z` | Tag |
 | --- | --- | --- | --- | --- | --- |
-| Python | `vision-agents` and the plugins | PyPI | `release.yml` | `X.Y.Z`, from the tag | `v*` |
 | .NET | `getstream-calypso` | NuGet | `release-sdk-dotnet.yml` | `X.Y.Z` | `sdk-dotnet-v*` |
 | Ruby | `getstream-vision-agents` | RubyGems | `release-sdk-ruby.yml` | `X.Y.Z` | `sdk-ruby-v*` |
 | Rust | `vision-agents` | crates.io | `release-sdk-rust.yml` | `X.Y.Z` | `sdk-rust-v*` |
-| PHP | `getstream/vision-agents` | Packagist, through a split repository | `release-sdk-php.yml` | `X.Y.Z` | `sdk-php-v*` |
 | Go | `github.com/GetStream/agents-go` | the Go proxy, through `GetStream/agents-go` split repository | `release-sdk-go.yml` + `sync-sdk-go.yml` | nothing: tagged by hand | `sdks/go/v*` |
 
-The Android (Kotlin) SDK, `io.getstream:stream-agents-android-*`, is released from [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), and the Flutter (Dart) SDK, `stream_agents_core`, `stream_agents_ui` and `stream_agents_voice` on pub.dev, from [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter), each with its own versions; a release here publishes none of them.
+The Android (Kotlin) SDK (`io.getstream:stream-agents-android-*`), Flutter (Dart) SDK (`stream_agents_core`, `stream_agents_ui` and `stream_agents_voice` on pub.dev), Swift SDK, JavaScript/TypeScript SDK, Python SDK (`stream-agents`), and PHP SDK (`getstream/stream-agents`) are released from their own repositories ([GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter), [GetStream/stream-agents-swift](https://github.com/GetStream/stream-agents-swift), [GetStream/stream-agents-js](https://github.com/GetStream/stream-agents-js), [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python), and [GetStream/stream-agents-php](https://github.com/GetStream/stream-agents-php)), with their own versions; a release here publishes none of them.
 
 ## What publishing a GitHub release starts
 
-Two workflows run on the `release` event of a `vX.Y.Z` tag on `main`:
+One workflow runs on the `release` event of a `vX.Y.Z` tag on `main`:
 
-- `release.yml`: the Python packages.
 - `release-sdks.yml` ("Release all SDKs"): starts `release-sdk-<sdk>.yml` on `main` for .NET,
-  Ruby, Rust and PHP, for real, waits and reports one row per SDK with its run.
+  Ruby and Rust, for real, waits and reports one row per SDK with its run.
 
 `release-sdks.yml` publishes nothing itself. NuGet, RubyGems and crates.io trust a workflow
 by its file name, so every release stays a run of `release-sdk-<sdk>.yml`. Do not turn those
@@ -57,7 +54,7 @@ Actions, "Release all SDKs", "Use workflow from" `main`. Or:
 gh workflow run release-sdks.yml -R GetStream/Agents --ref main -f sdks=all -f dry_run=true
 ```
 
-- `sdks`: `all`, or a list such as `ruby,rust`. The names are `dotnet`, `ruby`, `rust`, `php`.
+- `sdks`: `all`, or a list such as `ruby,rust`. The names are `dotnet`, `ruby`, `rust`.
 - `version`: the exact version for every SDK named, such as `0.8.0`. Leave it empty to raise
   each SDK's own last version by `bump` (patch, minor or major) instead.
 - `dry_run`: on by default. A dry run works out every version, tests and packages, and
@@ -95,10 +92,6 @@ this. Where a registry asks, the repository is `GetStream/Agents` and the enviro
 - **crates.io**: publish the first version by hand with a token (`cargo publish`, then
   `git tag sdk-rust-v<version>`), then add a trusted publisher in the crate's settings:
   workflow `release-sdk-rust.yml`.
-- **Packagist**: create the read-only split repository, submit it to Packagist as
-  `getstream/vision-agents`, and set the repository variable `SDK_PHP_SPLIT_REPOSITORY`
-  (`owner/name`) and, in the `registry-publish` environment, the secret `SDK_PHP_SPLIT_TOKEN`
-  (a token that may push to that repository).
 
 ## When a publish fails
 

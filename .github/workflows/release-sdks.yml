@@ -20,7 +20,7 @@ on:
   workflow_dispatch:
     inputs:
       sdks:
-        description: SDKs to release, comma separated (dotnet, ruby, rust, php), or all
+        description: SDKs to release, comma separated (dotnet, ruby, rust), or all
         type: string
         default: all
       version:
@@ -67,7 +67,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          all="dotnet ruby rust php"
+          all="dotnet ruby rust"
           nothing() {
             echo "$1" >> "$GITHUB_STEP_SUMMARY"
             echo "sdks=" >> "$GITHUB_OUTPUT"

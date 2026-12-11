@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/validation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audio"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/detectionrouter"
@@ -121,6 +123,19 @@ type start struct {
 	STS options.STS `json:"sts"`
 }
 
+// Validate refuses a start frame whose tags or request identifiers cannot be recorded.
+func (s start) Validate() error {
+	if err := tagsSent(&s.Tags).Validate(); err != nil {
+		return err
+	}
+	for _, id := range [][2]string{{"agent_id", s.AgentID}, {"call_id", s.CallID}} {
+		if err := validation.RequestID(id[0], id[1]); err != nil {
+			return stack.Wrap(fmt.Errorf("%s %s", err.Field, err.Message))
+		}
+	}
+	return nil
+}
+
 // options merges what the start frame said over what its config holds, filling in the
 // three fields the frame has always carried at the top level so a caller written before
 // the blocks existed keeps working.
@@ -202,6 +217,12 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		recordClose(r.Context(), out.end(err))
 		return
 	}
+	if err := opening.Validate(); err != nil {
+		record(err)
+		out.failed(startRefused{err})
+		recordClose(r.Context(), out.end(startRefused{err}))
+		return
+	}
 
 	// The socket's own lifetime bounds the provider session: a caller that hangs up has
 	// stopped paying attention, and a session outliving it would go on being billed.
@@ -227,12 +248,6 @@ func (s *Server) streamModality(w http.ResponseWriter, r *http.Request) {
 		AgentID:    opening.AgentID,
 		CallID:     opening.CallID,
 		Tags:       tagsSent(&opening.Tags),
-	}
-	if err := request.Tags.Validate(); err != nil {
-		record(err)
-		out.failed(startRefused{err})
-		recordClose(r.Context(), out.end(startRefused{err}))
-		return
 	}
 
 	stopWatching := s.watchBalance(ctx, out, customerID, OrganizationFrom(r.Context()))
@@ -1063,18 +1078,27 @@ type respond struct {
 	Conversation       string            `json:"conversation"`
 	PromptCacheKey     string            `json:"prompt_cache_key"`
 	Metadata           map[string]string `json:"metadata"`
+	// AnthropicBeta, Thinking and ContextManagement reach a Claude model as the caller sent
+	// them, and no other model.
+	AnthropicBeta     []string       `json:"anthropic_beta"`
+	Thinking          map[string]any `json:"thinking"`
+	ContextManagement map[string]any `json:"context_management"`
 }
 
 // params turns the frame into a response to generate, with the socket's options behind
 // anything it did not name.
 func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 	messages := make([]llm.Message, 0, len(r.Messages))
+	// A caller asking for per-turn control wrote its system turns as turns; any other
+	// caller's are told on the user's side, as they always were.
+	relayed := slices.Contains(r.AnthropicBeta, llm.PerTurnControlBeta)
 	for _, message := range r.Messages {
 		text, parts, err := parseContent(message.Content)
 		if err != nil {
 			return llm.ResponseParams{}, err
 		}
 		item := llm.Message{Role: llm.Role(message.Role), ToolCallID: message.ToolCallID}
+		item.Relayed = relayed && item.Role == llm.System
 		if len(message.ToolCalls) > 0 && item.Role != llm.Assistant {
 			return llm.ResponseParams{}, errors.New("only a message with the role assistant can have tool_calls")
 		}
@@ -1125,6 +1149,9 @@ func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 		Conversation:       r.Conversation,
 		PromptCacheKey:     fallback(r.PromptCacheKey, held.PromptCacheKey),
 		Metadata:           r.Metadata,
+		Anthropic: llm.AnthropicParams{
+			Betas: r.AnthropicBeta, Thinking: r.Thinking, ContextManagement: r.ContextManagement,
+		},
 	}
 	params.Text = llm.TextParams{
 		Format:    socketFormat(fallback(r.Format, held.Format)),
