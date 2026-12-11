@@ -512,7 +512,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		Manifest:   manifest,
 		HTTP:       &client,
 	}
-	// The binding has no grant, so the router removes no tool from the list. The provider may still hide
+	// The binding has no grant, so the router removes no tool because of the grant. The provider may still hide
 	// a tool until the grant has its scopes, and missingScopes reports those scopes as needs_scopes.
 	binding.Connection.ScopeSubset = subset
 	// The source's requests carry an Exchange, which redacts the provider's words for the log
