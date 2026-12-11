@@ -22,7 +22,12 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/anthropic"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/baseten"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/deepseek"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/gemini"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openai"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/openweights"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm/qwen"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 )
 
@@ -58,6 +63,13 @@ var upstreamFrames = map[string]string{
 		"anthropic_beta":["interleaved-thinking-2025-05-14","per-turn-control-2026-07-01"],
 		"thinking":{"type":"adaptive"},
 		"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]}}`,
+	// A model asked to think, on a conversation whose earlier turn carries signed thinking.
+	"reasoning_turns": `{"type":"respond","id":"r1","reasoning_effort":"high","max_output_tokens":4000,
+		"messages":[{"role":"user","content":"Weather in Paris?"},
+			{"role":"assistant","content":"","tool_calls":[{"id":"call_1","name":"weather","arguments":"{\"city\":\"Paris\"}"}],
+				"reasoning":[{"text":"Look it up first.","signature":"sig-abc"}]},
+			{"role":"tool","tool_call_id":"call_1","content":"18C, sunny"}],
+		"tools":[{"name":"weather","description":"Looks up the weather.","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]}`,
 }
 
 // routerNote is what a hosted session sends: its own note to the model mid-conversation,
@@ -73,10 +85,23 @@ var routerNote = llm.ResponseParams{
 }
 
 type upstreamModel struct {
-	name    string
-	vertex  bool
-	openai  bool
-	skipped map[string]bool // frames this model is not asked
+	name   string
+	vertex bool
+	// provider builds an OpenAI-compatible model rather than Claude.
+	provider func(baseURL string) (llm.LLM, error)
+	skipped  map[string]bool // frames this model is not asked
+}
+
+func openAIModel(name string) func(string) (llm.LLM, error) {
+	return func(baseURL string) (llm.LLM, error) {
+		return openai.New(openai.Options{APIKey: "test", BaseURL: baseURL + "/v1", Model: name})
+	}
+}
+
+func deepSeekModel(name string) func(string) (llm.LLM, error) {
+	return func(baseURL string) (llm.LLM, error) {
+		return deepseek.New(deepseek.Options{APIKey: "test", BaseURL: baseURL + "/v1", Model: name})
+	}
 }
 
 var upstreamModels = []upstreamModel{
@@ -85,7 +110,18 @@ var upstreamModels = []upstreamModel{
 	{name: "claude-haiku-5-5", skipped: map[string]bool{"anthropic_fields": true}},
 	{name: "claude-fable-5-2", skipped: map[string]bool{"anthropic_fields": true}},
 	{name: "claude-sonnet-5-5", vertex: true, skipped: map[string]bool{"anthropic_fields": true}},
-	{name: "gpt-5.6-luna", openai: true},
+	{name: "gpt-5.6-luna", provider: openAIModel("gpt-5.6-luna")},
+	{name: "DeepSeek-V4.1-Flash", provider: deepSeekModel("DeepSeek-V4.1-Flash")},
+	{name: "DeepSeek-V4-Pro-0813", provider: deepSeekModel("DeepSeek-V4-Pro-0813")},
+	{name: "GLM-5.3", provider: func(baseURL string) (llm.LLM, error) {
+		return baseten.New(openweights.Options{APIKey: "test", BaseURL: baseURL + "/v1", Model: "zai-org/GLM-5.3"})
+	}, skipped: map[string]bool{"metadata": true}},
+	{name: "qwen4-max", provider: func(baseURL string) (llm.LLM, error) {
+		return qwen.New(qwen.Options{APIKey: "test", BaseURL: baseURL + "/v1", Model: "qwen4-max"})
+	}, skipped: map[string]bool{"metadata": true}},
+	{name: "gemini-3.8-flash", provider: func(baseURL string) (llm.LLM, error) {
+		return gemini.New(gemini.Options{APIKey: "test", BaseURL: baseURL + "/v1", Model: "gemini-3.8-flash"})
+	}},
 }
 
 type upstreamRequest struct {
@@ -96,6 +132,8 @@ type upstreamRequest struct {
 }
 
 func TestUpstreamRequestsAreUnchangedForCallersWithoutAnthropicFields(t *testing.T) {
+	t.Setenv("BASETEN_API_KEY", "")
+	t.Setenv("DEEPSEEK_BASE_URL", "")
 	t.Setenv("ANTHROPIC_OPENAI_COMPAT", "")
 	t.Setenv("ANTHROPIC_WORKSPACE_ID", "")
 	t.Setenv("VERTEX_PROJECT_ID", "stream-test")
@@ -194,8 +232,8 @@ func TestUpstreamRequestsAreUnchangedForCallersWithoutAnthropicFields(t *testing
 
 func newUpstreamProvider(t *testing.T, model upstreamModel, baseURL string) llm.LLM {
 	t.Helper()
-	if model.openai {
-		provider, err := openai.New(openai.Options{APIKey: "test", BaseURL: baseURL + "/v1", Model: model.name})
+	if model.provider != nil {
+		provider, err := model.provider(baseURL)
 		require.NoError(t, err)
 		return provider
 	}
