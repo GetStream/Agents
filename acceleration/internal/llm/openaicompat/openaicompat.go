@@ -170,7 +170,7 @@ type Options struct {
 	// ReasoningBlocks reports whether a request thinks in plain text the model reads back: its
 	// thinking before the answer is then reported as one PlainSignature block, and such blocks
 	// on earlier turns are sent back in reasoning_content. It is given the effort already
-	// resolved against the model's capabilities. Nil is never.
+	// resolved against the model's capabilities. Nil means never.
 	ReasoningBlocks func(params llm.ResponseParams, effort string) bool
 	// SystemTurnsAsUser sends a system message that comes after the conversation has started
 	// as a user message, for a server whose chat template refuses a system turn anywhere but
@@ -733,13 +733,13 @@ func (p *puller) Advance(w *llm.ResponseWriter) bool {
 			p.keep(call.Function.Name)
 			p.keep(call.Function.Arguments)
 		}
-		// The SDK's strings point into the JSON object around them, which holds fields we do not
-		// count. Copy the text the response keeps so it does not hold that whole object.
 		thought := reasoning(choice.Delta.JSON.ExtraFields)
 		if p.plain != nil {
 			p.think(w, thought, choice.Delta.Content != "" || len(choice.Delta.ToolCalls) > 0)
 			thought = ""
 		}
+		// The SDK's strings point into the JSON object around them, which holds fields we do not
+		// count. Copy the text the response keeps so it does not hold that whole object.
 		p.text(w, strings.Clone(choice.Delta.Content))
 		w.ReasoningText(thought)
 		for _, call := range choice.Delta.ToolCalls {
