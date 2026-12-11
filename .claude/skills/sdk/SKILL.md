@@ -225,7 +225,7 @@ its list against the spec, and posture tests check what the generated client can
 once, as its note below says: the key, user and token from `setUser` are the one identity for the router,
 Stream Chat and Stream Video. Generated code is committed. Kotlin's generator runs in GetStream/stream-agents-android against its copy of the spec; here `.github/workflows/client-sdks.yml` checks that every operation in `acceleration/api/client-operations/kotlin.txt` is still in the spec and client-accessible.
 It also runs Dart's `dart run tool/generate.dart --check` and Swift's `generate.py --check`, which does not
-regenerate. JS's `yarn types --check` runs in `ci-sdks.yml`.
+regenerate.
 Stream Chat and Stream Video. Generated code is committed. `.github/workflows/client-sdks.yml` regenerates the Kotlin code and fails on a diff.
 It also runs Dart's `dart run tool/generate.dart --check`. Swift's `generate.py --check`, which does not
 regenerate, runs in GetStream/stream-agents-swift, against this repository's `main` every weekday too.
