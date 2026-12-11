@@ -17,6 +17,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/shardmap"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -122,6 +123,11 @@ type AgentConfig struct {
 	// long a caller may wait once they stop, as the config chose. The zero value, NULL, is no
 	// choice: the router's default rules (session.FloorControlOf).
 	FloorControl FloorControl `bun:"floor_control,type:jsonb,nullzero"`
+	// Limits bounds how many concurrent sessions the config may run, how long a voice session
+	// may last, and how long a voice session may stay idle. The zero value, NULL, applies the
+	// router's defaults (100 concurrent, 30m duration, 60s idle); 0 in max_concurrent or
+	// max_duration_seconds means unlimited.
+	Limits AgentLimits `bun:"limits,type:jsonb,nullzero"`
 	// SyncHash is a fingerprint of the last directory written onto this config. Empty
 	// if it was never synced from a directory.
 	SyncHash  string     `bun:"sync_hash,notnull"`
@@ -251,10 +257,13 @@ func (c *AgentConfig) Validate() error {
 		check(c.RoutingPolicy == "" || shardmap.Policy(c.RoutingPolicy).Valid(), "routing_policy", "is not a routing policy").
 		oneOf("greeting_mode", c.GreetingMode, GreetingExact, GreetingVariation).
 		check(c.Video.MaxFrames >= 1, "video_max_frames", "is below 1").
-		check(len(c.Keyterms) <= stt.MaxKeyterms, "keyterms", fmt.Sprintf("names more than %d terms", stt.MaxKeyterms)).
+		check(len(c.Keyterms) <= stt.MaxKeyterms, "keyterms", fmt.Sprintf("must have %d items or fewer", stt.MaxKeyterms)).
 		oneOf("sandbox_provider", c.Sandbox.Provider, "", SandboxDaytona).
 		oneOf("prompt_cache_ttl", c.PromptCacheTTL, "", "5m", "1h").
 		sandboxOptions(c.Sandbox.Options).
+		check(c.Limits.MaxConcurrent == nil || *c.Limits.MaxConcurrent >= 0, "limits.max_concurrent", "is below 0").
+		check(c.Limits.MaxDurationSeconds == nil || *c.Limits.MaxDurationSeconds >= 0, "limits.max_duration_seconds", "is below 0").
+		check(c.Limits.MaxIdleTimeoutSeconds == nil || *c.Limits.MaxIdleTimeoutSeconds >= 1, "limits.max_idle_timeout_seconds", "is below 1").
 		done()
 }
 
@@ -273,17 +282,17 @@ func (v *validation) sandboxOptions(options sandbox.Config) *validation {
 		check(len(options.AllowedDomains) <= 64, "sandbox_options.allowed_domains", "is more than 64 domains").
 		check(len(options.NetworkAllowList) <= 64, "sandbox_options.network_allow_list", "is more than 64 CIDR ranges").
 		check(len(options.AllowedDomains) == 0 || len(options.NetworkAllowList) == 0, "sandbox_options",
-			"takes allowed_domains or network_allow_list, not both")
+			"must not have both allowed_domains and network_allow_list")
 	for _, command := range options.Setup {
 		v.check(strings.TrimSpace(command) != "" && len(command) <= 2048, "sandbox_options.setup", "has a command that is not between 1 and 2048 characters")
 	}
 	for _, domain := range options.AllowedDomains {
 		v.check(domain != "" && len(domain) <= 253 && !strings.ContainsAny(domain, ", \t\n/") && !isAddress(domain),
-			"sandbox_options.allowed_domains", fmt.Sprintf("has %q, which is not a domain", domain))
+			"sandbox_options.allowed_domains", fmt.Sprintf("has the incorrect domain %q", quote.Value(domain)))
 	}
 	for _, cidr := range options.NetworkAllowList {
 		_, err := netip.ParsePrefix(cidr)
-		v.check(err == nil, "sandbox_options.network_allow_list", fmt.Sprintf("has %q, which is not a CIDR range such as 10.0.0.0/8", cidr))
+		v.check(err == nil, "sandbox_options.network_allow_list", fmt.Sprintf("has the incorrect CIDR range %q", quote.Value(cidr)))
 	}
 	return v
 }
@@ -332,7 +341,7 @@ var configColumns = []string{
 	"name", "role", "mode", "region", "routing_policy", "stt", "tts", "sts", "voice", "llm", "llm_fallbacks", "agents", "subagent",
 	"video_source", "video_max_frames", "search", "image", "instructions", "greeting", "greeting_mode", "guardrail", "review_instructions", "ui_instructions",
 	"skills", "connectors", "left_out_connectors", "channels_lines", "channels_chat", "scheduling", "calls", "keyterms", "visible_tools", "knowledge_namespace", "prompt_cache_ttl", "sandbox_provider", "sandbox_options", "harness", "tags",
-	"dispatch_incoming_call", "dispatch_text", "identity_agent_id", "identity_user_id", "identity_user_name", "episode_cards_on", "episode_cards_record", "tool_groups", "resume_history", "floor_control", "sync_hash", "updated_at",
+	"dispatch_incoming_call", "dispatch_text", "identity_agent_id", "identity_user_id", "identity_user_name", "episode_cards_on", "episode_cards_record", "tool_groups", "resume_history", "floor_control", "limits", "sync_hash", "updated_at",
 }
 
 // Insert stores a new config and fills in its id and timestamps. Each connection it binds as
@@ -788,7 +797,7 @@ func refuseUnbindable(missing []string, kept []ConnectorBinding) error {
 		if !slices.ContainsFunc(kept, func(binding ConnectorBinding) bool {
 			return binding.Connection.Type == "fixed" && binding.Connection.ConnectionID == id
 		}) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorConnection, id))
+			return stack.Wrap(marked{fmt.Errorf("the connection with ID %q does not exist", quote.Value(id)), ErrNoConnectorConnection})
 		}
 	}
 	return nil
@@ -810,7 +819,7 @@ func boundConnectors(bindings []ConnectorBinding) []string {
 func refuseUndefined(undefined []string, kept []ConnectorBinding) error {
 	for _, id := range undefined {
 		if !slices.ContainsFunc(kept, func(binding ConnectorBinding) bool { return binding.ConnectorID == id }) {
-			return stack.Wrap(fmt.Errorf("%w: %s", ErrNoConnectorDefinition, id))
+			return stack.Wrap(marked{fmt.Errorf("the connector with ID %q does not exist", quote.Value(id)), ErrNoConnectorDefinition})
 		}
 	}
 	return nil

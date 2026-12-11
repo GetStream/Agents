@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/options"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/permission"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
@@ -163,6 +164,9 @@ type Spec struct {
 	// droppedFeatures are the permissions whose features the check took out. Manager.skills reads it,
 	// since a skill's camera and scripts are not fields of the spec.
 	droppedFeatures []permission.Name
+	// opener is the device the session was opened from (routing.ClientFrom on Create), which
+	// the turn log puts a turn nobody typed down to.
+	opener routing.Client
 	// Attribution is who every row the session writes is billed to and asked for by: the key
 	// it was opened with, its user and its usage categories, kept for its whole life, and its
 	// own id. Create takes it from the context it is given when the spec names no key, which
@@ -359,6 +363,9 @@ type Spec struct {
 	Scheduling store.AgentScheduling
 	// Calls is the agent config's choice of which call tools the agent is offered.
 	Calls store.AgentCalls
+	// Limits bounds how many concurrent sessions the agent config may run, how long a voice
+	// session may last, and how long a voice session may stay idle.
+	Limits store.AgentLimits
 	// Timezone is the end user's IANA zone for this session, from the session
 	// request. Empty resolves at tool time (the user's stored zone, then the
 	// config's default). The manager fills it in from the store when it can, so
@@ -524,6 +531,7 @@ func FromConfig(config store.AgentConfig) Spec {
 		FloorControl:       config.FloorControl,
 		Scheduling:         config.Scheduling,
 		Calls:              config.Calls,
+		Limits:             config.Limits,
 		Tags:               routing.Tags(config.Tags),
 		Team:               configTeam(config.Tags),
 		ConfigTeam:         strings.TrimSpace(config.Tags[TeamTag]),
@@ -555,7 +563,7 @@ func (s *Spec) Normalize() error {
 		s.Harness = harness.Default
 	}
 	if s.Harness != harness.Default {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: there is no harness called %q", s.Harness)))
+		return routing.Refused(stack.Wrap(fmt.Errorf("the harness %q does not exist", quote.Value(s.Harness))))
 	}
 
 	if s.ID == "" {
@@ -567,7 +575,8 @@ func (s *Spec) Normalize() error {
 	} else if held, ok := persistent.SessionID(s.ID); ok {
 		s.ID = held
 	} else {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: the id %q is not one a session can have: up to 64 letters, digits, - and _", s.ID)))
+		return routing.Refused(stack.Wrap(fmt.Errorf(`the id %q must have only the letters A-Z and a-z, digits, "-" and "_", and 64 characters or fewer`,
+			quote.Value(s.ID))))
 	}
 
 	// Checked before incognito clears the conversation id, so naming both is refused
@@ -609,13 +618,13 @@ func (s *Spec) Normalize() error {
 	}
 	switch {
 	case !s.Reopened.IsZero() && !(s.Text && s.PersistConversation && s.ConversationID != ""):
-		return routing.Refused(stack.Wrap(errors.New("session: only a persistent text conversation is reopened")))
+		return routing.Refused(stack.Wrap(errors.New("only a persistent text conversation can open again")))
 	case s.Text && s.CallID != "":
-		return routing.Refused(stack.Wrap(errors.New("session: a text session holds no call, so it cannot join one")))
+		return routing.Refused(stack.Wrap(errors.New("a text session cannot join a call")))
 	case s.Text && s.Native():
-		return routing.Refused(stack.Wrap(errors.New("session: a text session has no voice, so it cannot run a speech-to-speech model")))
+		return routing.Refused(stack.Wrap(errors.New("a text session cannot use a speech-to-speech model")))
 	case s.Native() && s.Voicemail != nil && s.Voicemail.Message != "":
-		return routing.Refused(stack.Wrap(errors.New("session: a speech-to-speech agent cannot say a fixed voicemail message; use hang_up")))
+		return routing.Refused(stack.Wrap(errors.New(`a speech-to-speech agent cannot leave a voicemail message: set action to "hang_up"`)))
 	}
 	if s.CustomerID == "" {
 		return stack.Wrap(errors.New("session: a customer id is required"))
@@ -668,15 +677,14 @@ func (s *Spec) Normalize() error {
 
 	s.Keyterms = stt.CleanKeyterms(s.Keyterms)
 	if len(s.Keyterms) > stt.MaxKeyterms {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: at most %d keyterms may be named, and this asks for %d",
-			stt.MaxKeyterms, len(s.Keyterms))))
+		return routing.Refused(stack.Wrap(fmt.Errorf("keyterms must have %d items or fewer", stt.MaxKeyterms)))
 	}
 
 	if s.VideoMaxFrames == 0 {
 		s.VideoMaxFrames = 1
 	}
 	if s.VideoMaxFrames < 1 || s.VideoMaxFrames > 8 {
-		return routing.Refused(stack.Wrap(fmt.Errorf("session: video.max_frames must be between 1 and 8")))
+		return routing.Refused(stack.Wrap(errors.New("video.max_frames must be 1 to 8")))
 	}
 
 	if err := s.Tags.Validate(); err != nil {
@@ -704,28 +712,25 @@ func checkHistory(lines []persistent.HistoryLine, conversationID string) error {
 		return nil
 	}
 	if conversationID != "" {
-		return stack.Wrap(errors.New("session: history and conversation_id both say what was said " +
-			"before; a resumed conversation reads its own, so name one"))
+		return stack.Wrap(errors.New("you cannot set both history and conversation_id"))
 	}
 	if len(lines) > persistent.MaxHistoryMessages {
-		return stack.Wrap(fmt.Errorf("session: history holds %d messages, more than the %d a session opens with",
-			len(lines), persistent.MaxHistoryMessages))
+		return stack.Wrap(fmt.Errorf("history must have %d items or fewer", persistent.MaxHistoryMessages))
 	}
 	size := 0
 	for i, line := range lines {
 		switch {
 		case line.Role != "user" && line.Role != "assistant":
-			return stack.Wrap(fmt.Errorf("session: history[%d].role is %q; it must be user or assistant", i, line.Role))
+			return stack.Wrap(fmt.Errorf(`history[%d].role must be "user" or "assistant"`, i))
 		case line.Text == "":
-			return stack.Wrap(fmt.Errorf("session: history[%d].text is empty", i))
+			return stack.Wrap(fmt.Errorf("history[%d].text must not be empty", i))
 		case utf8.RuneCountInString(line.Name) > persistent.MaxAuthorName:
-			return stack.Wrap(fmt.Errorf("session: history[%d].name is longer than %d characters", i, persistent.MaxAuthorName))
+			return stack.Wrap(fmt.Errorf("history[%d].name must have %d characters or fewer", i, persistent.MaxAuthorName))
 		}
 		size += utf8.RuneCountInString(line.Text)
 	}
 	if size > persistent.MaxHistoryRunes {
-		return stack.Wrap(fmt.Errorf("session: history holds %d characters of text, more than the %d a session opens with",
-			size, persistent.MaxHistoryRunes))
+		return stack.Wrap(fmt.Errorf("history must have %d characters of text or fewer in total", persistent.MaxHistoryRunes))
 	}
 	return nil
 }

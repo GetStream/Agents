@@ -108,7 +108,7 @@ func (s *Source) DiscoverInstructions(ctx context.Context, b core.ResolvedBindin
 		}
 		schema, err := schemaObject(tool.InputSchema)
 		if err != nil {
-			return nil, "", stack.Wrap(fmt.Errorf("mcp: tool %q: %w", tool.Name, err))
+			return nil, "", stack.Wrap(fmt.Errorf("the input schema of the MCP tool %q is not a JSON object", tool.Name))
 		}
 		specs = append(specs, core.ToolSpec{
 			Name:         tool.Name,
@@ -178,7 +178,7 @@ func ToolSchemaDigest(tool *mcp.Tool) (string, error) {
 		InputSchema any    `json:"input_schema"`
 	}{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema})
 	if err != nil {
-		return "", stack.Wrap(fmt.Errorf("mcp: tool %q schema: %w", tool.Name, err))
+		return "", stack.Wrap(fmt.Errorf("the input schema of the MCP tool %q is not valid JSON", tool.Name))
 	}
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:]), nil
@@ -227,7 +227,7 @@ func (s *Source) open(ctx context.Context, b core.ResolvedBinding, client *http.
 	}()
 	select {
 	case got := <-done:
-		return got.session, asked(b.Manifest, rule, got.listed), got.err
+		return got.session, asked(b, rule, got.listed), got.err
 	case <-startup.Done():
 		// The SDK's Connect can outlast its context: against a server that never answers it
 		// returns only when the client's Timeout cuts the request (go-sdk v1.8.0), 10 s for
@@ -265,13 +265,15 @@ func connect(ctx context.Context, b core.ResolvedBinding, base *http.Client, end
 		// session stays open for the calls after it (refuseAuthorization).
 		OAuthHandler: refuseAuthorization{},
 	}, nil)
+	// The SDK error has the text of the server. The caller of a validate receives it with no
+	// prefix (last_validation.error). The log lines contain the connector.
 	if err != nil {
-		return nil, nil, stack.Wrap(fmt.Errorf("mcp: connect to %s: %w", b.Manifest.ConnectorID, err))
+		return nil, nil, stack.Wrap(err)
 	}
 	listed, err := listTools(ctx, session)
 	if err != nil {
 		_ = session.Close()
-		return nil, nil, stack.Wrap(fmt.Errorf("mcp: %s: %w", b.Manifest.ConnectorID, err))
+		return nil, nil, stack.Wrap(err)
 	}
 	return session, listed, nil
 }
@@ -287,14 +289,14 @@ func listTools(ctx context.Context, session *mcp.ClientSession) ([]*mcp.Tool, er
 	for {
 		result, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
 		if err != nil {
-			return nil, fmt.Errorf("tools/list: %w", err)
+			return nil, err
 		}
 		listed = append(listed, result.Tools...)
 		if result.NextCursor == "" {
 			return listed, nil
 		}
 		if seen[result.NextCursor] {
-			return nil, errors.New("tools/list repeated a pagination cursor")
+			return nil, errors.New("the MCP server sent the same pagination cursor twice in its list of tools")
 		}
 		seen[result.NextCursor] = true
 		cursor = result.NextCursor
@@ -307,15 +309,17 @@ func sourceRule(m core.ResolvedManifest) *core.SourceRule {
 }
 
 // asked is listed without each tool the manifest says needs a scope its scopes.list never
-// asks for (AI-1394): no consent grants that scope, so a call could only be refused. Discover
-// and Open both read the list through open, so a validate, the tools it stores and a session
-// never see such a tool.
+// asks for (AI-1394): no consent grants that scope, so a call could only be refused. When the
+// app asks for a subset of the list, a scope outside the subset or the connection's grant
+// counts as never asked for (core.ScopePolicy.Offered). Discover and Open both read the list
+// through open, so a validate, the tools it stores and a session never see such a tool.
 //
 // A tool named core.InstructionsPin is left out too, since its pin would be the one the
 // server's instructions are pinned in.
-func asked(m core.ResolvedManifest, rule *core.SourceRule, listed []*mcp.Tool) []*mcp.Tool {
+func asked(b core.ResolvedBinding, rule *core.SourceRule, listed []*mcp.Tool) []*mcp.Tool {
+	scopes := b.Manifest.Scopes.Offered(b.Connection.ScopeSubset, b.Connection.GrantedScopes)
 	return slices.DeleteFunc(listed, func(tool *mcp.Tool) bool {
-		return tool.Name == core.InstructionsPin || len(rule.UnaskedScopes(m.Scopes, tool.Name)) > 0
+		return tool.Name == core.InstructionsPin || len(rule.UnaskedScopes(scopes, tool.Name)) > 0
 	})
 }
 

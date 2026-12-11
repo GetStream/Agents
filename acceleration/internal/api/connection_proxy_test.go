@@ -250,6 +250,12 @@ func (s *ConnectionProxySuite) TestNoneOfTheRoutersCredentialsOrCallerNamesReach
 		"X-Customer-Id",
 		"X-Stream-Organization-Id",
 		"X-Stream-App-Id",
+		"X-Stream-Api-Key-Id",
+		"X-Stream-Organization-Tier",
+		"X-Stream-Organization-Kyc",
+		"X-Stream-Usage-Categories",
+		"X-Stream-Future-Header",
+		"Stream-Future-Header",
 		"Sec-WebSocket-Protocol",
 		edgeRegionHeader,
 	}
@@ -666,7 +672,7 @@ func (s *ConnectionProxySuite) TestALinearConnectionMadeByDCRStillTakesNoDirectC
 		map[string]string{"query": "{ viewer { id } }"})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector "linear" has no api_base endpoint, so it takes no direct calls`, message)
+	s.Equal(`the connector with ID "linear" has no api_base endpoint for direct calls`, message)
 	s.Equal(before, s.hits.Load())
 }
 
@@ -976,7 +982,7 @@ func (s *ConnectionProxySuite) TestACallOverTheCapIsRefusedUntilTheMinuteEndsAnd
 	wait, err := strconv.Atoi(refused.Header.Get("Retry-After"))
 	s.Require().NoError(err)
 	s.True(wait > 0 && wait <= 60, wait)
-	s.Contains(string(body), "over 60 a minute")
+	s.Contains(string(body), "at the limit of 60 per minute")
 	var failure struct {
 		Error struct{ Type, Code, Message string } `json:"error"`
 	}
@@ -1102,7 +1108,7 @@ func (s *ConnectionProxyOffSuite) TestTheConnectionEndpointsAnswerAsOnBase() {
 
 	status, body := s.serverClient.call(http.MethodGet, "/v1/agents/connections/x", nil)
 	s.Equal(http.StatusNotFound, status)
-	s.JSONEq(`{"error":{"message":"no such connection","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`, withoutDuration(body))
+	s.JSONEq(`{"error":{"message":"the connection with ID \"x\" does not exist","type":"not_found","code":"not_found","doc_url":""}}`, withoutDuration(body))
 
 	status, body = s.serverClient.call(http.MethodGet, "/v1/agents/connections", nil)
 	appStatus, apps := s.serverClient.call(http.MethodGet, "/v1/agents/connections?owner_type=app", nil)
@@ -1137,7 +1143,7 @@ func (s *ConnectionProxyOffSuite) TestTheProxyIsNoRouteAsOnBase() {
 					status, body := as.call(method, proxy(id, path), nil)
 					s.Equal(http.StatusNotFound, status, method+" "+path)
 					if method != http.MethodHead {
-						s.JSONEq(`{"error":{"message":"no such route","type":"not_found","code":"not_found","doc_url":"https://getstream.io/agents/docs/api/errors/#not_found"}}`, withoutDuration(body), method+" "+path)
+						s.JSONEq(`{"error":{"message":"the route does not exist","type":"not_found","code":"not_found","doc_url":""}}`, withoutDuration(body), method+" "+path)
 					}
 				}
 			}

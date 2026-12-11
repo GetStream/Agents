@@ -61,7 +61,7 @@ func (s *AttachConnectorsSuite) TestAliceCannotChooseBobsConnection() {
 	_, _, _, err := s.attach(s.spec(config, "alice", map[string]string{"crm": bob}))
 	_, _, _, missing := s.attach(s.spec(config, "alice", map[string]string{"crm": "not-a-connection"}))
 
-	s.ErrorContains(err, `required connector "crm" cannot be used: connection_unavailable`)
+	s.ErrorContains(err, `required connector binding "crm" cannot be used (reason "connection_unavailable")`)
 	s.Equal(missing.Error(), err.Error())
 	s.Zero(s.provider.calls("secondary"))
 	s.NotContains(s.provider.sent("secondary"), "initialize", "nothing was sent with Bob's credential")
@@ -86,7 +86,7 @@ func (s *AttachConnectorsSuite) TestAConnectorDeletedBeforeThePinnedReadLeavesTh
 	s.Require().NoError(err)
 	s.Empty(tools)
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableConnection}}, unavailable)
-	s.ErrorContains(refused, fmt.Sprintf("required connector %q cannot be used: %s", "crm", unavailableConnection))
+	s.ErrorContains(refused, fmt.Sprintf("required connector binding %q cannot be used (reason %q)", "crm", unavailableConnection))
 	s.NotErrorIs(refused, store.ErrNoConnectorDefinition)
 }
 
@@ -164,7 +164,7 @@ func (s *AttachConnectorsSuite) TestARequiredConnectorThatCannotBeUsedFailsTheSe
 	_, _, _, err := s.attach(s.spec(s.config(required(s.fixed("crm", app, "whoami"))), "", nil))
 	d, tools, unavailable, optional := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami")), "", nil))
 
-	s.ErrorContains(err, `required connector "crm" cannot be used: needs_reauthorization: the provider no longer takes the connection's credential; reconnect it`)
+	s.ErrorContains(err, `required connector binding "crm" cannot be used (reason "needs_reauthorization") because the provider does not accept the credential of the connection now: reconnect the connection`)
 	s.Require().NoError(optional)
 	s.Empty(tools)
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableReauthorize}}, unavailable)
@@ -176,7 +176,7 @@ func (s *AttachConnectorsSuite) TestARequiredConnectorThatCannotBeUsedFailsTheSe
 func (s *AttachConnectorsSuite) TestARequiredSessionBindingWithNoSelectionFailsTheSession() {
 	_, _, _, err := s.attach(s.spec(s.config(required(s.chosen("crm", "whoami"))), "alice", nil))
 
-	s.ErrorContains(err, `required connector "crm" cannot be used: no_selection`)
+	s.ErrorContains(err, `required connector binding "crm" cannot be used (reason "no_selection")`)
 }
 
 // TestASessionBindingWithNoSelectionUsesTheCallersOnlyConnectedConnection is AI-994 (F41 of
@@ -222,7 +222,7 @@ func (s *AttachConnectorsSuite) TestNoSelectionImpliesNothingWithNoneOrTwoConnec
 	_, _, _, two := s.attach(s.spec(config, "alice", nil))
 
 	for name, err := range map[string]error{"none": none, "only one needing reauthorization": onlyStale, "two": two} {
-		s.ErrorContains(err, `required connector "crm" cannot be used: no_selection`, name)
+		s.ErrorContains(err, `required connector binding "crm" cannot be used (reason "no_selection")`, name)
 	}
 	s.Empty(s.provider.sent("primary"))
 	s.Empty(s.provider.sent("secondary"))
@@ -241,7 +241,7 @@ func (s *AttachConnectorsSuite) TestNoSelectionNeverImpliesAnotherUsersOrAnother
 
 	_, _, _, err := s.attach(s.spec(s.config(required(s.chosen("crm", "whoami"))), alice, nil))
 
-	s.ErrorContains(err, `required connector "crm" cannot be used: no_selection`)
+	s.ErrorContains(err, `required connector binding "crm" cannot be used (reason "no_selection")`)
 	s.Empty(s.provider.sent("secondary"))
 	s.Empty(s.provider.sent("moved"))
 }
@@ -298,8 +298,8 @@ func (s *AttachConnectorsSuite) TestAConnectionNamedAtSessionCreateWinsOverTheIm
 	_, _, _, staleErr := s.attach(s.spec(config, "alice", map[string]string{"crm": stale}))
 	_, _, _, bobErr := s.attach(s.spec(config, "alice", map[string]string{"crm": bob}))
 
-	s.ErrorContains(staleErr, `required connector "crm" cannot be used: needs_reauthorization`)
-	s.ErrorContains(bobErr, `required connector "crm" cannot be used: connection_unavailable`)
+	s.ErrorContains(staleErr, `required connector binding "crm" cannot be used (reason "needs_reauthorization")`)
+	s.ErrorContains(bobErr, `required connector binding "crm" cannot be used (reason "connection_unavailable")`)
 	s.Empty(s.provider.sent("primary"), "the implied connection is not used in its place")
 }
 
@@ -406,7 +406,7 @@ func (s *AttachConnectorsSuite) TestABindingWhoseEveryToolChangedOpensOnlyWhenOp
 	_, _, _, failed := s.attach(s.spec(s.config(required(all)), "", nil))
 	_, tools, unavailable, err := s.attach(s.spec(s.config(all), "", nil))
 
-	s.ErrorContains(failed, `required connector "crm" cannot be used: tool_unavailable`)
+	s.ErrorContains(failed, `required connector binding "crm" cannot be used (reason "tool_unavailable")`)
 	s.Require().NoError(err)
 	s.Empty(tools)
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
@@ -428,7 +428,7 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheProviderNoLongerListsIsNotLef
 	s.Equal([]string{"crm__secret"}, names(tools))
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
 	s.ErrorContains(gone, "is not a tool this session can run")
-	s.ErrorContains(failed, `required connector "crm" cannot be used: tool_unavailable`)
+	s.ErrorContains(failed, `required connector binding "crm" cannot be used (reason "tool_unavailable")`)
 }
 
 // TestAGrantedToolTheConnectorLeavesOutSaysSo (AI-1394): whoami needs a scope the manifest's
@@ -451,8 +451,89 @@ func (s *AttachConnectorsSuite) TestAGrantedToolTheConnectorLeavesOutSaysSo() {
 	_, hidden := s.call(d, "crm__whoami", "{}")
 
 	s.ErrorContains(err, "tool_unavailable")
-	s.ErrorContains(err, "needs a scope the connector never asks for")
+	s.ErrorContains(err, "a granted tool needs a scope that the connector does not ask for")
 	s.ErrorContains(hidden, "is not a tool this session can run", "no schema changed, so nothing says an admin must approve one")
+}
+
+// narrowableConnection is the app's connection to a narrowable connector whose scopes.list is
+// read and write, and whose whoami needs write. The app asks for subset (nil for every scope),
+// and the connection was granted granted.
+func (s *AttachConnectorsSuite) narrowableConnection(subset, granted []string) string {
+	s.connectorID = "custom_crm_narrowable"
+	scoped := strings.Replace(s.crmManifest(s.connectorID, 1), "tool_sources:",
+		"scopes:\n  list: [read, write]\n  narrowable: true\ntool_sources:", 1) +
+		"    tools:\n      - name: whoami\n        needs_scopes: [write]\n"
+	manifest, err := core.ParseManifest([]byte(scoped))
+	s.Require().NoError(err)
+	definition, err := s.store.ConnectorDefinitions.Revise(s.ctx, s.customerID, manifest)
+	s.Require().NoError(err)
+	s.revision = definition.Revision
+	if subset != nil {
+		s.Require().NoError(s.store.ConnectorScopeSubsets.Upsert(s.ctx, &store.ConnectorScopeSubset{
+			CustomerID: s.customerID, ConnectorID: s.connectorID, Scopes: subset}))
+	}
+	app := s.connection("", "primary")
+	s.setState(app, func(state *core.CredentialState) { state.Scopes = granted })
+	return app
+}
+
+// The control: an app that asks for every scope is offered every tool, whatever the grant.
+// The base build offered [crm__secret crm__whoami] for a grant of read on the same connector
+// without scopes.narrowable.
+func (s *AttachConnectorsSuite) TestWithoutASubsetANarrowableConnectorOffersEveryTool() {
+	app := s.narrowableConnection(nil, []string{"read"})
+
+	_, tools, _, err := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami", "secret")), "", nil))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"crm__secret", "crm__whoami"}, names(tools))
+}
+
+// whoami needs write, which the app asks for but the connection was not granted. The session
+// leaves it out, and a required binding that grants it says why.
+func (s *AttachConnectorsSuite) TestASubsetOffersOnlyTheToolsTheConnectionWasGranted() {
+	app := s.narrowableConnection([]string{"read", "write"}, []string{"read"})
+
+	d, tools, _, optional := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami", "secret")), "", nil))
+	s.Require().NoError(optional)
+	_, hidden := s.call(d, "crm__whoami", "{}")
+	_, _, _, err := s.attach(s.spec(s.config(required(s.fixed("crm", app, "whoami"))), "", nil))
+
+	s.Equal([]string{"crm__secret"}, names(tools))
+	s.ErrorContains(hidden, "is not a tool this session can run")
+	s.ErrorContains(err, "that the app does not ask for, or that the connection was not granted")
+}
+
+// A grant can hold more than the app asks for, as on a shared app. whoami needs write, which
+// the app does not ask for, so it stays out.
+func (s *AttachConnectorsSuite) TestAGrantBeyondTheSubsetOffersOnlyTheSubsetsTools() {
+	app := s.narrowableConnection([]string{"read"}, []string{"read", "write"})
+
+	_, tools, _, err := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami", "secret")), "", nil))
+
+	s.Require().NoError(err)
+	s.Equal([]string{"crm__secret"}, names(tools))
+}
+
+func (s *AttachConnectorsSuite) TestASubsetAndAGrantThatBothHoldAToolsScopesOfferIt() {
+	app := s.narrowableConnection([]string{"read", "write"}, []string{"read", "write"})
+
+	_, tools, _, err := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami", "secret")), "", nil))
+
+	s.Require().NoError(err)
+	s.ElementsMatch([]string{"crm__whoami", "crm__secret"}, names(tools))
+}
+
+// A subset that cannot be read fails the open. It never offers every tool instead.
+func (s *AttachConnectorsSuite) TestASubsetThatCannotBeReadFailsTheOpen() {
+	app := s.narrowableConnection([]string{"read"}, []string{"read"})
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_scope_subsets SET scopes = '[1]'::jsonb WHERE customer_id = ?", s.customerID)
+	s.Require().NoError(err)
+
+	_, _, unavailable, err := s.attach(s.spec(s.config(s.fixed("crm", app, "whoami", "secret")), "", nil))
+
+	s.Require().Error(err)
+	s.Empty(unavailable)
 }
 
 func (s *AttachConnectorsSuite) TestAFixedAliasCannotBeGivenAConnection() {
@@ -461,7 +542,7 @@ func (s *AttachConnectorsSuite) TestAFixedAliasCannotBeGivenAConnection() {
 
 	_, _, _, err := s.attach(s.spec(config, "alice", map[string]string{"crm": alice}))
 
-	s.ErrorContains(err, `connector "crm" has the agent config's fixed connection, which a session cannot replace`)
+	s.ErrorContains(err, `the connector binding "crm" has a fixed connection in the agent config`)
 }
 
 func (s *AttachConnectorsSuite) TestAnAliasTheConfigDoesNotDeclareIsRefused() {
@@ -802,7 +883,7 @@ func (s *AttachConnectorsSuite) TestAPatternBindingWhoseEveryMatchChangedOpensOn
 		required(withPatterns(s.chosen("crm"), "whoami"))), "alice", chosen))
 	_, tools, unavailable, err := s.attach(s.spec(config, "alice", map[string]string{"crm": alice}))
 
-	s.ErrorContains(failed, `required connector "crm" cannot be used: tool_unavailable`)
+	s.ErrorContains(failed, `required connector binding "crm" cannot be used (reason "tool_unavailable")`)
 	s.Require().NoError(err)
 	s.Empty(tools)
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, unavailable)
@@ -825,7 +906,7 @@ func (s *AttachConnectorsSuite) TestARequiredPinnedBindingFailsOnlyWhenEveryTool
 
 	_, _, _, failed := s.attach(s.spec(s.config(required(byName(s.chosen("crm", "whoami")))), "alice", chosen))
 	_, noTools, noneUnavailable, err := s.attach(s.spec(s.config(byName(s.chosen("crm", "whoami"))), "alice", chosen))
-	s.ErrorContains(failed, `required connector "crm" cannot be used: tool_unavailable`)
+	s.ErrorContains(failed, `required connector binding "crm" cannot be used (reason "tool_unavailable")`)
 	s.Require().NoError(err)
 	s.Empty(noTools)
 	s.Equal([]ConnectorUnavailable{{Name: "crm", ConnectorID: s.connectorID, Reason: unavailableTool}}, noneUnavailable)

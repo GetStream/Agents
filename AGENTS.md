@@ -9,17 +9,14 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | Path              | What it is                                                              |
 | ----------------- | ----------------------------------------------------------------------- |
 | `acceleration/`   | Go model router: STT, TTS, LLM and search behind one API, plus the agent that joins a call. `cmd/router` serves it |
-| `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
-| `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
-| `sdks/react/`     | `@stream-io/stream-agents-react`: the React views of a conversation (`AgentSessionView`, `MessageComposer`, the voice views in `./voice`), on the core's `AgentSessionState`, as Swift's `StreamAgentsUI`/`StreamAgentsVoice` |
-| `sdks/react-native/` | `@stream-io/stream-agents-react-native`: the React Native views of a conversation (`AgentSessionView`, `MessageComposer`, `VoiceView` (a voice call over Stream Video) and `VoiceGlow`/`VoiceWave` in `./voice`, A2UI in `./a2ui`), on the core's `AgentSessionState`, with its native modules (dictation, sign-in, install id) and an Expo config plugin |
-| `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
-| `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
-| `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
+| Python SDK        | Not here: [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python) (`stream-agents` on PyPI), with its provider plugins and Python examples |
+| `examples/`       | Runnable Go and Flutter agents and router demos |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
-| `sdks/kotlin/` | Client-side SDK for Android: one module, `core`; its views are Stream Chat's AI components |
+| Android SDK | Not here: [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android) (`io.getstream:stream-agents-android-*`), with its sample apps |
 | `sdks/dart/` | Client-side SDK for Flutter: one package, `stream_agents`, with core, chat and rtc kept apart inside it; its views are Stream Chat's AI components (`stream_chat_flutter_ai`) |
-| `sdks/dotnet/`, `sdks/ruby/`, `sdks/rust/`, `sdks/php/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
+| `sdks/dotnet/`, `sdks/ruby/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
+| PHP SDK | Not here: [GetStream/stream-agents-php](https://github.com/GetStream/stream-agents-php) (`getstream/stream-agents` on Packagist) |
+| Rust SDK | Not here: [GetStream/stream-agents-rust](https://github.com/GetStream/stream-agents-rust) (`stream-agents` on crates.io) |
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
@@ -89,30 +86,6 @@ the KEK. compose runs it with `ROUTER_LIMITS_MODE=off` unless `.env` sets
 it, since a local organization has no credit; set `enforce` there to work on limits.
 
 Logs: `docker compose logs -f router`.
-
-An agent, once the router is up:
-
-```bash
-cd examples/voice_agents/simple_voice_ai
-uv sync && uv run simple_voice_ai.py
-```
-
-It stores the agent's directory on the router, then opens a demo call in the browser; talk into it.
-
-The client generators (`plugins/stream/generate.py`, `sdks/swift/generate.py`) are standalone uv scripts with inline metadata: `uv run <script>` does not resolve the workspace.
-
-Python commands all use `uv`. Never `python -m`. If you hit dependency issues, stop and ask.
-
-```bash
-uv run --no-sync dev.py check              # ruff + mypy + unit tests
-uv run --no-sync pytest -m "not integration"
-uv run --no-sync pytest -m "integration"   # needs .env secrets
-uv run --no-sync ruff check .
-uv run --no-sync ruff format .
-uv run --no-sync mypy
-```
-
-`--no-sync` avoids a uv panic in sandboxed environments.
 
 ## HTTP API
 
@@ -197,21 +170,6 @@ is never edited by hand.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
 
-The JavaScript SDK is its own npm package, checked with node 22. It and the JS example apps
-(`react_assistant`, `react_native_assistant`, `crew_assistant/app`, `travel_support_js`) are
-one Yarn workspace: `package.json`, `yarn.lock` and `.yarnrc.yml` at the repository root, Yarn
-itself committed under `.yarn/releases` (no Corepack). The React views (`sdks/react`) are a
-workspace too. The examples depend on both as `workspace:*`, so they run `sdks/js/dist` and
-`sdks/react/dist`, not a release: `yarn sdk:build` builds the core, then the views.
-
-```bash
-yarn install    # anywhere in the repository: the SDK and every example app
-cd sdks/js
-yarn types      # regenerate src/generated/api.ts from the spec; --check in CI
-yarn test       # typecheck, then the suite against a real http and ws server
-yarn dev        # rebuild dist/ and its types on every change, for the example apps
-```
-
 ## Benchmark
 
 Voicebench lives in its own repository, [GetStream/voice-ai-bench](https://github.com/GetStream/voice-ai-bench):
@@ -284,13 +242,7 @@ Before you run more than one coding agent at once (parallel PRs, reviewers, fixe
 `parallel-agents` skill (`.claude/skills/parallel-agents/SKILL.md`): test databases, migration
 slots, merge order and how not to burn tokens.
 
-- Framework: pytest. Never mock.
-- `@pytest.mark.asyncio` is not needed (asyncio_mode = auto).
-- Integration tests use `@pytest.mark.integration`.
-- NEVER adjust `sys.path`.
-- Keep unit-tests for the class under the same test class. Do not spread them around different test classes. For example, tests for `Agent` must be inside `TestAgent`, etc.
 - ALWAYS test behavior, not calling a path.
-- Use pytest.fixture for test setup, not helper methods
 - NEVER observe method calls in tests; assert on outputs and state.
 - Every new test catches a defect you can name. If a plausible broken implementation still
   passes, fix the test or drop it. "No crash", non-empty or a 200 rarely qualifies.
@@ -301,57 +253,7 @@ slots, merge order and how not to burn tokens.
 - Never weaken or delete a meaningful test to get green.
 - Wait for async state with a deadline, not a sleep.
 
-## Python rules
-
-- Never use `from __future__ import annotations`.
-- Prefer specific exceptions if they are known. If the exception type is not clear, it is ok to use `except Exception as e`.
-- Avoid `getattr`, `hasattr`, `delattr`, `setattr`; prefer normal attribute access.
-- Docstrings: Google style, keep them short.
-- Do not use section comments like `# -- some section --`
-- Prefer `logger.exception()` when logging an error with a traceback instead of `logger.error("Error: {exc}")`
-- Do not use local imports, import at the top of the module
-- Avoid `# type: ignore` comments.
-- Avoid using `Any` type.
-- When adding code to an existing file, follow the patterns already established in that file (e.g. error handling style, import guards, naming).
-
 ## Code style
-
-### Imports:
-
-- ordered as: stdlib, third-party, local package, relative. Use `TYPE_CHECKING` guard for imports only needed by type annotations.
-- Never import from private modules (`_foo`) outside of the package's own `__init__.py`. Use the public re-export (e.g. `from vision_agents.testing import TestResponse`, not
-  `from vision_agents.testing._run_result import TestResponse`).
-
-### Naming:
-
-- private attributes and methods use a leading underscore (`_sessions`, `_warmup_agent`). Public API is plain snake_case.
-
-### Type annotations:
-
-- use them everywhere. Modern syntax: `X | Y` unions, `dict[str, T]` generics, full `Callable` signatures, `Optional` for nullable params.
-
-### Logging:
-
-module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, `info` for notable events, `error` for failures without a traceback,
-`exception` for errors with traceback.
-
-- In hot paths (audio processing, event handling), guard debug logging behind `if logger.isEnabledFor(logging.DEBUG):` to avoid formatting overhead when debug is disabled.
-
-### Constructor validation:
-
-- raise `ValueError` with a descriptive message for invalid args. Prefer custom domain exceptions over generic ones.
-
-### Async patterns:
-
-- async-first lifecycle methods (`start`/`stop`). Support `__aenter__`/`__aexit__` for context manager usage.
-- Use `asyncio.Lock`, `asyncio.Task`, `asyncio.gather` for concurrency.
-- Clean up resources in `finally` blocks.
-
-### Method order:
-
-- `__init__`, public lifecycle methods, properties, public feature methods, private helpers, dunder methods.
-
-### Other
 
 - Smallest possible diff. Prefer deleting code over adding it.
 - Don't add error handling, logging, validation, comments, abstractions, config options, or "future-proofing" I didn't
@@ -366,11 +268,6 @@ module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, 
 - Change only what I asked for. Don't refactor adjacent code — ask first.
 - Do not remove valid comments when editing/refactoring code.
 
-## Plugins
-
-- In every `plugins/*/pyproject.toml`, the wheel target must be `packages = ["vision_agents"]`. Listing `"."` pulls `tests/`, `README.md`, `example/`, etc. into the published wheel.
-- Each plugin must keep `readme = "README.md"` in `[project]` and a `README.md` next to its `pyproject.toml` so PyPI renders a description page.
-
 ## Token efficiency
 
 - When making multiple related changes to the same file, combine them into fewer Edit calls with enough surrounding context, rather than one edit per change.
@@ -384,8 +281,8 @@ module-level `logger = logging.getLogger(__name__)`. Use `debug` for lifecycle, 
   published SDK's API (Go: a renamed or removed field or signature) adds one line under
   `# Unreleased` → **Breaking Changes**.
 - It is written once per release, with the `release` skill (`.claude/skills/release/SKILL.md`).
-  A release is one version of the whole repo (router, SDKs, Python packages, apps): a `vX.Y.Z`
-  tag on `main`, whose GitHub release also publishes the Python packages. Router deploy tags
+  A release is one version of the whole repo (router, SDKs, apps): a `vX.Y.Z`
+  tag on `main`. Router deploy tags
   (`accelerate-v*`) and SDK tags get no section.
 - The release PR turns `# Unreleased` and every user-facing PR merged since the previous release
   into one version heading (`# v0.4.0`), with sections **Breaking Changes**, **New Features**,

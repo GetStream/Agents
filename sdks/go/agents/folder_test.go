@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/GetStream/agents-go/acceleration"
 )
 
 // write puts a file in a directory under the test's own temporary one.
@@ -877,7 +879,7 @@ func TestAnEmptyConnectionIsRefused(t *testing.T) {
 	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: github\n    connection: \"\"\n")
 
 	_, err := Load(root)
-	if err == nil || !strings.Contains(err.Error(), `connector "github"`) || !strings.Contains(err.Error(), "connection must be a connection id or label") {
+	if err == nil || !strings.Contains(err.Error(), `connector "github"`) || !strings.Contains(err.Error(), "connection must be user, or an app connection's id or label") {
 		t.Fatalf("an empty connection loaded: %v", err)
 	}
 }
@@ -897,6 +899,19 @@ func TestTemplatesWithoutAConnectionAreRefused(t *testing.T) {
 	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    templates: []\n")
 	if _, err := Load(root); err != nil {
 		t.Fatalf("an empty templates list was refused: %v", err)
+	}
+}
+
+// connection: user is a user connection, which has no line of its own to send a template
+// through, so templates are refused on it as on an entry with no connection.
+func TestTemplatesOnAUserConnectionAreRefused(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "concierge")
+	write(t, root, "agent.yaml", "name: concierge\nconnectors:\n  - name: whatsapp\n    connection: user\n    templates:\n"+
+		"      - {name: appointment_reminder, language: en_US}\n")
+
+	_, err := Load(root)
+	if err == nil || !strings.Contains(err.Error(), `line 5: connector "whatsapp": templates need the WhatsApp line's connection`) {
+		t.Fatalf("templates on a user connection loaded: %v", err)
 	}
 }
 
@@ -1306,5 +1321,88 @@ func TestAnAgentDirectoryNamedRelativeToTheWorkingDirectoryKeepsItsLinks(t *test
 	link(t, root, "instructions.md", filepath.Join(elsewhere, "notes.md"))
 	if _, err := Load("jean"); err == nil || !strings.Contains(err.Error(), "links outside the agent directory") {
 		t.Fatalf("loading a relative directory whose instructions.md links outside it gave %v", err)
+	}
+}
+
+func TestLimitsParsedAndDeclared(t *testing.T) {
+	intPtr := func(v int) *int { return &v }
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want *acceleration.AgentLimits
+	}{
+		{name: "omitted", yaml: "name: voice-support\nmode: voice\n", want: nil},
+		{name: "null", yaml: "name: voice-support\nmode: voice\nlimits:\n", want: nil},
+		{name: "empty resets defaults", yaml: "name: voice-support\nmode: voice\nlimits: {}\n", want: &acceleration.AgentLimits{}},
+		{
+			name: "partial",
+			yaml: "name: voice-support\nmode: voice\nlimits:\n  max-concurrent: 25\n",
+			want: &acceleration.AgentLimits{MaxConcurrent: intPtr(25)},
+		},
+		{
+			name: "hyphenated full",
+			yaml: "name: voice-support\nmode: voice\nlimits:\n  max-concurrent: 100\n  max-duration: 30m\n  max-idle-timeout: 60s\n",
+			want: &acceleration.AgentLimits{MaxConcurrent: intPtr(100), MaxDurationSeconds: intPtr(1800), MaxIdleTimeoutSeconds: intPtr(60)},
+		},
+		{
+			name: "snake_case with zero unlimited",
+			yaml: "name: voice-support\nmode: voice\nlimits:\n  max_concurrent: 0\n  max_duration: 0\n  max_idle_timeout: 2m\n",
+			want: &acceleration.AgentLimits{MaxConcurrent: intPtr(0), MaxDurationSeconds: intPtr(0), MaxIdleTimeoutSeconds: intPtr(120)},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "voice-support")
+			write(t, root, "agent.yaml", tc.yaml)
+			folder, err := Load(root)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			got, err := declareLimits(folder.Settings.Limits)
+			if err != nil {
+				t.Fatalf("declareLimits: %v", err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("declareLimits = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("programmatic invalid limits return error", func(t *testing.T) {
+		badDur, zeroIdle, neg := "not-a-duration", "0s", -1
+		for _, bad := range []*LimitsSettings{
+			{MaxDuration: &badDur},
+			{MaxIdleTimeout: &zeroIdle},
+			{MaxConcurrent: &neg},
+		} {
+			if _, err := declareLimits(bad); err == nil {
+				t.Fatalf("expected error for %+v", bad)
+			}
+		}
+	})
+}
+
+func TestLimitsRefuseInvalidValuesAndUnknownKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{"negative concurrent", "limits:\n  max-concurrent: -1\n"},
+		{"negative duration", "limits:\n  max-duration: -10s\n"},
+		{"sub-second duration", "limits:\n  max-duration: 500ms\n"},
+		{"zero idle int", "limits:\n  max-idle-timeout: 0\n"},
+		{"zero idle string", "limits:\n  max-idle-timeout: \"0\"\n"},
+		{"zero idle duration", "limits:\n  max-idle-timeout: 0s\n"},
+		{"negative idle", "limits:\n  max-idle-timeout: -5s\n"},
+		{"unknown key", "limits:\n  max-foo: 10\n"},
+		{"duplicate concurrent", "limits:\n  max-concurrent: 10\n  max_concurrent: 20\n"},
+		{"duplicate duration", "limits:\n  max-duration: 10m\n  max_duration: 20m\n"},
+		{"duplicate idle", "limits:\n  max-idle-timeout: 60s\n  max_idle_timeout: 30s\n"},
+	}
+	for _, tc := range cases {
+		root := filepath.Join(t.TempDir(), "voice-support")
+		write(t, root, "agent.yaml", "name: voice-support\n"+tc.yaml)
+		if _, err := Load(root); err == nil {
+			t.Fatalf("%s should have been refused", tc.name)
+		}
 	}
 }

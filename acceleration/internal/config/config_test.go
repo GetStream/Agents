@@ -1309,6 +1309,20 @@ func (s *ConfigSuite) TestTheFloorControlDefaultIsChorusASROrTheFlowController()
 	s.Contains(chorusASRModeRetired, "ROUTER_FLOOR_CONTROL_DEFAULT")
 }
 
+func (s *ConfigSuite) TestTheLogLevelIsOneOrOnePerLogger() {
+	for _, level := range []string{"warn", `{"*": "warn", "turn": "info"}`} {
+		s.T().Setenv("ROUTER_LOG_LEVEL", level)
+		settings, _, err := Load("")
+		s.Require().NoError(err, level)
+		s.Equal(level, settings.LogLevel)
+	}
+	for _, bad := range []string{"loud", `{"turn": "loud"}`, "turn=info"} {
+		s.T().Setenv("ROUTER_LOG_LEVEL", bad)
+		_, _, err := Load("")
+		s.ErrorContains(err, "log_level (ROUTER_LOG_LEVEL)", bad)
+	}
+}
+
 func (s *ConfigSuite) TestTheAudioFloorsAudioIsOpusOrPCM() {
 	s.T().Setenv("ROUTER_CHORUS_ASR_AUDIO", "mp3")
 	_, _, err := Load("")
@@ -1317,16 +1331,6 @@ func (s *ConfigSuite) TestTheAudioFloorsAudioIsOpusOrPCM() {
 	settings, _, err := Load("")
 	s.Require().NoError(err)
 	s.Equal("pcm", settings.Agent.AudioFloorAudio)
-}
-
-func (s *ConfigSuite) TestTheAudioFloorsInterimsAreOnOrOff() {
-	s.T().Setenv("ROUTER_CHORUS_ASR_INTERIMS", "yes")
-	_, _, err := Load("")
-	s.ErrorContains(err, "ROUTER_CHORUS_ASR_INTERIMS")
-	s.T().Setenv("ROUTER_CHORUS_ASR_INTERIMS", "off")
-	settings, _, err := Load("")
-	s.Require().NoError(err)
-	s.Equal("off", settings.Agent.AudioFloorInterims)
 }
 
 // The router waits 250ms for a ruling while the caller talks over the agent unless the

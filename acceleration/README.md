@@ -151,7 +151,7 @@ the other commands that read them there.
 | `ROUTER_CHAT_TIMINGS` | For development: each voice reply in the session's chat channel gets a line after its text with how long its turn took, and the same figures as a `timings` field on the message. See [Transcripts](#transcripts-memory-and-phone). Anything that reads the conversation back leaves the line out. Off by default; `cmd/agent` takes it as `-chat-timings` |
 | `ROUTER_REPLY_HEDGE` | How long a reply may say nothing, neither text nor a tool call, before the same request is also asked of another candidate of its target, and whichever says something first is kept. The other candidate is on a different model when the target has one, and on a different provider when it has one, and is never one the router has found unavailable. The one that loses is cancelled the moment it does and still read out, so both calls are reported as model calls and recorded, the cancelled one as any cancelled call is. A first request that had said nothing when it lost is a `timeout` instead, which counts against its provider's health, and `router_requests_total` counts it under `outcome="hedge_lost"`, so its `timeout` is only a deadline run past. A reply is hedged once, and a hedge that fails leaves the first request going. Only replies and the flow controller's decisions (`ROUTER_FLOW_HEDGE`) are hedged, not the guardrails or background work, nor a reply that continues from a response the provider holds. A target with no other candidate is asked once. Defaults to `1200ms`; `0` turns it off. `cmd/agent` takes it as `-reply-hedge` |
 | `ROUTER_FLOW_HEDGE` | `ROUTER_REPLY_HEDGE` for the flow controller's decisions, which the caller waits on in silence before the reply is asked for. A decision is a few tokens, so one that has said nothing by then has stalled rather than thought, and the same request is asked of another candidate of `llm-flow` as well; whichever says something first rules on the turn. Without it a stalled decision waits out the controller's 3 s deadline and the turn is answered unruled. Defaults to `400ms`; `0` turns it off. `cmd/agent` takes it as `-flow-hedge` |
-| `ROUTER_CHORUS_ASR_URL` | A chorus-asr server, such as `http://floor:8080` ([deploy/chorus-asr](deploy/chorus-asr/README.md)). Makes chorus-asr available: the `stream/chorus-asr` transcriber, and floor control for an agent that opts in with `floor_control: {model: stream/chorus-asr}`, which is refused on a router without it. It rules the floor of no other agent unless `ROUTER_FLOOR_CONTROL_DEFAULT` says so. `ROUTER_CHORUS_ASR_MODE`, which once did, is no longer read, and a router started with it warns once naming `floor_control` |
+| `ROUTER_CHORUS_ASR_URL` | A chorus-asr server, such as `http://floor:8080` ([deploy/chorus-asr](deploy/chorus-asr/README.md)). Makes chorus-asr floor control available for an agent that opts in with `floor_control: {model: stream/chorus-asr}`, which is refused on a router without it. It rules the floor of no other agent unless `ROUTER_FLOOR_CONTROL_DEFAULT` says so. `ROUTER_CHORUS_ASR_MODE`, which once did, is no longer read, and a router started with it warns once naming `floor_control` |
 | `ROUTER_FLOOR_CONTROL_DEFAULT` | What controls the floor of an agent that chose no `floor_control` of its own: empty (default) or `flow-controller`, the flow controller; or `stream/chorus-asr`, chorus-asr at its server's default point, for every such agent on the router. An agent's own choice always wins, on its config or its session: `{model: stream/chorus-asr}` with its own `max_wait_ms`, or `{model: flow-controller}` to keep the flow controller whatever this says. `{}` is no choice. Without `ROUTER_CHORUS_ASR_URL` it warns once at start and the flow controller rules; no session is refused for it. Floor control only: which transcriber writes the words does not change |
 | `ROUTER_CHORUS_ASR_API_KEY` | Optional. Sent as a bearer token on every request to a chorus-asr server behind a gateway that asks for a key |
 | `ROUTER_CHORUS_ASR_AUDIO` | How the chorus-asr model's audio is sent: `opus` (default), encoded once as it arrives, or `pcm`, for debugging. `cmd/agent` reads the `ROUTER_CHORUS_ASR_*` variables too, and its agent opts in with `-floor-control stream/chorus-asr` |
@@ -160,7 +160,7 @@ the other commands that read them there.
 | `ROUTER_DATA_MOVE_RETENTION` | How long recorded changes are kept while a customer moves between deployments, defaults to `168h`. See [Moving a customer](#moving-a-customer) |
 | `ROUTER_SHARD_ROUTING_DEFAULT`, `ROUTER_SHARD_ROUTING_COUNTRIES`, `ROUTER_SHARD_ROUTING_REGIONS` | Which shard a hook's work is done in (`shard_routing`): the shard for a country not listed, a dialled number's country to its shard (`DE=eu-1,US=us-1`), and an agent region other than `us` to its shard (`eu=eu-1`). Every router of a deployment holds the same. Unset: every hook is done where it lands. See [Shards](#shards) |
 | `ROUTER_SHARD_ROUTING_HOME`, `ROUTER_SHARD_ROUTING_RESIDENCY` | Where an app's or agent's `routing_policy` places its work: the shard holding the configs (`us-1`), and each geography `us`, `eu` or `ca` to its shards in order of preference, which `us_only`, `eu_only` and `canada_only` keep work in and never leave (`us=us-1\|us-2,eu=eu-1,ca=ca-1`). Every shard named must be in `ROUTER_SHARDS` |
-| `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn` or `error`               |
+| `ROUTER_LOG_LEVEL`      | `debug`, `info` (default), `warn`, `error` or `off` for every logger, or a JSON object of a level per logger name, where `*` is every logger not named: `{"*": "warn", "turn": "info"}` logs only warnings and errors except each turn. The router's own logger writes text to stderr; a named one writes JSON to stdout, each line with `logger=<name>`, which a log pipeline routes by. The `turn` logger's `msg="agent turn"` line, one per turn, says who asked (app, organization, tier, key, user), from where (address, user agent, client), what it cost, which tools it called, how it ended, and the start of the prompt and of the reply (none for an incognito session); `{"turn": "off"}` stops it |
 | `HARNESS_SKILLS`        | Path to a skill set; defaults to the built-in one          |
 | `MEM0_API_KEY`          | mem0 credentials. Without it the agent remembers nothing   |
 | `TURBOPUFFER_API_KEY`   | turbopuffer credentials. Without it an agent looks nothing up |
@@ -1154,6 +1154,7 @@ Google reports it as a token count rather than streaming it, so there are no
 | `deepgram/flux-general-multi`                              | 12        | $0.276         |
 | `elevenlabs/scribe_v2_realtime`                            | 57        | $0.22          |
 | `elevenlabs/scribe_v3_live`                                | 57        | $0.22          |
+| `gemini/gemini-transcribe-live-1`                          | 88        | ~$0.38         |
 | `gemini/gemini-3.5-transcribe-live`                        | 85+       | ~$0.54         |
 | `grok/grok-stt`                                            | 25        | $0.20          |
 | `inworld/inworld-stt-1`                                    | 30        | $0.15          |
@@ -2493,6 +2494,7 @@ is left out when the request has none:
 | `error` | Why the request failed. For a refused connection or consent it is a sentence the router wrote, such as `no OAuth client is set for the connector`, because the answer's message can quote what the caller or the provider sent. For any other failure it is the error behind the answer |
 | `connector` | The connector of a connection a request created or read, such as `slack_bot`. None when the router did not find the connector, or the connection is not one the caller may reach |
 | `x_stream_client`, `user_agent` | The `X-Stream-Client` and `User-Agent` headers, each cut to 256 bytes |
+| `client_ip` | The address the router takes as the caller's. Behind the deployment's own proxies (`trusted_proxies`) it is the address they vouch for in `X-Forwarded-For`. Otherwise it is the address the connection came from. Per-address limits count this address, with one exception: when `trusted_proxies` is empty and a proxy names the user, the limit counts the user and no address. None when the router cannot read an address |
 | `request_size` | The request's `Content-Length`. None for a chunked body |
 | `user_id` | The end user of a request from a user's device, cut to 256 bytes. None for a backend's request, even one that names a user |
 | `build_version` | The release the router was built from. None in a local build |
@@ -3500,46 +3502,32 @@ generator, so it is never edited by hand. After changing an operation:
 ```bash
 go run ./cmd/openapi
 (cd ../sdks/go && go generate ./...)
-uv run ../plugins/stream/generate.py
-uv run ../sdks/swift/generate.py
-uv run ../sdks/kotlin/generate.py
-(cd ../sdks/js && yarn types)
 REPO=$(git rev-parse --show-toplevel)
 docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
   mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate
-docker run --rm -v "$REPO":/repo -v "$REPO/sdks/php/build/composer-cache":/tmp/composer-cache \
-  -e COMPOSER_CACHE_DIR=/tmp/composer-cache -w /repo/sdks/php composer:2 install
-docker run --rm -v "$REPO":/repo -w /repo/sdks/php php:8.4-cli \
-  php bin/generate.php ../../acceleration/api/openapi.yaml
-docker run --rm -v "$REPO":/repo -v va-rust-cargo:/usr/local/cargo/registry \
-  -v va-rust-rustup:/usr/local/rustup -v va-rust-target:/repo/sdks/rust/target \
-  -w /repo/sdks/rust rust:1 cargo run -q -p generate
 docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
 docker run --rm -v "$REPO":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
   -w /repo/sdks/dart/stream_agents_core ghcr.io/cirruslabs/flutter:3.44.0 \
   sh -c 'flutter pub get && dart run tool/generate.dart'
 ```
 
-CI fails a PR when the generated code of one of these SDKs differs from the spec. The .NET, PHP, Rust, Ruby and Dart generators run in Docker, in the images of their `sdk-<lang>` skills. Kotlin's generator starts Docker itself.
+CI fails a PR when the generated code of one of these SDKs differs from the spec. The .NET, Ruby and Dart generators run in Docker, in the images of their `sdk-<lang>` skills. Kotlin's generator starts Docker itself.
 
 The usage service's operations are a spec of their own, `internal/usage/server/openapi.yaml`,
 which no SDK is generated from. Render it from the service's binary, whose error responses it
 describes: `go run ./cmd/usage openapi`.
 
-The Swift client is generated from a filter rather than from the whole spec, and
-`generate.py --check` fails if anything in that filter is not marked `x-client-accessible`,
-or if the committed client was generated from another version of the spec's client part.
+The Swift client, in [GetStream/stream-agents-swift](https://github.com/GetStream/stream-agents-swift), is generated from a filter
+rather than from the whole spec, and its `generate.py --check` fails if anything in that
+filter is not marked `x-client-accessible`, or if the committed client was generated from
+another version of the spec's client part. Its `contract-drift.yml` runs that check against
+this repository's `main` every weekday.
 Dropping that mark is therefore the whole of removing an operation from the iOS SDK.
-
-The JavaScript client generates types and no runtime, because one package has to work in a
-browser and on a server and the runtime is the part that differs between them. Its request
-code is hand-written in `sdks/js/src/client.ts` and typed against the generated `paths`, so
-a new operation is reachable there as soon as the types are regenerated.
 
 The three sockets cannot be Huma operations, since an upgrade returns a connection rather than
 a response, and neither can the log stream, the data export and import, which stream, or the
 connector consent's launch page, handoff and callback, which a browser reaches. Their handlers are written by hand in `internal/api/sessionws.go`, `streamws.go`,
-`dispatchws.go`, `logs.go`, `datamove.go` and `authorizations.go`, and the Python side of the sockets in `plugins/stream/.../_socket.py`. Each is
+`dispatchws.go`, `logs.go`, `datamove.go` and `authorizations.go`. Each is
 still declared, with its `101` or streamed response, in `internal/api/handwritten.go`, so a
 reader and a client generator know it exists. Its `x-client-accessible` mark only documents
 it. The route is server-side only when `internal/api/routes/api.go` mounts it in the

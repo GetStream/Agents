@@ -208,36 +208,29 @@ the ones from before `notes/` existed; they stay where they are.
 
 What each ships:
 
-* JS: one package, `@stream-io/stream-agents`, for Node and the browser, with chat and video as its `chat` and
-  `video` entry points over the optional peers `stream-chat` and `@stream-io/video-client`. Its `chat` entry has
-  `AgentSessionState`, the conversation as a screen shows it, as Swift's core does. The views are a package of
-  their own, `@stream-io/stream-agents-react` (`sdks/react`): Stream Chat's React AI components ported onto
-  `AgentSessionState`, under Swift's names (`AgentSessionView`, `MessageComposer`, ...), with `./voice`,
-  `./openui` and `./a2ui` entries. Nothing in it depends on `stream-chat-react`. React Native has its own,
-  `@stream-io/stream-agents-react-native` (`sdks/react-native`): stream-chat-react-native's AI components
-  ported onto `AgentSessionState` under the same names, with `./voice` and `./a2ui` entries, its own native
-  modules (dictation, sign-in, install id) and an Expo config plugin. Nothing in it depends on
-  `stream-chat-react-native`.
-* Swift: one package with the products `core` (`StreamAgentsCore`) with chat in it, `voice`
+* Swift, in [GetStream/stream-agents-swift](https://github.com/GetStream/stream-agents-swift): one package with the products `core` (`StreamAgentsCore`) with chat in it, `voice`
   (`StreamAgentsVoice`), the only one that depends on Stream Video, and `ui` (`StreamAgentsUI`),
   Stream Chat's AI components ported onto the SDK's own types, which show an `AgentSessionState`
   (`AIConversationView(state:)`), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated
   UI. Nothing in it depends on `StreamChatAI`.
-* Kotlin: one module, `core` (`io.getstream.agents.android.core`), with voice and chat in it. Its views
-  are Stream Chat's AI components (`stream-chat-android-ai-compose`).
+* Kotlin: lives in [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android), not here: `core`, `ui`, `voice`, `openui` and
+  `a2ui` (`io.getstream.agents.android.*`). A Kotlin change is a pull request there; its `.sdk_update_log` and
+  `sdk-kotlin` skill are there too.
 * Dart: one Flutter package, `stream_agents`, with core (state and API), chat (the conversation's Stream
   Chat channel) and rtc (voice and video over Stream Video) kept apart inside it. Its views are Stream
   Chat's AI components (`stream_chat_flutter_ai`), composed in `examples/voice_agents/flutter_demo`.
 
 Swift, Kotlin and Dart generate only the operations the spec marks `x-client-accessible`: each generator audits
-its list against the spec, and posture tests check what the generated client can reach. JS types every
-operation, since it serves Node too, and the router refuses a browser the server-side ones. Stream is set up
+its list against the spec, and posture tests check what the generated client can reach. Stream is set up
 once, as its note below says: the key, user and token from `setUser` are the one identity for the router,
-Stream Chat and Stream Video. Generated code is committed. `.github/workflows/client-sdks.yml` regenerates the Kotlin code and fails on a diff.
+Stream Chat and Stream Video. Generated code is committed. Kotlin's generator runs in GetStream/stream-agents-android against its copy of the spec; here `.github/workflows/client-sdks.yml` checks that every operation in `acceleration/api/client-operations/kotlin.txt` is still in the spec and client-accessible.
 It also runs Dart's `dart run tool/generate.dart --check` and Swift's `generate.py --check`, which does not
 regenerate. JS's `yarn types --check` runs in `ci-sdks.yml`.
+Stream Chat and Stream Video. Generated code is committed. `.github/workflows/client-sdks.yml` regenerates the Kotlin code and fails on a diff.
+It also runs Dart's `dart run tool/generate.dart --check`. Swift's `generate.py --check`, which does not
+regenerate, runs in GetStream/stream-agents-swift, against this repository's `main` every weekday too.
 
-Here is an example of the syntax the JS SDK. Do something similar for other SDKs, but keep it aligned with the language best practices
+Here is an example of the client API, sketched in JavaScript. Do something similar for each SDK, but keep it aligned with the language best practices
 
 ```js
 import { Client } from "@stream-io/stream-agents";
@@ -525,7 +518,7 @@ An app keeps its own OAuth client for a connector with `setConnectorOAuthClient`
 
 A provider delivers a built-in connector's events to `receiveConnectorEvent` (`POST /v1/agents/connectors/events/{connector_id}`), declared with `security: []` and not client-accessible: Slack's `tokens_revoked` and `app_uninstalled` to the operator's Slack app, signed with its signing secret, which the router reads as `<client.env>_MCP_SIGNING_SECRET` (`SLACK_MCP_SIGNING_SECRET`). A revocation moves the connections of that account that Stream's app issued to `needs_reauthorization` (the ones made through an app's own Slack app move on that app's route), and `Connection.status` already says so. No SDK should wrap this route: only a provider calls it. Go and JavaScript have the regenerated client and types (`ReceiveConnectorEvent`, `receiveConnectorEvent`), and neither has nor needs a resource method. Python (`plugins/stream`), .NET, Ruby, Rust and PHP need their generated clients regenerated and nothing more. Swift, Kotlin and Dart need nothing.
 
-A connection gets its credentials, is checked and shows its tools with three server-side-only operations. `putConnectionCredentials` (`PUT /v1/agents/connections/{id}/credentials`, a `ConnectionCredentials` `{expected_revision, values}`, answering the `Connection`) stores what the connection's scheme takes in `values`: `api_key` and `header` for `api_key`, `token` for `bearer`, `client_id` and `client_secret` for `oauth2_client_credentials`, an issued grant (`access_token`, `refresh_token`, `expires_at`, `scope`) for `oauth2_code`, nothing for `none`. The values are write-only: no response carries them. A connection whose `revision` moved past `expected_revision` is a 409. `validateConnection` (`POST /v1/agents/connections/{id}/validate`, no body, answering a `ConnectionValidation` `{connection_id, status, error, tools_digest, checked_at}` with `ConnectionValidationStatus` `connected`, `pending`, `needs_reauthorization` or `failed`) asks the provider for its tools; `listConnectionTools` (`GET /v1/agents/connections/{id}/tools`, answering `ConnectionTools` `{connection_id, tools, digest, checked_at}`, each `ConnectionTool` `{name, description, input_schema, schema_digest, needs_scopes, read_only}`) reads back what the last validate found, in one piece rather than a page. A validate also compares the connection's `granted_scopes` with the `needs_scopes` of its tools (a `ConnectionTool` field, from the connector's manifest): its optional body `ConnectionValidationRequest` `{tools}` names the tools to check, every tool when left out, and a grant that lacks some answers `status` `needs_scopes` with `code` `connector_scope_required` and `missing_scopes`. Name them `connections.setCredentials(id, revision, values)`, `connections.validate(id, tools?)` and `connections.tools(id)`. Go has the regenerated client (`PutConnectionCredentials`, `ValidateConnection`, `ListConnectionTools`) and JavaScript the regenerated types; neither has the resource methods yet. Python (`plugins/stream`), .NET, Ruby, Rust and PHP need their generated clients regenerated and the three methods added. Swift, Kotlin and Dart need nothing, since none is client-accessible.
+A connection gets its credentials, is checked and shows its tools with three server-side-only operations. `putConnectionCredentials` (`PUT /v1/agents/connections/{id}/credentials`, a `ConnectionCredentials` `{expected_revision, values}`, answering the `Connection`) stores what the connection's scheme takes in `values`: `api_key` and `header` for `api_key`, `token` for `bearer`, `client_id` and `client_secret` for `oauth2_client_credentials`, an issued grant (`access_token`, `refresh_token`, `expires_at`, `scope`) for `oauth2_code`, nothing for `none`. The values are write-only: no response carries them. A connection whose `revision` moved past `expected_revision` is a 409. `validateConnection` (`POST /v1/agents/connections/{id}/validate`, no body, answering a `ConnectionValidation` `{connection_id, status, error, tools_digest, checked_at}` with `ConnectionValidationStatus` `connected`, `pending`, `needs_reauthorization` or `failed`) asks the provider for its tools; `listConnectionTools` (`GET /v1/agents/connections/{id}/tools`, answering `ConnectionTools` `{connection_id, tools, digest, checked_at}`, each `ConnectionTool` `{name, description, input_schema, schema_digest, needs_scopes, read_only}`) reads back what the last validate found, in one piece rather than a page. A validate also compares the connection's `granted_scopes` with the `needs_scopes` of its tools (a `ConnectionTool` field, from the connector's manifest): its optional body `ConnectionValidationRequest` `{tools}` names the tools to check, every tool when left out, and a grant that lacks some answers `status` `needs_scopes` with `code` `connector_scope_required` and `missing_scopes`. When the app chose a scope subset for the connector (`setConnectorScopeSubset`), a named tool that needs a scope outside it answers 409 `scope_subset_outdated` instead, since no consent can ask for that scope. Name them `connections.setCredentials(id, revision, values)`, `connections.validate(id, tools?)` and `connections.tools(id)`. Go has the regenerated client (`PutConnectionCredentials`, `ValidateConnection`, `ListConnectionTools`) and JavaScript the regenerated types; neither has the resource methods yet. Python (`plugins/stream`), .NET, Ruby, Rust and PHP need their generated clients regenerated and the three methods added. Swift, Kotlin and Dart need nothing, since none is client-accessible.
 
 `CreateSessionRequest` gains `history`, at most 100 `HistoryMessage`s `{role, text, name, created_at}`, `role` a `HistoryRole` of `user` or `assistant`: the conversation so far, oldest first, for a backend that keeps its own thread (integration mode C). The model is handed it before the first response; the router records none of it, and with `incognito` keeps nothing at all. It is refused with `conversation_id`, past 60000 characters of text in all, and with a 403 from a device, so only a server-side SDK sends it. `HistoryRole` shares `user` with `AgentLogSource`, so the spec names its constants with `x-enum-varnames` (`HistoryRoleUser`, `HistoryRoleAssistant`), as `ConnectionOwnerType` does. Go (`client.SessionOptions.History`) and Python (`SessionOptions.history` in `plugins/stream`) have moved, and the JavaScript `SessionSpec` takes it from the regenerated types. .NET, Ruby, Rust and PHP need their generated clients regenerated and `history` on their session options. Swift, Kotlin and Dart need nothing, since a device may not send it.
 

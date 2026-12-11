@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -17,11 +18,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	getstream "github.com/GetStream/getstream-go/v5"
 	"github.com/google/uuid"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/audiofloor"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/concurrency"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/config"
 	persistent "github.com/GetStream/Vision-Agents/acceleration/internal/conversation"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/decisionrouter"
@@ -161,6 +164,9 @@ type ManagerOptions struct {
 	// other nodes can forward what only this one can answer. Nil keeps a session
 	// reachable on this node alone.
 	Directory *node.Directory
+	// TurnLogger is where each turn a session takes is logged, one TurnLine at info once it
+	// is over. Nil, or one that does not log info, logs none.
+	TurnLogger *slog.Logger
 	// Connectors is what a session opens its agent config's connector bindings with. Zero,
 	// as on a deployment with connectors off, opens none: a required binding fails the
 	// session, and an optional one is reported unavailable.
@@ -192,7 +198,20 @@ type ManagerOptions struct {
 	// DetachedGrace is how long a persistent text session outlives its last watcher.
 	// Zero is defaultDetachedGrace.
 	DetachedGrace time.Duration
-	Logger        *slog.Logger
+	// AloneTimeout is how long the agent may be the only participant connected to a voice
+	// call before the router verifies via Stream's API and ends the call. Zero is 2 minutes;
+	// negative disables the check.
+	AloneTimeout time.Duration
+	// AlonePollInterval is how often the router checks Stream's call state while it believes
+	// someone else is connected, to catch missed leave events. Zero is 1 minute.
+	AlonePollInterval time.Duration
+	// AloneRetryInterval is how long to wait before retrying after a transient verification
+	// error. Zero is 30 seconds.
+	AloneRetryInterval time.Duration
+	// CallParticipants overrides the Stream Video QueryCallParticipants query used by the
+	// alone-in-call check. Nil queries the Stream client bound to the session.
+	CallParticipants CallParticipants
+	Logger           *slog.Logger
 	// Permissions decides the features of a session an end user's device opened, and of one a
 	// scheduled run opened for a device's task.
 	Permissions *permission.Checker
@@ -212,6 +231,10 @@ type Manager struct {
 	hookPinsMu sync.Mutex
 	hookPins   map[string]hookPinned
 
+	// turnLogger is where each session logs its turns, nil when nothing is. turnGrace is how
+	// long a finished turn waits for its last model call.
+	turnLogger    *slog.Logger
+	turnGrace     time.Duration
 	conversations *persistent.Service
 	options       ManagerOptions
 	logger        *slog.Logger
@@ -239,6 +262,10 @@ type Manager struct {
 	hosts ToolHosts
 	// slots caps each connection's connector calls in flight, across every session here.
 	slots callSlots
+	// concurrencySlots caps concurrent sessions per agent config across routers when Redis
+	// is configured; localSlots enforces the same cap in-process when Redis is absent.
+	concurrencySlots *concurrency.Slots
+	localSlots       map[string]int
 	// runtime records how long each session is open. Nil without a store or a writer, where
 	// nothing is recorded, though every session is still timed.
 	runtime *routing.Recorder
@@ -305,10 +332,17 @@ func NewManager(options ManagerOptions) (*Manager, error) {
 		logger:        options.Logger,
 		sessions:      map[Key]*Session{},
 		opening:       map[Key]struct{}{},
+		localSlots:    map[string]int{},
 		conversations: options.Conversations,
+	}
+	if options.Live != nil && options.Live.Redis() != nil {
+		manager.concurrencySlots = concurrency.New(options.Live.Redis(), nil)
 	}
 	if options.Conversations != nil && options.Store != nil {
 		keepBranches(options.Conversations, options.Store)
+	}
+	if options.TurnLogger != nil && options.TurnLogger.Enabled(context.Background(), slog.LevelInfo) {
+		manager.turnLogger, manager.turnGrace = options.TurnLogger, turnLogGrace
 	}
 	// Once, here, rather than for each session it would have ruled: the router runs, and the
 	// flow controller rules every floor that chose nothing, as it would with no default.
@@ -414,6 +448,9 @@ func (m *Manager) newSession(ctx context.Context, spec Spec, conv *persistent.Co
 		created.modality = store.ModalityText
 		created.runtimeMode = store.ModalityText
 	}
+	if m.turnLogger != nil {
+		created.turnLog = newTurnLog(m.turnLogger, m.turnGrace, scopeOf(held), created.Voicing)
+	}
 	return created
 }
 
@@ -488,6 +525,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if spec.Attribution.APIKey == "" {
 		spec.Attribution = routing.AttributionFrom(ctx)
 	}
+	spec.opener, _ = routing.ClientFrom(ctx)
 	categories, err := usage.WithTeam(spec.Attribution.UsageCategories, spec.Team)
 	if err != nil {
 		return nil, stack.Wrap(fmt.Errorf("session: counting the session under team %q: %w", spec.Team, err))
@@ -590,10 +628,24 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		// A conversation carried on from its row was opened with the tools its config named
 		// then. One the config no longer names is left out rather than ending the conversation.
 		if spec.Reopened.IsZero() {
-			return nil, stack.Wrap(fmt.Errorf("%w: %s", ErrToolNotConfigured, quote.Value(strings.Join(ungrouped, ", "))))
+			return nil, stack.Wrap(fmt.Errorf("%w %q", ErrToolNotConfigured, quote.Value(strings.Join(ungrouped, ", "))))
 		}
 		spec.Tools = slices.DeleteFunc(slices.Clone(spec.Tools), func(tool harness.Tool) bool { return !loading.grouped(tool.Name) })
 	}
+
+	// Enforce max_concurrent before opening Stream channels or taking call holds so refused
+	// requests leave no orphaned resources. Only a request that may free a predecessor's slot
+	// via takeOver or supersede defers rejection until after those run.
+	releaseSlot, slotTaken := m.takeSessionSlot(ctx, spec)
+	if !slotTaken && !(spec.PersistConversation && spec.ConversationID != "") && !m.hasSameSeat(spec) {
+		return nil, stack.Wrap(ErrConcurrencyLimited)
+	}
+	slotHeldBySession := false
+	defer func() {
+		if slotTaken && !slotHeldBySession {
+			releaseSlot()
+		}
+	}()
 
 	// The Stream app the session acts in is settled once, before anything is done there,
 	// and the whole session keeps it: its call, its transcript and the rows it writes.
@@ -700,7 +752,7 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 				if errors.Is(err, streamapp.ErrReadOnly) {
 					return nil, ErrConversationReadOnly
 				}
-				return nil, fmt.Errorf("session: the app conversation %s is kept in: %w", conv.CID(), err)
+				return nil, stack.Wrap(err)
 			}
 			spec.StreamApp = kept
 			releaseCall()
@@ -778,6 +830,12 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	}
 	m.supersede(spec)
 	m.think(ctx, &spec)
+
+	if !slotTaken {
+		if releaseSlot, slotTaken = m.takeSessionSlot(ctx, spec); !slotTaken {
+			return nil, stack.Wrap(ErrConcurrencyLimited)
+		}
+	}
 
 	// Before the call is joined, so a required connector that cannot be used refuses the
 	// session rather than leaving it without the tools it was configured to need.
@@ -998,6 +1056,16 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	// treats a missing edge as the conversation having no call rather than as a failure.
 	created.supersede = m.supersede
 	created.end = func(reason EndReason) { m.end(created, reason) }
+	created.inVoice = !spec.Text
+	created.maxDuration = spec.Limits.EffectiveMaxDuration()
+	created.idle.timeout = spec.Limits.EffectiveMaxIdleTimeout()
+	created.endCall = m.callEnder(stream)
+	created.callParticipants = m.callParticipants(stream)
+	created.alone = aloneTimings{
+		timeout:    m.options.AloneTimeout,
+		pollEvery:  m.options.AlonePollInterval,
+		retryAfter: m.options.AloneRetryInterval,
+	}
 	created.machine.unreported = func() {
 		m.Machine(OwnerOf(created.Spec()).CustomerID, created.id, phone.MachineUnknown)
 	}
@@ -1118,6 +1186,16 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 		return nil, stack.Wrap(err)
 	}
 	created.held.Store(built)
+	created.closers = append(created.closers, func() {
+		// Sessions are closed one after another as the router stops, and a Redis that does not
+		// answer would have each wait. A lease not taken back lapses on its own.
+		if m.stopping.Load() {
+			goroutine.Go(context.WithoutCancel(ctx), releaseSlot)
+			return
+		}
+		releaseSlot()
+	})
+	slotHeldBySession = true
 
 	if box != nil {
 		created.closers = append(created.closers, func() {
@@ -1238,6 +1316,9 @@ func (m *Manager) Create(ctx context.Context, spec Spec) (_ *Session, failure er
 	if err := built.Join(agent.WithStartup(context.WithoutCancel(ctx), startup)); err != nil {
 		fail()
 		return nil, stack.Wrap(err)
+	}
+	if !spec.Text {
+		created.startVoiceLimits(run, spec)
 	}
 
 	// If the call does not report its participants, or if the session is text only, the
@@ -1552,6 +1633,20 @@ func sharedWith(ctx context.Context, service *persistent.Service, owner, holder 
 
 // sameSeat reports whether two specs put the same agent in the same call. A text session
 // joins nothing, so it shares a seat with nobody.
+func (m *Manager) hasSameSeat(spec Spec) bool {
+	if spec.Text {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, found := range m.sessions {
+		if sameSeat(found.Spec(), spec) {
+			return true
+		}
+	}
+	return false
+}
+
 func sameSeat(existing, wanted Spec) bool {
 	return !existing.Text && !wanted.Text &&
 		existing.CustomerID == wanted.CustomerID &&
@@ -1961,6 +2056,13 @@ func (m *Manager) end(found *Session, reason EndReason) {
 
 	found.noteEnd(reason)
 	m.logger.Info("ending the session", "session", found.id, "reason", reason)
+	if (reason == TimeoutAlone || reason == TimeoutMaxDuration || reason == TimeoutIdle) && found.endCall != nil {
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(found.ctx), hangUpTimeout)
+		if err := found.endCall(endCtx, found.Spec()); err != nil {
+			m.logger.Warn("could not end the call at Stream", "session", found.id, "reason", reason, "error", err)
+		}
+		cancel()
+	}
 	found.abandon()
 }
 
@@ -2475,7 +2577,7 @@ func (m *Manager) box(ctx context.Context, spec Spec, connectors *dispatcher) (s
 		return nil, nil
 	}
 	if spec.Sandbox != daytonaProvider {
-		return nil, stack.Wrap(invalid(fmt.Errorf("session: there is no sandbox provider called %q", spec.Sandbox)))
+		return nil, stack.Wrap(invalid(fmt.Errorf("the sandbox provider %q does not exist", quote.Value(spec.Sandbox))))
 	}
 	granted := connectors != nil && len(connectors.grants) > 0
 	slots, err := m.options.SandboxLimits.Sandbox(ctx, owner(spec), policy.SandboxAsk{Config: spec.SandboxOptions, Granted: granted})
@@ -2554,8 +2656,7 @@ func (m *Manager) guardrail(ctx context.Context, spec Spec, stream streamapp.Ide
 	// arrives. Refusing is the honest answer - the alternative is a guardrail that is
 	// configured, reported, and enforcing nothing.
 	if spec.Native() {
-		return nil, stack.Wrap(invalid(errors.New(
-			"session: a speech-to-speech agent answers the caller directly, so a guardrail cannot screen its turns")))
+		return nil, stack.Wrap(invalid(errors.New("a guardrail cannot check the turns of a speech-to-speech agent")))
 	}
 
 	policy, err := guardrail.Parse(spec.Guardrail)
@@ -2596,7 +2697,7 @@ func (m *Manager) stream(ctx context.Context, spec Spec, newCall bool) (streamap
 	if pin, ok := m.hookPin(spec); ok {
 		bound, err := m.options.Stream.ForApp(ctx, spec.CustomerID, pin)
 		if err != nil {
-			return streamapp.Bound{}, fmt.Errorf("session: the app the hook for this session came from: %w", err)
+			return streamapp.Bound{}, stack.Wrap(err)
 		}
 		return bound, nil
 	}
@@ -2610,7 +2711,7 @@ func (m *Manager) stream(ctx context.Context, spec Spec, newCall bool) (streamap
 		if found {
 			bound, err := m.options.Stream.ForApp(ctx, spec.CustomerID, pin)
 			if err != nil {
-				return streamapp.Bound{}, fmt.Errorf("session: the app call %s is in: %w", spec.CallID, err)
+				return streamapp.Bound{}, stack.Wrap(err)
 			}
 			return bound, nil
 		}
@@ -2620,7 +2721,7 @@ func (m *Manager) stream(ctx context.Context, spec Spec, newCall bool) (streamap
 		return nowhere, nil
 	}
 	if err != nil {
-		return streamapp.Bound{}, fmt.Errorf("session: which Stream app to act in: %w", err)
+		return streamapp.Bound{}, stack.Wrap(err)
 	}
 	return bound, nil
 }
@@ -2801,18 +2902,18 @@ func (m *Manager) handOutOf(ctx context.Context, customer, cid string) (hookPinn
 
 // ErrNoStreamApp is a conversation in writing asked to be kept by an app that has no Stream
 // app to keep it in.
-var ErrNoStreamApp = errors.New("session: this app has no Stream app to keep the conversation in: " +
-	"call through the gateway with this app's own Stream keys, or open an incognito session")
+var ErrNoStreamApp = errors.New("the app has no Stream app for the conversation: " +
+	"call through the gateway with Stream keys that belong to the app, or set incognito to true")
 
 // ErrConversationReadOnly is a conversation kept in the router's shared Stream app, which its
 // customer may read and no longer add to.
-var ErrConversationReadOnly = errors.New("session: this conversation is kept in the router's shared " +
-	"Stream app and can only be read there: fork it to carry on")
+var ErrConversationReadOnly = errors.New("the conversation is in the shared Stream app of the router and is read-only: " +
+	"fork a session of the conversation to continue it")
 
 // ErrConversationElsewhere is a call bound to a conversation kept in another Stream app than
 // the one the call is made in.
-var ErrConversationElsewhere = errors.New("session: this conversation is kept in another Stream app " +
-	"than this call is made in: fork it to carry on")
+var ErrConversationElsewhere = errors.New("the conversation is in a different Stream app from the Stream app of the call: " +
+	"fork a session of the conversation to continue it")
 
 // keepable refuses a conversation that has nowhere safe to be kept. In app mode
 // an app the router holds no token for has nowhere at all, which used to mean a
@@ -2839,28 +2940,30 @@ func (m *Manager) keepable(ctx context.Context, spec Spec, stream streamapp.Boun
 		m.logger.Warn("could not check the Stream app a conversation is kept in", "customer_id", spec.CustomerID, "error", err)
 		return nil
 	}
-	var refused error
 	switch readiness.ChannelType {
 	case streamapp.TypeMissing:
-		refused = ErrNoAgentChannelType
+		return marked{fmt.Errorf(noChannelType, quote.Value(named)), ErrNoAgentChannelType}
 	case streamapp.TypeUnsafe:
-		refused = ErrUnsafeAgentChannelType
+		return marked{fmt.Errorf(unsafeChannelType, quote.Value(named)), ErrUnsafeAgentChannelType}
 	}
-	if refused != nil && named != streamapp.AgentChannelType {
-		return fmt.Errorf("session: the %s channel type, checked as the agent channel type is: %w", named, refused)
-	}
-	return refused
+	return nil
 }
+
+// noChannelType and unsafeChannelType are the texts of ErrNoAgentChannelType and
+// ErrUnsafeAgentChannelType for the channel type where the router stores a conversation.
+const (
+	noChannelType     = "the Stream app of the app has no channel type %q"
+	unsafeChannelType = "the grants of the channel type %q let clients create, change or join channels, " +
+		"or read channels that they are not members of: restrict the grants"
+)
 
 // ErrNoAgentChannelType is a conversation to keep in a Stream app of the customer's own that
 // has no agent channel type.
-var ErrNoAgentChannelType = fmt.Errorf("session: this app's Stream app has no %s channel type to keep the conversation in",
-	streamapp.AgentChannelType)
+var ErrNoAgentChannelType = fmt.Errorf(noChannelType, streamapp.AgentChannelType)
 
 // ErrUnsafeAgentChannelType is a conversation to keep in a Stream app of the customer's own
 // whose agent channel type lets clients make, change or join channels.
-var ErrUnsafeAgentChannelType = fmt.Errorf("session: this app's Stream app lets clients make, change or join %s channels, "+
-	"so a conversation kept there could be rewritten by anybody: restrict the channel type's grants", streamapp.AgentChannelType)
+var ErrUnsafeAgentChannelType = fmt.Errorf(unsafeChannelType, streamapp.AgentChannelType)
 
 // ErrNoAgentCallType is a session that would join an agent call in a Stream app of the
 // customer's own that has no agent call type, which Stream refuses the call for.
@@ -2949,6 +3052,69 @@ func (m *Manager) line(spec Spec) (agent.Telephony, error) {
 // ErrSessionExists is a session asked for by an id some session already has.
 var ErrSessionExists = errors.New("session: a session with that id already exists")
 
+// ErrConcurrencyLimited refuses a new session when the agent config's max_concurrent limit
+// is already reached.
+var ErrConcurrencyLimited = errors.New("session: maximum concurrent sessions reached for this agent")
+
+const sessionSlotLease = 2 * time.Minute
+
+func (m *Manager) takeSessionSlot(ctx context.Context, spec Spec) (func(), bool) {
+	limit := spec.Limits.EffectiveMaxConcurrent()
+	if limit <= 0 {
+		return func() {}, true
+	}
+	scope := "_default"
+	if spec.ConfigID != "" {
+		scope = spec.ConfigID
+	}
+	slotKey := "agent:sessions:" + url.QueryEscape(spec.CustomerID) + ":" + url.QueryEscape(scope)
+	if m.concurrencySlots != nil {
+		return m.concurrencySlots.Hold(ctx, slotKey, int64(limit), sessionSlotLease)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.localSlots[slotKey] >= limit {
+		return func() {}, false
+	}
+	m.localSlots[slotKey]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if m.localSlots[slotKey] <= 1 {
+				delete(m.localSlots, slotKey)
+			} else {
+				m.localSlots[slotKey]--
+			}
+			m.mu.Unlock()
+		})
+	}, true
+}
+
+func (m *Manager) callEnder(stream streamapp.Bound) func(ctx context.Context, spec Spec) error {
+	return func(ctx context.Context, spec Spec) error {
+		switch {
+		case spec.Phone != nil && spec.Phone.Number != "" && m.options.Phone != nil:
+			return m.options.Phone.EndCall(ctx, spec.CustomerID, spec.StreamApp, spec.CallType, spec.CallID)
+		case spec.ownCall && stream.Client != nil:
+			_, err := stream.Client.Video().EndCall(ctx, spec.CallType, spec.CallID, &getstream.EndCallRequest{})
+			return stack.Wrap(err)
+		default:
+			return nil
+		}
+	}
+}
+
+func (m *Manager) callParticipants(stream streamapp.Bound) CallParticipants {
+	if m.options.CallParticipants != nil {
+		return m.options.CallParticipants
+	}
+	if stream.Client != nil {
+		return streamCallParticipants(stream.Client)
+	}
+	return nil
+}
+
 // ErrInvalid is a session or a turn asked for in a way it cannot be carried out: the
 // request's own mistake, or its agent config's. Its message says what to change. A failure of
 // the router's own, such as a database that failed, is never one.
@@ -2979,7 +3145,7 @@ var ErrNoMemory = errors.New("session: memory is unavailable; configure the back
 
 // ErrMemoryRegion is memory asked for an agent kept outside the default region. The memory
 // provider keeps everything in the US, and an agent's work is done in its own region only.
-var ErrMemoryRegion = errors.New("session: memory is kept in region us only, so a session in another region cannot remember")
+var ErrMemoryRegion = errors.New(`memory is available only in the region "us"`)
 
 // ErrMemoryFailed is a memory store that failed to do what it was asked, such as a vendor
 // answering 429. Asking again later may succeed.

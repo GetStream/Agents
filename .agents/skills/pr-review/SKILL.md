@@ -101,8 +101,7 @@ branches, stashes, or discards changes. Do not do its steps by hand.
 All reads, searches, and tests for this review run in the printed directory. Say which path you
 used.
 
-Set up only what the tests you run need: `uv sync` in the Python package under test, `npm install`
-in `sdks/js` or `dashboard`. Go needs nothing.
+Go needs no workspace setup.
 
 Leave the worktree in place when you finish. Reuse that path on the next review of the same number. Remove it only if the user asks.
 
@@ -148,7 +147,7 @@ misleads a reader, `Nit:`. A passing test suite does not clear an untested branc
 
 For performance, compare the new path with the code it replaces. Flag a query, request, or lock that now runs once per item in a loop, a chatty call moved onto a hot path, or an unbounded read where the old code was bounded. Name the loop and the call inside it. Do not flag a single extra query with no multiplier.
 
-Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.md` for Go, `AGENTS.md` for Python (`uv`, never `python -m`, no mocks). Do not run integration tests unless the finding depends on them.
+Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.md` for Go. Do not run integration tests unless the finding depends on them.
 
 ## Repo checks
 
@@ -160,10 +159,10 @@ Before judging a change, read the skill for the area it touches: the `go` skill
 - **Generated files.** A change to a Huma operation must ship a regenerated
   `acceleration/api/openapi.yaml` and regenerated clients. Do not review those files or another
   SDK's generated models line by line. When the diff touches `acceleration/internal/api/`,
-  `acceleration/api/`, `plugins/stream/`, or one of `sdks/go/`, `sdks/js/`, `sdks/dotnet/`,
-  `sdks/php/`, `sdks/rust/`, `sdks/ruby/`, `sdks/kotlin/`, `sdks/dart/`, run
+  `acceleration/api/`, or one of `sdks/go/`, `sdks/dotnet/`,
+  `sdks/ruby/`, `sdks/dart/`, run
   `"$SKILL/scripts/generated.sh" <review-dir> <baseRefName>`.
-  It checks `openapi.yaml` and the generated code of every SDK that CI checks, except Swift, at the
+  It checks `openapi.yaml` and the generated code of every SDK that CI checks, at the
   head and at the merge base. It needs Docker and fails without it. It still exits 1 only for
   drift that the PR introduces. Drift it reports as inherited from the base is not
   a finding. Leave the posture integration test to CI. An operation added to
@@ -222,8 +221,8 @@ diff.
 models inside the loop over policies, one query per policy where the old code ran one join. Not run:
 no fixture with more than one policy.
 
-**Question:** `sdks/js/src/generated/api.ts` changed, but `generated.sh` was not run (`npm ci`
-failed offline). Running it settles whether the client matches the spec.
+**Question:** `sdks/rust/src/types.rs` changed, but `generated.sh` was not run (Docker was
+not running). Running it settles whether the client matches the spec.
 
 **Nit:** `acceleration/internal/api/policies.go:140`: `p2` holds the organization policy;
 `orgPolicy` says so.

@@ -33,6 +33,7 @@ TABLE agent_configs
     keyterms jsonb NOT NULL DEFAULT '[]'::jsonb
     knowledge_namespace text NOT NULL DEFAULT ''::text
     left_out_connectors jsonb NOT NULL DEFAULT '[]'::jsonb
+    limits jsonb
     llm text NOT NULL DEFAULT ''::text
     llm_fallbacks jsonb
     mode text NOT NULL DEFAULT 'voice'::text
@@ -685,6 +686,19 @@ TABLE connector_oauth_clients
     CONSTRAINT connector_oauth_clients_signing_secret CHECK ((((signing_secret_sealed = '\x'::bytea) AND (signing_kek_version = 0)) OR ((signing_secret_sealed <> '\x'::bytea) AND (signing_kek_version >= 1))))
     CONSTRAINT connector_oauth_clients_signing_secret_app CHECK (((signing_secret_sealed = '\x'::bytea) OR (provider_app_id <> ''::text)))
     CREATE UNIQUE INDEX connector_oauth_clients_provider_app ON public.connector_oauth_clients USING btree (connector_id, provider_app_id) WHERE (provider_app_id <> ''::text)
+
+TABLE connector_scope_subsets
+    connector_id text NOT NULL
+    created_at timestamp with time zone NOT NULL DEFAULT now()
+    customer_id text NOT NULL
+    scopes jsonb NOT NULL
+    updated_at timestamp with time zone NOT NULL DEFAULT now()
+    CONSTRAINT connector_scope_subsets_pkey PRIMARY KEY (customer_id, connector_id)
+    CONSTRAINT connector_scope_subsets_scopes_check CHECK (
+CASE
+    WHEN (jsonb_typeof(scopes) = 'array'::text) THEN (jsonb_array_length(scopes) > 0)
+    ELSE false
+END)
 
 TABLE connector_tool_pins
     connected_at timestamp with time zone

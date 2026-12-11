@@ -108,6 +108,10 @@ func NewSessionSpec(
 	spec.MaxTokens = schema.Override(spec.MaxTokens, request.MaxTokens)
 	spec.ToolTimeoutMs = schema.Override(spec.ToolTimeoutMs, request.ToolTimeoutMs)
 	spec.MaxToolRounds = schema.Override(spec.MaxToolRounds, request.MaxToolRounds)
+	if request.MaxDurationSeconds != nil {
+		v := *request.MaxDurationSeconds
+		spec.Limits.MaxDurationSeconds = &v
+	}
 	spec.Backchannel = schema.Override(spec.Backchannel, request.Backchannel)
 	spec.MinConfidence = schema.Override(spec.MinConfidence, request.MinConfidence)
 
@@ -237,7 +241,7 @@ func ToHarnessTool(tool payload.SessionTool) harness.Tool {
 	if tool.Executor != nil && *tool.Executor == payload.SessionToolExecutorClient {
 		declared.Client = true
 	}
-	if approval := tool.Approval; approval != nil && approval.Title != "" {
+	if approval := tool.Approval; approval != nil {
 		declared.Approval = &harness.ToolApproval{
 			Title: approval.Title, Message: schema.Value(approval.Message), ReasonArgument: schema.Value(approval.ReasonArgument),
 			AllowTitle: schema.Value(approval.AllowTitle), DeclineTitle: schema.Value(approval.DeclineTitle),

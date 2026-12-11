@@ -19,6 +19,7 @@ import (
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -40,25 +41,14 @@ const proxyBase = "api_base"
 // API reads a body with unless it raises its own. A choice, not a provider limit.
 const maxProxyBody = 1 << 20
 
-// routerHeaders are every header the router reads (or previously read) to authenticate and name
-// the caller. They belong to the router, never to a third-party provider, so none is forwarded.
-// Keep legacy header names here so gateways or older clients still sending them never leak them
-// to external providers. The region of the gateway the request reached first (edgeRegionHeader)
-// is the router's as well.
+// routerHeaders are the non-Stream headers the router reads (or previously read) to authenticate
+// and name the caller. Any X-Stream-* or Stream-* header is also stripped dynamically by prefix in
+// forwardedHeader, so none of the router's headers are ever forwarded to third-party providers.
 var routerHeaders = []string{
 	"Authorization",
-	auth.HookAppHeader,
-	"X-Stream-Server-Token",
-	"X-Stream-Server-Token-Key",
 	"X-Api-Key",
-	"Stream-Auth-Type",
-	"X-Stream-User-Id",
-	"X-Stream-User-Email",
 	"X-Customer-Id",
-	"X-Stream-Organization-Id",
-	"X-Stream-App-Id",
 	"Sec-WebSocket-Protocol",
-	edgeRegionHeader,
 }
 
 // plainHeaders are the caller's headers a direct call may forward and still have its error
@@ -109,12 +99,13 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	if connection.Status != store.ConnectionConnected {
 		// 409: the request conflicts with the state of the resource (RFC 9110 section 15.5.10).
-		writeError(w, conflict(fmt.Sprintf("the connection is %s: connect it before calling the provider", connection.Status)))
+		writeError(w, conflict(fmt.Sprintf("the connection with ID %q has the status %q: connect it first",
+			quote.Value(connection.ID), connection.Status)))
 		return
 	}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {
-		writeError(w, invalidRequest(fmt.Sprintf("auth_scheme %q is not one this deployment has", connection.AuthScheme)))
+		writeError(w, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme)))
 		return
 	}
 	manifest, err := s.connectionManifest(ctx, connection, connection.DefinitionRevision)
@@ -124,7 +115,7 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	base, found := manifest.Endpoints[proxyBase]
 	if !found {
-		writeError(w, invalidRequest(fmt.Sprintf("connector %q has no %s endpoint, so it takes no direct calls", connection.ConnectorID, proxyBase)))
+		writeError(w, invalidRequest(fmt.Sprintf("the connector with ID %q has no %s endpoint for direct calls", connection.ConnectorID, proxyBase)))
 		return
 	}
 	target, err := proxyTarget(base, proxiedPath(r), r.URL.RawQuery)
@@ -134,11 +125,11 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxProxyBody))
 	if maxed := (*http.MaxBytesError)(nil); errors.As(err, &maxed) {
-		writeError(w, payloadTooLarge(fmt.Sprintf("the body is over %d bytes", maxProxyBody)))
+		writeError(w, payloadTooLarge(fmt.Sprintf("the body is larger than %d bytes", maxProxyBody)))
 		return
 	}
 	if err != nil {
-		writeError(w, invalidRequest("the body could not be read"))
+		writeError(w, invalidRequest("the router cannot read the body"))
 		return
 	}
 	limit := manifest.RateLimitKey(connection.CustomerID, coreConnection(connection))
@@ -148,13 +139,13 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 	blocked, over := s.connectorLimiter.Admit(ctx, limit, calls, s.proxyCallsPerMinute, proxyCallWindow)
 	if blocked > 0 {
 		w.Header().Set("Retry-After", waitSeconds(blocked))
-		writeError(w, rateLimited(fmt.Sprintf("the provider asked to wait: retry after %s", waitSeconds(blocked)+"s")))
+		writeError(w, rateLimited(fmt.Sprintf("the provider asked the router to wait: try again after %s seconds", waitSeconds(blocked))))
 		return
 	}
 	if over > 0 {
 		w.Header().Set("Retry-After", waitSeconds(over))
-		writeError(w, rateLimited(fmt.Sprintf("this app's direct calls to %s are over %d a minute: retry after %ss",
-			connection.ConnectorID, s.proxyCallsPerMinute, waitSeconds(over))))
+		writeError(w, rateLimited(fmt.Sprintf("the direct calls of this app to the connector %q are at the limit of %d per minute: "+
+			"try again after %s seconds", connection.ConnectorID, s.proxyCallsPerMinute, waitSeconds(over))))
 		return
 	}
 	observed, exchange := core.WithExchange(ctx)
@@ -173,7 +164,7 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.auditProxyCall(ctx, connection, target.Host, nil, latency)
 		s.logger.Info("a direct call did not reach the provider", "connection", connection.ID, "error", err)
-		writeError(w, unavailable("the call did not reach the provider, or its answer did not come back"))
+		writeError(w, unavailable("the router did not get an answer from the provider"))
 		return
 	}
 	defer response.Body.Close()
@@ -350,16 +341,16 @@ func proxyTarget(base, path, query string) (*url.URL, error) {
 		// A segment that does not unescape is refused by url.Parse below.
 		decoded, _ := url.PathUnescape(segment)
 		if decoded == "." || decoded == ".." {
-			return nil, fmt.Errorf("the path %q has a dot segment, which would leave the connector's API", path)
+			return nil, fmt.Errorf("the path %q must not have a dot segment", quote.Value(path))
 		}
 		if strings.ContainsAny(decoded, `/\`) {
-			return nil, fmt.Errorf("the path %q has an escaped slash or a backslash, which a provider could read as a separator", path)
+			return nil, fmt.Errorf("the path %q must not have an escaped slash or a backslash", quote.Value(path))
 		}
 	}
 	// base is a rendered endpoint: an https URL with no query or fragment (core.Manifest.render).
 	target, err := url.Parse(strings.TrimSuffix(base, "/") + "/" + path)
 	if err != nil {
-		return nil, fmt.Errorf("the path %q does not make a URL", path)
+		return nil, fmt.Errorf("the path %q is not a valid URL path", quote.Value(path))
 	}
 	target.RawQuery = withoutRouterParams(query)
 	return target, nil
@@ -407,6 +398,12 @@ func forwardedHeader(from http.Header) http.Header {
 	for _, names := range [][]string{routerHeaders, hopHeaders, forwardingHeaders} {
 		for _, name := range names {
 			header.Del(name)
+		}
+	}
+	for name := range header {
+		lower := strings.ToLower(name)
+		if strings.HasPrefix(lower, "x-stream-") || strings.HasPrefix(lower, "stream-") {
+			delete(header, name)
 		}
 	}
 	return header

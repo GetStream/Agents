@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/pricing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -51,18 +52,21 @@ type Recording struct {
 	// FillerWords keeps the uhs and ums, which the batch models strip by default. It is
 	// what a request for a verbatim transcript amounts to here.
 	FillerWords bool
+	// Smart asks the model to remove disfluencies, resolve spoken self-corrections and
+	// format the transcript for reading. Incompatible with Diarize and Words.
+	Smart bool
 }
 
 // Validate reports whether there is anything to transcribe.
 func (r Recording) Validate() error {
 	if r.URL == "" && len(r.Audio) == 0 {
-		return stack.Wrap(errors.New("stt: a recording needs a url or the audio itself"))
+		return stack.Wrap(errors.New("source must have url or audio"))
 	}
 	if r.URL != "" && len(r.Audio) > 0 {
-		return stack.Wrap(errors.New("stt: a recording is either a url or the audio itself, not both"))
+		return stack.Wrap(errors.New("source must not have both url and audio"))
 	}
 	if len(r.Keyterms) > MaxKeyterms {
-		return stack.Wrap(fmt.Errorf("stt: at most %d keyterms are allowed, got %d", MaxKeyterms, len(r.Keyterms)))
+		return stack.Wrap(fmt.Errorf("keyterms must have %d items or fewer", MaxKeyterms))
 	}
 	return nil
 }
@@ -137,7 +141,7 @@ func Subtitles(transcription Transcription, format string) (string, error) {
 	case "vtt":
 		return "WEBVTT\n\n" + render(transcription.Words, true), nil
 	default:
-		return "", stack.Wrap(fmt.Errorf("stt: subtitles are srt or vtt, not %q", format))
+		return "", stack.Wrap(fmt.Errorf(`the output format %q does not exist: use "json", "srt" or "vtt"`, quote.Value(format)))
 	}
 }
 
