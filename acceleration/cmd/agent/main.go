@@ -586,9 +586,6 @@ func buildRouters(ctx context.Context, replyHedge, flowHedge time.Duration, floo
 	}
 
 	transcribers := sttrouter.DefaultRegistry()
-	if floor != nil {
-		sttrouter.RegisterAudioFloor(transcribers, floor)
-	}
 	transcriber, err := sttrouter.New(sttrouter.Options{
 		Config:   config[routing.STT],
 		Registry: transcribers,
