@@ -23,7 +23,7 @@ func TestOwnClientSuite(t *testing.T) {
 // Every built-in is read, so a manifest that drops the operator's client or takes it back
 // changes the warning with it. Defect caught: slack warned of nothing while it listed the
 // operator, so an app with no Slack app of its own was never told that Connect would ask for one.
-func (s *OwnClientSuite) TestOnlyTheBuiltInsThatTakeNoOperatorClientNeedTheAppsOwn() {
+func (s *OwnClientSuite) TestOnlyTheBuiltInsWhoseConsentNeedsTheAppsOwnClient() {
 	needing := map[string]bool{"bigquery": true, "gmail": true, "google_calendar": true, "google_docs": true,
 		"google_drive": true, "linear_app": true, "slack": true, "slack_bot": true}
 	files, err := fs.Glob(providers.FS, "*.yaml")
