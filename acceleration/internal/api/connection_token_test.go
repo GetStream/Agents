@@ -186,6 +186,9 @@ func (s *ConnectionTokenSuite) TestASlackGrantIssuedToTheAppsOwnSlackAppIsExport
 func (s *ConnectionTokenSuite) TestASlackGrantIssuedToStreamsSlackAppIsRefused() {
 	id := s.connection(appOwned(s.slackRevisionNine()))
 	s.importGrant(id, "the-access-token", "")
+	stored, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	s.Require().Equal(9, stored.DefinitionRevision, "the connection must read the revision that listed the operator's client")
 
 	status, body := s.serverClient.call(http.MethodPost, tokenPath(id), nil)
 
