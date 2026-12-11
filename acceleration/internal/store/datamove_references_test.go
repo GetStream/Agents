@@ -146,9 +146,9 @@ func (s *DataMoveSuite) nameOf(destination *Store, n namingRow) string {
 func (s *DataMoveSuite) assertNamesNoRow(err error, n namingRow) {
 	s.Require().ErrorIs(err, ErrInvalidImport, n.table)
 	s.Require().ErrorIs(err, ErrNamesNoRow, n.table)
-	s.ErrorContains(err, n.table+`:{`, n.table)
+	s.ErrorContains(err, `in the table "`+n.table+`"`, n.table)
 	s.ErrorContains(err, `"`+n.key()+`":"`+n.id+`"`, n.table)
-	s.ErrorContains(err, "a row names a row that neither the export nor this app holds", n.table)
+	s.ErrorContains(err, "it refers to a row that is not in the export or in this app", n.table)
 	if n.table != "agent_branch_messages" { // whose key names its session
 		s.NotContains(err.Error(), n.named, "the row it names is not named back")
 	}
@@ -457,31 +457,33 @@ var bareColumns = map[string][]string{
 	"agent_configs": {"agents", "calls", "channels_chat", "channels_lines", "connectors", "floor_control", "keyterms",
 		"left_out_connectors", "llm_fallbacks", "resume_history", "sandbox_options", "scheduling", "skills", "tags", "tool_groups",
 		"turn_taking", "video", "visible_tools", "voice", "workflow"},
-	"skills":                 {"config_id", "files"},
-	"connector_definitions":  {"manifest"},
-	"connector_connections":  {"account_id", "cached_tools", "connector_id", "granted_scopes", "inputs", "metadata", "owner_id"},
-	"router_configs":         {"llm", "search", "sts", "stt", "tts"},
-	"sip_trunks":             {"codecs"},
-	"phone_numbers":          {"capabilities", "config_id", "stream_app_pk", "tags", "vendor_id"},
-	"campaigns":              {"calling_hours", "config_id", "sequence", "tags", "usage_categories", "user_id"},
-	"campaign_contacts":      {"call_id", "step_id", "variables", "vendor_call_id"},
-	"campaign_attempts":      {"call_id", "step_id", "vendor_call_id"},
-	"simulations":            {"config_id", "tags"},
-	"simulation_runs":        {"config_id"},
-	"simulation_cases":       {"call_id", "transcript"},
-	"users":                  {"custom"},
-	"scheduled_tasks":        {"channels", "config_id", "conversation_id", "custom", "origin_session_id", "quiet_hours", "session_id", "usage_categories", "user_id"},
-	"scheduled_task_runs":    {"session_id", "texted"},
-	"recordings":             {"result", "stt", "tags", "tts"},
-	"agent_sessions":         {"agent_id", "caller_tools", "config_id", "connector_selections", "conversation_id", "custom", "floor_control", "fork_point", "model_overwrites", "resume_history", "stream_app_pk", "tags", "usage_categories", "user_id"},
-	"agent_session_tools":    {"tools"},
-	"calls":                  {"agent_id", "agent_user_id", "call_id", "campaign_id", "contact_id", "conversation_id", "skills", "stream_app_pk", "tags"},
-	"agent_responses":        {"parent_response_id", "question_response_id"},
-	"agent_response_items":   {"payload", "session_id"},
-	"conversation_documents": {"conversation_id", "owner_user_id", "response_id", "session_id"},
-	"agent_branch_switches":  {"fork_message_id", "target_response_id"},
-	"agent_branch_messages":  {"author_id", "message", "original_message_id", "response_id", "switch_id"},
-	"agent_logs":             {"agent_id", "config_id", "details", "session_id", "source_id", "user_id"},
+	"skills":                {"config_id", "files"},
+	"connector_definitions": {"manifest"},
+	// Read with the customer (ConnectorScopeSubsets.Get), as a connection's connector_id is.
+	"connector_scope_subsets": {"connector_id", "scopes"},
+	"connector_connections":   {"account_id", "cached_tools", "connector_id", "granted_scopes", "inputs", "metadata", "owner_id"},
+	"router_configs":          {"llm", "search", "sts", "stt", "tts"},
+	"sip_trunks":              {"codecs"},
+	"phone_numbers":           {"capabilities", "config_id", "stream_app_pk", "tags", "vendor_id"},
+	"campaigns":               {"calling_hours", "config_id", "sequence", "tags", "usage_categories", "user_id"},
+	"campaign_contacts":       {"call_id", "step_id", "variables", "vendor_call_id"},
+	"campaign_attempts":       {"call_id", "step_id", "vendor_call_id"},
+	"simulations":             {"config_id", "tags"},
+	"simulation_runs":         {"config_id"},
+	"simulation_cases":        {"call_id", "transcript"},
+	"users":                   {"custom"},
+	"scheduled_tasks":         {"channels", "config_id", "conversation_id", "custom", "origin_session_id", "quiet_hours", "session_id", "usage_categories", "user_id"},
+	"scheduled_task_runs":     {"session_id", "texted"},
+	"recordings":              {"result", "stt", "tags", "tts"},
+	"agent_sessions":          {"agent_id", "caller_tools", "config_id", "connector_selections", "conversation_id", "custom", "floor_control", "fork_point", "model_overwrites", "resume_history", "stream_app_pk", "tags", "usage_categories", "user_id"},
+	"agent_session_tools":     {"tools"},
+	"calls":                   {"agent_id", "agent_user_id", "call_id", "campaign_id", "contact_id", "conversation_id", "skills", "stream_app_pk", "tags"},
+	"agent_responses":         {"parent_response_id", "question_response_id"},
+	"agent_response_items":    {"payload", "session_id"},
+	"conversation_documents":  {"conversation_id", "owner_user_id", "response_id", "session_id"},
+	"agent_branch_switches":   {"fork_message_id", "target_response_id"},
+	"agent_branch_messages":   {"author_id", "message", "original_message_id", "response_id", "switch_id"},
+	"agent_logs":              {"agent_id", "config_id", "details", "session_id", "source_id", "user_id"},
 	"requests": {"agent_id", "attributes", "call_id", "meters", "operation_id", "session_id",
 		"source_usage_id", "tags", "turn_id", "usage_categories", "usage_id", "user_id"},
 	"turn_stats_hourly":   {"agent_id"},
@@ -681,7 +683,7 @@ func (s *DataMoveSuite) TestARunOfATaskNotHereIsRefusedByItsKey() {
 
 	s.ErrorIs(err, ErrInvalidImport)
 	s.ErrorIs(err, ErrNamesNoRow)
-	s.EqualError(err, `store: import scheduled_task_runs:{"id":"run"}: a row names a row that neither the export nor this app holds`)
+	s.EqualError(err, `store: the row with the key {"id":"run"} in the table "scheduled_task_runs" cannot be imported: it refers to a row that is not in the export or in this app`)
 }
 
 func (s *DataMoveSuite) TestAUniqueValueIsNotRefusedAsNamingNoRow() {
@@ -693,7 +695,7 @@ func (s *DataMoveSuite) TestAUniqueValueIsNotRefusedAsNamingNoRow() {
 
 	s.Require().ErrorIs(err, ErrInvalidImport)
 	s.NotErrorIs(err, ErrNamesNoRow)
-	s.EqualError(err, "store: import campaign_contacts: a row holds a value, such as a name, that another row here already holds")
+	s.EqualError(err, `store: a row in the table "campaign_contacts" has a value, such as a name, that another row has`)
 }
 
 func (s *DataMoveSuite) TestADeleteOfATrunkWithANumberIsRefused() {
@@ -704,7 +706,7 @@ func (s *DataMoveSuite) TestADeleteOfATrunkWithANumberIsRefused() {
 
 	s.Require().ErrorIs(err, ErrInvalidImport)
 	s.NotErrorIs(err, ErrNamesNoRow)
-	s.EqualError(err, "store: delete sip_trunks: another row here still names this row")
+	s.EqualError(err, `store: a row in the table "sip_trunks" cannot be deleted: another row refers to it`)
 	s.True(isViolation(err, foreignKeyViolation))
 }
 
@@ -712,7 +714,7 @@ func (s *DataMoveSuite) TestADeleteWhoseKeyDoesNotReadIsNotRefusedAsNamed() {
 	err := s.destination.ApplyChanges(s.ctx, "acme", []DataChange{{Table: "phone_numbers", Op: ChangeDelete, Key: []byte(`{"id": "not a number"}`)}})
 
 	s.Require().ErrorIs(err, ErrInvalidImport)
-	s.EqualError(err, "store: import phone_numbers: a row holds a value its column cannot take")
+	s.EqualError(err, `store: a row in the table "phone_numbers" has a value that its column cannot store`)
 }
 
 func (s *DataMoveSuite) TestAnImportOfARowThatNamesAnotherIsTwoQueries() {

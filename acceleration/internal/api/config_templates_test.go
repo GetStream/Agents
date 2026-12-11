@@ -128,13 +128,13 @@ func (s *ConfigsSuite) TestEveryOtherRefusalOfABindingKeepsItsCode() {
 		message string
 	}{
 		"a connection the app does not have": {fixedWhatsApp(missing, orderConfirmation),
-			fmt.Sprintf(`connector binding "whatsapp" names connection %q, and the app has no such connection`, missing)},
+			fmt.Sprintf(`the connection %q of the connector binding "whatsapp" does not exist`, missing)},
 		"a connector that does not exist": {unknown,
-			`connector binding "whatsapp" names connector "no_such_connector", and there is no such connector`},
+			`the connector "no_such_connector" of the connector binding "whatsapp" does not exist`},
 		"a grant the connector leaves out": {sessionMetabase("search", "execute_sql"),
-			`which connector "metabase" leaves out`},
-		"a connection of a user":            {slack, fmt.Sprintf(`%q is a user's: bind it with connection.type session instead`, user)},
-		"a connection to another connector": {otherConnector, `names connector "telnyx", but connection`},
+			`the connector "metabase" does not request the scopes`},
+		"a connection of a user":            {slack, fmt.Sprintf(`the connection %q of the fixed connector binding "inbox" belongs to a user`, user)},
+		"a connection to another connector": {otherConnector, `is for the connector`},
 	} {
 		status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "refused-" + s.utils.uuid(),
 			"connectors": []map[string]any{row.binding}})
@@ -164,8 +164,8 @@ func (s *ConfigsSuite) TestABindingNamingAToolOfAToolGroupSaysItIsATool() {
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", answered.Code)
-	s.Equal(`connector binding "weather_lookup" names connector "weather_lookup", and there is no such connector: `+
-		`"weather_lookup" is a tool of tool group "weather", so grant it under tools, not connectors`, answered.Message)
+	s.Equal(`the connector "weather_lookup" of the connector binding "weather_lookup" does not exist: `+
+		`grant "weather_lookup" in the tool group "weather" under tools`, answered.Message)
 }
 
 // TestABindingNamingNoConnectorSaysWhereAWorkersFunctionGoes: with no tool group naming it, the
@@ -177,8 +177,8 @@ func (s *ConfigsSuite) TestABindingNamingNoConnectorSaysWhereAWorkersFunctionGoe
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", answered.Code)
-	s.Equal(`connector binding "weather_lookup" names connector "weather_lookup", and there is no such connector: `+
-		`a function an SDK or a worker hosts is granted in a tool group under tools, not under connectors`, answered.Message)
+	s.Equal(`the connector "weather_lookup" of the connector binding "weather_lookup" does not exist: `+
+		`grant a function of an SDK or a worker in a tool group under tools`, answered.Message)
 }
 
 // TestAPatchAddingTheBindingReadsTheStoredToolGroups: a patch that sends connectors and no tools
@@ -192,9 +192,9 @@ func (s *ConfigsSuite) TestAPatchAddingTheBindingReadsTheStoredToolGroups() {
 		map[string]any{"name": created.Name, "connectors": []map[string]any{workerToolBinding()}})
 
 	s.Equal(http.StatusBadRequest, patched)
-	s.Contains(byPatch.Message, `"weather_lookup" is a tool of tool group "weather"`)
+	s.Contains(byPatch.Message, `grant "weather_lookup" in the tool group "weather" under tools`)
 	s.Equal(http.StatusBadRequest, updated)
-	s.Contains(byUpdate.Message, `"weather_lookup" is a tool of tool group "weather"`)
+	s.Contains(byUpdate.Message, `grant "weather_lookup" in the tool group "weather" under tools`)
 }
 
 // TestALineWithoutAWABAIsBoundWithoutTemplates is the control for the rule above: a fixed binding
@@ -369,7 +369,7 @@ func (s *ConfigsSuite) TestOneConnectionBoundTwiceWithTemplatesOnOneBindingIsKep
 func (s *ConfigsSuite) TestAnEmptyTemplatesListIsStoredAsNone() {
 	slack := sessionSlack("inbox")
 	slack["templates"] = []map[string]any{}
-	whatsapp := sessionWhatsApp()
+	whatsapp := fixedWhatsApp(s.appWhatsApp("1234567890"))
 	whatsapp["templates"] = []map[string]any{}
 
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{slack, whatsapp}})
@@ -382,15 +382,16 @@ func (s *ConfigsSuite) TestAnEmptyTemplatesListIsStoredAsNone() {
 // TestABindingWithoutTemplatesIsReadAndStoredWithoutThem is the control: the GET body and the row
 // of bindings without templates are the ones bf1565e25 gave, before templates existed.
 func (s *ConfigsSuite) TestABindingWithoutTemplatesIsReadAndStoredWithoutThem() {
-	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionSlack("inbox"), sessionWhatsApp()}})
+	line := s.appWhatsApp("1234567890")
+	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionSlack("inbox"), fixedWhatsApp(line)}})
 
 	read, stored := s.readConnectors(created.Id)
 	s.JSONEq(`[{"name":"inbox","connector_id":"slack","connection":{"type":"session"},"tools":[{"name":"search",`+
 		`"schema_digest":"`+toolDigest+`"}],"required":false},{"name":"whatsapp","connector_id":"whatsapp",`+
-		`"connection":{"type":"session"},"tools":[],"required":false}]`, string(read))
+		`"connection":{"type":"fixed","connection_id":"`+line+`"},"tools":[],"required":false}]`, string(read))
 	s.Equal(`[{"name": "inbox", "tools": [{"name": "search", "schema_digest": "`+toolDigest+`"}], "required": false, `+
 		`"connection": {"type": "session"}, "connector_id": "slack"}, {"name": "whatsapp", "tools": [], "required": false, `+
-		`"connection": {"type": "session"}, "connector_id": "whatsapp"}]`, stored)
+		`"connection": {"type": "fixed", "connection_id": "`+line+`"}, "connector_id": "whatsapp"}]`, stored)
 }
 
 // refusedEverywhere checks that a create, an update and a patch each refuse binding with 400
