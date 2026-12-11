@@ -18,7 +18,7 @@ import (
 
 	"github.com/joho/godotenv"
 
-	"github.com/GetStream/agents-go/stream"
+	"github.com/GetStream/stream-agents-go/stream"
 )
 
 // audio is the realtime STT example's clip, sent a chunk at a time as a call arrives.
