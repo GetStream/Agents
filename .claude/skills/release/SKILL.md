@@ -15,10 +15,11 @@ Python, PHP, Rust, and Ruby SDKs are not released from here: they are released, 
 [GetStream/stream-agents-js](https://github.com/GetStream/stream-agents-js),
 [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python),
 [GetStream/stream-agents-php](https://github.com/GetStream/stream-agents-php),
-[GetStream/stream-agents-rust](https://github.com/GetStream/stream-agents-rust), and
+[GetStream/stream-agents-rust](https://github.com/GetStream/stream-agents-rust),
+[GetStream/stream-agents-go](https://github.com/GetStream/stream-agents-go), and
 [GetStream/stream-agents-ruby](https://github.com/GetStream/stream-agents-ruby).
-Router deploy tags (`accelerate-v*`) and SDK tags (`sdk-dotnet-v*`, `sdk-dart-v*`,
-`sdks/go/v*`) are not releases here and get no CHANGELOG section.
+Router deploy tags (`accelerate-v*`) and SDK tags (`sdk-dotnet-v*`, `sdk-dart-v*`) are not
+releases here and get no CHANGELOG section.
 
 Ask the human before step 4.
 
