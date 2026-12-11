@@ -1043,6 +1043,125 @@ func (s *ConnectionToolsSuite) TestAToolNeedingAScopeTheConnectorNeverListsIsNot
 	s.Contains(string(body), `the connection has no tool with the name \"fail\"`)
 }
 
+// The provider lists fail only once the grant has groups:read, as Slack lists only the tools that
+// a token's scopes allow. A validate that names fail tells the app to start a consent, and after a
+// grant with groups:read the provider lists fail and the validate passes.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesUntilTheGrantHasItsScopesValidatesAsNeedsScopes() {
+	id, connector := s.hiding("chat:write")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	status, validation := s.validateTools(id, "fail")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"groups:read"}, validation.MissingScopes)
+	s.Equal(`the grant of the connection does not have the scopes "groups:read": start a consent that asks for them`,
+		validation.Error)
+	last := s.get(id).LastValidation
+	s.Require().NotNil(last)
+	s.Equal(validationNeedsScopes, string(last.Status))
+	s.Equal(codeScopeRequired, last.Code)
+	s.Equal(validation.Error, last.Error)
+	s.Equal([]string{"echo"}, s.toolNames(id), "a tool the provider hides is not stored")
+
+	grant := s.importedGrant(issuedToken(&s.RouterSuite, s.provider, "chat:write", "groups:read"), "chat:write,groups:read")
+	grant["expected_revision"] = s.get(id).Revision
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", grant, nil))
+	status, validation = s.validateTools(id, "fail")
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.Code)
+	s.Empty(validation.MissingScopes)
+	s.Equal([]string{"echo", "fail"}, s.toolNames(id))
+}
+
+// A connector that is not narrowable asks for its whole scopes.list, so a tool the provider hides
+// whose scopes the grant lacks also answers needs_scopes.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesFromAConnectorWithNoSubsetValidatesAsNeedsScopes() {
+	s.hideFailWithout("channels:read")
+	id := s.scoped("chat:write")
+
+	status, validation := s.validateTools(id, "fail")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"channels:read"}, validation.MissingScopes)
+}
+
+// The grant has groups:read, so a consent cannot help: the tool is refused as any tool that the
+// connection does not offer.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesWhoseScopesTheGrantHasIsNotATool() {
+	id, connector := s.hiding("chat:write,groups:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	s.refusedAsNoTool(id, "fail")
+}
+
+// A name that the connector does not declare can need any scope, so it stays no tool.
+func (s *ConnectionToolsSuite) TestANameTheConnectorDoesNotDeclareIsNotAToolWithASubset() {
+	id, connector := s.hiding("chat:write")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	s.refusedAsNoTool(id, "delete_workspace")
+}
+
+// fail needs groups:read, which the app does not ask for: the answer is the 409 that says to add it,
+// as for a tool the router leaves out.
+func (s *ConnectionToolsSuite) TestAToolTheProviderHidesOutsideTheSubsetIsRefusedWithTheScopesToAdd() {
+	id, connector := s.hiding("chat:write")
+	path := scopesPath(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, path, map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", map[string]any{"tools": []string{"fail"}})
+
+	s.Equal(http.StatusConflict, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal(codeScopeSubsetOutdated, answered.Error.Code)
+	s.Equal(`the tool "fail" needs scopes that the app does not ask for ("groups:read"): add them with PUT `+path,
+		answered.Error.Message)
+}
+
+// A validate of every tool, with a subset, also counts the tools the provider hides: echo lacks
+// chat:write and the hidden fail lacks groups:read.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithASubsetNamesTheScopesOfHiddenTools() {
+	id, connector := s.hiding("channels:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"chat:write", "groups:read"}, validation.MissingScopes)
+	s.Equal(`the grant of the connection does not have the scopes "chat:write", "groups:read": start a consent that asks for them`,
+		validation.Error)
+	s.Equal([]string{"echo"}, s.toolNames(id))
+}
+
+// The control: with no subset, a validate of every tool answers as on base a1e122d20 though the
+// provider hides fail. Base's answer was connected on both connectors.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithNoSubsetIgnoresHiddenToolsAsBefore() {
+	narrowable, _ := s.hiding("chat:write")
+	s.hideFailWithout("channels:read")
+	fixed := s.scoped("chat:write")
+
+	for _, id := range []string{narrowable, fixed} {
+		validation := s.validate(id)
+
+		s.Equal(validationConnected, string(validation.Status))
+		s.Empty(validation.Code)
+		s.Empty(validation.MissingScopes)
+		s.Empty(validation.Error)
+		s.Equal([]string{"echo"}, s.toolNames(id))
+	}
+}
+
 // A failed read of the app's scopes fails the validate. It never lists every tool instead.
 func (s *ConnectionToolsSuite) TestAValidateWhoseSubsetReadFailsFails() {
 	id, _ := s.narrowable("chat:write", "channels:read")
@@ -1359,6 +1478,47 @@ func (s *ConnectionToolsSuite) narrowable(granted, failNeeds string) (string, st
 	return created.ID, id
 }
 
+// hiding is narrowable's connection, granted granted, whose fail needs groups:read. The fake
+// lists fail only to a token with groups:read, and the connection's token has no scope.
+func (s *ConnectionToolsSuite) hiding(granted string) (string, string) {
+	s.hideFailWithout("groups:read")
+	return s.narrowable(granted, "groups:read")
+}
+
+// hideFailWithout has the fake list fail only to a token with scope, until the test ends.
+func (s *ConnectionToolsSuite) hideFailWithout(scope string) {
+	s.provider.ListOnlyWithScope("fail", scope)
+	s.T().Cleanup(func() { s.provider.ListOnlyWithScope("", "") })
+}
+
+// validateTools validates the connection for the tools named.
+func (s *ConnectionToolsSuite) validateTools(id string, names ...string) (int, ConnectionValidation) {
+	var validation ConnectionValidation
+	status := s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+id+"/validate", map[string]any{"tools": names}, &validation)
+	return status, validation
+}
+
+// refusedAsNoTool checks that a validate naming name gets the 400 for a tool the connection does
+// not offer.
+func (s *ConnectionToolsSuite) refusedAsNoTool(id, name string) {
+	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/validate", map[string]any{"tools": []string{name}})
+
+	s.Equal(http.StatusBadRequest, status, string(body))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(body, &answered))
+	s.Equal("invalid_request", answered.Error.Code)
+	s.Equal(`the connection has no tool with the name "`+name+`"`, answered.Error.Message)
+}
+
+// toolNames is the names of the tools GET .../tools lists.
+func (s *ConnectionToolsSuite) toolNames(id string) []string {
+	var names []string
+	for _, tool := range s.tools(id).Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
 func (s *ConnectionToolsSuite) tools(id string) ConnectionTools {
 	var tools ConnectionTools
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/connections/"+id+"/tools", nil, &tools))
@@ -1562,9 +1722,12 @@ func (s *ConnectionToolsSuite) issue() string {
 }
 
 // issuedToken is an access token from provider's client credentials grant (RFC 6749 section
-// 4.4), which its MCP endpoint takes.
-func issuedToken(s *RouterSuite, provider *fakeprovider.Server) string {
+// 4.4), which its MCP endpoint takes, holding scopes at the provider.
+func issuedToken(s *RouterSuite, provider *fakeprovider.Server, scopes ...string) string {
 	form := url.Values{"grant_type": {"client_credentials"}}
+	if len(scopes) > 0 {
+		form.Set("scope", strings.Join(scopes, " "))
+	}
 	request, err := http.NewRequest(http.MethodPost, provider.URL+fakeprovider.PathToken, strings.NewReader(form.Encode()))
 	s.Require().NoError(err)
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
