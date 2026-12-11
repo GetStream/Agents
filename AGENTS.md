@@ -14,9 +14,11 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
 | Android SDK | Not here: [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android) (`io.getstream:stream-agents-android-*`), with its sample apps |
 | Flutter SDK | Not here: [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter) (`stream_agents_core`, `stream_agents_ui`, `stream_agents_voice`), with its sample apps |
-| `sdks/dotnet/`, `sdks/ruby/`, `sdks/rust/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
+| `sdks/dotnet/` | Server-side SDK: agents, dispatch, folder sync and the router. Built and tested in Docker; see the `sdk-dotnet` skill |
 | PHP SDK | Not here: [GetStream/stream-agents-php](https://github.com/GetStream/stream-agents-php) (`getstream/stream-agents` on Packagist) |
-| `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
+| Ruby SDK | Not here: [GetStream/stream-agents-ruby](https://github.com/GetStream/stream-agents-ruby) (`stream-agents` on RubyGems) |
+| Rust SDK | Not here: [GetStream/stream-agents-rust](https://github.com/GetStream/stream-agents-rust) (`stream-agents` on crates.io) |
+| Go SDK | Not here: [GetStream/stream-agents-go](https://github.com/GetStream/stream-agents-go) (`github.com/GetStream/stream-agents-go`) |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
 ## Go

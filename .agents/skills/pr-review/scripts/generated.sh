@@ -14,11 +14,7 @@ docker info >/dev/null
 
 # The generated code of each SDK that CI checks.
 GENERATED=(
-  sdks/go/acceleration/generated.go
   sdks/dotnet/src/GetStream.VisionAgents/Generated
-  sdks/rust/src/types.rs
-  sdks/rust/src/operations.rs
-  sdks/ruby/lib/getstream/vision_agents/generated
 )
 
 # Prints each generated file that is out of step with its source in checkout $1.
@@ -34,13 +30,8 @@ stale() {
   # print progress to stdout, and the caller reads stdout as the list of stale files.
   {
     local REPO=$co
-    (cd "$co/sdks/go" && go generate ./...)
     docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
       mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate
-    docker run --rm -v "$REPO":/repo -v va-rust-cargo:/usr/local/cargo/registry \
-      -v va-rust-rustup:/usr/local/rustup -v va-rust-target:/repo/sdks/rust/target \
-      -w /repo/sdks/rust rust:1 cargo run -q -p generate
-    docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
   } >/dev/null
   git -C "$co" status --porcelain --untracked-files=all -- "${GENERATED[@]}" | cut -c4-
   git -C "$co" restore -- "${GENERATED[@]}"
