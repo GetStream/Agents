@@ -13,8 +13,8 @@ import (
 )
 
 // slack_bot's operator client goes only to the app with its record, and slack lists none, so
-// the users of both sign in with a record of the app's own. Only github offers the operator's
-// client to every app.
+// the users of both sign in with a record of the app's own. github, hubspot and salesforce
+// offer the operator's client to every app.
 func TestOnlyAChannelSignedByTheProviderAppMakesTheOperatorsClientTheAppsOwn(t *testing.T) {
 	manifest := func(id string) core.Manifest {
 		raw, err := fs.ReadFile(providers.FS, id+".yaml")
