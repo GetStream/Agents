@@ -1794,6 +1794,34 @@ tts:
         trains_on_data: unknown
         retention: unspecified
 
+    # Gnani bills both models ₹18/10,000 characters (https://docs.gnani.ai/resources/limits-and-billing).
+    # USD rates use the ECB's 2026-12-09 reference rates: USD 1.0880 and INR 100.6385 per EUR.
+    - provider: gnani
+      model: timbre-v2.5
+      description: "Gnani Timbre v2.5 streams multilingual speech, including Hinglish."
+      region: in
+      endpoint: https://api.vachana.ai
+      languages: [bn, en, gu, hi, hi-en, kn, ml, mr, pa, ta, te]
+      realtime: true
+      tier: low-latency
+      supports: [speed]
+      data_policy:
+        trains_on_data: unknown
+        retention: unspecified
+
+    - provider: gnani
+      model: timbre-v3.0
+      description: "Gnani Timbre v3.0 streams multilingual speech with optional inline audio tags."
+      region: in
+      endpoint: https://api.vachana.ai
+      languages: [bn, en, gu, hi, kn, ml, mr, pa, ta, te]
+      realtime: true
+      tier: low-latency
+      supports: [speed]
+      data_policy:
+        trains_on_data: unknown
+        retention: unspecified
+
     # Simba 3.2, Speechify's streaming-native English model: the fastest to first audio on
     # the Voice Arena's US English board in September 2026. There is no socket - a whole
     # sentence goes up per request and PCM streams back over chunked HTTP. Priced at the

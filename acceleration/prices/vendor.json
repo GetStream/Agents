@@ -163,6 +163,8 @@
     {"modality":"tts","provider":"cartesia","model":"sonic-preview","region":"us","rates":{"characters":{"usd":50,"per":1000000}}},
     {"modality":"tts","provider":"inworld","model":"inworld-tts-2-flash","region":"us","rates":{"characters":{"usd":15,"per":1000000}}},
     {"modality":"tts","provider":"inworld","model":"inworld-tts-2","region":"us","rates":{"characters":{"usd":25,"per":1000000}}},
+    {"modality":"tts","provider":"gnani","model":"timbre-v2.5","region":"in","rates":{"characters":{"usd":0.194597,"per":10000}}},
+    {"modality":"tts","provider":"gnani","model":"timbre-v3.0","region":"in","rates":{"characters":{"usd":0.194597,"per":10000}}},
     {"modality":"tts","provider":"speechify","model":"simba-3.2","region":"us","rates":{"characters":{"usd":10,"per":1000000}}},
     {"modality":"tts","provider":"elevenlabs","model":"eleven_flash_v2_5","region":"us","rates":{"characters":{"usd":40,"per":1000000}}},
     {"modality":"tts","provider":"elevenlabs","model":"eleven_v4_turbo","region":"us","rates":{"characters":{"usd":40,"per":1000000}}},

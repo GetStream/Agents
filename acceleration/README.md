@@ -1761,6 +1761,22 @@ the same `POST /v1/tts` as `fish/s2-pro` with the `model` header changed, and th
 for the `fish` provider. Like every Fish model it synthesises a whole sentence per request,
 so it answers later than the socket voices. `fish/s2-pro` reads a bracket out as words.
 
+### Gnani Timbre
+
+Set `GNANI_API_KEY` and choose the India region (`in`) on the agent or in the TTS
+request's `data_policy.region`. Both Timbre models take one sentence at a time
+(up to 2,048 characters) and stream mono PCM at 24 kHz. Barge-in cancels the active request.
+
+| Target | Default voice | Speed |
+| --- | --- | --- |
+| `gnani/timbre-v2.5` | Nalini | 0.85 to 1.15 |
+| `gnani/timbre-v3.0` | Shivani | 0.8, 1.0 or 1.2 |
+
+Choose a voice from the [catalog for that model](https://docs.gnani.ai/api/TTS/available-voices)
+when opening the session. Open a new session to switch voices.
+The default language is `auto`. Set `languages: ["hi"]` to request Hindi, for example.
+Timbre v2.5 also accepts `hi-en` for Hinglish.
+
 ### A voice described rather than chosen
 
 Every other provider takes a voice id, or one of your own voices written `custom:<name>`,

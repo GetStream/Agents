@@ -12,6 +12,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/elevenlabs"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/fish"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/gemini"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/gnani"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/inworld"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/mock"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/tts/s2pro"
@@ -94,6 +95,27 @@ func DefaultRegistry() *Registry {
 		}
 		return provider, err
 	})
+
+	registry.Register(gnani.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
+		var settings struct {
+			VoiceID string `json:"voice_id"`
+		}
+		if err := spec.Settings(&settings); err != nil {
+			return nil, err
+		}
+		provider, err := gnani.New(gnani.Options{
+			APIKey:   spec.APIKey,
+			BaseURL:  spec.BaseURL,
+			Model:    spec.Model,
+			Voice:    voiceOr(settings.VoiceID, spec.Voice),
+			Language: firstLanguage(spec.LanguageHints),
+			Speed:    spec.TTS.Speed,
+		})
+		if errors.Is(err, gnani.ErrRefused) {
+			return nil, routing.Refused(err)
+		}
+		return provider, err
+	}, routing.OverrideAPIKey, routing.OverrideBaseURL)
 
 	registry.Register(fish.ProviderName, func(spec routing.Spec) (tts.TTS, error) {
 		return fish.New(fish.Options{Model: spec.Model, Voice: spec.Voice, Logger: spec.Logger})
