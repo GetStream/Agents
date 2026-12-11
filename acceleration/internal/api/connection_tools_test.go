@@ -1177,6 +1177,38 @@ func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithNoSubsetIgnoresHidden
 	}
 }
 
+// A hidden tool that needs two scopes, of which the grant has one, names only the missing one.
+func (s *ConnectionToolsSuite) TestAHiddenToolMissingOneOfTwoScopesNamesOnlyTheMissingOne() {
+	s.hideFailWithout("groups:read")
+	id, connector := s.narrowable("chat:write,channels:read", "channels:read, groups:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "channels:read", "groups:read"}}, nil))
+
+	status, validation := s.validateTools(id, "fail")
+
+	s.Equal(http.StatusOK, status)
+	s.Equal(validationNeedsScopes, string(validation.Status))
+	s.Equal(codeScopeRequired, validation.Code)
+	s.Equal([]string{"groups:read"}, validation.MissingScopes)
+	all := s.validate(id)
+	s.Equal(validationNeedsScopes, string(all.Status))
+	s.Equal([]string{"groups:read"}, all.MissingScopes, "validate of every tool")
+}
+
+// A hidden tool with one scope inside the subset and one outside it is left out of a validate of
+// every tool, since a consent cannot ask for the outside scope.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutAHiddenToolHalfOutsideTheSubset() {
+	s.hideFailWithout("groups:read")
+	id, connector := s.narrowable("chat:write", "channels:read, groups:read")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write", "groups:read"}}, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.MissingScopes)
+}
+
 // A failed read of the app's scopes fails the validate. It never lists every tool instead.
 func (s *ConnectionToolsSuite) TestAValidateWhoseSubsetReadFailsFails() {
 	id, _ := s.narrowable("chat:write", "channels:read")
