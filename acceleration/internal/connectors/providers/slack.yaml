@@ -54,7 +54,7 @@ endpoints:
 # Authorization code: [proto]:7-8 (auth: oauth, oauth_mode: confidential).
 schemes: [oauth2_code]
 client:
-  # Slack's MCP server admits only Marketplace and internal apps (https://docs.slack.dev/ai/mcp-server/, opened
+  # Slack's MCP server admits only Marketplace and internal apps ([mcp], opened
   # 2026-12-11). Stream's Slack app is internal, so it installs only in Stream's own workspace and cannot serve another
   # app's users. Connections made on revisions 1 to 9 still refresh with it.
   registration: [customer]

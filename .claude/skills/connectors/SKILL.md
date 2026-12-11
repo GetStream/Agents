@@ -119,7 +119,7 @@ only after its next consent or token save.
 ### Your own Slack app for `slack`
 
 A `slack` consent needs the app's own Slack app. Slack's MCP server admits only Marketplace
-apps and internal apps ([Slack MCP server](https://docs.slack.dev/ai/mcp-server/)). Stream's
+apps and internal apps ([Slack MCP server](https://docs.slack.dev/ai/slack-mcp-server/)). Stream's
 Slack app is internal, so it installs only in Stream's own workspace and cannot serve the
 users of another app. Since revision 10, a consent of an app with no client of its own is
 refused with a 400 `no_oauth_client` until the app puts one (step 2).
