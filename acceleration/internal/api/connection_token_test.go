@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"net/http"
-	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -201,8 +200,7 @@ func (s *ConnectionTokenSuite) slackRevisionNine() string {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)
 	id := "slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	file := regexp.MustCompile(`(?m)^revision: \d+$`).ReplaceAllString(string(raw), "revision: 9")
-	file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllString(file, "registration: [operator, customer]")
+	file := slackAtRevision(string(raw), 9, "[operator, customer]")
 	file = strings.Replace(file, "\nid: slack\n", "\nid: "+id+"\n", 1)
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
 	return id

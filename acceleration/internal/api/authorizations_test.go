@@ -1391,10 +1391,7 @@ func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWi
 // every resolve refreshes. A registration other than "" replaces the file's client.registration,
 // which lets a test seed the revision that listed the operator.
 func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
-	file := regexp.MustCompile(`(?m)^revision: \d+$`).ReplaceAllString(s.slackFileAtFake(id), fmt.Sprintf("revision: %d", revision))
-	if registration != "" {
-		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllString(file, "registration: "+registration)
-	}
+	file := slackAtRevision(s.slackFileAtFake(id), revision, registration)
 	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
 	file = strings.Replace(file, "\nrefresh:\n", "\nrefresh:\n  margin: 24h\n", 1)
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
@@ -2295,6 +2292,16 @@ func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
 		fstest.MapFS{id + ".yaml": {Data: []byte(s.slackFileAtFake(id))}}))
 	return id
+}
+
+// slackAtRevision returns a slack.yaml file as the given revision. A registration other than ""
+// replaces its client.registration, which lets a test seed a revision that listed the operator.
+func slackAtRevision(file string, revision int, registration string) string {
+	file = regexp.MustCompile(`(?m)^revision: \d+$`).ReplaceAllString(file, fmt.Sprintf("revision: %d", revision))
+	if registration != "" {
+		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllString(file, "registration: "+registration)
+	}
+	return file
 }
 
 // slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake

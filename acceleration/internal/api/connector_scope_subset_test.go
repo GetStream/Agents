@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -360,7 +359,7 @@ func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narro
 	s.Require().True(found)
 	file = head + "\n# [proto]:3-5\n" + tail
 	file = strings.Replace(file, "\nid: slack\n", "\nid: "+id+"\n", 1)
-	file = regexp.MustCompile(`\nrevision: \d+\n`).ReplaceAllString(file, fmt.Sprintf("\nrevision: %d\n", revision))
+	file = slackAtRevision(file, revision, "")
 	if !narrowable {
 		file = strings.Replace(file, "  narrowable: true\n", "", 1)
 	}
