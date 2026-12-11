@@ -420,11 +420,13 @@ func (s *Server) markRevoked(ctx context.Context, connections []store.ConnectorC
 // is the one a consent would use: the client's, else the manifest's (preregisteredMethod in
 // oauth2code/client.go).
 func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) error {
-	if !slices.Contains(manifest.Client.Registration, core.ClientCustomer) {
+	// Only oauth2_code reads a client (ConnectorClients). Without it, the record is only a
+	// provider app, so a connector that gets no provider app's events has nothing to store.
+	if !slices.Contains(manifest.Client.Registration, core.ClientCustomer) ||
+		(!slices.Contains(manifest.Schemes, oauth2code.Name) && !manifest.ReadsProviderAppEvents()) {
 		return stack.Wrap(fmt.Errorf("the connector with ID %q does not accept your own OAuth client", quote.Value(manifest.ID)))
 	}
-	// Only oauth2_code reads a client (ConnectorClients). A connector without it keeps only its
-	// provider app, and without the signing secret its events route answers 404.
+	// The events route answers 404 for a provider app without its signing secret.
 	if !slices.Contains(manifest.Schemes, oauth2code.Name) {
 		unused := fmt.Sprintf("the connector with ID %q takes no OAuth client: send only provider_app_id and signing_secret",
 			quote.Value(manifest.ID))
