@@ -157,12 +157,10 @@ Before judging a change, read the skill for the area it touches: the `go` skill
 `sdk` and the `sdk-<lang>` skill for an SDK.
 
 - **Generated files.** A change to a Huma operation must ship a regenerated
-  `acceleration/api/openapi.yaml` and regenerated clients. Do not review those files or another
-  SDK's generated models line by line. When the diff touches `acceleration/internal/api/`,
-  `acceleration/api/`, or `sdks/dotnet/`, run
+  `acceleration/api/openapi.yaml`. Do not review that file line by line. When the diff touches
+  `acceleration/internal/api/` or `acceleration/api/`, run
   `"$SKILL/scripts/generated.sh" <review-dir> <baseRefName>`.
-  It checks `openapi.yaml` and the generated code of every SDK that CI checks, at the
-  head and at the merge base. It needs Docker and fails without it. It still exits 1 only for
+  It checks `openapi.yaml` at the head and at the merge base. It still exits 1 only for
   drift that the PR introduces. Drift it reports as inherited from the base is not
   a finding. Leave the posture integration test to CI. An operation added to
   `acceleration/api/legacy.yaml` is a finding.
