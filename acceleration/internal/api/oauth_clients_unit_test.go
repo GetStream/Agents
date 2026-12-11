@@ -58,3 +58,26 @@ func TestAConnectorThatReadsAClientOrAProviderAppsEventsStillTakesAPut(t *testin
 	require.NoError(t, checkOAuthClient(manifest("linq"), ConnectorOAuthClientRequest{ProviderAppID: "app", SigningSecret: "secret"}))
 	require.NoError(t, checkOAuthClient(manifest("github"), ConnectorOAuthClientRequest{ClientID: "client", ClientSecret: "secret"}))
 }
+
+// Each missing field is refused with a text that names that field, not the other one.
+func TestAMissingProviderAppFieldIsNamedByItsOwnRefusal(t *testing.T) {
+	raw, err := fs.ReadFile(providers.FS, "linq.yaml")
+	require.NoError(t, err)
+	manifest, err := core.ParseManifest(raw)
+	require.NoError(t, err)
+
+	for _, missing := range []string{"provider_app_id", "signing_secret"} {
+		sent := ConnectorOAuthClientRequest{ProviderAppID: "app", SigningSecret: "secret"}
+		if missing == "provider_app_id" {
+			sent.ProviderAppID = ""
+		} else {
+			sent.SigningSecret = ""
+		}
+
+		failure, ok := errors.AsType[APIError](checkOAuthClient(manifest, sent))
+
+		require.True(t, ok, missing)
+		require.Equal(t, map[string]string{missing: `the connector with ID "linq" gets no events without ` + missing +
+			`: send provider_app_id and signing_secret`}, failure.ExceptionFields(), missing)
+	}
+}

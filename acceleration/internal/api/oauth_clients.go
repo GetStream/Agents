@@ -438,17 +438,22 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 		for _, sentField := range []struct {
 			name    string
 			refused bool
-			message string
+			missing bool
 		}{
-			{"client_id", sent.ClientID != "", unused},
-			{"client_secret", sent.ClientSecret != "", unused},
-			{"auth_method", sent.AuthMethod != "", unused},
-			{"provider_app_id", sent.ProviderAppID == "", noEventsWithout("provider_app_id")},
-			{"signing_secret", sent.SigningSecret == "", noEventsWithout("signing_secret")},
+			{"client_id", sent.ClientID != "", false},
+			{"client_secret", sent.ClientSecret != "", false},
+			{"auth_method", sent.AuthMethod != "", false},
+			{"provider_app_id", sent.ProviderAppID == "", true},
+			{"signing_secret", sent.SigningSecret == "", true},
 		} {
-			if sentField.refused {
-				errs = append(errs, field.Error{Field: "body." + sentField.name, Message: sentField.message})
+			if !sentField.refused {
+				continue
 			}
+			message := unused
+			if sentField.missing {
+				message = noEventsWithout(sentField.name)
+			}
+			errs = append(errs, field.Error{Field: "body." + sentField.name, Message: message})
 		}
 		if len(errs) > 0 {
 			return validationError(errs)
