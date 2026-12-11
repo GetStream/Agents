@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -509,11 +510,33 @@ func (s *OAuthClientDataKeysSuite) nameDataKeyVersion(version int) {
 // useProviderApp is what the events route does with a provider app whose request verified: it
 // opens the signing secret, then seals it again.
 func (s *OAuthClientDataKeysSuite) useProviderApp(sealer *auth.Sealer, dataKeys *appkeys.Keys, connectorID, providerAppID string) (store.ConnectorOAuthClient, string, error) {
-	record, secret, err := ProviderApp(s.T().Context(), s.db, sealer, dataKeys, connectorID, providerAppID)
+	record, secret, err := openProviderApp(s.T().Context(), s.db, sealer, dataKeys, connectorID, providerAppID)
 	if err == nil {
 		resealSigningSecret(s.T().Context(), s.db, sealer, dataKeys, record, secret)
 	}
 	return record, secret, err
+}
+
+// openProviderApp is the one record that names a provider app, with its signing secret opened, as the events route
+// reads it when one app holds the id. No record is store.ErrNoConnectorOAuthClient.
+func openProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
+	connectorID, providerAppID string) (store.ConnectorOAuthClient, string, error) {
+	found, err := records.ConnectorOAuthClients.SelectByProviderApp(ctx, connectorID, providerAppID, 2)
+	if err != nil {
+		return store.ConnectorOAuthClient{}, "", err
+	}
+	switch len(found) {
+	case 0:
+		return store.ConnectorOAuthClient{}, "", fmt.Errorf("%w: provider app %s of %s", store.ErrNoConnectorOAuthClient, providerAppID, connectorID)
+	case 1:
+	default:
+		return store.ConnectorOAuthClient{}, "", fmt.Errorf("%d apps name provider app %s of %s", len(found), providerAppID, connectorID)
+	}
+	secret, err := openSigningSecret(ctx, secrets, dataKeys, found[0])
+	if err != nil {
+		return store.ConnectorOAuthClient{}, "", err
+	}
+	return found[0], secret, nil
 }
 
 // eventsServer is a router whose events route verifies with dataKeys.

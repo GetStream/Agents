@@ -147,7 +147,7 @@ func (s *ConnectorProviderAppsSuite) TestConnectingSlackCreatesOneAppNamedForThe
 		"slack_bot.yaml's channel.subscriptions")
 	s.Equal(1, app.Updates, "created without the URL, then updated with it")
 
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app.AppID)
+	record, signing, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app.AppID)
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID, "the app's events reach this customer")
 	s.Equal(app.SigningSecret, signing)
@@ -468,7 +468,7 @@ func (s *ConnectorProviderAppsSuite) TestStaffMakeStreamsOwnAppOneCustomersProvi
 
 	s.Equal(ConnectorClientRegistrationMethod(core.ClientOperator), set.Registration)
 	s.Equal(s.environment["SLACK_BOT_MCP_APP_ID"], set.ProviderAppID)
-	record, signing, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", set.ProviderAppID)
+	record, signing, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", set.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(s.customerID(), record.CustomerID)
 	s.Equal(s.environment["SLACK_BOT_MCP_SIGNING_SECRET"], signing)

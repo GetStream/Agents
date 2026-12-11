@@ -166,20 +166,25 @@ func (s *Server) receiveConnectorEvent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, errNoConnectorEvents)
 		return
 	}
-	s.receiveEvent(w, r, body, manifest, secret, store.ConnectorOAuthClient{})
+	s.receiveEvent(w, r, body, manifest, secret)
 }
 
 // receiveProviderAppEvent is the inbound handler for the events of one customer's provider
-// app (T38), verified with that app's own signing secret, which api.ProviderApp opens. A
-// request signed with another app's secret fails the verifier, so a customer's events act only
-// on that customer's connections and threads.
+// app (T38), verified with that app's own signing secret. Several apps may name one provider
+// app id, so the request is tried against the record of each, and it is acted on for the one
+// app whose secret verifies it. A request signed with another app's secret fails the verifier,
+// so a customer's events act only on that customer's connections and threads.
 //
 //	read the body, at most maxConnectorEventBytes   413 past it
-//	the provider app's record and signing secret    404 errNoConnectorEvents
-//	the customer's latest definition, whose channel
-//	  reads a provider app's events                 404 errNoConnectorEvents
-//	verify with the app's secret                    401, nothing changed
-//	then receiveEvent's steps, for the app's customer alone
+//	the records naming the provider app             404 errNoConnectorEvents when none
+//	for each record, oldest first:
+//	  open its signing secret                       500 on a failure, and stop
+//	  the customer's latest definition, whose channel
+//	    reads a provider app's events               the record is skipped when not
+//	  verify with the app's secret
+//	one app verified                                actOnEvent's steps, for that app's customer alone
+//	several apps verified                           401, nothing changed, a warning
+//	none verified                                   401, or 404 errNoConnectorEvents when no record got to verify
 func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request) {
 	body, ok := readConnectorEvent(w, r)
 	if !ok {
@@ -190,35 +195,71 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, secret, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
-	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
+	apps, err := s.providerAppRecords(r.Context(), connectorID, appID)
+	if err != nil {
+		writeFailure(w, r, err)
+		return
+	}
+	if len(apps) == 0 {
 		s.logger.Info("dropped a provider app's event: no customer holds the provider app with a signing secret",
 			"connector", connectorID, "provider_app", appID)
 		writeError(w, errNoConnectorEvents)
 		return
 	}
-	if err != nil {
-		writeFailure(w, r, err)
-		return
+	var verified []verifiedEvent
+	var unverified error
+	refused := false
+	for _, app := range apps {
+		secret, err := openSigningSecret(r.Context(), s.connectorSecrets, s.connectorDataKeys, app)
+		if err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+		definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue
+		}
+		if err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+		manifest := definition.Manifest
+		if !manifest.ReadsProviderAppEvents() {
+			s.logger.Info("dropped a provider app's event: the connector reads no provider app's events",
+				"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
+			refused = true
+			continue
+		}
+		verifier, registered := s.eventVerifier(manifest)
+		if !registered {
+			refused = true
+			continue
+		}
+		event, err := verifier.Verify(r, body, manifest, []byte(secret))
+		if err != nil {
+			unverified = err
+			continue
+		}
+		verified = append(verified, verifiedEvent{app: app, manifest: manifest, secret: []byte(secret), event: event})
 	}
-	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
-	if errors.Is(err, store.ErrNoConnectorDefinition) {
+	switch {
+	case len(verified) == 1:
+		s.actOnEvent(w, r, body, verified[0])
+	case len(verified) > 1:
+		// Two apps that saved the same secret, or the same public key, cannot be told apart, so
+		// neither gets an event that may be the other's.
+		s.logger.Warn("refused a provider app's event that the secrets of several apps verify",
+			"connector", connectorID, "provider_app", appID, "apps", len(verified))
+		countEvent(connectorID, eventRefused)
+		writeError(w, errUnsigned)
+	case unverified != nil:
+		s.refuseUnverified(w, connectorID, unverified)
+	case refused:
+		countEvent(connectorID, eventRefused)
 		writeError(w, errNoConnectorEvents)
-		return
-	}
-	if err != nil {
-		writeFailure(w, r, err)
-		return
-	}
-	manifest := definition.Manifest
-	if !manifest.ReadsProviderAppEvents() {
-		s.logger.Info("dropped a provider app's event: the connector reads no provider app's events",
-			"connector", connectorID, "provider_app", appID, "app_id", app.CustomerID)
-		countEvent(manifest.ID, eventRefused)
+	default:
 		writeError(w, errNoConnectorEvents)
-		return
 	}
-	s.receiveEvent(w, r, body, manifest, []byte(secret), app)
 }
 
 // answerProviderAppHandshake is the GET a provider checks a provider app's events URL with
@@ -228,42 +269,56 @@ func (s *Server) receiveProviderAppEvent(w http.ResponseWriter, r *http.Request)
 // delivery is still verified with the app's own secret. Every other GET here, and every GET
 // with connectors off, is answered as the route answered before it served one.
 //
-//	the provider app's record                          405, as for any method not served
-//	the customer's latest definition, with a handshake 405, as for any method not served
-//	the query agrees (core.ChannelRule.AnswerHandshake) 404 errHandshakeRefused
-//	                                                   200 text/plain, the challenge
+//	for each record naming the provider app:
+//	  open its signing secret                          500 on a failure, and stop
+//	  the customer's latest definition, with a handshake
+//	  the query agrees (core.ChannelRule.AnswerHandshake)
+//	no record's definition declares a handshake        405, as for any method not served
+//	no record agrees, or several do                    404 errHandshakeRefused
+//	one record agrees                                  200 text/plain, the challenge
 func (s *Server) answerProviderAppHandshake(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.connectorResolver == nil || s.connectorSecrets == nil {
 		methodNotAllowed(w, r)
 		return
 	}
 	connectorID, appID := r.PathValue("connector_id"), r.PathValue("provider_app_id")
-	app, _, err := ProviderApp(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, connectorID, appID)
-	if errors.Is(err, store.ErrNoConnectorOAuthClient) {
-		methodNotAllowed(w, r)
-		return
-	}
+	apps, err := s.providerAppRecords(r.Context(), connectorID, appID)
 	if err != nil {
 		writeFailure(w, r, err)
 		return
 	}
-	definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
-	if errors.Is(err, store.ErrNoConnectorDefinition) {
+	declared, agreed := false, 0
+	var challenge string
+	for _, app := range apps {
+		// The secret is not used here. It is opened as on the events route, so a record whose
+		// events cannot be verified does not get its URL confirmed either.
+		if _, err := openSigningSecret(r.Context(), s.connectorSecrets, s.connectorDataKeys, app); err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+		definition, err := s.store.ConnectorDefinitions.Latest(r.Context(), app.CustomerID, connectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue
+		}
+		if err != nil {
+			writeFailure(w, r, err)
+			return
+		}
+		channel := definition.Manifest.Channel
+		if channel == nil || channel.Handshake == "" {
+			continue
+		}
+		declared = true
+		if answer, ok := channel.AnswerHandshake(r.URL.Query(), app.ProviderAppID); ok {
+			challenge, agreed = answer, agreed+1
+		}
+	}
+	if !declared {
 		methodNotAllowed(w, r)
 		return
 	}
-	if err != nil {
-		writeFailure(w, r, err)
-		return
-	}
-	channel := definition.Manifest.Channel
-	if channel == nil || channel.Handshake == "" {
-		methodNotAllowed(w, r)
-		return
-	}
-	challenge, agreed := channel.AnswerHandshake(r.URL.Query(), app.ProviderAppID)
-	if !agreed {
-		s.logger.Info("refused a provider app's handshake", "connector", connectorID)
+	if agreed != 1 {
+		s.logger.Info("refused a provider app's handshake", "connector", connectorID, "agreed", agreed)
 		writeError(w, errHandshakeRefused)
 		return
 	}
@@ -296,13 +351,60 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 	return body, true
 }
 
-// receiveEvent verifies one event with secret and acts on it: the steps both routes share.
-// app is the provider app the route named, or the zero record on a connector's route, where a
-// signal acts on every customer's connections of the account, since the operator's app serves
-// them all.
+// receiveEvent verifies one event on a connector's route with the operator's secret and acts
+// on it.
 //
 //	the manifest's verifier                         404 errNoConnectorEvents when not registered
 //	verify                                          401, nothing changed
+//	then actOnEvent's steps, for every customer
+func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byte, manifest core.Manifest, secret []byte) {
+	verifier, registered := s.eventVerifier(manifest)
+	if !registered {
+		countEvent(manifest.ID, eventRefused)
+		writeError(w, errNoConnectorEvents)
+		return
+	}
+	event, err := verifier.Verify(r, body, manifest, secret)
+	if err != nil {
+		s.refuseUnverified(w, manifest.ID, err)
+		return
+	}
+	s.actOnEvent(w, r, body, verifiedEvent{manifest: manifest, secret: secret, event: event})
+}
+
+// verifiedEvent is an event a verifier proved the provider sent, with the manifest and the
+// secret it was verified with. app is the provider app whose secret that is, or the zero record
+// on a connector's route.
+type verifiedEvent struct {
+	app      store.ConnectorOAuthClient
+	manifest core.Manifest
+	secret   []byte
+	event    core.VerifiedEvent
+}
+
+// eventVerifier is the verifier the manifest's channel names. It is false when this deployment
+// has none registered under that name.
+func (s *Server) eventVerifier(manifest core.Manifest) (core.Verifier, bool) {
+	verifier, registered := s.connectors.Verifiers[string(manifest.Channel.Verifier.Kind)]
+	if !registered {
+		s.logger.Warn("refused a connector event this deployment cannot verify",
+			"connector", manifest.ID, "verifier", manifest.Channel.Verifier.Kind)
+	}
+	return verifier, registered
+}
+
+// refuseUnverified answers 401 to a request that no secret verified.
+func (s *Server) refuseUnverified(w http.ResponseWriter, connectorID string, err error) {
+	// The reason names no signature or secret (hmacheader.ErrUnsigned, ErrStale).
+	s.logger.Info("refused an unverified connector event", "connector", connectorID, "reason", err.Error())
+	countEvent(connectorID, eventRefused)
+	writeError(w, errUnsigned)
+}
+
+// actOnEvent acts on a verified event: the steps both routes share. app is the provider app the
+// route named, or the zero record on a connector's route, where a signal acts on every
+// customer's connections of the account, since the operator's app serves them all.
+//
 //	a challenge                                     200 text/plain, the challenge
 //	each message the manifest skipped -> a debug line naming the rule
 //	each signal -> the connections of its account -> Resolver.Revoke, with when it ended
@@ -315,25 +417,10 @@ func readConnectorEvent(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 //
 // Each event is counted once, by how it ended (connectorEvents); every return that answers
 // 500 leaves eventFailed.
-func (s *Server) receiveEvent(w http.ResponseWriter, r *http.Request, body []byte, manifest core.Manifest, secret []byte, app store.ConnectorOAuthClient) {
+func (s *Server) actOnEvent(w http.ResponseWriter, r *http.Request, body []byte, verified verifiedEvent) {
+	app, manifest, secret, event := verified.app, verified.manifest, verified.secret, verified.event
 	outcome := eventFailed
 	defer func() { countEvent(manifest.ID, outcome) }()
-	verifier, registered := s.connectors.Verifiers[string(manifest.Channel.Verifier.Kind)]
-	if !registered {
-		s.logger.Warn("refused a connector event this deployment cannot verify",
-			"connector", manifest.ID, "verifier", manifest.Channel.Verifier.Kind)
-		outcome = eventRefused
-		writeError(w, errNoConnectorEvents)
-		return
-	}
-	event, err := verifier.Verify(r, body, manifest, secret)
-	if err != nil {
-		// The reason names no signature or secret (hmacheader.ErrUnsigned, ErrStale).
-		s.logger.Info("refused an unverified connector event", "connector", manifest.ID, "reason", err.Error())
-		outcome = eventRefused
-		writeError(w, errUnsigned)
-		return
-	}
 	if app.ProviderAppID != "" {
 		resealSigningSecret(r.Context(), s.store, s.connectorSecrets, s.connectorDataKeys, app, string(secret))
 	}

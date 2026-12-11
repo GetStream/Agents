@@ -3,10 +3,12 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
 	"testing/fstest"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 )
@@ -151,6 +153,13 @@ func (s *StoreSuite) managedClient(customerID, connectorID, providerAppID string
 	})
 }
 
+// byProviderApp is SelectByProviderApp with the limit the events route reads.
+func (s *StoreSuite) byProviderApp(connectorID, providerAppID string) []ConnectorOAuthClient {
+	found, err := s.store.ConnectorOAuthClients.SelectByProviderApp(s.ctx, connectorID, providerAppID, 16)
+	s.Require().NoError(err)
+	return found
+}
+
 func (s *StoreSuite) TestAManagedClientKeepsItsProviderAppAndSigningSecret() {
 	put := s.managedClient("acme-app", "acme_chat", "A012ABCD0A0")
 
@@ -245,19 +254,17 @@ func (s *StoreSuite) TestAProviderAppIsFoundOnlyForTheCustomerWhoseAppItIs() {
 	s.managedClient("acme-app", "acme_chat", "A0ACME")
 	s.managedClient("globex-app", "acme_chat", "A0GLOBEX")
 
-	acme, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A0ACME")
-	s.Require().NoError(err)
-	globex, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A0GLOBEX")
-	s.Require().NoError(err)
+	acme := s.byProviderApp("acme_chat", "A0ACME")
+	globex := s.byProviderApp("acme_chat", "A0GLOBEX")
 
-	s.Equal("acme-app", acme.CustomerID)
-	s.Equal([]byte("sealed signing secret of A0ACME"), acme.SigningSecretSealed)
-	s.Equal("globex-app", globex.CustomerID)
-	s.Equal([]byte("sealed signing secret of A0GLOBEX"), globex.SigningSecretSealed)
-	_, err = s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A0INITECH")
-	s.ErrorIs(err, ErrNoConnectorOAuthClient)
-	_, err = s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_other", "A0ACME")
-	s.ErrorIs(err, ErrNoConnectorOAuthClient, "an app id is the connector's")
+	s.Require().Len(acme, 1)
+	s.Equal("acme-app", acme[0].CustomerID)
+	s.Equal([]byte("sealed signing secret of A0ACME"), acme[0].SigningSecretSealed)
+	s.Require().Len(globex, 1)
+	s.Equal("globex-app", globex[0].CustomerID)
+	s.Equal([]byte("sealed signing secret of A0GLOBEX"), globex[0].SigningSecretSealed)
+	s.Empty(s.byProviderApp("acme_chat", "A0INITECH"))
+	s.Empty(s.byProviderApp("acme_other", "A0ACME"), "an app id is the connector's")
 }
 
 func (s *StoreSuite) TestAProviderAppBelongsToOneCustomer() {
@@ -269,9 +276,9 @@ func (s *StoreSuite) TestAProviderAppBelongsToOneCustomer() {
 	})
 
 	s.ErrorIs(err, ErrProviderAppTaken)
-	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
-	s.Require().NoError(err)
-	s.Equal("acme-app", found.CustomerID)
+	found := s.byProviderApp("acme_chat", "A012ABCD0A0")
+	s.Require().Len(found, 1)
+	s.Equal("acme-app", found[0].CustomerID)
 }
 
 // As TestTwoRegistrationsRacingForOneAppAndConnectorStoreOneRecord: a router and a pool per
@@ -313,14 +320,76 @@ func (s *StoreSuite) TestCustomersRacingForOneProviderAppStoreOneRecord() {
 	s.Equal(1, won)
 }
 
+// Once the unique index is gone, several apps may name one provider app. The read returns each
+// one that has a signing secret, oldest first, whatever the order of their app ids.
+func (s *StoreSuite) TestEveryAppThatNamesAProviderAppWithASigningSecretIsReadOldestFirst() {
+	s.withoutTheProviderAppUniqueIndex()
+	for _, customer := range []string{"acme-app", "globex-app", "initech-app"} {
+		s.managedClient(customer, "acme_chat", "A012ABCD0A0")
+	}
+	s.oauthClient("umbrella-app", "acme_chat", func(c *ConnectorOAuthClient) {
+		c.Registration, c.ProviderAppID = core.ClientManaged, "A012ABCD0A0"
+	})
+	s.createdAgo("initech-app", 3*time.Hour)
+	s.createdAgo("acme-app", 2*time.Hour)
+	s.createdAgo("globex-app", time.Hour)
+	s.createdAgo("umbrella-app", 4*time.Hour)
+
+	var customers []string
+	for _, client := range s.byProviderApp("acme_chat", "A012ABCD0A0") {
+		customers = append(customers, client.CustomerID)
+	}
+
+	s.Equal([]string{"initech-app", "acme-app", "globex-app"}, customers, "umbrella-app has no signing secret")
+}
+
+func (s *StoreSuite) TestTheReadByProviderAppStopsAtItsLimit() {
+	s.withoutTheProviderAppUniqueIndex()
+	for _, customer := range []string{"acme-app", "globex-app", "initech-app"} {
+		s.managedClient(customer, "acme_chat", "A012ABCD0A0")
+	}
+	s.createdAgo("globex-app", 3*time.Hour)
+	s.createdAgo("initech-app", 2*time.Hour)
+	s.createdAgo("acme-app", time.Hour)
+
+	found, err := s.store.ConnectorOAuthClients.SelectByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0", 2)
+
+	s.Require().NoError(err)
+	s.Require().Len(found, 2)
+	s.Equal("globex-app", found[0].CustomerID)
+	s.Equal("initech-app", found[1].CustomerID)
+}
+
+// withoutTheProviderAppUniqueIndex drops the index that lets one app hold a provider app id, in
+// this worker's own database, and puts it back when the test ends.
+func (s *StoreSuite) withoutTheProviderAppUniqueIndex() {
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "DROP INDEX connector_oauth_clients_provider_app")
+	s.Require().NoError(err)
+	s.T().Cleanup(func() {
+		ctx := context.WithoutCancel(s.ctx)
+		_, err := s.store.GlobalDB().ExecContext(ctx, "DELETE FROM connector_oauth_clients")
+		s.Require().NoError(err)
+		_, err = s.store.GlobalDB().ExecContext(ctx, "CREATE UNIQUE INDEX connector_oauth_clients_provider_app "+
+			"ON connector_oauth_clients USING btree (connector_id, provider_app_id) WHERE (provider_app_id <> ''::text)")
+		s.Require().NoError(err)
+	})
+}
+
+// createdAgo moves the customer's acme_chat record's created_at into the past.
+func (s *StoreSuite) createdAgo(customerID string, ago time.Duration) {
+	_, err := s.store.GlobalDB().ExecContext(s.ctx, "UPDATE connector_oauth_clients SET created_at = now() - ? * interval '1 second' "+
+		"WHERE customer_id = ? AND connector_id = 'acme_chat'", int(ago.Seconds()), customerID)
+	s.Require().NoError(err)
+}
+
 func (s *StoreSuite) TestOneProviderAppIdAtTwoConnectorsIsTwoApps() {
 	s.managedClient("acme-app", "acme_chat", "A012ABCD0A0")
 
 	s.managedClient("globex-app", "acme_other", "A012ABCD0A0")
 
-	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_other", "A012ABCD0A0")
-	s.Require().NoError(err)
-	s.Equal("globex-app", found.CustomerID)
+	found := s.byProviderApp("acme_other", "A012ABCD0A0")
+	s.Require().Len(found, 1)
+	s.Equal("globex-app", found[0].CustomerID)
 }
 
 func (s *StoreSuite) TestRecordsWithoutAProviderAppDoNotCollide() {
@@ -344,7 +413,7 @@ func (s *StoreSuite) TestARecordKeepsTheStreamAppItWasCreatedIn() {
 	})
 
 	s.Equal(int64(4242), rotated.StreamAppPK, "the put hands back the pin the record has")
-	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
+	found, err := s.store.ConnectorOAuthClients.Get(s.ctx, "acme-app", "acme_chat")
 	s.Require().NoError(err)
 	s.Equal(int64(4242), found.StreamAppPK)
 }
@@ -388,10 +457,10 @@ func (s *StoreSuite) TestAProviderAppWithASigningSecretAndNoClientIDIsStored() {
 		c.SigningSecretSealed, c.SigningKEKVersion = []byte("sealed signing secret"), 1
 	})
 
-	found, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_line", stored.ProviderAppID)
-	s.Require().NoError(err)
-	s.Empty(found.ClientID)
-	s.Equal([]byte("sealed signing secret"), found.SigningSecretSealed)
+	found := s.byProviderApp("acme_line", stored.ProviderAppID)
+	s.Require().Len(found, 1)
+	s.Empty(found[0].ClientID)
+	s.Equal([]byte("sealed signing secret"), found[0].SigningSecretSealed)
 }
 
 func (s *StoreSuite) TestARecordWithNeitherAClientIDNorASigningSecretIsRefused() {
@@ -428,9 +497,9 @@ func (s *StoreSuite) TestConnectorOAuthClientQueryBudgets() {
 		s.Require().NoError(err)
 	}), "Get")
 	s.Equal(1, s.countQueries(func() {
-		_, err := s.store.ConnectorOAuthClients.GetByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0")
+		_, err := s.store.ConnectorOAuthClients.SelectByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0", 16)
 		s.Require().NoError(err)
-	}), "GetByProviderApp")
+	}), "SelectByProviderApp")
 	s.Equal(1, s.countQueries(func() {
 		_, err := s.store.ConnectorOAuthClients.RewrapSecret(s.ctx, "acme-app", "acme_chat", managed.SecretSealed, []byte("rewrapped"), 2, nil)
 		s.Require().NoError(err)

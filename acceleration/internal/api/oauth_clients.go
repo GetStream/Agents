@@ -575,29 +575,40 @@ func openOAuthClient(ctx context.Context, records *store.Store, secrets *auth.Se
 	return client, true, nil
 }
 
-// ProviderApp returns the provider app record that an inbound request names, with its signing
-// secret opened for the verifier. A record without a signing secret is
-// store.ErrNoConnectorOAuthClient, because an HMAC under an empty key is one anybody can
-// compute. It does not seal the secret again: the events route does that once the request has
-// verified (resealSigningSecret).
-func ProviderApp(ctx context.Context, records *store.Store, secrets *auth.Sealer, dataKeys *appkeys.Keys,
-	connectorID, providerAppID string) (store.ConnectorOAuthClient, string, error) {
-	record, err := records.ConnectorOAuthClients.GetByProviderApp(ctx, connectorID, providerAppID)
+// maxProviderAppRecords is how many apps' records an inbound request of one provider app is
+// tried against. Each try opens a secret, so an id that many apps saved cannot make one request
+// open them all.
+const maxProviderAppRecords = 16
+
+// providerAppRecords returns the records that name the provider app an inbound request names
+// and have a signing secret, oldest first, at most maxProviderAppRecords of them. A record
+// without a signing secret is left out, because an HMAC under an empty key is one anybody can
+// compute.
+func (s *Server) providerAppRecords(ctx context.Context, connectorID, providerAppID string) ([]store.ConnectorOAuthClient, error) {
+	records, err := s.store.ConnectorOAuthClients.SelectByProviderApp(ctx, connectorID, providerAppID, maxProviderAppRecords+1)
 	if err != nil {
-		return store.ConnectorOAuthClient{}, "", err
+		return nil, err
 	}
-	if len(record.SigningSecretSealed) == 0 {
-		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("%w: provider app %s of %s has no signing secret",
-			store.ErrNoConnectorOAuthClient, providerAppID, connectorID))
+	if len(records) > maxProviderAppRecords {
+		s.logger.WarnContext(ctx, "more apps name this provider app than one request is tried against, so the newest ones are skipped",
+			"connector", connectorID, "provider_app", providerAppID, "tried", maxProviderAppRecords)
+		records = records[:maxProviderAppRecords]
 	}
+	return records, nil
+}
+
+// openSigningSecret opens a provider app record's signing secret for the verifier. It does not
+// seal the secret again: the events route does that once the request has verified
+// (resealSigningSecret).
+func openSigningSecret(ctx context.Context, secrets *auth.Sealer, dataKeys *appkeys.Keys, record store.ConnectorOAuthClient) (string, error) {
 	aad := providerAppAAD(record.CustomerID, record.ConnectorID, record.ProviderAppID)
 	secret, err := openOAuthSecret(ctx, secrets, dataKeys, newSigningSecretRecord(record), record.SigningSecretSealed,
 		record.SigningKEKVersion, record.SigningSecretDataKeyVersion, aad)
 	if err != nil {
-		return store.ConnectorOAuthClient{}, "", stack.Wrap(fmt.Errorf("api: the signing secret of provider app %s of %s does not open: %w",
-			providerAppID, connectorID, err))
+		return "", stack.Wrap(fmt.Errorf("api: the signing secret of provider app %s of %s does not open: %w",
+			record.ProviderAppID, record.ConnectorID, err))
 	}
-	return record, secret, nil
+	return secret, nil
 }
 
 // resealSigningSecret seals a provider app's signing secret again once a request has been

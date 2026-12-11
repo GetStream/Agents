@@ -409,6 +409,9 @@ var usageIndexes = []struct{ set, name, create string }{
 	// Who holds a number.
 	{"global", "phone_numbers_e164_held_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS phone_numbers_e164_held_idx " +
 		"ON phone_numbers (e164) WHERE released_at IS NULL"},
+	// The records that name a provider app.
+	{"global", "connector_oauth_clients_provider_app_idx", "CREATE INDEX CONCURRENTLY IF NOT EXISTS connector_oauth_clients_provider_app_idx " +
+		"ON connector_oauth_clients (connector_id, provider_app_id)"},
 }
 
 // ensureUsageIndexes builds each usage index of the set that is missing, dropping one a failed

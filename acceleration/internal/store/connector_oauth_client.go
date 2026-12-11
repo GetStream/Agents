@@ -186,26 +186,26 @@ func (r *ConnectorOAuthClients) Get(ctx context.Context, customerID, connectorID
 	return client, nil
 }
 
-// GetByProviderApp returns the record of the connector's provider app, the
-// one customer whose app it is. An inbound request names the app and carries no app
-// credential, so the app id, not a customer, is what finds the row, as the OAuth state finds an
-// attempt (ConnectorAuthorizationAttempts.GetByState).
-func (r *ConnectorOAuthClients) GetByProviderApp(ctx context.Context, connectorID, providerAppID string) (ConnectorOAuthClient, error) {
-	if connectorID == "" || providerAppID == "" {
-		return ConnectorOAuthClient{}, stack.Wrap(errors.New("store: a connector id and a provider app id are required"))
+// SelectByProviderApp returns the records of every customer that names the connector's provider
+// app and has its signing secret, oldest first, at most limit of them. An inbound request names
+// the app and carries no app credential, so the app id, not a customer, is what finds the rows,
+// and the secret that verifies the request tells which of them it is for.
+func (r *ConnectorOAuthClients) SelectByProviderApp(ctx context.Context, connectorID, providerAppID string, limit int) ([]ConnectorOAuthClient, error) {
+	if connectorID == "" || providerAppID == "" || limit < 1 {
+		return nil, stack.Wrap(errors.New("store: a connector id, a provider app id and a limit of 1 or more are required"))
 	}
-	var client ConnectorOAuthClient
-	err := r.store.global.NewSelect().Model(&client).
+	var clients []ConnectorOAuthClient
+	err := r.store.global.NewSelect().Model(&clients).
 		Where("connector_id = ?", connectorID).
 		Where("provider_app_id = ?", providerAppID).
+		Where("signing_secret_sealed <> ''::bytea").
+		Order("created_at", "customer_id").
+		Limit(limit).
 		Scan(ctx)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("%w: %s provider app %s", ErrNoConnectorOAuthClient, connectorID, providerAppID))
-	}
 	if err != nil {
-		return ConnectorOAuthClient{}, stack.Wrap(fmt.Errorf("store: connector oauth client by provider app: %w", err))
+		return nil, stack.Wrap(fmt.Errorf("store: connector oauth clients by provider app: %w", err))
 	}
-	return client, nil
+	return clients, nil
 }
 
 // RewrapSecret seals the record's client secret again under a newer router key, or under the

@@ -125,7 +125,7 @@ func (s *OAuthClientsSuite) TestAPutWithAProviderAppAndItsSigningSecretIsTheAppT
 		slackApp(app, signing), &answered))
 
 	s.Equal(app, answered.ProviderAppID)
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
+	record, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
 	s.Require().NoError(err)
 	s.Equal(signing, secret)
 	s.Equal(s.customerID(), record.CustomerID)
@@ -184,7 +184,7 @@ func (s *OAuthClientsSuite) TestASecondCustomerClaimingTheSameAppIsAConflict() {
 
 	s.Equal(http.StatusConflict, status)
 	s.Equal(errProviderAppTaken.Message, failure)
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
+	record, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
 	s.Require().NoError(err)
 	s.Equal(first, record.CustomerID)
 	s.Equal("first-signing", secret)
@@ -202,7 +202,7 @@ func (s *OAuthClientsSuite) TestPuttingTheClientAgainWithoutTheSigningSecretRemo
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("slack_bot"), slackApp(app, ""), &answered))
 
 	s.Equal(app, answered.ProviderAppID)
-	_, _, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
+	_, _, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "slack_bot", app)
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 }
 
@@ -239,7 +239,7 @@ func (s *OAuthClientsSuite) TestALinqAccountIsAProviderAppWithoutAClient() {
 
 	s.Empty(answered.ClientID)
 	s.Equal(app, answered.ProviderAppID)
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", app)
+	record, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "linq", app)
 	s.Require().NoError(err)
 	s.Equal(signing, secret)
 	s.Equal(s.customerID(), record.CustomerID)
@@ -293,7 +293,7 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheSt
 		Message:         "validation failed: " + noEvents + " (body.signing_secret)",
 		ExceptionFields: map[string]string{"signing_secret": noEvents},
 	}, failure)
-	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "linq", app)
+	_, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "linq", app)
 	s.Require().NoError(err)
 	s.Equal(signing, secret)
 }
@@ -337,7 +337,7 @@ func (s *OAuthClientsSuite) TestAProviderAppAloneIsCreatedThenReplaced() {
 	sent.SigningSecret = "cm90YXRlZA=="
 	s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, oauthClientPath("telnyx"), sent, nil))
 
-	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "telnyx", sent.ProviderAppID)
+	_, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "telnyx", sent.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal("cm90YXRlZA==", secret)
 }
@@ -749,19 +749,19 @@ func (s *OAuthClientsSuite) TestASigningSecretIsOpenedOnlyForTheProviderAppItSig
 	s.useApp(s.data.createApp())
 	second := s.providerApp("github", core.ClientCustomer, "second-client-secret", "second-signing-secret")
 
-	record, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "github", first.ProviderAppID)
+	record, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "github", first.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(first.CustomerID, record.CustomerID)
 	s.Equal("first-signing-secret", secret)
 
-	record, secret, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "github", second.ProviderAppID)
+	record, secret, err = openProviderApp(context.Background(), s.store, s.sealer, nil, "github", second.ProviderAppID)
 	s.Require().NoError(err)
 	s.Equal(second.CustomerID, record.CustomerID)
 	s.Equal("second-signing-secret", secret)
 
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "github", "A"+strings.ReplaceAll(s.utils.uuid(), "-", ""))
+	_, _, err = openProviderApp(context.Background(), s.store, s.sealer, nil, "github", "A"+strings.ReplaceAll(s.utils.uuid(), "-", ""))
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "gong", first.ProviderAppID)
+	_, _, err = openProviderApp(context.Background(), s.store, s.sealer, nil, "gong", first.ProviderAppID)
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient, "the app is github's")
 }
 
@@ -778,14 +778,14 @@ WHERE source.connector_id = 'github' AND source.provider_app_id = ?
   AND target.connector_id = 'github' AND target.provider_app_id = ?`, first.ProviderAppID, second.ProviderAppID)
 	s.Require().NoError(err)
 
-	_, _, err = ProviderApp(context.Background(), s.store, s.sealer, nil, "github", second.ProviderAppID)
+	_, _, err = openProviderApp(context.Background(), s.store, s.sealer, nil, "github", second.ProviderAppID)
 	s.ErrorContains(err, "does not open")
 }
 
 func (s *OAuthClientsSuite) TestAProviderAppWithoutASigningSecretIsNotFound() {
 	app := s.providerApp("github", core.ClientCustomer, "client-secret", "")
 
-	_, secret, err := ProviderApp(context.Background(), s.store, s.sealer, nil, "github", app.ProviderAppID)
+	_, secret, err := openProviderApp(context.Background(), s.store, s.sealer, nil, "github", app.ProviderAppID)
 
 	s.ErrorIs(err, store.ErrNoConnectorOAuthClient)
 	s.Empty(secret, "no event verifies under an empty key")
@@ -795,7 +795,7 @@ func (s *OAuthClientsSuite) TestASigningSecretSealedUnderAnOlderKeyIsSealedAgain
 	app := s.providerApp("github", core.ClientCustomer, "client-secret", "signing-secret")
 	rotated := s.rotatedKeyring()
 
-	record, secret, err := ProviderApp(context.Background(), s.store, rotated, nil, "github", app.ProviderAppID)
+	record, secret, err := openProviderApp(context.Background(), s.store, rotated, nil, "github", app.ProviderAppID)
 
 	s.Require().NoError(err)
 	s.Equal("signing-secret", secret)
@@ -803,7 +803,7 @@ func (s *OAuthClientsSuite) TestASigningSecretSealedUnderAnOlderKeyIsSealedAgain
 	found, err := s.store.ConnectorOAuthClients.Get(context.Background(), s.customerID(), "github")
 	s.Require().NoError(err)
 	s.Equal(2, found.SigningKEKVersion)
-	_, secret, err = ProviderApp(context.Background(), s.store, s.onlyTheNewKey(), nil, "github", app.ProviderAppID)
+	_, secret, err = openProviderApp(context.Background(), s.store, s.onlyTheNewKey(), nil, "github", app.ProviderAppID)
 	s.Require().NoError(err, "the old key can go")
 	s.Equal("signing-secret", secret)
 }
