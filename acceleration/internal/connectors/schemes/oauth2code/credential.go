@@ -264,9 +264,12 @@ func (s *Scheme) refresh(ctx context.Context, m core.ResolvedManifest, current s
 func (s *Scheme) redeem(ctx context.Context, endpoint string, form url.Values, c client) (tokenResponse, error) {
 	response, raw, err := s.tokenPost(ctx, endpoint, cloneValues(form), c)
 	outcome := s.Classify(response, raw, err)
-	if outcome.Kind == core.OutcomeTransient && c.RegistrationMethod == core.ClientDCR && refusedClient[errorCode(raw)] {
+	if outcome.Kind == core.OutcomeTransient && c.RegistrationMethod == core.ClientDCR && refusedClient[errorCode(raw)] &&
+		(response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusUnauthorized) {
 		// The provider no longer takes the client this scheme registered, and that client
 		// lives only in the connection, so only a new consent registers one that works.
+		// RFC 6749 section 5.2 sends these errors with 400 (401 for invalid_client), so the
+		// same code in a 5xx or a 200 is not a refusal of the client.
 		outcome.Kind = core.OutcomeInvalidGrant
 	}
 	if outcome.Kind == core.OutcomeOK && errorCode(raw) != "" {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -613,7 +614,10 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientTheProviderRefusesIsInv
 	for _, refusal := range []struct {
 		status int
 		code   string
-	}{{http.StatusUnauthorized, "invalid_client"}, {http.StatusBadRequest, "unauthorized_client"}} {
+	}{
+		{http.StatusUnauthorized, "invalid_client"}, {http.StatusBadRequest, "invalid_client"},
+		{http.StatusUnauthorized, "unauthorized_client"}, {http.StatusBadRequest, "unauthorized_client"},
+	} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.registered(srv)
 		scheme, stored := s.connected(srv, resolved, nil)
@@ -621,8 +625,9 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientTheProviderRefusesIsInv
 
 		s.now = s.now.Add(fakeprovider.AccessTTL)
 		_, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
-		s.Equal(core.Outcome{Kind: core.OutcomeInvalidGrant, Code: refusal.code}, s.outcome(err), refusal.code)
-		s.Equal(1, srv.Refreshes(), refusal.code)
+		label := fmt.Sprintf("%d %s", refusal.status, refusal.code)
+		s.Equal(core.Outcome{Kind: core.OutcomeInvalidGrant, Code: refusal.code}, s.outcome(err), label)
+		s.Equal(1, srv.Refreshes(), label)
 	}
 }
 
@@ -677,6 +682,9 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedForAnotherReason
 		{http.StatusBadRequest, "invalid_client_metadata", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client_metadata"}},
 		{http.StatusServiceUnavailable, "temporarily_unavailable", core.Outcome{Kind: core.OutcomeTransient, Code: "temporarily_unavailable"}},
 		{http.StatusTooManyRequests, "invalid_client", core.Outcome{Kind: core.OutcomeRateLimited, Code: "invalid_client"}},
+		{http.StatusInternalServerError, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
+		{http.StatusServiceUnavailable, "unauthorized_client", core.Outcome{Kind: core.OutcomeTransient, Code: "unauthorized_client"}},
+		{http.StatusOK, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
 	} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.registered(srv)
@@ -685,7 +693,7 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedForAnotherReason
 
 		s.now = s.now.Add(fakeprovider.AccessTTL)
 		_, _, err := scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
-		s.Equal(row.want, s.outcome(err), row.code)
+		s.Equal(row.want, s.outcome(err), fmt.Sprintf("%d %s", row.status, row.code))
 	}
 }
 
