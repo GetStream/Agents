@@ -533,7 +533,7 @@ func ConnectorClients(records *store.Store, secrets *auth.Sealer, dataKeys *appk
 				return client, ok, nil
 			}
 		}
-		if registration == core.ClientOperator && !signedByProviderApp(m.Channel) {
+		if registration == core.ClientOperator && (m.Channel == nil || m.Channel.Verifier.Secret == core.SecretOperator) {
 			return environment(ctx, ref, m, registration)
 		}
 		return oauth2code.Client{}, false, nil

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"testing"
@@ -117,4 +118,39 @@ func TestTheOperatorsClientIsTheAppsOwnOnlyOnAChannelSignedByTheProviderApp(t *t
 		"dcr lets a user sign in without the app's client")
 	require.False(t, usesOwnClient(manifest(core.SecretOperator, core.ClientOperator, core.ClientCustomer)),
 		"the operator's secret: every app gets the environment's client")
+}
+
+// The environment's client goes to every app only for a connector with no channel or a channel
+// on the operator's secret. A channel on any other secret, such as one added later, gets none
+// until someone decides it should.
+func TestTheEnvironmentsClientGoesOnlyToAConnectorWithNoChannelOrTheOperatorsChannel(t *testing.T) {
+	environment := map[string]string{
+		"SLACK_BOT_MCP_CLIENT_ID": "streams-bot", "SLACK_BOT_MCP_CLIENT_SECRET": "bot-secret",
+		"SLACK_MCP_CLIENT_ID": "streams-slack", "SLACK_MCP_CLIENT_SECRET": "slack-secret",
+		"GITHUB_MCP_CLIENT_ID": "operators", "GITHUB_MCP_CLIENT_SECRET": "operators-secret",
+	}
+	lookup := ConnectorClients(nil, nil, nil, func(name string) string { return environment[name] })
+	resolved := func(id string, secret core.SecretSource) core.ResolvedManifest {
+		raw, err := fs.ReadFile(providers.FS, id+".yaml")
+		require.NoError(t, err)
+		manifest, err := core.ParseManifest(raw)
+		require.NoError(t, err)
+		channel := manifest.Channel
+		if channel != nil && secret != "" {
+			changed := *channel
+			changed.Verifier.Secret = secret
+			channel = &changed
+		}
+		return core.ResolvedManifest{ConnectorID: id, Builtin: true, Client: manifest.Client, Channel: channel}
+	}
+	offered := func(manifest core.ResolvedManifest) bool {
+		_, found, err := lookup(context.Background(), core.ConnectionRef{CustomerID: "app"}, manifest, core.ClientOperator)
+		require.NoError(t, err)
+		return found
+	}
+
+	require.True(t, offered(resolved("github", "")), "no channel")
+	require.True(t, offered(resolved("slack", "")), "a channel on the operator's secret")
+	require.False(t, offered(resolved("slack_bot", "")), "a channel on the provider app's secret")
+	require.False(t, offered(resolved("slack_bot", core.SecretSource("customer_app"))), "a secret source nobody decided on")
 }
