@@ -666,6 +666,18 @@ func (s *OAuth2CodeSuite) TestARefreshOfAClientTheRouterDidNotRegisterThatThePro
 		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
 		s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: code}, s.outcome(err), "cimd "+code)
 	}
+
+	// RFC 6749 section 5.2 sends invalid_client with 400 too.
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientCustomer}
+	scheme, _ := s.changingClient(srv, core.ClientCustomer)
+	stored, _, err := s.connect(srv, scheme, resolved)
+	s.Require().NoError(err)
+	srv.RefuseRefreshes(http.StatusBadRequest, "invalid_client")
+	s.now = s.now.Add(fakeprovider.AccessTTL)
+	_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+	s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}, s.outcome(err), "customer 400 invalid_client")
 }
 
 // Only invalid_client and unauthorized_client with status 400 or 401 end a registered client's
