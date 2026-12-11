@@ -90,6 +90,7 @@ func (s *STTRouterSuite) TestTheModelsLeftOutOfTheEnglishShortcutAreStillReachab
 	router := s.newRouter()
 
 	for _, name := range []string{
+		"gemini/gemini-transcribe-live-1",
 		"gemini/gemini-3.5-transcribe-live",
 		"parakeet/parakeet-tdt-0.6b-v3",
 		"cartesia/ink-2",
@@ -175,12 +176,14 @@ func (s *STTRouterSuite) TestRegistryPassesKeytermsAndHintsToGemini() {
 
 	// Gemini detects the language itself and has no vocabulary field, so both are only
 	// ever a request. Building must still accept them rather than refuse the session.
-	_, err := registry.Build("gemini", routing.Spec{
-		Model:         "gemini-3.5-transcribe-live",
-		Keyterms:      []string{"Vision Agents"},
-		LanguageHints: []string{"es"},
-	})
-	s.NoError(err)
+	for _, model := range []string{"gemini-transcribe-live-1", "gemini-3.5-transcribe-live"} {
+		_, err := registry.Build("gemini", routing.Spec{
+			Model:         model,
+			Keyterms:      []string{"Vision Agents"},
+			LanguageHints: []string{"es"},
+		})
+		s.NoError(err, model)
+	}
 }
 
 func (s *STTRouterSuite) TestRegistryNarrowsAListOfHintsForGrok() {
@@ -534,7 +537,7 @@ func (s *STTRouterSuite) TestKeytermsOnAModelThatTakesNoneAreRefusedNamingTheMod
 		Options:    options.STT{Keyterms: terms},
 	})
 
-	s.ErrorContains(err, "routing: microsoft/MAI-Transcribe-2-Streaming does not take keyterms")
+	s.ErrorContains(err, `the model "microsoft/MAI-Transcribe-2-Streaming" does not accept "keyterms"`)
 }
 
 func (s *STTRouterSuite) TestKeytermsOnATargetAmongSeveralProvidersAreRefusedWithoutNamingIt() {
@@ -549,7 +552,7 @@ func (s *STTRouterSuite) TestKeytermsOnATargetAmongSeveralProvidersAreRefusedWit
 			"microsoft/MAI-Transcribe-2-Streaming", "parakeet/parakeet-tdt-0.6b-v3"}},
 	})
 
-	s.EqualError(err, "routing: no provider can express keyterms")
+	s.EqualError(err, `no model for the request accepts "keyterms"`)
 }
 
 // dialled routes over the built-in config with Deepgram and the mock built as stubs, and
@@ -592,8 +595,8 @@ func (s *STTRouterSuite) TestALiveSessionPinnedToABatchModelIsRefusedBeforeAnyVe
 	_, err := s.startOn(router, Request{Target: "deepgram/nova-3"})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "the caller's to change")
-	s.EqualError(err, "routing: deepgram/nova-3 is a batch model for recordings, not live calls; for a live call name "+
-		"deepgram/flux-general-en or deepgram/flux-general-multi or stt-fast or stt-accurate")
+	s.EqualError(err, `the model "deepgram/nova-3" is a batch model for recordings: for a live call, use `+
+		`"deepgram/flux-general-en" or "deepgram/flux-general-multi" or "stt-fast" or "stt-accurate"`)
 	s.Empty(*built, "nothing was built, so nothing was dialled or recorded")
 }
 
@@ -606,7 +609,7 @@ func (s *STTRouterSuite) TestALiveSessionOnARecordedShortcutIsRefusedBeforeAnyVe
 		_, err := s.startOn(router, Request{Target: target})
 
 		s.Require().ErrorIs(err, routing.ErrRequest, target)
-		s.ErrorContains(err, "routing: "+target+" is a shortcut for recordings, not live calls; for a live call name ")
+		s.ErrorContains(err, `the shortcut "`+target+`" is for recordings: for a live call, use `)
 		s.Empty(*built, target)
 	}
 }
@@ -629,7 +632,7 @@ func (s *STTRouterSuite) TestAPriorityListOfOnlyBatchModelsIsRefusedNamingThem()
 	_, err := s.startOn(router, Request{Options: options.STT{Providers: []string{"deepgram/nova-3"}}})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.ErrorContains(err, "routing: deepgram/nova-3 is a batch model for recordings, not live calls")
+	s.ErrorContains(err, `the model "deepgram/nova-3" is a batch model for recordings`)
 	s.Empty(*built)
 }
 

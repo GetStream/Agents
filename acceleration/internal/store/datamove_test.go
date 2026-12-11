@@ -554,7 +554,7 @@ func (s *DataMoveSuite) TestAnImportBringsLaterEditsAcross() {
 
 func (s *DataMoveSuite) TestImportRefusesATableAnExportDoesNotCarry() {
 	s.ErrorContains(s.destination.ImportRow(s.ctx, "acme", "api_keys", json.RawMessage(`{"id":"vak_live_x"}`)),
-		"not a table an export carries")
+		`the table "api_keys" is not in an export`)
 }
 
 func (s *DataMoveSuite) TestChangesFollowWhatHappenedAfterTheExport() {
@@ -843,7 +843,8 @@ func (s *DataMoveSuite) TestAnImportCannotOverwriteAnotherCustomersRow() {
 
 	s.ErrorIs(err, ErrAnotherCustomersRow)
 	s.ErrorIs(err, ErrInvalidImport, "the export's to correct, not the router's failure")
-	s.EqualError(err, `store: import agent_configs:{"id":"`+id+`"}: a row with this key belongs to another customer here`)
+	s.EqualError(err, `store: the row with the key {"id":"`+id+`"} in the table "agent_configs" cannot be imported: `+
+		"another customer has a row with this key here")
 	var name, owner string
 	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT name, customer_id FROM agent_configs WHERE id = ?", id).Scan(&name, &owner))
@@ -955,7 +956,7 @@ func (s *DataMoveSuite) TestARefusedRowIsNamedByEveryColumnOfItsKey() {
 		err = s.destination.ImportRow(s.ctx, "moved", row.table, encoded)
 
 		s.Require().ErrorIs(err, ErrAnotherCustomersRow)
-		s.ErrorContains(err, `agent_branch_messages:{"original_message_id":"message-1","session_id":"session-1"}`)
+		s.ErrorContains(err, `the row with the key {"original_message_id":"message-1","session_id":"session-1"} in the table "agent_branch_messages"`)
 		refused++
 	}
 	s.Equal(1, refused)
@@ -976,7 +977,7 @@ func (s *DataMoveSuite) TestAReplayedChangeCannotDeleteAnotherCustomersRow() {
 
 	err = s.destination.ApplyChanges(s.ctx, "intruder", changes)
 	s.ErrorIs(err, ErrAnotherCustomersRow, "the insert is refused")
-	s.ErrorContains(err, `agent_configs:{"id":"`+id+`"}`)
+	s.ErrorContains(err, `the row with the key {"id":"`+id+`"} in the table "agent_configs"`)
 	deletes := slices.DeleteFunc(changes, func(change DataChange) bool { return change.Op != ChangeDelete })
 	s.Require().NotEmpty(deletes)
 	s.Require().NoError(s.destination.ApplyChanges(s.ctx, "intruder", deletes))
@@ -1960,7 +1961,7 @@ func (s *DataMoveSuite) TestAnImportOfAVoiceSampleOrBindingIsRefused() {
 		encoded, err := json.Marshal(row)
 		s.Require().NoError(err)
 
-		s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", table, encoded), "not a table an export carries", table)
+		s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", table, encoded), "is not in an export", table)
 
 		s.Zero(s.countOf(s.destination, table, voice), table)
 	}
@@ -3222,6 +3223,53 @@ func (s *DataMoveSuite) TestACustomConnectorDefinitionMovesAndABuiltInDoesNot() 
 	s.Equal(sent, definitions[0]["manifest"], "a manifest the API would store arrives as it was")
 }
 
+// A moved app keeps asking for its subset, and a later change or delete at the source follows.
+func (s *DataMoveSuite) TestAScopeSubsetMovesWithItsApp() {
+	s.capture("acme")
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme", ConnectorID: "slack", Scopes: []string{"chat:write"}}))
+
+	cursor := s.move("acme", "moved")
+	moved, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Upsert(s.ctx, &ConnectorScopeSubset{
+		CustomerID: "acme", ConnectorID: "slack", Scopes: []string{"chat:write", "files:read"}}))
+	s.replay(s.destination, "acme", "moved", cursor)
+	changed, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Require().NoError(s.source.ConnectorScopeSubsets.Delete(s.ctx, "acme", "slack"))
+	s.replay(s.destination, "acme", "moved", cursor)
+	_, gone := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+
+	s.Equal([]string{"chat:write"}, moved.Scopes)
+	s.Equal([]string{"chat:write", "files:read"}, changed.Scopes)
+	s.ErrorIs(gone, ErrNoConnectorScopeSubset)
+}
+
+// An imported scope subset is held to what the API holds the same row to: a blank or repeated
+// scope is refused with the model's own message and writes nothing, and a valid one is written.
+func (s *DataMoveSuite) TestAnImportedScopeSubsetWithABlankOrRepeatedScopeIsRefused() {
+	row := func(scopes string) json.RawMessage {
+		return json.RawMessage(`{"customer_id": "moved", "connector_id": "slack", "scopes": ` + scopes +
+			`, "created_at": "2026-11-01T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z"}`)
+	}
+	for scopes, refusal := range map[string]string{
+		`["chat:write", " "]`:                        "has a blank scope",
+		`["chat:write", "files:read", "chat:write"]`: `lists "chat:write" twice`,
+	} {
+		err := s.destination.ImportRow(s.ctx, "moved", "connector_scope_subsets", row(scopes))
+
+		s.ErrorContains(err, refusal, scopes)
+		_, err = s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+		s.ErrorIs(err, ErrNoConnectorScopeSubset, scopes)
+	}
+
+	s.Require().NoError(s.destination.ImportRow(s.ctx, "moved", "connector_scope_subsets", row(`["chat:write", "files:read"]`)))
+	written, err := s.destination.ConnectorScopeSubsets.Get(s.ctx, "moved", "slack")
+	s.Require().NoError(err)
+	s.Equal([]string{"chat:write", "files:read"}, written.Scopes)
+}
+
 // TestAnImportedDefinitionNamingTheOperatorsClientIsRefused: the API refuses a custom connector
 // with registration operator, which would send the operator's client named by client.env to the
 // token endpoint the manifest names. An import refuses it too, and writes nothing.
@@ -3230,7 +3278,7 @@ func (s *DataMoveSuite) TestAnImportedDefinitionNamingTheOperatorsClientIsRefuse
 		"endpoints": {"mcp": "https://mcp.acme.example/mcp", "authorize": "https://acme.example/authorize", "token": "https://acme.example/token"}`))
 
 	s.ErrorIs(err, ErrNotACustomConnector)
-	s.ErrorContains(err, "client.registration cannot be operator")
+	s.ErrorContains(err, `client.registration must not contain "operator"`)
 	s.Zero(s.definitionsNamed(id))
 }
 
@@ -3372,7 +3420,7 @@ func (s *DataMoveSuite) TestAnImportedHTTPDefinitionWhoseReadOnlyToolWritesIsRef
 	id, err := s.importDefinition(strings.Replace(customWeather, `"method": "GET"`, `"method": "DELETE"`, 1))
 
 	s.ErrorIs(err, ErrNotACustomConnector)
-	s.ErrorContains(err, "a read-only tool must be GET or HEAD")
+	s.ErrorContains(err, `read_only must be false if method is "DELETE"`)
 	s.Zero(s.definitionsNamed(id))
 }
 
@@ -6542,7 +6590,7 @@ func (s *DataMoveSuite) TestAnImportSkipsTheRowsOfARetiredTable() {
 	s.Require().NoError(s.destination.GlobalDB().QueryRowContext(s.ctx,
 		"SELECT to_regclass('agent_plugin_connections') IS NOT NULL").Scan(&present))
 	s.False(present)
-	s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", "no_such_table", connection), "is not a table an export carries",
+	s.ErrorContains(s.destination.ImportRow(s.ctx, "moved", "no_such_table", connection), `the table "no_such_table" is not in an export`,
 		"only the retired tables are skipped")
 }
 

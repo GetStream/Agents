@@ -73,9 +73,9 @@ func (s *SlackChannelSuite) TestASecondAgentBindingTheBotIsRefusedNamingTheFirst
 		s.Equal(http.StatusConflict, status, name)
 		s.Equal(ErrorTypeConflict, failure.Type, name)
 		s.Equal(codeChannelConnectionTaken, failure.Code, name)
-		s.Contains(failure.Message, `agent config "`+s.config.Name+`" (`+s.config.ID+`)`, name)
+		s.Contains(failure.Message, `the agent config "`+s.config.Name+`" with ID "`+s.config.ID+`"`, name)
 		s.Contains(failure.Message, s.bot.ConnectionID, name)
-		s.Contains(failure.Message, `Remove the binding from "`+s.config.Name+`"`, name)
+		s.Contains(failure.Message, "remove the connection from that agent config first", name)
 	}
 	var stored AgentConfig
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodGet, "/v1/agents/configs/"+unbound, nil, &stored))
@@ -101,14 +101,19 @@ func (s *SlackChannelSuite) TestTheAgentThatAnswersIsSavedAsBefore() {
 		map[string]any{"instructions": "Be brief."}, nil))
 }
 
-// TestASessionBindingOfTheBotIsNotRefused: only a fixed binding answers the connection's
-// messages.
-func (s *SlackChannelSuite) TestASessionBindingOfTheBotIsNotRefused() {
-	s.saved(http.MethodPost, "/v1/agents/configs", map[string]any{
+// TestASessionBindingOfTheBotIsNotRefusedAsTakingTheConnection: only a fixed binding answers
+// the connection's messages, so a session binding is refused as a user connection to a channel,
+// never as a second agent on the suite's connection.
+func (s *SlackChannelSuite) TestASessionBindingOfTheBotIsNotRefusedAsTakingTheConnection() {
+	status, failure := s.refusal(http.MethodPost, "/v1/agents/configs", map[string]any{
 		"name": "session-" + s.utils.uuid(), "mode": "text",
 		"connectors": []map[string]any{{"name": "slack", "connector_id": "slack_bot",
 			"connection": map[string]any{"type": "session"}, "tools": []map[string]any{}}},
 	})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeValidationFailed, failure.Code)
+	s.Equal(userChannelRefusal("slack", "slack_bot"), failure.Message)
 }
 
 // TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMessages: slack's channel block reads
@@ -119,7 +124,7 @@ func (s *SlackChannelSuite) TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMe
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned("slack"), &created))
 	for range 2 {
 		body := map[string]any{"name": "slack-tools-" + s.utils.uuid(), "mode": "text", "connectors": []map[string]any{{
-			"name": "slack", "connector_id": "slack", "tools": []map[string]any{},
+			"name": "slack", "connector_id": "slack", "tools": []map[string]any{}, "tool_patterns": []string{"*"},
 			"connection": map[string]any{"type": "fixed", "connection_id": created.ID},
 		}}}
 		status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/configs", body)
@@ -191,7 +196,7 @@ func (s *SlackChannelSuite) TestAThirdAgentIsRefusedNamingTheOldestOfTwoThatShar
 	status, failure := s.refusal(http.MethodPost, "/v1/agents/configs", s.botAgent("third-"+s.utils.uuid(), nil))
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(failure.Message, `agent config "`+s.config.Name+`" (`+s.config.ID+`)`)
+	s.Contains(failure.Message, `the agent config "`+s.config.Name+`" with ID "`+s.config.ID+`"`)
 	s.NotContains(failure.Message, newer)
 }
 

@@ -517,7 +517,7 @@ func (s *ManifestSuite) TestSalesforceSandboxUsesTheSandboxHosts() {
 
 func (s *ManifestSuite) TestSalesforceRefusesAnEnvironmentOutsideTheEnum() {
 	_, err := s.load("salesforce").Resolve("oauth2_code", map[string]string{"environment": "staging"}, nil)
-	s.ErrorContains(err, `input "environment": "staging" is not one of [production sandbox]`)
+	s.ErrorContains(err, `inputs.environment must be "production" or "sandbox"`)
 }
 
 func (s *ManifestSuite) TestSalesforceAPIBaseIsTheInstanceURLOnceCaptured() {
@@ -754,12 +754,12 @@ func (s *ManifestSuite) TestZohoRegionPicksTheAccountsHost() {
 
 func (s *ManifestSuite) TestZohoNeedsARegion() {
 	_, err := s.load("zoho").Resolve("oauth2_code", nil, nil)
-	s.ErrorContains(err, `input "region" is required`)
+	s.ErrorContains(err, `inputs.region must not be empty`)
 }
 
 func (s *ManifestSuite) TestShopifyRefusesAShopOutsideMyshopify() {
 	_, err := s.load("shopify").Resolve("oauth2_code", map[string]string{"shop": "example.com"}, nil)
-	s.ErrorContains(err, `input "shop": "example.com" does not match`)
+	s.ErrorContains(err, `inputs.shop must match the pattern`)
 }
 
 func (s *ManifestSuite) TestShopifyAccountIsTheShopAndItsCallbackGoesThroughTheHook() {
@@ -812,12 +812,12 @@ func (s *ManifestSuite) TestGitHubInstallationIDIsUnverifiedUntilConfirmed() {
 
 func (s *ManifestSuite) TestASchemeTheManifestDoesNotListIsRefused() {
 	_, err := s.load("twilio").Resolve("oauth2_code", map[string]string{"account_sid": "AC" + strings.Repeat("0", 32)}, nil)
-	s.ErrorContains(err, `scheme "oauth2_code" is not one of [basic]`)
+	s.ErrorContains(err, `the connector with ID "twilio" has no auth scheme "oauth2_code"`)
 }
 
 func (s *ManifestSuite) TestAnUndeclaredVarIsRejectedWithItsName() {
 	_, err := ParseManifest(minimal("endpoints:\n  token: https://{regoin}.example.com/token\n"))
-	s.ErrorContains(err, "endpoints.token: {regoin} is not a declared input, a vars entry or a captured name")
+	s.ErrorContains(err, `endpoints.token: must not have the placeholder "{regoin}"`)
 }
 
 func (s *ManifestSuite) TestAMetadataVarThatIsNotCapturedIsRejected() {
@@ -940,17 +940,17 @@ func (s *ManifestSuite) TestAnOptionalInputThatIsGivenIsCheckedLikeAnyOther() {
 	s.Require().NoError(err)
 
 	for value, want := range map[string]string{
-		"12a":                               `input "account": "12a" does not match [0-9]{1,32}`,
-		"":                                  `input "account": "" does not match [0-9]{1,32}`,
-		"../123":                            `input "account": "../123" does not match [0-9]{1,32}`,
-		"123 456":                           `input "account": "123 456" does not match [0-9]{1,32}`,
-		"123456789012345678901234567890123": `input "account": "123456789012345678901234567890123" does not match`,
+		"12a":                               `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"":                                  `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"../123":                            `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"123 456":                           `inputs.account must match the pattern "[0-9]{1,32}"`,
+		"123456789012345678901234567890123": `inputs.account must match the pattern`,
 	} {
 		_, err := m.Resolve("oauth2_code", map[string]string{"region": "eu", "account": value}, nil)
 		s.ErrorContains(err, want, value)
 	}
 	_, err = m.Resolve("oauth2_code", map[string]string{"region": "eu", "plan": "free"}, nil)
-	s.ErrorContains(err, `input "plan": "free" is not one of [basic pro]`)
+	s.ErrorContains(err, `inputs.plan must be "basic" or "pro"`)
 }
 
 // The control: an input that is not optional is still required beside one that is.
@@ -960,7 +960,7 @@ func (s *ManifestSuite) TestARequiredInputBesideAnOptionalOneIsStillRequired() {
 
 	_, err = m.Resolve("oauth2_code", map[string]string{"account": "102290129340398"}, nil)
 
-	s.ErrorContains(err, `input "region" is required`)
+	s.ErrorContains(err, `inputs.region must not be empty`)
 }
 
 // A default fills the value whenever the connection gives none, so the input is never absent.
@@ -1059,6 +1059,79 @@ func (s *ManifestSuite) TestUnaskedScopesAreTheOnesScopesListLeavesOut() {
 	s.Equal([]string{"channels:manage"}, rule.UnaskedScopes(m.Scopes, "delete_channel"))
 	s.Empty(rule.UnaskedScopes(m.Scopes, "list_channels"), "every scope it needs is asked for")
 	s.Empty(rule.UnaskedScopes(m.Scopes, "post_message"), "the manifest does not name it")
+}
+
+// A subset asks for the listed scopes it names, in the list's order, and drops a scope the
+// list does not hold.
+func (s *ManifestSuite) TestANarrowedPolicyAsksForTheSubsetInTheListsOrder() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Separator: ","}
+
+	narrowed := policy.Narrowed([]string{"files:read", "admin", "search:read"})
+
+	s.Equal(ScopePolicy{List: []string{"search:read", "files:read"}, Separator: ","}, narrowed)
+	s.Equal([]string{"search:read", "chat:write", "files:read"}, policy.List, "the policy it was made from is unchanged")
+}
+
+// A consent refuses such a subset (consents.askedScopes), so it never falls back to every scope.
+func (s *ManifestSuite) TestASubsetThatNamesNoListedScopeLeavesNothingToAskFor() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Empty(policy.Narrowed([]string{"admin"}).List)
+	s.Empty(policy.Asked([]string{"admin"}).List)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyAsksForTheAppsSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Asked([]string{"chat:write"}).List)
+	s.Equal(policy, policy.Asked(nil), "no subset asks for every scope")
+}
+
+func (s *ManifestSuite) TestAPolicyThatIsNotNarrowableAsksForItsListWhateverTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}}
+
+	s.Equal(policy, policy.Asked([]string{"chat:write"}))
+	s.Equal(policy, policy.Offered([]string{"chat:write"}, []string{"chat:write"}))
+}
+
+// An app that asks for no subset is offered every tool the list covers, whatever the grant.
+func (s *ManifestSuite) TestWithoutASubsetTheGrantCutsNoTool() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal(policy, policy.Offered(nil, []string{"chat:write"}))
+}
+
+// A grant can hold more than the subset, so the tools follow the scopes both hold.
+func (s *ManifestSuite) TestASubsetOffersTheScopesItAndTheGrantBothHold() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write", "files:read"}, Narrowable: true}
+
+	offered := policy.Offered([]string{"search:read", "chat:write"}, []string{"files:read", "chat:write", "search:read.im"})
+
+	s.Equal([]string{"chat:write"}, offered.List)
+}
+
+// A connection with no stored grant is unknown, not one granted nothing, so only the subset
+// cuts its tools.
+func (s *ManifestSuite) TestASubsetWithNoStoredGrantOffersTheSubset() {
+	policy := ScopePolicy{List: []string{"search:read", "chat:write"}, Narrowable: true}
+
+	s.Equal([]string{"chat:write"}, policy.Offered([]string{"chat:write"}, nil).List)
+}
+
+func (s *ManifestSuite) TestNarrowableReachesTheResolvedManifest() {
+	m, err := ParseManifest(minimal("scopes:\n  list: [chat:write]\n  narrowable: true\n"))
+	s.Require().NoError(err)
+
+	resolved, err := m.Resolve("oauth2_code", nil, nil)
+
+	s.Require().NoError(err)
+	s.True(resolved.Scopes.Narrowable)
+}
+
+func (s *ManifestSuite) TestANarrowablePolicyWithoutAListIsRejected() {
+	_, err := ParseManifest(minimal("scopes:\n  narrowable: true\n"))
+
+	s.ErrorContains(err, "scopes.narrowable: must be false if scopes.list is empty")
 }
 
 // coveredSource is a manifest asking for files.readonly and files.all, whose create_file needs
