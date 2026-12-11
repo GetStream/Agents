@@ -3575,7 +3575,7 @@ components:
       description: The tools for which a validate checks the granted scopes.
       properties:
         tools:
-          description: The names of the tools for which the router checks the granted scopes. Each name must be a tool of the connection. By default, the router checks all tools of the connection.
+          description: The names of the tools for which the router checks the granted scopes. Each name must be a tool of the connection, or a tool of the connector that the provider lists only after a grant of its scopes. By default, the router checks all tools of the connection. If the app set its scopes with PUT /v1/agents/connectors/{id}/scopes, the router also checks those tools of the connector.
           items:
             type: string
           nullable: true
