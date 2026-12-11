@@ -109,15 +109,16 @@ def sync_detailed(
     `prompt_cache_key` and `metadata`. A frame for a Claude model may also have `anthropic_beta`,
     `thinking` and `context_management`, which the router sends to Anthropic as given, and a tool may
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
-    message after the first turn stays a system turn on a Claude model that follows one, Sonnet 5.5
-    included. A field that the frame does not set gets the value of the llm block of the start frame or
-    of the config. The format json_schema is not available on the socket: the router uses text.
-    `started` also has `tool_history: true`. For each response, the router sends `delta` and
-    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
-    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
-    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
-    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
-    part of the response that the model produced.
+    message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
+    follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
+    tells the message on the user's side. A field that the frame does not set gets the value of the llm
+    block of the start frame or of the config. The format json_schema is not available on the socket:
+    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
+    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
+    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
+    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
+    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
+    router bills the part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -259,15 +260,16 @@ def sync(
     `prompt_cache_key` and `metadata`. A frame for a Claude model may also have `anthropic_beta`,
     `thinking` and `context_management`, which the router sends to Anthropic as given, and a tool may
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
-    message after the first turn stays a system turn on a Claude model that follows one, Sonnet 5.5
-    included. A field that the frame does not set gets the value of the llm block of the start frame or
-    of the config. The format json_schema is not available on the socket: the router uses text.
-    `started` also has `tool_history: true`. For each response, the router sends `delta` and
-    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
-    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
-    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
-    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
-    part of the response that the model produced.
+    message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
+    follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
+    tells the message on the user's side. A field that the frame does not set gets the value of the llm
+    block of the start frame or of the config. The format json_schema is not available on the socket:
+    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
+    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
+    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
+    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
+    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
+    router bills the part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -404,15 +406,16 @@ async def asyncio_detailed(
     `prompt_cache_key` and `metadata`. A frame for a Claude model may also have `anthropic_beta`,
     `thinking` and `context_management`, which the router sends to Anthropic as given, and a tool may
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
-    message after the first turn stays a system turn on a Claude model that follows one, Sonnet 5.5
-    included. A field that the frame does not set gets the value of the llm block of the start frame or
-    of the config. The format json_schema is not available on the socket: the router uses text.
-    `started` also has `tool_history: true`. For each response, the router sends `delta` and
-    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
-    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
-    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
-    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
-    part of the response that the model produced.
+    message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
+    follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
+    tells the message on the user's side. A field that the frame does not set gets the value of the llm
+    block of the start frame or of the config. The format json_schema is not available on the socket:
+    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
+    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
+    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
+    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
+    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
+    router bills the part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -552,15 +555,16 @@ async def asyncio(
     `prompt_cache_key` and `metadata`. A frame for a Claude model may also have `anthropic_beta`,
     `thinking` and `context_management`, which the router sends to Anthropic as given, and a tool may
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
-    message after the first turn stays a system turn on a Claude model that follows one, Sonnet 5.5
-    included. A field that the frame does not set gets the value of the llm block of the start frame or
-    of the config. The format json_schema is not available on the socket: the router uses text.
-    `started` also has `tool_history: true`. For each response, the router sends `delta` and
-    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
-    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
-    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
-    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
-    part of the response that the model produced.
+    message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
+    follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
+    tells the message on the user's side. A field that the frame does not set gets the value of the llm
+    block of the start frame or of the config. The format json_schema is not available on the socket:
+    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
+    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
+    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
+    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
+    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
+    router bills the part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does

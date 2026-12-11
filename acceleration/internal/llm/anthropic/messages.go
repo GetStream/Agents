@@ -208,7 +208,7 @@ var relayedSystemTurnModels = append([]string{"claude-sonnet-5-5"}, systemTurnMo
 // billed (context-1m).
 var betas = []string{
 	"claude-code-20250219", "interleaved-thinking-2025-05-14", "context-management-2025-06-27",
-	"per-turn-control-2026-07-01", "mid-conversation-tool-changes-2026-07-01",
+	llm.PerTurnControlBeta, "mid-conversation-tool-changes-2026-07-01",
 	"thinking-token-count-2026-05-13", "effort-2025-11-24",
 }
 
@@ -595,7 +595,8 @@ func incomplete(reason anthropic.StopReason) string {
 }
 
 // passedOn sends the caller's betas this package supports, and its thinking and
-// context_management objects, which the SDK's Messages params have no field for.
+// context_management objects as given. The driver never sets either itself, and the SDK's
+// Messages params have no field for context_management.
 func passedOn(asked llm.AnthropicParams) []option.RequestOption {
 	var options []option.RequestOption
 	var kept []string

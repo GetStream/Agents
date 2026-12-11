@@ -80,6 +80,10 @@ type ResponseParams struct {
 	Anthropic AnthropicParams
 }
 
+// PerTurnControlBeta is the anthropic-beta a socket caller sends to have its own system
+// messages kept as system turns.
+const PerTurnControlBeta = "per-turn-control-2026-07-01"
+
 // AnthropicParams are Messages API fields passed through as the caller sent them, for a
 // caller such as Claude Code whose prompts are written for them.
 type AnthropicParams struct {

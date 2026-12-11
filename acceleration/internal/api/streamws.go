@@ -1077,7 +1077,7 @@ func (r respond) params(held options.LLM) (llm.ResponseParams, error) {
 	messages := make([]llm.Message, 0, len(r.Messages))
 	// A caller asking for per-turn control wrote its system turns as turns; any other
 	// caller's are told on the user's side, as they always were.
-	relayed := slices.Contains(r.AnthropicBeta, "per-turn-control-2026-07-01")
+	relayed := slices.Contains(r.AnthropicBeta, llm.PerTurnControlBeta)
 	for _, message := range r.Messages {
 		text, parts, err := parseContent(message.Content)
 		if err != nil {
