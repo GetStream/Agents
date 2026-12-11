@@ -40,7 +40,7 @@ func TestTheAudioFloorIsNotAnSTTTranscriber(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, audiofloor.Off, mode)
 
-	routers, cleanup, err := buildRouters(context.Background(), 0, 0, floor, slog.New(slog.DiscardHandler))
+	routers, cleanup, err := buildRouters(context.Background(), 0, 0, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 	_, err = routers.stt.Start(context.Background(), sttrouter.Request{Target: "stream/chorus-asr", CustomerID: "acme"})

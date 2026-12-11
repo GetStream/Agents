@@ -205,8 +205,7 @@ func (p *pause) isEnded() bool {
 
 // pauseCheck is one question about a pause, asked off the session's goroutine. voiced is how
 // much of the utterance so far was speech, and length how long it is, the pause included; talked
-// is the speech in frames, and free says the check was answered with the floor free, which its
-// words then move the clock of a pause the gate can't hear by (stillWords).
+// is the speech in frames.
 type pauseCheck struct {
 	epoch          int64
 	utterance      int64
@@ -216,7 +215,6 @@ type pauseCheck struct {
 	paused         time.Duration
 	voiced, length time.Duration
 	at, talked     int64
-	free           bool
 	participant    stt.Participant
 	audio          harness.Audio
 	asked, began   time.Time

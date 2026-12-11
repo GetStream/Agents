@@ -1109,6 +1109,8 @@ func (s *PausesSuite) TestAStopAtAPauseIsNotHandedOverOnceItsUtteranceHasEnded()
 	s.server.mu.Unlock()
 	s.say(200, true)
 	s.say(240, false)
+	// Wait for the later pause check to answer and end utterance 1 before the late final arrives.
+	s.answered()
 	s.writes(1, stt.ModeFinal, "Tomorrow in Lisbon, it will be sunny with a high of 24.")
 	end := s.final()
 	s.Equal(int64(1), end.Utterance)
