@@ -141,9 +141,8 @@ func (e *ClientRemovedError) Error() string {
 	return theClient(e.Registration) + " was removed; the connection needs a reconnect"
 }
 
-// ClientChangedError is a preregistered client whose record now names another client_id than
-// the one a connection's grant was issued to. A refresh returns it as an InvalidGrant
-// *core.OutcomeError, so the resolver moves the connection to needs_reauthorization.
+// ClientChangedError means the client has another client_id than the one the grant was issued to,
+// so the resolver moves the connection to needs_reauthorization.
 type ClientChangedError struct {
 	Registration core.ClientRegistrationMethod
 }

@@ -535,9 +535,8 @@ func (s *OAuth2CodeSuite) TestARefreshAfterTheAppsClientWasRemovedSaysSoAndIsInv
 	s.Equal(0, srv.Refreshes(), "nothing was sent")
 }
 
-// The app set a new client_id after this connection was made. The grant belongs to the old
-// client, so the refresh says the client changed, sends nothing, and is InvalidGrant, which the
-// resolver turns into needs_reauthorization.
+// The app set a new client_id after this connection was made. The old grant cannot refresh, so the
+// refresh sends nothing and returns InvalidGrant.
 func (s *OAuth2CodeSuite) TestARefreshAfterTheAppsClientIDChangedSaysSoAndIsInvalidGrant() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.preregistered(srv)
@@ -573,8 +572,8 @@ func (s *OAuth2CodeSuite) TestARefreshAfterTheOperatorsClientIDChangedNamesTheOp
 	s.EqualError(err, "invalid_grant: oauth2code: the operator's OAuth client for this connector changed after this connection was made, so the connection needs a reconnect")
 }
 
-// The app set a new client_id while a consent was open: the consent itself has to start again,
-// and the router's answer keeps its text.
+// The app set a new client_id while a consent was open, so the consent must start again. Complete
+// keeps its old error text.
 func (s *OAuth2CodeSuite) TestACompleteAfterTheClientIDChangedSaysToStartTheConsentAgain() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.preregistered(srv)
@@ -631,8 +630,8 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientTheProviderRefusesIsInv
 	}
 }
 
-// A preregistered client the provider refuses is a secret or a setting the app can fix, so the
-// grant stays: the same answers are Transient for it, and for a CIMD client too.
+// A customer, managed or CIMD client that the provider refuses has a secret or setting the app can
+// fix, so its grant stays and the refresh is Transient.
 func (s *OAuth2CodeSuite) TestARefreshOfAClientTheRouterDidNotRegisterThatTheProviderRefusesIsTransient() {
 	for _, code := range []string{"invalid_client", "unauthorized_client"} {
 		srv := fakeprovider.New(s.T())
@@ -669,8 +668,8 @@ func (s *OAuth2CodeSuite) TestARefreshOfAClientTheRouterDidNotRegisterThatThePro
 	}
 }
 
-// Only the two answers that refuse the client end a registered client's grant: the others
-// keep what they mean for any client.
+// Only invalid_client and unauthorized_client with status 400 or 401 end a registered client's
+// grant. Other refusals keep the outcome they have for any client.
 func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedForAnotherReasonKeepsItsOutcome() {
 	for _, row := range []struct {
 		status int
@@ -1111,8 +1110,8 @@ func (s *OAuth2CodeSuite) TestAnExchangeRefusedWithTheCodeAsItsErrorQuotesNoSecr
 	s.Contains(err.Error(), "HTTP 400: [redacted] [redacted] [redacted]", "the code, the verifier and the secret")
 }
 
-// changingClient is a scheme on the suite's clock whose lookup finds the fake's client as
-// registration, under the client_id id points to, which a test changes.
+// changingClient returns a scheme on the suite's clock. Its lookup finds the fake's client only for
+// registration, under the client_id the returned pointer holds, so a test can change it.
 func (s *OAuth2CodeSuite) changingClient(srv *fakeprovider.Server, registration core.ClientRegistrationMethod) (*oauth2code.Scheme, *string) {
 	id := srv.ClientID
 	lookup := func(_ context.Context, _ core.ConnectionRef, _ core.ResolvedManifest, source core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {

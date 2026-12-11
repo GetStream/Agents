@@ -388,8 +388,8 @@ func refreshExpiresAt(m core.ResolvedManifest, now time.Time) time.Time {
 	return now.Add(time.Duration(m.Refresh.RefreshTTL))
 }
 
-// refusedClient are the token endpoint errors that refuse the client itself (RFC 6749
-// section 5.2): invalid_client «Client authentication failed» and unauthorized_client.
+// refusedClient lists the token endpoint errors that refuse the client itself (RFC 6749 section
+// 5.2): invalid_client and unauthorized_client.
 var refusedClient = map[string]bool{"invalid_client": true, "unauthorized_client": true}
 
 // cloneValues copies a form, since tokenPost adds the client's parameters to the one it is

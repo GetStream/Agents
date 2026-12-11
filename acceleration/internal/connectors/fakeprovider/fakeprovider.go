@@ -422,9 +422,9 @@ func (s *Server) Use(personalities ...Personality) {
 	s.lostOnce = false
 }
 
-// RefuseRefreshes has every later refresh grant answer status with the error code, before
-// the client is authenticated, as a provider that dropped a registered client answers 401
-// invalid_client (RFC 6749 section 5.2). RefuseRefreshes(0, "") answers them again.
+// RefuseRefreshes makes every later refresh grant fail with status and {"error": code}, before the
+// client is authenticated, as a provider that dropped the client does with 401 invalid_client.
+// RefuseRefreshes(0, "") restores the normal answers.
 func (s *Server) RefuseRefreshes(status int, code string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
