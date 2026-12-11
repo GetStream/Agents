@@ -66,9 +66,11 @@ client:
   # basic to Gong and registers its own client with it, so no request to Gong changes.
   auth_method: client_secret_basic
 scopes:
-  # All of [prm]'s scopes_supported, as MCP 2025-11-25 «Scope Selection Strategy» asks; [as]
-  # lists the same two. [about] says «The MCP server is read-only», so what mcp:write grants
-  # is unverified. The prototype asked for none ([proto]:85-94).
+  # All of [prm]'s scopes_supported when this was written, as MCP 2025-11-25 «Scope Selection
+  # Strategy» asks; [as] listed the same two. Gong's metadata fetched on December 11, 2026 lists
+  # a third scope, mcp:destructive, in both, which we do not ask for yet. [about] says «The MCP
+  # server is read-only», so what mcp:write grants is unverified. The prototype asked for none
+  # ([proto]:85-94).
   list: [mcp:read, mcp:write]
 # No identity, capture or refresh policy: neither page documents the token response, its
 # lifetimes or rotation. # unverified
