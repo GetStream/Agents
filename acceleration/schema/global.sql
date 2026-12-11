@@ -686,6 +686,7 @@ TABLE connector_oauth_clients
     CONSTRAINT connector_oauth_clients_signing_secret CHECK ((((signing_secret_sealed = '\x'::bytea) AND (signing_kek_version = 0)) OR ((signing_secret_sealed <> '\x'::bytea) AND (signing_kek_version >= 1))))
     CONSTRAINT connector_oauth_clients_signing_secret_app CHECK (((signing_secret_sealed = '\x'::bytea) OR (provider_app_id <> ''::text)))
     CREATE UNIQUE INDEX connector_oauth_clients_provider_app ON public.connector_oauth_clients USING btree (connector_id, provider_app_id) WHERE (provider_app_id <> ''::text)
+    CREATE INDEX connector_oauth_clients_provider_app_idx ON public.connector_oauth_clients USING btree (connector_id, provider_app_id)
 
 TABLE connector_scope_subsets
     connector_id text NOT NULL
