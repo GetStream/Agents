@@ -315,14 +315,16 @@ func (s *SharedProviderAppSuite) TestATelnyxEventTheKeysOfTwoAccountsVerifyReach
 // app's secret, and a limit of one less or one more than 16.
 func (s *SharedProviderAppSuite) TestAnEventIsTriedOnlyAgainstTheSixteenOldestApps() {
 	secrets := make([]string, 17)
-	for i := range secrets {
+	for i := range secrets[:16] {
 		secrets[i] = s.secret()
 		s.put("whatsapp", secrets[i])
 	}
-
 	status, _ := s.deliverWhatsApp(s.whatsapp(), secrets[15])
 	s.Equal(http.StatusOK, status, "the 16th app is tried")
+	s.NotContains(s.logged.String(), "provider_app="+s.app+" tried=", "16 apps are all tried")
 
+	secrets[16] = s.secret()
+	s.put("whatsapp", secrets[16])
 	status, failure := s.deliverWhatsApp(s.whatsapp(), secrets[16])
 	s.Equal(http.StatusUnauthorized, status, "the 17th app is not tried")
 	s.Equal(errNotSigned, failure)
@@ -397,6 +399,44 @@ func (s *SharedProviderAppSuite) TestAReadOfTheAppsThatFailsFailsTheEventAndTheH
 	status, _ = s.handshake()
 	s.Equal(http.StatusInternalServerError, status)
 }
+
+// An app whose connector has no definition it can see is skipped, as on base e34f75527, where the one app that held
+// the provider app got 404 for an event and 405 for a handshake. Defect caught: the missing definition fails the
+// request with a 500.
+func (s *SharedProviderAppSuite) TestAnAppWithoutADefinitionOfTheConnectorIsSkipped() {
+	s.useApp(s.data.createApp())
+	const gone = "gone_connector"
+	sealed, err := s.sealer.SealWithAAD(s.secret(), providerAppAAD(s.customerID(), gone, s.app))
+	s.Require().NoError(err)
+	_, err = s.store.GlobalDB().ExecContext(context.Background(), `INSERT INTO connector_oauth_clients
+    (customer_id, connector_id, registration, client_id, provider_app_id, signing_secret_sealed, signing_kek_version)
+    VALUES (?, ?, 'customer', '', ?, ?, ?)`, s.customerID(), gone, s.app, sealed, s.sealer.CurrentVersion())
+	s.Require().NoError(err)
+
+	status, failure := s.post(gone, s.whatsapp(), http.Header{})
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(errNoEvents, failure)
+
+	response, err := http.Get(s.server.URL + providerAppEventsPath + gone + "/" + s.app + "?hub.mode=subscribe")
+	s.Require().NoError(err)
+	s.Require().NoError(response.Body.Close())
+	s.Equal(http.StatusMethodNotAllowed, response.StatusCode)
+}
+
+// A connector whose verifier this router lacks takes no events, as on base e34f75527. The suite registers no
+// standard_webhooks verifier, which linq names. Defect caught: the router verifies with a verifier it does not have.
+func (s *SharedProviderAppSuite) TestAnEventOfAConnectorWhoseVerifierIsMissingIsNotFound() {
+	s.put("linq", "whsec_"+s.utils.uuid())
+
+	status, failure := s.post("linq", s.whatsapp(), http.Header{})
+
+	s.Equal(http.StatusNotFound, status)
+	s.Equal(errNoEvents, failure)
+	s.Contains(s.logged.String(), `level=WARN msg="refused a connector event this deployment cannot verify" connector=linq verifier=standard_webhooks`)
+}
+
+// errNoEvents is the answer of a route that takes no events.
+var errNoEvents = ErrorDetail{Message: "this connector takes no events here", Type: "not_found", Code: "not_found"}
 
 // digits is a fresh run of digits, the shape of Meta's ids.
 func (s *SharedProviderAppSuite) digits() string {

@@ -360,6 +360,18 @@ func (s *StoreSuite) TestTheReadByProviderAppStopsAtItsLimit() {
 	s.Equal("initech-app", found[1].CustomerID)
 }
 
+func (s *StoreSuite) TestTheReadByProviderAppNeedsTheIdsAndALimit() {
+	s.managedClient("acme-app", "acme_chat", "A012ABCD0A0")
+	const refused = "store: a connector id, a provider app id and a limit of 1 or more are required"
+
+	_, err := s.store.ConnectorOAuthClients.SelectByProviderApp(s.ctx, "acme_chat", "A012ABCD0A0", 0)
+	s.EqualError(err, refused, "no limit")
+	_, err = s.store.ConnectorOAuthClients.SelectByProviderApp(s.ctx, "", "A012ABCD0A0", 1)
+	s.EqualError(err, refused, "no connector")
+	_, err = s.store.ConnectorOAuthClients.SelectByProviderApp(s.ctx, "acme_chat", "", 1)
+	s.EqualError(err, refused, "no provider app id")
+}
+
 // withoutTheProviderAppUniqueIndex drops the index that lets one app hold a provider app id, in
 // this worker's own database, and puts it back when the test ends.
 func (s *StoreSuite) withoutTheProviderAppUniqueIndex() {
