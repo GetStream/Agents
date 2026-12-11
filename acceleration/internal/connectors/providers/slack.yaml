@@ -12,9 +12,10 @@
 #   [handshake]   https://docs.slack.dev/reference/events/url_verification
 #   [revoked]     https://docs.slack.dev/reference/events/tokens_revoked
 #   [uninstalled] https://docs.slack.dev/reference/events/app_uninstalled
+# and, opened December 11, 2026:
+#   [distribution] https://docs.slack.dev/app-management/distribution/
 # Architecture rows cited are «Stress test: 12 awkward providers», row 5, in
 # acceleration/docs/connectors/architecture.md on connectors/planning.
-# [distribution] https://docs.slack.dev/distribution/ was opened December 11, 2026.
 id: slack
 # A new revision for any change to what this file says; see AGENTS.md. 2 adds
 # endpoints.resource. 3 renames client.policy to client.registration. 4 adds the channel
