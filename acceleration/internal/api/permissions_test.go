@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -28,6 +29,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/routing"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/streamapp"
 )
 
 // PermissionsSuite is about what the kind of an end user's device lets it call, with
@@ -317,6 +319,67 @@ func (s *PermissionsSuite) TestAGuestOpensAVoiceSession() {
 		s.Require().NoError(json.Unmarshal(payload, &opened))
 		s.False(s.heldSession(opened.Id).Spec().Text, "%s: the session is a voice session", device.kind)
 	}
+}
+
+// A device's session joins the call named after its id. When the app's backend already has a session
+// on that call, the device is refused as if the id were taken, so its agent cannot join that call.
+func (s *PermissionsSuite) TestADevicesVoiceSessionCannotJoinACallAnotherSessionIsOn() {
+	for _, device := range []func() *testClient{s.data.createGuest, s.data.createAnonymous, s.data.createUser} {
+		call := s.callOfABackendSession(streamapp.AgentCallType)
+		device := device()
+
+		status, code, message := s.refusedWith(device, http.MethodPost, "/v1/agents/sessions",
+			CreateSessionRequest{Id: &call, StartVoice: pointerTo(true)})
+
+		s.Equal(http.StatusConflict, status, device.kind)
+		s.Equal(errcode.Conflict, code, device.kind)
+		s.Equal(fmt.Sprintf(`the session with ID %q already exists`, call), message, device.kind)
+	}
+}
+
+// The control: with no session on the call, the same request opens the device's session.
+func (s *PermissionsSuite) TestADevicesVoiceSessionOpensOnACallNoSessionIsOn() {
+	call := s.callNoSessionIsOn()
+
+	opened := s.data.createGuest().createSession(CreateSessionRequest{Id: &call, StartVoice: pointerTo(true)})
+
+	s.Equal(call, s.heldSession(opened.Id).Spec().CallID)
+}
+
+// A call of another type is another call, even with the same id: the device's session opens.
+func (s *PermissionsSuite) TestADevicesVoiceSessionOpensBesideABackendSessionOnACallOfAnotherType() {
+	call := s.callOfABackendSession("default")
+
+	opened := s.data.createGuest().createSession(CreateSessionRequest{Id: &call, StartVoice: pointerTo(true)})
+
+	s.Equal(call, s.heldSession(opened.Id).Spec().CallID)
+}
+
+// The backend may still put a second session on a call it has a session on.
+func (s *PermissionsSuite) TestTheBackendsVoiceSessionOpensOnACallItsOtherSessionIsOn() {
+	call := s.callOfABackendSession(streamapp.AgentCallType)
+
+	opened := s.serverClient.createSession(CreateSessionRequest{Id: &call, StartVoice: pointerTo(true)})
+
+	s.Equal(call, s.heldSession(opened.Id).Spec().CallID)
+}
+
+// callOfABackendSession is the id of a call of callType that a voice session of the backend is on.
+func (s *PermissionsSuite) callOfABackendSession(callType string) string {
+	call := s.callNoSessionIsOn()
+	s.serverClient.createSession(CreateSessionRequest{
+		Call: &SessionCall{Type: callType, Id: call}, StartVoice: pointerTo(true),
+	})
+	return call
+}
+
+// callNoSessionIsOn is the id of a new agent call, in a Stream app of the test app's own: only such
+// an app may name a call.
+func (s *PermissionsSuite) callNoSessionIsOn() string {
+	app := streamAppID()
+	s.useApp(s.numberedApp(app))
+	s.giveApp(s.customerID(), app, "key-"+s.customerID())
+	return "call-" + s.utils.uuid()
 }
 
 // A video source that the agent config sets is the app's choice, and a guest cannot change it. Refusing it would leave
