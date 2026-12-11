@@ -277,9 +277,11 @@ func (t *Transcriber) checkHeld(asker Asker, c heldCheck) {
 			return Check{}, err
 		}
 		agent := Agent{Instructions: turn.Instructions, Tools: turn.Tools, Languages: t.languages}
+		reqTurn := turnOf(turn)
+		reqTurn.SessionID = t.sessionID(c.utterance)
 		var answer Answer
 		sent := time.Now()
-		answer, said, err = t.decideWords(ctx, agent, turnOf(turn), turn.Audio)
+		answer, said, err = t.decideWords(ctx, agent, reqTurn, turn.Audio)
 		latency = time.Since(sent)
 		if err != nil {
 			return Check{}, err

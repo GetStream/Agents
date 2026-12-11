@@ -113,6 +113,37 @@ func (s *FloorSuite) noFinal() {
 // The server is asked about the pause alone, without the words, which are the other
 // transcriber's: shown as they come, whatever kind they are, and its final since the voice
 // stopped is the utterance's, ended by the check's ruling and timed by the floor's clock.
+func (s *FloorSuite) TestFloorChecksOfOneUtteranceShareSessionHeaderAndNextChangesIt() {
+	// Utterance 1: first pause check waits (p_eot=0.1), second ends (p_eot=0.999) — both must carry
+	// the exact same non-empty X-Session-Id so the server reuses the causal streaming KV cache.
+	s.ending(0.1)
+	s.say(600, true)
+	s.True(s.writes(1, stt.ModeFinal, "First utterance."))
+	s.say(220, false)
+	s.Require().Eventually(func() bool {
+		decisions, _, _ := s.counts()
+		return decisions >= 1
+	}, 2*time.Second, 10*time.Millisecond)
+	s.ending(0.999)
+	s.say(320, false)
+	_ = s.final()
+
+	// Utterance 2: must carry a distinct X-Session-Id.
+	s.say(600, true)
+	s.True(s.writes(2, stt.ModeFinal, "Second utterance."))
+	s.say(220, false)
+	_ = s.final()
+
+	s.server.mu.Lock()
+	sessions := append([]string(nil), s.server.sessions...)
+	s.server.mu.Unlock()
+	s.Require().GreaterOrEqual(len(sessions), 3)
+	s.NotEmpty(sessions[0])
+	s.Equal(sessions[0], sessions[1], "checks of the same utterance must share X-Session-Id")
+	s.NotEmpty(sessions[len(sessions)-1])
+	s.NotEqual(sessions[0], sessions[len(sessions)-1], "a new utterance must get a fresh X-Session-Id")
+}
+
 func (s *FloorSuite) TestAPauseIsAskedAboutAloneAndEndsOnTheOtherTranscribersWords() {
 	s.say(1000, true)
 	s.True(s.writes(1, stt.ModeReplacement, "Two tickets"))

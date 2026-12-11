@@ -126,6 +126,8 @@ type fakeServer struct {
 	retryAfter string
 	wordsBusy  bool
 	deadlines  []string
+	sessions   []string
+	turnRaw    [][]byte
 }
 
 // requests is how many decisions the server was asked for.
@@ -213,6 +215,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/v1/decide":
 		f.decidesAt = append(f.decidesAt, time.Now())
 		f.deadlines = append(f.deadlines, r.Header.Get(TimeoutHeader))
+		f.sessions = append(f.sessions, r.Header.Get(SessionHeader))
 		if f.fail || f.failDecide || f.failingDecides > 0 {
 			if f.failingDecides > 0 {
 				f.failingDecides--
@@ -232,6 +235,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		var turn Turn
 		_ = json.Unmarshal(parts[0], &turn)
+		f.turnRaw = append(f.turnRaw, append([]byte(nil), parts[0]...))
 		f.audio, f.types = append(f.audio, parts[1]), append(f.types, types[1])
 		f.turns = append(f.turns, turn)
 		f.agents = append(f.agents, r.URL.Query().Get("agent"))
@@ -617,6 +621,17 @@ func (s *ClientSuite) TestNoAudioIsNotAsked() {
 	s.Zero(s.server.requests())
 }
 
+func (s *ClientSuite) TestDecideSendsSessionHeaderWithoutAddingItToTurnJSON() {
+	_, err := s.client.Decide(s.T().Context(), booking, Turn{Speaker: caller, SessionID: "stream-abc-1"}, some)
+	s.Require().NoError(err)
+	s.Require().Equal([]string{"stream-abc-1"}, s.server.sessions)
+	s.Require().Len(s.server.turnRaw, 1)
+	var fields map[string]any
+	s.Require().NoError(json.Unmarshal(s.server.turnRaw[0], &fields))
+	s.NotContains(fields, "SessionID")
+	s.NotContains(fields, "session_id")
+}
+
 // The bar is the last of the bars to have begun by the check's time into the pause,
 // raised on the turn's first pause.
 func TestTheBarIsTheOneBegunByTheCheck(t *testing.T) {
@@ -649,6 +664,26 @@ func TestHearerSuite(t *testing.T) {
 func (s *HearerSuite) SetupTest() {
 	s.serverSuite.SetupTest()
 	s.hearer = NewHearer(s.client, EndOfTurn{}, slog.New(slog.DiscardHandler))
+}
+
+func (s *HearerSuite) TestChecksForOneParticipantShareSessionHeaderAndAnotherGetsItsOwn() {
+	s.answering(0.2, `{"disposition":"respond","floor":"continue"}`)
+	_, err := s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: some, Paused: 200 * time.Millisecond})
+	s.Require().NoError(err)
+	_, err = s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-1", Audio: some, Paused: 500 * time.Millisecond})
+	s.Require().NoError(err)
+	_, err = s.hearer.Check(s.T().Context(), harness.FlowTurn{ParticipantID: "caller-2-nonascii-é", Audio: some, Paused: 200 * time.Millisecond})
+	s.Require().NoError(err)
+	s.Require().Len(s.server.sessions, 3)
+	s.NotEmpty(s.server.sessions[0])
+	s.Equal(s.server.sessions[0], s.server.sessions[1], "repeated ticks for one participant must hit the same streaming session")
+	s.NotEqual(s.server.sessions[0], s.server.sessions[2], "another participant must get an isolated streaming session")
+	for _, id := range s.server.sessions {
+		s.LessOrEqual(len(id), 128)
+		for i := range len(id) {
+			s.Less(id[i], byte(128), "X-Session-Id must be ASCII")
+		}
+	}
 }
 
 func (s *HearerSuite) answering(pEOT float64, ruling string) {
@@ -1511,6 +1546,28 @@ func TestAStreamWritesWithoutAllocating(t *testing.T) {
 		require.NoError(t, stream.Write(quiet))
 	}
 	require.Zero(t, testing.AllocsPerRun(100, func() { _ = stream.Write(quiet) }))
+}
+
+// Growing slices of an Opus stream decode to bit-identical leading PCM across completed 1 s chunks,
+// which is what lets the server's strict-causal encoder cache reuse prior chunks on every tick.
+func TestAnOpusStreamPreservesBitExactLeadingPCMAsAudioGrows(t *testing.T) {
+	stream, err := newStream(Opus, Window)
+	require.NoError(t, err)
+	written := speech(4 * SampleRate)
+
+	var prev []int16
+	at := 0
+	for _, ms := range []int{1200, 1500, 2100, 2700, 3300} {
+		end := ms * SampleRate / 1000
+		require.NoError(t, stream.Write(written[at:end]))
+		at = end
+		got := decode(t, stream.Last(time.Duration(ms)*time.Millisecond).Data)
+		if prev != nil {
+			require.Greater(t, len(got), len(prev))
+			require.Equal(t, prev, got[:len(prev)], "leading decoded PCM must stay bit-exact at %d ms", ms)
+		}
+		prev = got
+	}
 }
 
 // benchSpeech is CHORUS_ASR_WAV's audio, a 16 kHz mono 16-bit WAV, or the test signal.

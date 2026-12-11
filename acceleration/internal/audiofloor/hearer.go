@@ -2,6 +2,8 @@ package audiofloor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -53,9 +55,10 @@ var (
 // harness.Hearer of an agent that acts on the model. It ends a turn with the floor free by the agent's choice of a point, or
 // bars of its own.
 type Hearer struct {
-	client    *Client
-	endOfTurn EndOfTurn
-	logger    *slog.Logger
+	client        *Client
+	endOfTurn     EndOfTurn
+	logger        *slog.Logger
+	sessionPrefix string
 	// unresolved is set once the agent's choice has been found to name nothing the server
 	// publishes, so that it is said once per session rather than at each check, and said
 	// is the name of the Ending last said to be the session's.
@@ -152,7 +155,12 @@ func takesFloor(r harness.Decided) bool {
 // NewHearer returns a Hearer asking client, ending a turn with the floor free by endOfTurn,
 // or by the server's default preset when that names nothing the server publishes.
 func NewHearer(client *Client, endOfTurn EndOfTurn, logger *slog.Logger) *Hearer {
-	return &Hearer{client: client, endOfTurn: endOfTurn, logger: logger}
+	return &Hearer{client: client, endOfTurn: endOfTurn, logger: logger, sessionPrefix: newSessionPrefix()}
+}
+
+func (h *Hearer) sessionID(participantID string) string {
+	sum := sha256.Sum256([]byte(h.sessionPrefix + ":" + participantID))
+	return h.sessionPrefix + "-" + hex.EncodeToString(sum[:8])
 }
 
 // Check is one question put to the model about a turn, and what came of it.
@@ -228,7 +236,9 @@ func (h *Hearer) check(ctx context.Context, turn harness.FlowTurn) (Check, time.
 		return Check{}, 0, err
 	}
 	sent := time.Now()
-	answer, err := h.client.Decide(ctx, Agent{Instructions: turn.Instructions, Tools: turn.Tools}, turnOf(turn), turn.Audio)
+	reqTurn := turnOf(turn)
+	reqTurn.SessionID = h.sessionID(turn.ParticipantID)
+	answer, err := h.client.Decide(ctx, Agent{Instructions: turn.Instructions, Tools: turn.Tools}, reqTurn, turn.Audio)
 	latency := time.Since(sent)
 	if err != nil {
 		return Check{}, latency, err

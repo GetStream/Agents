@@ -807,9 +807,11 @@ func (t *Transcriber) checkOver(asker Asker, c overCheck) {
 			return Check{}, err
 		}
 		agent := Agent{Instructions: turn.Instructions, Tools: turn.Tools, Languages: t.languages}
+		reqTurn := turnOf(turn)
+		reqTurn.SessionID = t.sessionID(c.utterance)
 		var answer Answer
 		sent := time.Now()
-		answer, said, err = t.decideWords(ctx, agent, turnOf(turn), turn.Audio)
+		answer, said, err = t.decideWords(ctx, agent, reqTurn, turn.Audio)
 		latency = time.Since(sent)
 		if err != nil {
 			return Check{}, err
@@ -983,14 +985,16 @@ func (t *Transcriber) check(asker Asker, c pauseCheck) {
 			return Check{}, err
 		}
 		agent := Agent{Instructions: turn.Instructions, Tools: turn.Tools, Languages: t.languages}
+		reqTurn := turnOf(turn)
+		reqTurn.SessionID = t.sessionID(c.utterance)
 		var answer Answer
 		sent := time.Now()
 		if c.first && t.words == nil {
-			answer, said, err = t.client.decideWordsFor(t.ctx, ctx, agent, turnOf(turn), turn.Audio)
+			answer, said, err = t.client.decideWordsFor(t.ctx, ctx, agent, reqTurn, turn.Audio)
 		} else {
 			// The others' words are written already, and a floor that rules alone has the
 			// other transcriber's.
-			answer, err = t.client.Decide(ctx, agent, turnOf(turn), turn.Audio)
+			answer, err = t.client.Decide(ctx, agent, reqTurn, turn.Audio)
 		}
 		latency = time.Since(sent)
 		if err != nil {

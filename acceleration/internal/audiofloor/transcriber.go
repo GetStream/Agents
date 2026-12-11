@@ -130,9 +130,10 @@ type Isolator interface {
 // names, rather than leave it without words.
 type Transcriber struct {
 	// id tells this transcriber's checks from another's (Checked.Source), whose utterances are
-	// numbered alike.
-	id        uint64
-	client    *Client
+	// numbered alike. sessionPrefix prefixes X-Session-Id for this transcriber's utterances.
+	id            uint64
+	sessionPrefix string
+	client        *Client
 	model     string
 	languages []string
 	logger    *slog.Logger
@@ -256,10 +257,14 @@ func NewTranscriber(client *Client, model string, languages []string, logger *sl
 	if model == "" {
 		model = DefaultModel
 	}
-	return &Transcriber{id: transcribers.Add(1), client: client, model: model, languages: languages, logger: logger, now: time.Now, stillBound: stillFor,
+	return &Transcriber{id: transcribers.Add(1), sessionPrefix: newSessionPrefix(), client: client, model: model, languages: languages, logger: logger, now: time.Now, stillBound: stillFor,
 		probeFirst: probeFirst, probeCap: probeCap,
 		asker: neutralAgent{hearer: NewHearer(client, EndOfTurn{}, logger)}, interims: client.interims,
 		emitter: stt.NewEmitter(eventBuffer), requests: make(chan request, queued), done: make(chan struct{})}
+}
+
+func (t *Transcriber) sessionID(utterance int64) string {
+	return t.sessionPrefix + "-" + strconv.FormatInt(utterance, 10)
 }
 
 // WithIsolator sets an optional voice isolator for the speech-gate stream while keeping the

@@ -44,7 +44,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +98,10 @@ const (
 	// is the decision's own deadline, also with ?transcript=true: the words that follow it are
 	// waited for wordsTimeout and the audio's length more, which the header does not say.
 	TimeoutHeader = "X-Timeout-Ms"
+	// SessionHeader identifies one caller's streaming utterance for the server's
+	// incremental strict-causal KV cache, so concurrent callers share a pod without
+	// evicting each other's warm audio chunks.
+	SessionHeader = "X-Session-Id"
 	// maxBackOff bounds how long a Retry-After holds interims back, whatever it says, and
 	// maxOverAgentBackOff how long it holds back the checks while a caller talks over the agent:
 	// those are the flow controller's to rule on meanwhile, and on a deployment whose flow
@@ -299,6 +305,17 @@ type Turn struct {
 	Said         string `json:"said,omitempty"`
 	Unfinished   bool   `json:"unfinished,omitempty"`
 	Conversation []Line `json:"conversation,omitempty"`
+	// SessionID identifies the caller's streaming utterance for the server's
+	// causal KV cache; sent in SessionHeader, never inside the turn JSON body.
+	SessionID string `json:"-"`
+}
+
+// newSessionPrefix returns 16 random ASCII hex characters so session IDs stay
+// collision-free across router replicas and restarts without exposing PII.
+func newSessionPrefix() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // Ruling is what to do once the turn has ended, in the flow controller's terms. Tool and
@@ -585,7 +602,7 @@ func (c *Client) decide(ctx, wordsCtx context.Context, agent Agent, turn Turn, a
 		var status int
 		sent := time.Now()
 		if words {
-			answer, said, status, err = c.decideWords(ctx, wordsCtx, target+"&transcript=true", body, contentType, wordsTimeout+audio.Duration)
+			answer, said, status, err = c.decideWords(ctx, wordsCtx, target+"&transcript=true", body, contentType, turn.SessionID, wordsTimeout+audio.Duration)
 		} else {
 			var req *http.Request
 			if req, err = http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body)); err != nil {
@@ -593,6 +610,9 @@ func (c *Client) decide(ctx, wordsCtx context.Context, agent Agent, turn Turn, a
 			}
 			req.Header.Set("Content-Type", contentType)
 			setDeadline(req.Header, ctx)
+			if turn.SessionID != "" {
+				req.Header.Set(SessionHeader, turn.SessionID)
+			}
 			status, err = c.do(req, &answer)
 		}
 		if err == nil && answer.Ruling == nil {
@@ -621,7 +641,7 @@ func (c *Client) decide(ctx, wordsCtx context.Context, agent Agent, turn Turn, a
 // decideWords asks for a decision and its words, and reads the words on after the decision
 // has come back: the request outlives ctx (which bounds the decision), while still obeying
 // wordsCtx's cancellation (the session's lifetime).
-func (c *Client) decideWords(ctx, wordsCtx context.Context, target string, body []byte, contentType string, timeout time.Duration) (Answer, <-chan Words, int, error) {
+func (c *Client) decideWords(ctx, wordsCtx context.Context, target string, body []byte, contentType, sessionID string, timeout time.Duration) (Answer, <-chan Words, int, error) {
 	if wordsCtx == nil {
 		wordsCtx = context.WithoutCancel(ctx)
 	}
@@ -633,6 +653,9 @@ func (c *Client) decideWords(ctx, wordsCtx context.Context, target string, body 
 		return Answer{}, nil, 0, stack.Wrap(err)
 	}
 	req.Header.Set("Content-Type", contentType)
+	if sessionID != "" {
+		req.Header.Set(SessionHeader, sessionID)
+	}
 	// What the server is told it has is the decision's deadline, ctx's: past it, nobody
 	// waits for the words either.
 	setDeadline(req.Header, ctx)
