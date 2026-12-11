@@ -10,14 +10,10 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | ----------------- | ----------------------------------------------------------------------- |
 | `acceleration/`   | Go model router: STT, TTS, LLM and search behind one API, plus the agent that joins a call. `cmd/router` serves it |
 | `sdks/python/`    | The Python SDK: `Agent`, `Runner`, the plugin contracts                  |
-| `sdks/js/`        | The JavaScript SDK, one package for Node and the browser: every endpoint typed from the spec, sessions, tools, agent dispatch |
-| `sdks/react/`     | `@stream-io/stream-agents-react`: the React views of a conversation (`AgentSessionView`, `MessageComposer`, the voice views in `./voice`), on the core's `AgentSessionState`, as Swift's `StreamAgentsUI`/`StreamAgentsVoice`. What it shares with React Native is the core's `./react` and `./react/a2ui` |
-| `sdks/react-native/` | `@stream-io/stream-agents-react-native`: the React Native views of a conversation (`AgentSessionView`, `MessageComposer`, `VoiceView` (a voice call over Stream Video) and `VoiceGlow`/`VoiceWave` in `./voice`, A2UI in `./a2ui`), on the core's `AgentSessionState`, with its native modules (dictation, sign-in, install id) and an Expo config plugin. What it shares with the web views is the core's `./react` and `./react/a2ui` |
 | `plugins/`        | 44 Python packages, one per provider. `plugins/stream` is the client for `acceleration/` |
-| `sdks/swift/`     | One iOS package: `StreamAgentsCore` (`core`: state and API, the chat channel, `AIAppearance`), `StreamAgentsVoice` (`voice`: voice over Stream Video and the voice views, the only one that depends on it) and `StreamAgentsUI` (`ui`: the views, Stream Chat's AI components on the SDK's own types, without Stream Video), with `StreamAgentsOpenUI` and `StreamAgentsA2UI` for generated UI |
 | `examples/voice_agents/` | Runnable agents. `simple_voice_ai` is the smallest one                  |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
-| `sdks/kotlin/` | Client-side SDK for Android: one module, `core`; its views are Stream Chat's AI components |
+| Android SDK | Not here: [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android) (`io.getstream:stream-agents-android-*`), with its sample apps |
 | `sdks/dart/` | Client-side SDK for Flutter: one package, `stream_agents`, with core, chat and rtc kept apart inside it; its views are Stream Chat's AI components (`stream_chat_flutter_ai`) |
 | `sdks/dotnet/`, `sdks/ruby/`, `sdks/rust/`, `sdks/php/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
 | `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
@@ -99,7 +95,7 @@ uv sync && uv run simple_voice_ai.py
 
 It stores the agent's directory on the router, then opens a demo call in the browser; talk into it.
 
-The client generators (`plugins/stream/generate.py`, `sdks/swift/generate.py`) are standalone uv scripts with inline metadata: `uv run <script>` does not resolve the workspace.
+The client generators (`plugins/stream/generate.py`) are standalone uv scripts with inline metadata: `uv run <script>` does not resolve the workspace.
 
 Python commands all use `uv`. Never `python -m`. If you hit dependency issues, stop and ask.
 
@@ -196,21 +192,6 @@ is never edited by hand.
   differently from its mark fails a test.
 
 There is no hand-written spec any more: every operation, socket included, is declared in Go.
-
-The JavaScript SDK is its own npm package, checked with node 22. It and the JS example apps
-(`react_assistant`, `react_native_assistant`, `crew_assistant/app`, `travel_support_js`) are
-one Yarn workspace: `package.json`, `yarn.lock` and `.yarnrc.yml` at the repository root, Yarn
-itself committed under `.yarn/releases` (no Corepack). The React views (`sdks/react`) are a
-workspace too. The examples depend on both as `workspace:*`, so they run `sdks/js/dist` and
-`sdks/react/dist`, not a release: `yarn sdk:build` builds the core, then the views.
-
-```bash
-yarn install    # anywhere in the repository: the SDK and every example app
-cd sdks/js
-yarn types      # regenerate src/generated/api.ts from the spec; --check in CI
-yarn test       # typecheck, then the suite against a real http and ws server
-yarn dev        # rebuild dist/ and its types on every change, for the example apps
-```
 
 ## Benchmark
 

@@ -19,10 +19,10 @@ T = TypeVar("T", bound="StartSessionVoiceRequest")
 class StartSessionVoiceRequest:
     """
     Attributes:
-        call (SessionCall | Unset): An existing Stream call for the agent to join, by its type and id.
-        max_duration_seconds (int | Unset): Maximum duration of this voice call in seconds before the router ends it
-            automatically. Omitted keeps the session or agent config limit (default 1800 / 30 minutes); 0 means unlimited.
-            Server-side only: a device sending it is refused with a 403.
+        call (SessionCall | Unset): An existing Stream call, by its type and ID.
+        max_duration_seconds (int | Unset): The maximum duration of this voice call in seconds before the router ends it
+            automatically. Only a server-side caller can set it. By default, the call keeps the limit of the session or
+            agent config (1800 seconds). The value 0 means unlimited.
     """
 
     call: SessionCall | Unset = UNSET

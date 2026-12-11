@@ -20,7 +20,7 @@ import (
 )
 
 // A tool a caller declares with an approval reaches the session's spec, which is what makes
-// its calls wait for a person; one with no question asks nothing.
+// its calls wait for a person; one with no question asks with the name of the tool.
 func TestADeclaredToolsApprovalReachesTheSpec(t *testing.T) {
 	client := SessionToolExecutorClient
 	message, reason := "Only your city is shared.", "purpose"
@@ -33,7 +33,8 @@ func TestADeclaredToolsApprovalReachesTheSpec(t *testing.T) {
 	require.Len(t, spec.Tools, 2)
 	require.True(t, spec.Tools[0].Client)
 	require.Equal(t, &harness.ToolApproval{Title: "Share your location?", Message: "Only your city is shared.", ReasonArgument: "purpose"}, spec.Tools[0].Approval)
-	require.Nil(t, spec.Tools[1].Approval)
+	require.NotNil(t, spec.Tools[1].Approval, "an approval with no question still holds the tool")
+	require.Equal(t, "athena_read_canvas", spec.Tools[1].ApprovalTitle())
 }
 
 type SessionToolsSuite struct {
@@ -363,7 +364,7 @@ func (s *SessionToolsSuite) TestASessionRefusedForAShortToolNameSaysItWhole() {
 	status, body := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", request)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Contains(string(body), "tool book_flight has no description, so the model would never know when to use it")
+	s.Contains(string(body), `"message":"the tool \"book_flight\" has no description"`)
 }
 
 func (s *SessionToolsSuite) TestToolsGivenToARunningSessionAreRefusedWithOnlyTheStartOfALongName() {
@@ -437,7 +438,7 @@ func (s *SessionToolsSuite) TestAShortNameOfAToolTheCallerAlreadyHasIsToldWhole(
 		AddSessionToolsRequest{Tools: []SessionTool{s.lookupOrder()}})
 
 	s.Equal(http.StatusConflict, status)
-	s.Contains(string(body), "the session's caller already has a tool by that name: "+lookupOrder)
+	s.Contains(string(body), `the caller of the session already has the tool \"`+lookupOrder+`\"`)
 }
 
 func (s *SessionToolsSuite) TestAToolNamedAsAWorkersWithALongNameIsRefusedWithOnlyTheStartOfIt() {

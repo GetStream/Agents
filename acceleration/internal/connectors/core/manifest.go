@@ -18,6 +18,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
@@ -281,6 +282,36 @@ type ScopePolicy struct {
 	// giving all it gives, so holding one meets that need (Meets). Left out of the JSON when
 	// empty, so the JSON of every manifest stored before it stays as it was.
 	CoveredBy map[string][]string `yaml:"covered_by,omitempty" json:"covered_by,omitempty"`
+	// Narrowable lets an app ask its users for a subset of List (Asked), and offers a
+	// connection of such an app only the tools that subset and its grant cover (Offered).
+	Narrowable bool `yaml:"narrowable,omitempty" json:"narrowable,omitempty"`
+}
+
+// Narrowed returns p with List cut to the scopes that subset names, in List's order.
+func (p ScopePolicy) Narrowed(subset []string) ScopePolicy {
+	p.List = slices.DeleteFunc(slices.Clone(p.List), func(scope string) bool { return !slices.Contains(subset, scope) })
+	return p
+}
+
+// Asked returns the policy a consent asks with when the app asks for subset. A nil subset
+// means every scope, and a policy that is not narrowable takes no subset.
+func (p ScopePolicy) Asked(subset []string) ScopePolicy {
+	if !p.Narrowable || subset == nil {
+		return p
+	}
+	return p.Narrowed(subset)
+}
+
+// Offered returns the policy a connection's tools are offered by: Asked, also cut to the
+// scopes the connection was granted when the app asks for a subset. A grant can hold more than
+// the subset, since a provider may add the scopes of each consent to one token. An empty grant
+// is unknown and cuts nothing.
+func (p ScopePolicy) Offered(subset, granted []string) ScopePolicy {
+	asked := p.Asked(subset)
+	if !p.Narrowable || subset == nil || len(granted) == 0 {
+		return asked
+	}
+	return asked.Narrowed(granted)
 }
 
 // Meets reports whether scopes hold scope or a scope that covers it (CoveredBy).
@@ -715,9 +746,26 @@ func (m *Manifest) UnmarshalJSON(raw []byte) error {
 // Validate reports every problem at once, each naming the field and, for a template, the
 // variable.
 func (m Manifest) Validate() error {
+	if err := m.problems(); err != nil {
+		return stack.Wrap(fmt.Errorf("manifest %q: %w", m.ID, err))
+	}
+	return nil
+}
+
+// problem is one rule that a manifest breaks. It has the field and the reason.
+type problem struct {
+	field, text string
+}
+
+func (p problem) Error() string { return p.field + ": " + p.text }
+
+// problems is every problem that Validate reports, without the id of the manifest, for a
+// caller that sent the id (CustomManifest). Each one is a problem. It is nil when there is no
+// problem.
+func (m Manifest) problems() error {
 	var errs []error
 	fail := func(field, format string, args ...any) {
-		errs = append(errs, fmt.Errorf("%s: %s", field, fmt.Sprintf(format, args...)))
+		errs = append(errs, problem{field: field, text: fmt.Sprintf(format, args...)})
 	}
 	if !identifier.MatchString(m.ID) {
 		fail("id", "%q is not a lowercase identifier", m.ID)
@@ -726,7 +774,7 @@ func (m Manifest) Validate() error {
 		fail("revision", "must be at least 1")
 	}
 	if m.Name == "" {
-		fail("name", "is empty")
+		fail("name", "must not be empty")
 	}
 
 	if m.Setup.URL != "" {
@@ -885,7 +933,7 @@ func (m Manifest) Validate() error {
 		if !identifier.MatchString(scheme) {
 			fail(fmt.Sprintf("schemes[%d]", i), "%q is not a lowercase identifier", scheme)
 		} else if slices.Index(m.Schemes, scheme) != i {
-			fail(fmt.Sprintf("schemes[%d]", i), "%q is listed twice", scheme)
+			fail(fmt.Sprintf("schemes[%d]", i), "must be unique")
 		}
 	}
 
@@ -898,10 +946,10 @@ func (m Manifest) Validate() error {
 		fail("client.auth_method", "%q is not one of %v", m.Client.AuthMethod, clientAuthMethods)
 	}
 	if m.Client.AuthMethod == AuthPrivateKeyJWT && !slices.Contains(assertionAlgs, m.Client.Alg) {
-		fail("client.alg", "%q is not one of %v", m.Client.Alg, assertionAlgs)
+		fail("client.alg", "must be %s if auth_method is %q", OneOf(assertionAlgs), AuthPrivateKeyJWT)
 	}
 	if m.Client.AuthMethod != AuthPrivateKeyJWT && m.Client.Alg != "" {
-		fail("client.alg", "is set only with auth_method %s", AuthPrivateKeyJWT)
+		fail("client.alg", "must be empty if auth_method is not %q", AuthPrivateKeyJWT)
 	}
 	if m.Client.Env != "" && !envPrefix.MatchString(m.Client.Env) {
 		fail("client.env", "%q is not an uppercase variable prefix", m.Client.Env)
@@ -909,6 +957,9 @@ func (m Manifest) Validate() error {
 
 	if m.Scopes.Separator != "" && !slices.Contains(scopeSeparators, m.Scopes.Separator) {
 		fail("scopes.separator", "%q is not one of %q", m.Scopes.Separator, scopeSeparators)
+	}
+	if m.Scopes.Narrowable && len(m.Scopes.List) == 0 {
+		fail("scopes.narrowable", "must be false if scopes.list is empty")
 	}
 	m.checkCoveredBy(fail)
 
@@ -1027,10 +1078,7 @@ func (m Manifest) Validate() error {
 		}
 	}
 
-	if len(errs) > 0 {
-		return stack.Wrap(fmt.Errorf("manifest %q: %w", m.ID, errors.Join(errs...)))
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
@@ -1039,12 +1087,12 @@ func (m Manifest) Validate() error {
 // such as an API base read from the token response, is left out until it is.
 func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (ResolvedManifest, error) {
 	if !slices.Contains(m.Schemes, scheme) {
-		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: scheme %q is not one of %v", m.ID, scheme, m.Schemes))
+		return ResolvedManifest{}, stack.Wrap(fmt.Errorf("the connector with ID %q has no auth scheme %q", m.ID, quote.Value(scheme)))
 	}
 	resolved := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(inputs)) {
 		if !slices.ContainsFunc(m.Inputs, func(in Input) bool { return in.Name == name }) {
-			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is not declared", m.ID, name))
+			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("the connector with ID %q has no input %q", m.ID, quote.Value(name)))
 		}
 	}
 	for _, in := range m.Inputs {
@@ -1057,10 +1105,10 @@ func (m Manifest) Resolve(scheme string, inputs, metadata map[string]string) (Re
 		}
 		// An optional input sent empty is still a value, so it is checked against its pattern or enum.
 		if value == "" && !in.Optional {
-			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: input %q is required", m.ID, in.Name))
+			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("inputs.%s must not be empty", in.Name))
 		}
 		if err := in.check(value); err != nil {
-			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("manifest %q: %w", m.ID, err))
+			return ResolvedManifest{}, stack.Wrap(fmt.Errorf("inputs.%s %w", in.Name, err))
 		}
 		resolved[in.Name] = value
 	}
@@ -1191,12 +1239,25 @@ func (m ResolvedManifest) Apply(query url.Values, tokenResponse json.RawMessage)
 // check is whether a value is allowed for this input.
 func (in Input) check(value string) error {
 	if len(in.Enum) > 0 && !slices.Contains(in.Enum, value) {
-		return stack.Wrap(fmt.Errorf("input %q: %q is not one of %v", in.Name, value, in.Enum))
+		return stack.Wrap(fmt.Errorf("must be %s", OneOf(in.Enum)))
 	}
 	if in.Pattern != "" && !regexp.MustCompile(`^(?:`+in.Pattern+`)$`).MatchString(value) {
-		return stack.Wrap(fmt.Errorf("input %q: %q does not match %s", in.Name, value, in.Pattern))
+		return stack.Wrap(fmt.Errorf("must match the pattern %q", in.Pattern))
 	}
 	return nil
+}
+
+// OneOf returns the values, each in quotes, for a message that gives a choice, such as "us" or
+// "eu", or "a", "b" or "c".
+func OneOf(values []string) string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = strconv.Quote(value)
+	}
+	if len(quoted) < 2 {
+		return strings.Join(quoted, "")
+	}
+	return strings.Join(quoted[:len(quoted)-1], ", ") + " or " + quoted[len(quoted)-1]
 }
 
 // checkTemplate is whether every placeholder in a template names something the manifest
@@ -1204,7 +1265,7 @@ func (in Input) check(value string) error {
 // channel reply adds, values from a message, which may sit anywhere outside the host.
 func (m Manifest) checkTemplate(template string, inputs map[string]Input, captures map[string]CaptureRule, extra map[string]bool) error {
 	if strings.ContainsAny(placeholder.ReplaceAllString(template, ""), "{}") {
-		return stack.Wrap(fmt.Errorf("%q has a brace outside a {name} placeholder", template))
+		return stack.Wrap(errors.New("must not have a { or } outside a {name} placeholder"))
 	}
 	matches := placeholder.FindAllStringSubmatchIndex(template, -1)
 	// authorityEnd is where the host and port end: the first slash after https://, or the
@@ -1219,10 +1280,10 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 	case len(matches) > 0 && matches[0][0] == 0:
 		authorityEnd = matches[0][1]
 		if authorityEnd < len(template) && template[authorityEnd] != '/' {
-			return stack.Wrap(fmt.Errorf("%q: a placeholder that is the whole origin is followed by a path or nothing", template))
+			return stack.Wrap(errors.New("must have / or nothing after a {name} placeholder at the start"))
 		}
 	default:
-		return stack.Wrap(fmt.Errorf("%q does not start with https:// or a placeholder", template))
+		return stack.Wrap(errors.New("must start with https:// or a {name} placeholder"))
 	}
 	for _, match := range matches {
 		name := template[match[2]:match[3]]
@@ -1260,7 +1321,7 @@ func (m Manifest) checkTemplate(template string, inputs map[string]Input, captur
 		in, input := inputs[name]
 		_, isVar := m.Vars[name]
 		if !input && !isVar {
-			return stack.Wrap(fmt.Errorf("{%s} is not a declared input, a vars entry or a captured name", name))
+			return stack.Wrap(fmt.Errorf("must not have the placeholder %q: it is not an input, a vars entry or a captured name", "{"+quote.Value(name)+"}"))
 		}
 		if in.Optional {
 			return stack.Wrap(fmt.Errorf("{%s} is an optional input, and a connection made without it has no value here: remove optional or the placeholder", name))
