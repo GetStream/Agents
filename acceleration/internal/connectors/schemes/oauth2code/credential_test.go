@@ -641,6 +641,20 @@ func (s *OAuth2CodeSuite) TestARefreshOfAClientTheRouterDidNotRegisterThatThePro
 		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
 		s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: code}, s.outcome(err), "customer "+code)
 
+		srv = fakeprovider.New(s.T())
+		resolved = s.preregistered(srv)
+		resolved.Client.Registration = []core.ClientRegistrationMethod{core.ClientManaged}
+		scheme, _ = s.changingClient(srv, core.ClientManaged)
+		stored, _, err = s.connect(srv, scheme, resolved)
+		s.Require().NoError(err)
+		named, err := scheme.Client(stored)
+		s.Require().NoError(err)
+		s.Require().Equal(core.ClientManaged, named.Registration)
+		srv.RefuseRefreshes(http.StatusUnauthorized, code)
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		s.Equal(core.Outcome{Kind: core.OutcomeTransient, Code: code}, s.outcome(err), "managed "+code)
+
 		srv = fakeprovider.New(s.T(), fakeprovider.ClientMetadataDocuments)
 		scheme, resolved, stored = s.cimdConnected(srv)
 		srv.RefuseRefreshes(http.StatusUnauthorized, code)
