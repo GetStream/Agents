@@ -76,9 +76,9 @@ func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
 	}
 }
 
-// From revision 2, Linear's GraphQL API read with queries alone, and its file storage
-// (https://linear.app/developers/file-storage-authentication), for linear_app's OAuth token
-// (AI-2082). Revisions 3 and 4 keep them.
+// Revision 2 gave linear_app's OAuth token reads on Linear's GraphQL API (queries only) and on
+// its file storage (https://linear.app/developers/file-storage-authentication). Revisions 3 and
+// 4 keep them.
 func (s *SandboxSuite) TestLinearAppGivesASandboxItsTokenForQueriesOfTheGraphQLAPI() {
 	linear := builtInManifest(s.T(), "linear_app")
 	s.Equal(4, linear.Revision)

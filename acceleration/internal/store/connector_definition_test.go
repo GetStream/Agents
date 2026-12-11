@@ -226,15 +226,10 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	}
 }
 
-// TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored (AI-2777): each of these files
-// lists read_only_tools at the revision here, which is a change, so a new revision rather than
-// an edit the seeder refuses. The build before held each file without the list, one revision
-// down. Every other built-in stays. github's list came at 10 and its file is at 11 (an LFS read),
-// so its build before is taken as 11 without the list, at 10: the table is emptied for each test,
-// and a list added at a new revision is what this checks. hubspot's list came at revision 2 and
-// revision 3 added client.auth_method, so its build before is revision 3 without the list,
-// stored at 2. gong and linear_app are the same: revision 4 added the setup steps, so their
-// build before is revision 4 without the list, stored at 3.
+// TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored: the map holds each file's current
+// revision. The test stores each file without its read_only_tools list, one revision lower, and
+// checks that the current file seeds over it, since a list added later is a new revision. Every
+// other built-in stays.
 func (s *StoreSuite) TestTheReadOnlyToolsSeedOverTheRevisionsTheBuildBeforeStored() {
 	listed := map[string]int{"calcom": 3, "calendly": 3, "github": 11, "gong": 4, "hubspot": 3, "linear_app": 4,
 		"metabase": 3, "notion": 2, "sentry": 2}

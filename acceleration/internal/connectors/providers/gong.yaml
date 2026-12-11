@@ -35,12 +35,11 @@ setup:
     - title: Add the redirect URI
       description: Name the integration and paste the redirect URI shown on this page.
     - title: Choose the registration type
-      # [setup]: Automatic is «No client ID or secret setup is needed», and Manual is «Gong
-      # issues a client ID and secret to tightly control access». Neither can be changed later.
+      # [setup] says Automatic needs no client ID or secret, and that with Manual Gong issues
+      # them. It also says the type cannot be changed after the integration is saved.
       description: Choose Automatic if the router may register its own client. Choose Manual to get a client ID and secret from Gong. You cannot change the type later.
     - title: Save a Manual client
-      # PUT oauth-client is how the router takes the customer's own client (client.registration
-      # customer); Gong's page says the credentials are shown after Save, with a Copy button.
+      # A Manual client is the customer's own, so the step sends it to PUT oauth-client.
       description: For Manual, copy the Client ID and Client secret that Gong shows after you save. Save them as this connector's OAuth client here, or with PUT /v1/agents/connectors/gong/oauth-client. For Automatic, there is nothing more to do.
 endpoints:
   # «Gong MCP server URL: https://mcp.gong.io/mcp»: [setup]; [proto]:89. Authorize and token
