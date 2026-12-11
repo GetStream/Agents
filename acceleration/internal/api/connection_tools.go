@@ -708,25 +708,25 @@ func changedTools(specs []core.ToolSpec, pins map[string]string) []string {
 // (architecture doc, «Add» item 11: «granted_scopes against the union of needs_scopes of the
 // granted tools»): a scope is met when granted holds it or one of the manifest's scopes that
 // covers it (core.ScopePolicy.Meets). No names checks every tool; a name the connection does
-// not offer is an error. A tool the provider hides (hiddenTools) is checked by name, and also by a
-// check of every tool when the app asks for a subset, since adding scopes there is what hides it.
+// not offer is an error. A tool the provider may hide (stepUpTools) is checked by name, and by a check
+// of every tool when the app asks for a subset, since scopes added there are not in older grants.
 func missingScopes(specs []core.ToolSpec, names, granted []string, manifest core.ResolvedManifest, subset []string) ([]string, error) {
 	needs := map[string][]string{}
 	for _, spec := range specs {
 		needs[spec.Name] = spec.NeedsScopes
 	}
-	hidden := hiddenTools(manifest, subset, granted, needs)
+	stepUp := stepUpTools(manifest, subset, granted)
 	if names == nil {
 		names = slices.Collect(maps.Keys(needs))
 		if subset != nil {
-			names = append(names, slices.Collect(maps.Keys(hidden))...)
+			names = append(names, slices.Collect(maps.Keys(stepUp))...)
 		}
 	}
 	var missing []string
 	for _, name := range names {
 		scopes, offered := needs[name]
 		if !offered {
-			scopes, offered = hidden[name]
+			scopes, offered = stepUp[name]
 		}
 		if !offered {
 			return nil, fmt.Errorf("the connection has no tool with the name %q", quote.Value(name))
@@ -741,24 +741,23 @@ func missingScopes(specs []core.ToolSpec, names, granted []string, manifest core
 	return missing, nil
 }
 
-// hiddenTools is the needs_scopes of each tool that the mcp source declares and the provider did
-// not list, when the app asks for those scopes and granted lacks one. Slack's MCP server lists a
-// tool only once the token has its scopes, so a consent that asks for them brings the tool.
-func hiddenTools(manifest core.ResolvedManifest, subset, granted []string, listed map[string][]string) map[string][]string {
+// stepUpTools is the needs_scopes of each tool that the mcp source declares, when the app asks for
+// those scopes and granted lacks one. A consent can then bring the tool even if the provider does
+// not list it now, since Slack's MCP server lists a tool only once the token has its scopes.
+func stepUpTools(manifest core.ResolvedManifest, subset, granted []string) map[string][]string {
 	rule := core.MCPSource(manifest.ToolSources)
 	if rule == nil {
 		return nil
 	}
 	asked := manifest.Scopes.Asked(subset)
-	hidden := map[string][]string{}
+	stepUp := map[string][]string{}
 	for _, tool := range rule.Tools {
-		_, found := listed[tool.Name]
 		lacking := slices.ContainsFunc(tool.NeedsScopes, func(scope string) bool { return !manifest.Scopes.Meets(granted, scope) })
-		if !found && lacking && len(rule.UnaskedScopes(asked, tool.Name)) == 0 {
-			hidden[tool.Name] = tool.NeedsScopes
+		if lacking && len(rule.UnaskedScopes(asked, tool.Name)) == 0 {
+			stepUp[tool.Name] = tool.NeedsScopes
 		}
 	}
-	return hidden
+	return stepUp
 }
 
 // toolOutsideSubset refuses a checked tool that needs a scope the connector lists but the app

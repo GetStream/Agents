@@ -1144,6 +1144,21 @@ func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithASubsetNamesTheScopes
 	s.Equal([]string{"echo"}, s.toolNames(id))
 }
 
+// fail needs groups:read, which the app does not ask for, so a validate of every tool leaves it out
+// as base a1e122d20 does, where the answer was connected.
+func (s *ConnectionToolsSuite) TestAValidateOfEveryToolLeavesOutHiddenToolsOutsideTheSubset() {
+	id, connector := s.hiding("chat:write")
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, scopesPath(connector),
+		map[string]any{"scopes": []string{"chat:write"}}, nil))
+
+	validation := s.validate(id)
+
+	s.Equal(validationConnected, string(validation.Status))
+	s.Empty(validation.Code)
+	s.Empty(validation.MissingScopes)
+	s.Equal([]string{"echo"}, s.toolNames(id))
+}
+
 // The control: with no subset, a validate of every tool answers as on base a1e122d20 though the
 // provider hides fail. Base's answer was connected on both connectors.
 func (s *ConnectionToolsSuite) TestAValidateOfEveryToolWithNoSubsetIgnoresHiddenToolsAsBefore() {
