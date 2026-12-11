@@ -698,6 +698,47 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedForAnotherReason
 	}
 }
 
+// A token endpoint that puts a Bearer challenge on its refusal of the client gets the outcome the
+// challenge names, not the end of the grant: a missing scope is for the app to grant.
+func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedWithAScopeChallengeStaysScopeRequired() {
+	for _, refusal := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusUnauthorized, "invalid_client"}, {http.StatusBadRequest, "invalid_client"},
+		{http.StatusUnauthorized, "unauthorized_client"}, {http.StatusBadRequest, "unauthorized_client"},
+	} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.registered(srv)
+		base := srv.Client().Transport
+		challenge := ""
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			response, err := base.RoundTrip(r)
+			if err == nil && challenge != "" {
+				response.Header.Set("WWW-Authenticate", challenge)
+			}
+			return response, err
+		})}
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err)
+		srv.RefuseRefreshes(refusal.status, refusal.code)
+		challenge = `Bearer error="insufficient_scope", scope="files:read files:write"`
+
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+		label := fmt.Sprintf("%d %s", refusal.status, refusal.code)
+		got := s.outcome(err)
+		s.Equal(core.OutcomeScopeRequired, got.Kind, label)
+		s.Equal([]string{"files:read", "files:write"}, got.Scopes, label)
+	}
+}
+
+// roundTripFunc is an http.RoundTripper made of a function.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // A record that lost its secret while the client authenticates with one is an operator's
 // setting to fix; it is not a removed client.
 func (s *OAuth2CodeSuite) TestARefreshWithAClientRecordWithoutASecretSaysSo() {
