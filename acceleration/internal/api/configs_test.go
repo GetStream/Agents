@@ -2677,8 +2677,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideOnlyTheReadOnlyToolsOfGmailC
 
 	created := s.createConfig(map[string]any{"name": "athena", "connectors": []map[string]any{
 		sessionInternal("customers"),
-		sessionGranting("gmail", "mail", "list_drafts", "get_draft", "get_thread", "get_message", "search_threads",
-			"list_labels", "list_filters"),
+		sessionGranting("gmail", "mail", gmailReads...),
 		sessionGranting("google_calendar", "calendar", "list_events", "get_event", "list_calendars",
 			"suggest_time", "search_events"),
 		sessionGranting("linear", "tracker", "get_attachment", "list_agent_skills", "get_agent_skill",
@@ -2739,7 +2738,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideAToolGmailCalendarLinearOrSl
 // it offers (gmail.yaml revision 6) that write drafts or send mail.
 func (s *ConfigsSuite) TestASensitiveConnectorBesideEveryToolGmailAndCalendarLeaveOutNamesExactlyThoseTools() {
 	s.useInternalApp()
-	gmail := []string{"create_draft", "update_draft", "send_message", "reply"}
+	gmail := gmailSends
 	calendar := []string{"create_event", "update_event", "delete_event", "respond_to_event"}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs", map[string]any{
@@ -2755,8 +2754,11 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideEveryToolGmailAndCalendarLea
 		`"mail" `+strings.Join(gmail, ", ")+`; "calendar" `+strings.Join(calendar, ", "))
 }
 
-// gmailSends are the tools gmail offers that write drafts or send mail (gmail.yaml revision 6).
-var gmailSends = []string{"create_draft", "update_draft", "send_message", "reply"}
+// gmailReads are the tools gmail offers that only read. gmailSends are the ones that write drafts or send mail.
+var (
+	gmailReads = []string{"list_drafts", "get_draft", "get_thread", "get_message", "search_threads", "list_labels", "list_filters"}
+	gmailSends = []string{"create_draft", "update_draft", "send_message", "reply"}
+)
 
 // Gmail reads a person's mail and sends it with send_message and reply, so gmail.yaml revision 6
 // marks it sensitive: a config that lets the agent send with no person's approval is refused, as
@@ -2802,8 +2804,7 @@ func (s *ConfigsSuite) TestGmailWithOnlyItsReadToolsOrItsSendingToolsHeldForAppr
 	every := sessionGranting("gmail", "mail")
 	every["tool_patterns"], every["require_approval"] = []string{"*"}, []string{"*"}
 	for name, binding := range map[string]map[string]any{
-		"reader": sessionGranting("gmail", "mail", "list_drafts", "get_draft", "get_thread", "get_message",
-			"search_threads", "list_labels", "list_filters"),
+		"reader":    sessionGranting("gmail", "mail", gmailReads...),
 		"sender":    held,
 		"assistant": every,
 	} {
