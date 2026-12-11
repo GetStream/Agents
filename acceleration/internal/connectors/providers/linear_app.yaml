@@ -29,10 +29,9 @@ name: Linear (own OAuth app)
 category: Project management
 description: Search issues and projects, read workspace context, update work, and call Linear's GraphQL API with your own Linear OAuth app.
 setup:
-  # [oauth], opened December 11, 2026: «Create a new OAuth2 Application and configure the
-  # redirect callback URLs to your application», at the link below, and «From your application's
-  # settings page in Linear, under Settings → API» a secret is rotated. It does not say where the
-  # client ID is shown, nor which other fields the form has. # unverified
+  # [oauth], opened December 11, 2026, says to create a new OAuth2 application, set its redirect
+  # callback URLs, and find its settings page under Settings → API. It does not say where the
+  # client ID is shown. # unverified
   url: https://linear.app/settings/api/applications/new
   steps:
     - title: Create an OAuth app in Linear
