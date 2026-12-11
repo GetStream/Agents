@@ -684,6 +684,8 @@ func (s *OAuth2CodeSuite) TestARefreshOfARegisteredClientRefusedForAnotherReason
 		{http.StatusInternalServerError, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
 		{http.StatusServiceUnavailable, "unauthorized_client", core.Outcome{Kind: core.OutcomeTransient, Code: "unauthorized_client"}},
 		{http.StatusOK, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
+		{http.StatusForbidden, "invalid_client", core.Outcome{Kind: core.OutcomeTransient, Code: "invalid_client"}},
+		{http.StatusNotFound, "unauthorized_client", core.Outcome{Kind: core.OutcomeTransient, Code: "unauthorized_client"}},
 	} {
 		srv := fakeprovider.New(s.T())
 		resolved := s.registered(srv)
