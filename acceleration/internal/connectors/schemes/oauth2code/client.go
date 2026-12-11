@@ -138,11 +138,26 @@ type ClientRemovedError struct {
 }
 
 func (e *ClientRemovedError) Error() string {
-	whose := "app's"
-	if e.Registration == core.ClientOperator {
-		whose = "operator's"
+	return "oauth2code: the " + whose(e.Registration) + " OAuth client for this connector was removed; the connection needs a reconnect"
+}
+
+// ClientChangedError is a preregistered client whose record now names another client_id than
+// the one a connection's grant was issued to. A refresh returns it as an InvalidGrant
+// *core.OutcomeError, so the resolver moves the connection to needs_reauthorization.
+type ClientChangedError struct {
+	Registration core.ClientRegistrationMethod
+}
+
+func (e *ClientChangedError) Error() string {
+	return "oauth2code: the " + whose(e.Registration) + " OAuth client for this connector changed after this connection was made, so the connection needs a reconnect"
+}
+
+// whose names who set up a preregistered client: the operator, or else the app.
+func whose(registration core.ClientRegistrationMethod) string {
+	if registration == core.ClientOperator {
+		return "operator's"
 	}
-	return "oauth2code: the " + whose + " OAuth client for this connector was removed; the connection needs a reconnect"
+	return "app's"
 }
 
 // ClientError is a preregistered client the scheme cannot use as it is: it changed during the
@@ -154,6 +169,10 @@ type ClientError struct {
 }
 
 func (e *ClientError) Error() string { return e.Reason }
+
+// errClientChanged is clientSecret when the record names another client_id. A consent says so
+// as it is; a refresh turns it into ClientChangedError.
+var errClientChanged = &ClientError{Reason: "the OAuth client changed during the consent: start the consent again"}
 
 // clientSecret is c with the secret the token request needs: a preregistered client's is
 // looked up again, so the attempt never carried it.
@@ -178,7 +197,7 @@ func (s *Scheme) clientSecret(ctx context.Context, ref core.ConnectionRef, m cor
 		}
 	}
 	if found.ID != c.ID {
-		return client{}, &ClientError{Reason: "the OAuth client changed during the consent: start the consent again"}
+		return client{}, errClientChanged
 	}
 	c.Secret = found.Secret
 	if c.AuthMethod != core.AuthNone && c.Secret == "" {

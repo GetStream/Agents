@@ -269,6 +269,10 @@ type Server struct {
 	refreshScopeSent bool
 	// lostOnce is set when LostResponseOnce has dropped its one answer.
 	lostOnce bool
+	// refreshRefusal and refreshRefusalCode are what every refresh grant is answered with
+	// (RefuseRefreshes); a zero status answers them.
+	refreshRefusal     int
+	refreshRefusalCode string
 	// beforeRevoke runs before each revoke is answered (BeforeRevoke).
 	beforeRevoke func()
 	// metadataClient fetches client metadata documents under ClientMetadataDocuments.
@@ -416,6 +420,15 @@ func (s *Server) Use(personalities ...Personality) {
 	defer s.mu.Unlock()
 	s.personalities = set
 	s.lostOnce = false
+}
+
+// RefuseRefreshes has every later refresh grant answer status with the error code, before
+// the client is authenticated, as a provider that dropped a registered client answers 401
+// invalid_client (RFC 6749 section 5.2). RefuseRefreshes(0, "") answers them again.
+func (s *Server) RefuseRefreshes(status int, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshRefusal, s.refreshRefusalCode = status, code
 }
 
 // Client trusts the server's certificate. Hand it to the code under test in place of an

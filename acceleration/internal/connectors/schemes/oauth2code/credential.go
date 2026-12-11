@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/stack"
 )
 
 // defaultMargin is how long before expiry an access token is renewed when the manifest
@@ -201,6 +202,13 @@ func (s *Scheme) refresh(ctx context.Context, m core.ResolvedManifest, current s
 	// A preregistered client's secret is looked up again, as at Complete, so a rotated one
 	// is used at once.
 	c, err := s.clientSecret(ctx, current.Ref, m, current.Client)
+	if errors.Is(err, errClientChanged) {
+		// The grant belongs to the old client, so no refresh with the new one can pass.
+		return storedPayload{}, &core.OutcomeError{
+			Outcome: core.Outcome{Kind: core.OutcomeInvalidGrant},
+			Err:     stack.Wrap(&ClientChangedError{Registration: current.Client.RegistrationMethod}),
+		}
+	}
 	if err != nil {
 		return storedPayload{}, err
 	}
@@ -256,6 +264,11 @@ func (s *Scheme) refresh(ctx context.Context, m core.ResolvedManifest, current s
 func (s *Scheme) redeem(ctx context.Context, endpoint string, form url.Values, c client) (tokenResponse, error) {
 	response, raw, err := s.tokenPost(ctx, endpoint, cloneValues(form), c)
 	outcome := s.Classify(response, raw, err)
+	if outcome.Kind == core.OutcomeTransient && c.RegistrationMethod == core.ClientDCR && refusedClient[errorCode(raw)] {
+		// The provider no longer takes the client this scheme registered, and that client
+		// lives only in the connection, so only a new consent registers one that works.
+		outcome.Kind = core.OutcomeInvalidGrant
+	}
 	if outcome.Kind == core.OutcomeOK && errorCode(raw) != "" {
 		// An error member Classify does not name, at any status: the token endpoint refused
 		// the refresh (RFC 6749 section 5.2), so nothing was spent. Some servers send it with
@@ -371,6 +384,10 @@ func refreshExpiresAt(m core.ResolvedManifest, now time.Time) time.Time {
 	}
 	return now.Add(time.Duration(m.Refresh.RefreshTTL))
 }
+
+// refusedClient are the token endpoint errors that refuse the client itself (RFC 6749
+// section 5.2): invalid_client «Client authentication failed» and unauthorized_client.
+var refusedClient = map[string]bool{"invalid_client": true, "unauthorized_client": true}
 
 // cloneValues copies a form, since tokenPost adds the client's parameters to the one it is
 // given and a retry must send what the first attempt did.
