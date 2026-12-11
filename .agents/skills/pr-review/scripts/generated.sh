@@ -16,7 +16,6 @@ docker info >/dev/null
 GENERATED=(
   sdks/go/acceleration/generated.go
   sdks/dotnet/src/GetStream.VisionAgents/Generated
-  sdks/ruby/lib/getstream/vision_agents/generated
   sdks/dart/stream_agents/lib/src/core/generated
 )
 
@@ -36,7 +35,6 @@ stale() {
     (cd "$co/sdks/go" && go generate ./...)
     docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
       mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate
-    docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
     docker run --rm -v "$REPO":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
       -w /repo/sdks/dart/stream_agents ghcr.io/cirruslabs/flutter:3.44.0 \
       sh -c 'flutter pub get && dart run tool/generate.dart'

@@ -10,7 +10,6 @@ on:
     paths:
       - 'sdks/go/**'
       - 'sdks/dotnet/**'
-      - 'sdks/ruby/**'
       - 'acceleration/api/openapi.yaml'
       - '.github/workflows/ci-sdks.yml'
       - 'sdks/testdata/ui/**'
@@ -28,7 +27,6 @@ on:
     paths:
       - 'sdks/go/**'
       - 'sdks/dotnet/**'
-      - 'sdks/ruby/**'
       - 'acceleration/api/openapi.yaml'
       - '.github/workflows/ci-sdks.yml'
       - 'sdks/testdata/ui/**'
@@ -131,17 +129,3 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: sdks/dotnet
         run: dotnet test --no-build
-
-      - name: 'Ruby: set up Ruby 3.3'
-        if: ${{ !cancelled() }}
-        uses: ruby/setup-ruby@7f797815d8adceb1c412e7abefdd1ab4abc47a5f # v1.335.0
-        with:
-          ruby-version: '3.3'
-          bundler-cache: true
-          working-directory: sdks/ruby
-
-      # The default task checks the generated spec table against the spec, then runs the tests.
-      - name: 'Ruby: check and test'
-        if: ${{ !cancelled() }}
-        working-directory: sdks/ruby
-        run: bundle exec rake
