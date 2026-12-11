@@ -428,12 +428,8 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 	}
 	// The events route answers 404 for a provider app without its signing secret.
 	if !slices.Contains(manifest.Schemes, oauth2code.Name) {
-		unused := fmt.Sprintf("the connector with ID %q takes no OAuth client: send only provider_app_id and signing_secret",
-			quote.Value(manifest.ID))
-		noEventsWithout := func(name string) string {
-			return fmt.Sprintf("the connector with ID %q gets no events without %s: send provider_app_id and signing_secret",
-				quote.Value(manifest.ID), name)
-		}
+		const unused, noEventsWithout = "remove it: this connector takes no OAuth client",
+			"send it: this connector gets no events without it"
 		var errs field.Errors
 		for _, sentField := range []struct {
 			name    string
@@ -451,7 +447,7 @@ func checkOAuthClient(manifest core.Manifest, sent ConnectorOAuthClientRequest) 
 			}
 			message := unused
 			if sentField.missing {
-				message = noEventsWithout(sentField.name)
+				message = noEventsWithout
 			}
 			errs = append(errs, field.Error{Field: "body." + sentField.name, Message: message})
 		}

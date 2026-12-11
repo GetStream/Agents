@@ -266,7 +266,7 @@ func (s *OAuthClientsSuite) TestAConnectorWithoutOAuth2CodeRefusesEachFieldOfACl
 
 		status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath(connector), sent)
 
-		unused := `the connector with ID "` + connector + `" takes no OAuth client: send only provider_app_id and signing_secret`
+		unused := "remove it: this connector takes no OAuth client"
 		s.Equal(http.StatusBadRequest, status, connector)
 		s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "validation_failed",
 			Message: "validation failed: " + unused + " (body.client_id); " + unused + " (body.client_secret); " +
@@ -287,7 +287,7 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsSigningSecretKeepsTheSt
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("linq"),
 		ConnectorOAuthClientRequest{ProviderAppID: app})
 
-	noEvents := `the connector with ID "linq" gets no events without signing_secret: send provider_app_id and signing_secret`
+	noEvents := "send it: this connector gets no events without it"
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "validation_failed",
 		Message:         "validation failed: " + noEvents + " (body.signing_secret)",
@@ -303,7 +303,7 @@ func (s *OAuthClientsSuite) TestAProviderAppPutWithoutItsIDIsRefused() {
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("telnyx"),
 		ConnectorOAuthClientRequest{SigningSecret: "c2lnbmluZw=="})
 
-	noEvents := `the connector with ID "telnyx" gets no events without provider_app_id: send provider_app_id and signing_secret`
+	noEvents := "send it: this connector gets no events without it"
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "validation_failed",
 		Message:         "validation failed: " + noEvents + " (body.provider_app_id)",
@@ -318,8 +318,8 @@ func (s *OAuthClientsSuite) TestAWhatsAppPutWithAClientAndNoSigningSecretNamesBo
 	status, failure := s.serverClient.failureDetail(http.MethodPut, oauthClientPath("whatsapp"),
 		ConnectorOAuthClientRequest{ClientID: "the-apps-client", ProviderAppID: "1" + strings.Repeat("0", 14)})
 
-	unused := `the connector with ID "whatsapp" takes no OAuth client: send only provider_app_id and signing_secret`
-	noEvents := `the connector with ID "whatsapp" gets no events without signing_secret: send provider_app_id and signing_secret`
+	unused := "remove it: this connector takes no OAuth client"
+	noEvents := "send it: this connector gets no events without it"
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "validation_failed",
 		Message:         "validation failed: " + unused + " (body.client_id); " + noEvents + " (body.signing_secret)",

@@ -77,7 +77,6 @@ func TestAMissingProviderAppFieldIsNamedByItsOwnRefusal(t *testing.T) {
 		failure, ok := errors.AsType[APIError](checkOAuthClient(manifest, sent))
 
 		require.True(t, ok, missing)
-		require.Equal(t, map[string]string{missing: `the connector with ID "linq" gets no events without ` + missing +
-			`: send provider_app_id and signing_secret`}, failure.ExceptionFields(), missing)
+		require.Equal(t, map[string]string{missing: "send it: this connector gets no events without it"}, failure.ExceptionFields(), missing)
 	}
 }
