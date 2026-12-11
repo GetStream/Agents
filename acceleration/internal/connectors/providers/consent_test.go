@@ -94,7 +94,9 @@ func (s *ConsentSuite) TestGitHubConnectsWithThePreregisteredClientAndRegistersN
 	query := s.query(out.AuthorizeURL)
 	s.True(strings.HasPrefix(out.AuthorizeURL, srv.URL+fakeprovider.PathAuthorize+"?"), "the authorize endpoint from the issuer's metadata")
 	s.Equal(srv.ClientID, query.Get("client_id"))
-	s.Equal("repo read:org read:user user:email read:packages write:packages read:project project gist notifications offline_access", query.Get("scope"))
+	// Revision 12 asks only for what the default and actions toolsets use: no write:packages,
+	// project, gist or notifications.
+	s.Equal("repo read:org read:user user:email read:packages read:project offline_access", query.Get("scope"))
 	s.Equal(srv.URL+fakeprovider.PathMCP, query.Get("resource"))
 
 	stored, account, err := s.complete(srv, scheme, resolved, out)
@@ -295,7 +297,7 @@ func (s *ConsentSuite) TestEachGoogleServerConnectsWithTheSharedClientAtThePinne
 		"bigquery":        "https://www.googleapis.com/auth/bigquery",
 		"google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
 		"google_drive":    "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
-		"google_docs":     "https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/documents",
+		"google_docs":     "https://www.googleapis.com/auth/documents",
 		"gmail":           "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose",
 	}
 	servers := map[string]string{
