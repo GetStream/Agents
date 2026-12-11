@@ -1386,10 +1386,10 @@ func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWi
 	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
 }
 
-// seedSlackRevisionAtFake seeds providers/slack.yaml as revision of the built-in id with its
-// endpoints at the fake and a refresh margin longer than the fake's access token, so every
-// resolve refreshes. A registration other than "" replaces the file's client.registration, which
-// lets a test seed the revision that listed the operator.
+// seedSlackRevisionAtFake seeds providers/slack.yaml as the given revision of the built-in id,
+// with its endpoints at the fake and a refresh margin longer than the fake's access token, so
+// every resolve refreshes. A registration other than "" replaces the file's client.registration,
+// which lets a test seed the revision that listed the operator.
 func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
 	file := regexp.MustCompile(`(?m)^revision: \d+$`).ReplaceAllString(s.slackFileAtFake(id), fmt.Sprintf("revision: %d", revision))
 	if registration != "" {
