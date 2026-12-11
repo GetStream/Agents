@@ -111,14 +111,17 @@ def sync_detailed(
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
     message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
     follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
-    tells the message on the user's side. A field that the frame does not set gets the value of the llm
-    block of the start frame or of the config. The format json_schema is not available on the socket:
-    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
-    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
-    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
-    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
-    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
-    router bills the part of the response that the model produced.
+    tells the message on the user's side. When a DeepSeek model thinks, `complete` has its reasoning as
+    a block with the signature `plain`, and the router sends such blocks back to DeepSeek. With
+    `thinking` of the type `enabled`, `budget_tokens` limits the reasoning tokens of a DeepSeek model
+    that thinks. A field that the frame does not set gets the value of the llm block of the start frame
+    or of the config. The format json_schema is not available on the socket: the router uses text.
+    `started` also has `tool_history: true`. For each response, the router sends `delta` and
+    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
+    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
+    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
+    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
+    part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -127,16 +130,16 @@ def sync_detailed(
     JSON string. A message with the role `tool` must have `tool_call_id`.
     A message with the role `assistant` can also have `reasoning: [{text, signature, redacted,
     after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without
-    changes. Only the provider anthropic uses it. The other providers ignore it. `after_tool_calls` is
-    the number of tool calls before the block. For a block before the first tool call, `after_text` is
-    the number of bytes (UTF-8) of the text before the block. The router refuses a position that the
-    message does not have, and blocks that are not in order. Also send the earlier part of the
-    conversation without changes: the same instructions, tools and earlier messages, with new turns only
-    at the end. If it changes, Claude can refuse the request or reply with old reasoning. A provider
-    that signs its reasoning also sends a `reasoning` frame `{id, block}` when each block ends. Use
-    these frames only to show the reasoning. For a replay, use only the blocks in `complete`. `complete`
-    has only the blocks that the router can put back in the correct position, and no blocks for a failed
-    response.
+    changes. Only the provider anthropic uses it, and deepseek its `plain` blocks. The other providers
+    ignore it. `after_tool_calls` is the number of tool calls before the block. For a block before the
+    first tool call, `after_text` is the number of bytes (UTF-8) of the text before the block. The
+    router refuses a position that the message does not have, and blocks that are not in order. Also
+    send the earlier part of the conversation without changes: the same instructions, tools and earlier
+    messages, with new turns only at the end. If it changes, Claude can refuse the request or reply with
+    old reasoning. A provider that signs its reasoning also sends a `reasoning` frame `{id, block}` when
+    each block ends. Use these frames only to show the reasoning. For a replay, use only the blocks in
+    `complete`. `complete` has only the blocks that the router can put back in the correct position, and
+    no blocks for a failed response.
     For sts, the client sends binary frames of PCM16 mono audio at `sample_rate`. The default
     `sample_rate` is 16000. `started` also has `sample_rate`, the sample rate of the audio of the model.
     The router sends the voice of the model as binary frames. Each binary frame starts with a 16-byte
@@ -262,14 +265,17 @@ def sync(
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
     message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
     follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
-    tells the message on the user's side. A field that the frame does not set gets the value of the llm
-    block of the start frame or of the config. The format json_schema is not available on the socket:
-    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
-    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
-    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
-    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
-    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
-    router bills the part of the response that the model produced.
+    tells the message on the user's side. When a DeepSeek model thinks, `complete` has its reasoning as
+    a block with the signature `plain`, and the router sends such blocks back to DeepSeek. With
+    `thinking` of the type `enabled`, `budget_tokens` limits the reasoning tokens of a DeepSeek model
+    that thinks. A field that the frame does not set gets the value of the llm block of the start frame
+    or of the config. The format json_schema is not available on the socket: the router uses text.
+    `started` also has `tool_history: true`. For each response, the router sends `delta` and
+    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
+    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
+    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
+    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
+    part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -278,16 +284,16 @@ def sync(
     JSON string. A message with the role `tool` must have `tool_call_id`.
     A message with the role `assistant` can also have `reasoning: [{text, signature, redacted,
     after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without
-    changes. Only the provider anthropic uses it. The other providers ignore it. `after_tool_calls` is
-    the number of tool calls before the block. For a block before the first tool call, `after_text` is
-    the number of bytes (UTF-8) of the text before the block. The router refuses a position that the
-    message does not have, and blocks that are not in order. Also send the earlier part of the
-    conversation without changes: the same instructions, tools and earlier messages, with new turns only
-    at the end. If it changes, Claude can refuse the request or reply with old reasoning. A provider
-    that signs its reasoning also sends a `reasoning` frame `{id, block}` when each block ends. Use
-    these frames only to show the reasoning. For a replay, use only the blocks in `complete`. `complete`
-    has only the blocks that the router can put back in the correct position, and no blocks for a failed
-    response.
+    changes. Only the provider anthropic uses it, and deepseek its `plain` blocks. The other providers
+    ignore it. `after_tool_calls` is the number of tool calls before the block. For a block before the
+    first tool call, `after_text` is the number of bytes (UTF-8) of the text before the block. The
+    router refuses a position that the message does not have, and blocks that are not in order. Also
+    send the earlier part of the conversation without changes: the same instructions, tools and earlier
+    messages, with new turns only at the end. If it changes, Claude can refuse the request or reply with
+    old reasoning. A provider that signs its reasoning also sends a `reasoning` frame `{id, block}` when
+    each block ends. Use these frames only to show the reasoning. For a replay, use only the blocks in
+    `complete`. `complete` has only the blocks that the router can put back in the correct position, and
+    no blocks for a failed response.
     For sts, the client sends binary frames of PCM16 mono audio at `sample_rate`. The default
     `sample_rate` is 16000. `started` also has `sample_rate`, the sample rate of the audio of the model.
     The router sends the voice of the model as binary frames. Each binary frame starts with a 16-byte
@@ -408,14 +414,17 @@ async def asyncio_detailed(
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
     message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
     follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
-    tells the message on the user's side. A field that the frame does not set gets the value of the llm
-    block of the start frame or of the config. The format json_schema is not available on the socket:
-    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
-    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
-    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
-    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
-    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
-    router bills the part of the response that the model produced.
+    tells the message on the user's side. When a DeepSeek model thinks, `complete` has its reasoning as
+    a block with the signature `plain`, and the router sends such blocks back to DeepSeek. With
+    `thinking` of the type `enabled`, `budget_tokens` limits the reasoning tokens of a DeepSeek model
+    that thinks. A field that the frame does not set gets the value of the llm block of the start frame
+    or of the config. The format json_schema is not available on the socket: the router uses text.
+    `started` also has `tool_history: true`. For each response, the router sends `delta` and
+    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
+    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
+    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
+    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
+    part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -424,16 +433,16 @@ async def asyncio_detailed(
     JSON string. A message with the role `tool` must have `tool_call_id`.
     A message with the role `assistant` can also have `reasoning: [{text, signature, redacted,
     after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without
-    changes. Only the provider anthropic uses it. The other providers ignore it. `after_tool_calls` is
-    the number of tool calls before the block. For a block before the first tool call, `after_text` is
-    the number of bytes (UTF-8) of the text before the block. The router refuses a position that the
-    message does not have, and blocks that are not in order. Also send the earlier part of the
-    conversation without changes: the same instructions, tools and earlier messages, with new turns only
-    at the end. If it changes, Claude can refuse the request or reply with old reasoning. A provider
-    that signs its reasoning also sends a `reasoning` frame `{id, block}` when each block ends. Use
-    these frames only to show the reasoning. For a replay, use only the blocks in `complete`. `complete`
-    has only the blocks that the router can put back in the correct position, and no blocks for a failed
-    response.
+    changes. Only the provider anthropic uses it, and deepseek its `plain` blocks. The other providers
+    ignore it. `after_tool_calls` is the number of tool calls before the block. For a block before the
+    first tool call, `after_text` is the number of bytes (UTF-8) of the text before the block. The
+    router refuses a position that the message does not have, and blocks that are not in order. Also
+    send the earlier part of the conversation without changes: the same instructions, tools and earlier
+    messages, with new turns only at the end. If it changes, Claude can refuse the request or reply with
+    old reasoning. A provider that signs its reasoning also sends a `reasoning` frame `{id, block}` when
+    each block ends. Use these frames only to show the reasoning. For a replay, use only the blocks in
+    `complete`. `complete` has only the blocks that the router can put back in the correct position, and
+    no blocks for a failed response.
     For sts, the client sends binary frames of PCM16 mono audio at `sample_rate`. The default
     `sample_rate` is 16000. `started` also has `sample_rate`, the sample rate of the audio of the model.
     The router sends the voice of the model as binary frames. Each binary frame starts with a 16-byte
@@ -557,14 +566,17 @@ async def asyncio(
     have `defer_loading`. The router sends only the betas it supports and ignores the rest. A `system`
     message after the first turn stays a system turn on a Claude model that follows one. Sonnet 5.5
     follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; without it the router
-    tells the message on the user's side. A field that the frame does not set gets the value of the llm
-    block of the start frame or of the config. The format json_schema is not available on the socket:
-    the router uses text. `started` also has `tool_history: true`. For each response, the router sends
-    `delta` and `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status`
-    (`completed`, `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the
-    token counts and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those
-    responses. A stopped response ends with a `complete` frame with the status `cancelled`, and the
-    router bills the part of the response that the model produced.
+    tells the message on the user's side. When a DeepSeek model thinks, `complete` has its reasoning as
+    a block with the signature `plain`, and the router sends such blocks back to DeepSeek. With
+    `thinking` of the type `enabled`, `budget_tokens` limits the reasoning tokens of a DeepSeek model
+    that thinks. A field that the frame does not set gets the value of the llm block of the start frame
+    or of the config. The format json_schema is not available on the socket: the router uses text.
+    `started` also has `tool_history: true`. For each response, the router sends `delta` and
+    `reasoning_delta` frames, and one `complete` frame at the end. `complete` has `status` (`completed`,
+    `incomplete`, `failed` or `cancelled`), `incomplete_reason`, `text`, `tool_calls`, the token counts
+    and `time_to_first_token_ms`. An `interrupt` frame with `response_ids` stops those responses. A
+    stopped response ends with a `complete` frame with the status `cancelled`, and the router bills the
+    part of the response that the model produced.
     `messages[].content` is a string or a list of parts: `[{type: text|image_url, ...}]`. An image part
     has `image_url: {url, detail}`. `url` is an HTTP(S) URL or a data URI. Available values of `detail`:
     "auto", "low", "high". Use the target `vlm` to select a model that accepts images. If the model does
@@ -573,16 +585,16 @@ async def asyncio(
     JSON string. A message with the role `tool` must have `tool_call_id`.
     A message with the role `assistant` can also have `reasoning: [{text, signature, redacted,
     after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without
-    changes. Only the provider anthropic uses it. The other providers ignore it. `after_tool_calls` is
-    the number of tool calls before the block. For a block before the first tool call, `after_text` is
-    the number of bytes (UTF-8) of the text before the block. The router refuses a position that the
-    message does not have, and blocks that are not in order. Also send the earlier part of the
-    conversation without changes: the same instructions, tools and earlier messages, with new turns only
-    at the end. If it changes, Claude can refuse the request or reply with old reasoning. A provider
-    that signs its reasoning also sends a `reasoning` frame `{id, block}` when each block ends. Use
-    these frames only to show the reasoning. For a replay, use only the blocks in `complete`. `complete`
-    has only the blocks that the router can put back in the correct position, and no blocks for a failed
-    response.
+    changes. Only the provider anthropic uses it, and deepseek its `plain` blocks. The other providers
+    ignore it. `after_tool_calls` is the number of tool calls before the block. For a block before the
+    first tool call, `after_text` is the number of bytes (UTF-8) of the text before the block. The
+    router refuses a position that the message does not have, and blocks that are not in order. Also
+    send the earlier part of the conversation without changes: the same instructions, tools and earlier
+    messages, with new turns only at the end. If it changes, Claude can refuse the request or reply with
+    old reasoning. A provider that signs its reasoning also sends a `reasoning` frame `{id, block}` when
+    each block ends. Use these frames only to show the reasoning. For a replay, use only the blocks in
+    `complete`. `complete` has only the blocks that the router can put back in the correct position, and
+    no blocks for a failed response.
     For sts, the client sends binary frames of PCM16 mono audio at `sample_rate`. The default
     `sample_rate` is 16000. `started` also has `sample_rate`, the sample rate of the audio of the model.
     The router sends the voice of the model as binary frames. Each binary frame starts with a 16-byte
