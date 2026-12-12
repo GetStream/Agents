@@ -5,7 +5,7 @@ sidebar, a chat that shows its thinking and its steps, a voice mode you switch i
 out of, tools that run on the phone for the things only the phone knows, and the person's own
 Gmail and Linear, connected in the chat the first time the agent needs them. This directory is
 the agent and its backend. It is talked to from Android in [the Android sample](https://github.com/GetStream/stream-agents-android/tree/develop/stream-agents-android-sample)
-and from Flutter in [flutter_assistant](../flutter_assistant). The iOS app is the Swift SDK's demo app, in
+and from Flutter in [the Flutter sample](https://github.com/GetStream/stream-agents-flutter/tree/main/examples/flutter_assistant). The iOS app is the Swift SDK's demo app, in
 [GetStream/stream-agents-swift](https://github.com/GetStream/stream-agents-swift/tree/main/DemoApp),
 which keeps a copy of this agent and backend of its own.
 
@@ -78,7 +78,9 @@ The credentials stay sealed in the router, and the apps never see them. Every co
 this way, Gmail included. The router writes the sign-in on the call's `ai_tool_call` step
 (`awaiting_authorization`, with an `authorization`), which the apps show with Connect and Not now.
 
-Google's Gmail MCP server searches, reads, labels and drafts, but cannot send, so sending is
+The agent grants Gmail's tools that search, read and draft, and a draft waits for the person's
+approval (`require_approval` in `agent.yaml`). Gmail can send mail, so the router refuses a config
+that grants a Gmail tool that does more than read without `require_approval`. Sending is
 `send_email`, a tool on the phone that asks first and has the backend post to Gmail's REST API
 through the router's proxy for the same connection. Asked to send before Gmail is connected, it
 tells the agent to call a Gmail tool first, which asks for the sign-in.
@@ -140,8 +142,9 @@ Both `instructions.md` files are written from `UIComponents.json` and the `promp
 the Swift SDK's renderers, `StreamAgentsA2UI` and `StreamAgentsOpenUI`, by `DemoApp/prompts` in
 [GetStream/stream-agents-swift](https://github.com/GetStream/stream-agents-swift), which keeps
 copies of these files. After changing one, change the copy there, regenerate, and bring both
-`instructions.md` files back here. A Go SDK test (`sdks/go/agents/ui_test.go`) holds the A2UI
-catalog in `a2ui/instructions.md` to the one the Go SDK compiles for the same components. Choose
+`instructions.md` files back here. A Go SDK test (`agents/ui_test.go` in GetStream/stream-agents-go) holds its copy of
+`a2ui/instructions.md` to the catalog the Go SDK compiles for the same components: change that
+copy too. Choose
 the format again in an app's settings after regenerating.
 
 ## What does not work yet

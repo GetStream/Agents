@@ -137,7 +137,7 @@ the other commands that read them there.
 | `ROUTER_CODE_SANDBOX_PROXY_LISTEN_FD` | A listening socket inherited from a supervisor, served instead of `ROUTER_CODE_SANDBOX_PROXY_ADDR`, as `ROUTER_LISTEN_FD` is for the API, so no sandbox's connection is refused while an old router hands the proxy over to a new one. Unset, the default, listens on the address. Needs `ROUTER_CODE_SANDBOX_PROXY_ADDR`, and a descriptor other than `ROUTER_LISTEN_FD`'s |
 | `ROUTER_CODE_SANDBOX_PROXY_CA_CERT`, `ROUTER_CODE_SANDBOX_PROXY_CA_KEY` | The PEM certificate and private key of the CA the proxy signs each granted host's certificate with. The router refuses to start with `ROUTER_CODE_SANDBOX_PROXY_ADDR` set and either missing, or a certificate setting that holds a private key. Only the certificate goes into a sandbox |
 | `ROUTER_CODE_SANDBOX_PROXY_PUBLIC_URL` | The proxy as a sandbox reaches it, `http://<public IPv4 address>:port`, for `ROUTER_CODE_SANDBOX_BROKER=proxy`. The router refuses to start with that broker and this, the CA certificate, the proxy address or the CA key missing, or with a host name or an IPv6 address here: the sandbox reaches that address alone and has no DNS. `https://` has the proxy serve TLS on `ROUTER_CODE_SANDBOX_PROXY_ADDR` with a certificate for that address the CA signs; the proxy broker refuses it until the sandbox has a local forwarder for TLS |
-| `<ENV>_MCP_CLIENT_ID`, `<ENV>_MCP_CLIENT_SECRET` | This deployment's own OAuth client for a connector whose manifest has `client.env: <ENV>` and lists `operator` in `client.registration`, such as `SLACK_MCP_CLIENT_ID` for `slack`. Read at each consent and refresh. An app's own client is put through `PUT /v1/agents/connectors/{id}/oauth-client` instead |
+| `<ENV>_MCP_CLIENT_ID`, `<ENV>_MCP_CLIENT_SECRET` | This deployment's own OAuth client for a connector whose manifest has `client.env: <ENV>` and lists `operator` in `client.registration`, such as `SLACK_BOT_MCP_CLIENT_ID` for `slack_bot`. Read at each consent and refresh. An app's own client is put through `PUT /v1/agents/connectors/{id}/oauth-client` instead |
 | `ROUTER_LIMITS_MODE` | `enforce` (default), `shadow` or `off`: how much of credit, the spend hard limit and the customer's spend limits the router enforces. `shadow` works every refusal out, logs it as `would refuse` and admits the request; `off` refuses nothing for money, and work is still priced, recorded and shipped. Both log a warning at start. With limits on, the router refuses to start without `ROUTER_POSTGRES_DSN`, and in `proxy` mode without `ROUTER_USAGE_URL`. See [Admission](#admission) |
 | `ROUTER_PERMISSIONS_MODE` | `shadow` (default), `enforce` or `off`: whether the router refuses end-user devices that lack a permission. In `shadow` the router lets the request through and logs `would refuse`. It also counts what `enforce` would have refused, and the session features that `enforce` would have removed. In `enforce` it refuses. With `off` it checks nothing, and that includes the apps in `ROUTER_PERMISSIONS_ENFORCE_APPS`, so `off` stops every refusal at once. The router reads both settings at start, so restart the routers after a change. `shadow` and `off` log a warning at start. The tests run `enforce`. Turn on `enforce` only when every node runs a build that checks permissions. During a rolling deploy, an older node passes a minted guest's socket frames on to the node that holds the session, and does not mark the sender as a guest. That node then treats the guest's `tool_approval` frame as a signed-in user's. |
 | `ROUTER_PERMISSIONS_ENFORCE_APPS` | Comma-separated app ids that the router runs in `enforce` when `ROUTER_PERMISSIONS_MODE` is `shadow`. Every other app runs in `ROUTER_PERMISSIONS_MODE`, and `off` turns the check off for the listed apps too. Use it to turn on `enforce` one app at a time, and only after every node runs a build that checks permissions, as for `ROUTER_PERMISSIONS_MODE`. In a YAML file, write the ids as a list: the router refuses to start with an id that holds anything but letters, digits, `.`, `_`, `~` and `-`. The warning at start lists the app ids, so check them there |
@@ -151,7 +151,7 @@ the other commands that read them there.
 | `ROUTER_CHAT_TIMINGS` | For development: each voice reply in the session's chat channel gets a line after its text with how long its turn took, and the same figures as a `timings` field on the message. See [Transcripts](#transcripts-memory-and-phone). Anything that reads the conversation back leaves the line out. Off by default; `cmd/agent` takes it as `-chat-timings` |
 | `ROUTER_REPLY_HEDGE` | How long a reply may say nothing, neither text nor a tool call, before the same request is also asked of another candidate of its target, and whichever says something first is kept. The other candidate is on a different model when the target has one, and on a different provider when it has one, and is never one the router has found unavailable. The one that loses is cancelled the moment it does and still read out, so both calls are reported as model calls and recorded, the cancelled one as any cancelled call is. A first request that had said nothing when it lost is a `timeout` instead, which counts against its provider's health, and `router_requests_total` counts it under `outcome="hedge_lost"`, so its `timeout` is only a deadline run past. A reply is hedged once, and a hedge that fails leaves the first request going. Only replies and the flow controller's decisions (`ROUTER_FLOW_HEDGE`) are hedged, not the guardrails or background work, nor a reply that continues from a response the provider holds. A target with no other candidate is asked once. Defaults to `1200ms`; `0` turns it off. `cmd/agent` takes it as `-reply-hedge` |
 | `ROUTER_FLOW_HEDGE` | `ROUTER_REPLY_HEDGE` for the flow controller's decisions, which the caller waits on in silence before the reply is asked for. A decision is a few tokens, so one that has said nothing by then has stalled rather than thought, and the same request is asked of another candidate of `llm-flow` as well; whichever says something first rules on the turn. Without it a stalled decision waits out the controller's 3 s deadline and the turn is answered unruled. Defaults to `400ms`; `0` turns it off. `cmd/agent` takes it as `-flow-hedge` |
-| `ROUTER_CHORUS_ASR_URL` | A chorus-asr server, such as `http://floor:8080` ([deploy/chorus-asr](deploy/chorus-asr/README.md)). Makes chorus-asr available: the `stream/chorus-asr` transcriber, and floor control for an agent that opts in with `floor_control: {model: stream/chorus-asr}`, which is refused on a router without it. It rules the floor of no other agent unless `ROUTER_FLOOR_CONTROL_DEFAULT` says so. `ROUTER_CHORUS_ASR_MODE`, which once did, is no longer read, and a router started with it warns once naming `floor_control` |
+| `ROUTER_CHORUS_ASR_URL` | A chorus-asr server, such as `http://floor:8080` ([deploy/chorus-asr](deploy/chorus-asr/README.md)). Makes chorus-asr floor control available for an agent that opts in with `floor_control: {model: stream/chorus-asr}`, which is refused on a router without it. It rules the floor of no other agent unless `ROUTER_FLOOR_CONTROL_DEFAULT` says so. `ROUTER_CHORUS_ASR_MODE`, which once did, is no longer read, and a router started with it warns once naming `floor_control` |
 | `ROUTER_FLOOR_CONTROL_DEFAULT` | What controls the floor of an agent that chose no `floor_control` of its own: empty (default) or `flow-controller`, the flow controller; or `stream/chorus-asr`, chorus-asr at its server's default point, for every such agent on the router. An agent's own choice always wins, on its config or its session: `{model: stream/chorus-asr}` with its own `max_wait_ms`, or `{model: flow-controller}` to keep the flow controller whatever this says. `{}` is no choice. Without `ROUTER_CHORUS_ASR_URL` it warns once at start and the flow controller rules; no session is refused for it. Floor control only: which transcriber writes the words does not change |
 | `ROUTER_CHORUS_ASR_API_KEY` | Optional. Sent as a bearer token on every request to a chorus-asr server behind a gateway that asks for a key |
 | `ROUTER_CHORUS_ASR_AUDIO` | How the chorus-asr model's audio is sent: `opus` (default), encoded once as it arrives, or `pcm`, for debugging. `cmd/agent` reads the `ROUTER_CHORUS_ASR_*` variables too, and its agent opts in with `-floor-control stream/chorus-asr` |
@@ -1056,6 +1056,7 @@ vendor rates in `prices/vendor.json`; customers are charged each entry's price, 
 | `openai/gpt-6.2-sol`              | high-quality | $2.00  | $0.10   | $10.00  |
 | `openai/gpt-6-astra`              | high-quality | $10.00 | $1.00   | $50.00  |
 | `openai/gpt-6.2-astra`            | high-quality | $8.00  | $0.40   | $40.00  |
+| `openai/gpt-6.3-astra`            | high-quality | $8.00  | $0.40   | $40.00  |
 | `gemini/gemini-4-argon`          | high-quality | $4.00  | $0.20   | $20.00  |
 
 Gemma is self-hosted, so its rates are an estimate of what the deployment costs rather than
@@ -3501,25 +3502,12 @@ generator, so it is never edited by hand. After changing an operation:
 
 ```bash
 go run ./cmd/openapi
-(cd ../sdks/go && go generate ./...)
-uv run ../plugins/stream/generate.py
 REPO=$(git rev-parse --show-toplevel)
 docker run --rm -v "$REPO":/repo -v va-nuget:/root/.nuget -w /repo/sdks/dotnet \
   mcr.microsoft.com/dotnet/sdk:10.0 dotnet run --project tools/Generate
-docker run --rm -v "$REPO":/repo -v "$REPO/sdks/php/build/composer-cache":/tmp/composer-cache \
-  -e COMPOSER_CACHE_DIR=/tmp/composer-cache -w /repo/sdks/php composer:2 install
-docker run --rm -v "$REPO":/repo -w /repo/sdks/php php:8.4-cli \
-  php bin/generate.php ../../acceleration/api/openapi.yaml
-docker run --rm -v "$REPO":/repo -v va-rust-cargo:/usr/local/cargo/registry \
-  -v va-rust-rustup:/usr/local/rustup -v va-rust-target:/repo/sdks/rust/target \
-  -w /repo/sdks/rust rust:1 cargo run -q -p generate
-docker run --rm -v "$REPO":/repo -w /repo/sdks/ruby ruby:4.0 ruby script/generate
-docker run --rm -v "$REPO":/repo -v va-dart-pub:/pub-cache -e PUB_CACHE=/pub-cache \
-  -w /repo/sdks/dart/stream_agents_core ghcr.io/cirruslabs/flutter:3.44.0 \
-  sh -c 'flutter pub get && dart run tool/generate.dart'
 ```
 
-CI fails a PR when the generated code of one of these SDKs differs from the spec. The .NET, PHP, Rust, Ruby and Dart generators run in Docker, in the images of their `sdk-<lang>` skills. Kotlin's generator starts Docker itself.
+CI fails a PR when the generated code of one of these SDKs differs from the spec. The .NET generator runs in Docker, in the image of its `sdk-dotnet` skill. Kotlin's generator starts Docker itself.
 
 The usage service's operations are a spec of their own, `internal/usage/server/openapi.yaml`,
 which no SDK is generated from. Render it from the service's binary, whose error responses it
@@ -3535,7 +3523,7 @@ Dropping that mark is therefore the whole of removing an operation from the iOS 
 The three sockets cannot be Huma operations, since an upgrade returns a connection rather than
 a response, and neither can the log stream, the data export and import, which stream, or the
 connector consent's launch page, handoff and callback, which a browser reaches. Their handlers are written by hand in `internal/api/sessionws.go`, `streamws.go`,
-`dispatchws.go`, `logs.go`, `datamove.go` and `authorizations.go`, and the Python side of the sockets in `plugins/stream/.../_socket.py`. Each is
+`dispatchws.go`, `logs.go`, `datamove.go` and `authorizations.go`. Each is
 still declared, with its `101` or streamed response, in `internal/api/handwritten.go`, so a
 reader and a client generator know it exists. Its `x-client-accessible` mark only documents
 it. The route is server-side only when `internal/api/routes/api.go` mounts it in the

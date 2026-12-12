@@ -28,10 +28,10 @@ func TestSandboxSuite(t *testing.T) {
 // (https://docs.github.com/en/graphql/guides/forming-calls-with-graphql). Revision 10 keeps them.
 // From revision 11 git lfs pull reads with a POST of downloads to the LFS batch API
 // (https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md), and fetches the objects from
-// the host its answer names, which gets no token.
+// the host its answer names, which gets no token. Revision 12 keeps them.
 func (s *SandboxSuite) TestGitHubGivesASandboxItsTokenForTheRESTAPIAndGitHosts() {
-	github := s.manifest("github")
-	s.Equal(11, github.Revision)
+	github := builtInManifest(s.T(), "github")
+	s.Equal(12, github.Revision)
 
 	for _, scheme := range github.Schemes {
 		resolved, err := github.Resolve(scheme, nil, nil)
@@ -45,27 +45,25 @@ func (s *SandboxSuite) TestGitHubGivesASandboxItsTokenForTheRESTAPIAndGitHosts()
 	}
 }
 
-// Revisions 8, 9 and 11 add reads alone, which a session takes from the latest revision, so a
-// connection pinned to revision 7 reads as one on 11 and is not marked outdated, as on 10, which
-// adds read_only_tools. The LFS read's download host rides in the read, so it needs no reconnect
-// either.
+// A revision that only adds reads takes effect for every session, since a session takes them from
+// the latest revision. So the file without them, pinned as revision 7, is not marked outdated.
 func (s *SandboxSuite) TestGitHubsReadsNeedNoReconnect() {
 	raw, err := fs.ReadFile(providers.FS, "github.yaml")
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "  reads:\n")
 	s.Require().True(found)
-	seven, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 11\n", "revision: 7\n", 1)))
+	seven, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 12\n", "revision: 7\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(7, seven.Revision)
 	s.Nil(seven.Sandbox.Reads)
 
-	s.True(seven.ReadsAsConnection(s.manifest("github")))
+	s.True(seven.ReadsAsConnection(builtInManifest(s.T(), "github")))
 }
 
 // From revision 5, Google Drive's REST API host (AI-1958).
 func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
-	drive := s.manifest("google_drive")
-	s.Equal(7, drive.Revision)
+	drive := builtInManifest(s.T(), "google_drive")
+	s.Equal(8, drive.Revision)
 	s.Require().NotEmpty(drive.Schemes)
 
 	for _, scheme := range drive.Schemes {
@@ -76,12 +74,12 @@ func (s *SandboxSuite) TestGoogleDriveGivesASandboxItsTokenForTheRESTAPIHost() {
 	}
 }
 
-// From revision 2, Linear's GraphQL API read with queries alone, and its file storage
-// (https://linear.app/developers/file-storage-authentication), for linear_app's OAuth token
-// (AI-2082). Revision 3 keeps them.
+// Revision 2 gave linear_app's OAuth token reads on Linear's GraphQL API (queries only) and on
+// its file storage (https://linear.app/developers/file-storage-authentication). Revisions 3 and
+// 4 keep them.
 func (s *SandboxSuite) TestLinearAppGivesASandboxItsTokenForQueriesOfTheGraphQLAPI() {
-	linear := s.manifest("linear_app")
-	s.Equal(3, linear.Revision)
+	linear := builtInManifest(s.T(), "linear_app")
+	s.Equal(4, linear.Revision)
 	s.Require().NotEmpty(linear.Schemes)
 
 	for _, scheme := range linear.Schemes {
@@ -101,12 +99,12 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "\nsandbox:\n")
 	s.Require().True(found)
-	one, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 3\n", "revision: 1\n", 1)))
+	one, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 4\n", "revision: 1\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(1, one.Revision)
 	s.Nil(one.Sandbox)
 
-	latest := s.manifest("linear_app")
+	latest := builtInManifest(s.T(), "linear_app")
 	s.False(one.ReadsAsConnection(latest))
 	latest.Sandbox = nil
 	s.True(one.ReadsAsConnection(latest))
@@ -115,8 +113,8 @@ func (s *SandboxSuite) TestALinearAppConnectionOfRevisionOneNeedsAReconnect() {
 // From revision 4, BigQuery's REST API host, read with GETs and with one SELECT per jobs.query
 // POST (AI-2114).
 func (s *SandboxSuite) TestBigQueryGivesASandboxItsTokenForSELECTsOfTheRESTAPI() {
-	bigquery := s.manifest("bigquery")
-	s.Equal(5, bigquery.Revision)
+	bigquery := builtInManifest(s.T(), "bigquery")
+	s.Equal(6, bigquery.Revision)
 	s.Require().NotEmpty(bigquery.Schemes)
 
 	for _, scheme := range bigquery.Schemes {
@@ -136,12 +134,12 @@ func (s *SandboxSuite) TestABigQueryConnectionOfRevisionThreeNeedsAReconnect() {
 	s.Require().NoError(err)
 	before, _, found := strings.Cut(string(raw), "\nsandbox:\n")
 	s.Require().True(found)
-	three, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 5\n", "revision: 3\n", 1)))
+	three, err := core.ParseManifest([]byte(strings.Replace(before, "revision: 6\n", "revision: 3\n", 1)))
 	s.Require().NoError(err)
 	s.Equal(3, three.Revision)
 	s.Nil(three.Sandbox)
 
-	latest := s.manifest("bigquery")
+	latest := builtInManifest(s.T(), "bigquery")
 	s.False(three.ReadsAsConnection(latest))
 	latest.Sandbox = nil
 	s.True(three.ReadsAsConnection(latest))
@@ -155,7 +153,7 @@ func (s *SandboxSuite) TestNoTwoBuiltInsShareASandboxEnv() {
 	owner := map[string]string{}
 	for _, file := range files {
 		id := strings.TrimSuffix(file, ".yaml")
-		rule := s.manifest(id).Sandbox
+		rule := builtInManifest(s.T(), id).Sandbox
 		if rule == nil {
 			continue
 		}
@@ -179,14 +177,6 @@ func (s *SandboxSuite) TestNoOtherBuiltInHasASandbox() {
 		if id == "github" || id == "google_drive" || id == "linear_app" || id == "bigquery" {
 			continue
 		}
-		s.Nil(s.manifest(id).Sandbox, id)
+		s.Nil(builtInManifest(s.T(), id).Sandbox, id)
 	}
-}
-
-func (s *SandboxSuite) manifest(id string) core.Manifest {
-	raw, err := fs.ReadFile(providers.FS, id+".yaml")
-	s.Require().NoError(err)
-	manifest, err := core.ParseManifest(raw)
-	s.Require().NoError(err)
-	return manifest
 }

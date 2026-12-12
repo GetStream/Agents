@@ -3,7 +3,7 @@
 // It holds what a phone may not. The Stream secret signs the token the phone is its user
 // with, as in the demo sample. And only a server-side caller may reach a person's connections
 // on the router, so the phone asks this to send a mail they approved. The send goes through
-// the router's connection proxy: Gmail's MCP server writes drafts but cannot send, and the
+// the router's connection proxy: the agent's Gmail tools write drafts but do not send, and the
 // router adds the person's Google credential, which neither this nor the phone sees. The
 // person connects Gmail in the chat, where the router asks for the sign-in itself.
 //
@@ -44,10 +44,10 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/GetStream/agents-go/acceleration"
-	"github.com/GetStream/agents-go/agents"
-	"github.com/GetStream/agents-go/client"
-	"github.com/GetStream/agents-go/stream"
+	"github.com/GetStream/stream-agents-go/acceleration"
+	"github.com/GetStream/stream-agents-go/agents"
+	"github.com/GetStream/stream-agents-go/client"
+	"github.com/GetStream/stream-agents-go/stream"
 )
 
 // tokenValidity is how long a Stream token lasts. The SDK asks for a new one when Stream says

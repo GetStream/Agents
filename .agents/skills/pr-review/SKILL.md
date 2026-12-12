@@ -101,8 +101,7 @@ branches, stashes, or discards changes. Do not do its steps by hand.
 All reads, searches, and tests for this review run in the printed directory. Say which path you
 used.
 
-Set up only what the tests you run need: `uv sync` in the Python package under test. Go needs
-nothing.
+Go needs no workspace setup.
 
 Leave the worktree in place when you finish. Reuse that path on the next review of the same number. Remove it only if the user asks.
 
@@ -148,7 +147,7 @@ misleads a reader, `Nit:`. A passing test suite does not clear an untested branc
 
 For performance, compare the new path with the code it replaces. Flag a query, request, or lock that now runs once per item in a loop, a chatty call moved onto a hot path, or an unbounded read where the old code was bounded. Name the loop and the call inside it. Do not flag a single extra query with no multiplier.
 
-Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.md` for Go, `AGENTS.md` for Python (`uv`, never `python -m`, no mocks). Do not run integration tests unless the finding depends on them.
+Before judging tests, read the matching skill: `.claude/skills/go-testing/SKILL.md` for Go. Do not run integration tests unless the finding depends on them.
 
 ## Repo checks
 
@@ -160,8 +159,7 @@ Before judging a change, read the skill for the area it touches: the `go` skill
 - **Generated files.** A change to a Huma operation must ship a regenerated
   `acceleration/api/openapi.yaml` and regenerated clients. Do not review those files or another
   SDK's generated models line by line. When the diff touches `acceleration/internal/api/`,
-  `acceleration/api/`, `plugins/stream/`, or one of `sdks/go/`, `sdks/dotnet/`,
-  `sdks/php/`, `sdks/rust/`, `sdks/ruby/`, `sdks/dart/`, run
+  `acceleration/api/`, or `sdks/dotnet/`, run
   `"$SKILL/scripts/generated.sh" <review-dir> <baseRefName>`.
   It checks `openapi.yaml` and the generated code of every SDK that CI checks, at the
   head and at the merge base. It needs Docker and fails without it. It still exits 1 only for
@@ -170,11 +168,11 @@ Before judging a change, read the skill for the area it touches: the `go` skill
   `acceleration/api/legacy.yaml` is a finding.
 - **Client access.** An operation newly marked `x-client-accessible` can be called from an end
   user's device. Review it as a security change: what a user's token can now read or change.
-- **SDKs.** An SDK change lands in Go first, with a new file in `.claude/skills/sdk/notes/` saying what
+- **SDKs.** An SDK change lands in Go first, in GetStream/stream-agents-go, with a new file in `.claude/skills/sdk/notes/` saying what
   the other SDKs still need; the others catch up in their own PRs. Generated code that CI checks is the exception:
   the PR regenerates it for every SDK. Regenerated code in another SDK is not a finding.
   A non-Go SDK change is a finding only
-  when the Go change is not on the base yet and `notes/` has no note for it. A note added to the end of
+  when the Go change is not in GetStream/stream-agents-go yet and `notes/` has no note for it. A note added to the end of
   `.claude/skills/sdk/SKILL.md` instead of a file, or any edit to the root `CHANGELOG.md` outside a release PR other than one
   breaking-change line under `# Unreleased`, is a finding: both made every two open PRs conflict.
 - **Migrations.** A file under `acceleration/migrations/` must apply to existing rows, not only an
