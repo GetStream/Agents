@@ -85,13 +85,13 @@ func New(options Options) (*openaicompat.LLM, error) {
 		// V4 thinks in plain text and is to be sent it back during tool calls:
 		// https://api-docs.deepseek.com/guides/thinking_mode
 		ReasoningBlocks: func(_ llm.ResponseParams, effort string) bool { return thinks(options.Thinking, effort) },
-		Provider:          ProviderName,
-		Model:             upstreamModel(options.Model),
-		StatsModel:        options.Model,
-		APIKey:            options.APIKey,
-		KeyVar:            apiKeyEnvVar,
-		BaseURL:           options.BaseURL,
-		Capabilities:      model,
+		Provider:        ProviderName,
+		Model:           upstreamModel(options.Model),
+		StatsModel:      options.Model,
+		APIKey:          options.APIKey,
+		KeyVar:          apiKeyEnvVar,
+		BaseURL:         options.BaseURL,
+		Capabilities:    model,
 		// The chat template decides whether the model thinks, so the switch travels as a
 		// template argument rather than as a standard request field.
 		RequestFields: requestFields(options.Model, options.Thinking),
