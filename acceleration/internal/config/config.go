@@ -338,6 +338,10 @@ type Limits struct {
 	// page, and the operator's. Either empty links nothing.
 	AppURL   string `koanf:"app_url"`
 	StaffURL string `koanf:"staff_url"`
+	// RefusalsByAppOrganizations are the organizations whose refusals at a money limit
+	// router_limit_refusals_by_app_total counts by app, so an alert can name the app that ran
+	// out. Every other organization is left out of it, which keeps it to a few series.
+	RefusalsByAppOrganizations []string `koanf:"refusals_by_app_organizations"`
 }
 
 // Usage is the usage service the router ships the rows it writes to. An empty URL is none:
@@ -852,6 +856,8 @@ var variables = map[string]string{
 	"limits.app_url":           "ROUTER_LIMITS_APP_URL",
 	"limits.staff_url":         "ROUTER_LIMITS_STAFF_URL",
 
+	"limits.refusals_by_app_organizations": "ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS",
+
 	"knowledge.min_chunk":   "ROUTER_KNOWLEDGE_MIN_CHUNK",
 	"knowledge.max_heading": "ROUTER_KNOWLEDGE_MAX_HEADING",
 	"knowledge.regions":     "ROUTER_KNOWLEDGE_REGIONS",
@@ -880,6 +886,8 @@ var lists = map[string]bool{
 	"shards":                   true,
 	"async.worker.queues":      true,
 	"permissions.enforce_apps": true,
+
+	"limits.refusals_by_app_organizations": true,
 }
 
 // pairs are the settings written as a comma-separated variable of name=value and as a
@@ -1825,6 +1833,8 @@ func (c Config) export() error {
 		"limits.slack_channel":     c.Limits.SlackChannel,
 		"limits.app_url":           c.Limits.AppURL,
 		"limits.staff_url":         c.Limits.StaffURL,
+
+		"limits.refusals_by_app_organizations": strings.Join(c.Limits.RefusalsByAppOrganizations, ","),
 
 		"knowledge.min_chunk":   fmt.Sprint(c.Knowledge.MinChunk),
 		"knowledge.max_heading": fmt.Sprint(c.Knowledge.MaxHeading),
