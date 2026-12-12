@@ -1031,11 +1031,16 @@ func (l *LLM) params(request llm.ResponseParams) openai.ChatCompletionNewParams 
 			messages = append(messages, openai.SystemMessage(messageText(message)))
 		case llm.Assistant:
 			assistant := assistantMessage(message, l.options.UnsignedCall)
-			if l.options.ReplayReasoning && message.Reasoning != "" && assistant.OfAssistant != nil {
-				assistant.OfAssistant.SetExtraFields(map[string]any{replayedReasoningField: message.Reasoning})
+			// SetExtraFields replaces the whole map, so both replay fields go in one call.
+			extra := map[string]any{}
+			if l.options.ReplayReasoning && message.Reasoning != "" {
+				extra[replayedReasoningField] = message.Reasoning
 			}
-			if thought := l.plainThought(request, message); thought != "" && assistant.OfAssistant != nil {
-				assistant.OfAssistant.SetExtraFields(map[string]any{reasoningField: thought})
+			if thought := l.plainThought(request, message); thought != "" {
+				extra[reasoningField] = thought
+			}
+			if len(extra) > 0 && assistant.OfAssistant != nil {
+				assistant.OfAssistant.SetExtraFields(extra)
 			}
 			messages = append(messages, assistant)
 		case llm.ToolResult:

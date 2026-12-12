@@ -1610,6 +1610,20 @@ func (s *OpenAICompatSuite) TestPlainBlocksAreSentBackOnlyWhenTheModelSaysSo() {
 	}
 }
 
+func (s *OpenAICompatSuite) TestBothReplayFieldsAreSentWhenAProviderReplaysBoth() {
+	options := Options{ReplayReasoning: true, ReasoningBlocks: plainWhenThinking, Capabilities: llm.Capabilities{ReasoningEfforts: []string{"high"}}}
+	s.frames = []string{textFrame("done"), usageFrame(30, 0, 4, 0, "stop")}
+	s.ask(s.provider(options), llm.ResponseParams{Input: []llm.Message{
+		{Role: llm.User, Content: "find roses"},
+		{Role: llm.Assistant, ToolCalls: []llm.ToolCall{{ID: "call-1", Name: "lookup", Arguments: "{}"}}, Reasoning: "Router note.",
+			ReasoningBlocks: []llm.ReasoningBlock{{Text: "Look it up.", Signature: llm.PlainSignature}}},
+		{Role: llm.ToolResult, ToolCallID: "call-1", Content: "found"},
+	}, Reasoning: llm.ReasoningParams{Effort: "high"}})
+	sent := s.sentMessages(len(s.requests) - 1)[1]
+	s.Equal("Router note.", sent["reasoning"])
+	s.Equal("Look it up.", sent["reasoning_content"])
+}
+
 func (s *OpenAICompatSuite) TestCallsAnotherModelMadeAreSignedForAProviderThatRefusesThemUnsigned() {
 	provider := s.provider(Options{UnsignedCall: "skip"})
 	s.frames = []string{textFrame("done"), usageFrame(30, 0, 4, 0, "stop")}
