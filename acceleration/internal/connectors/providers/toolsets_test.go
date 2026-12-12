@@ -130,7 +130,7 @@ var gmailTools = []string{"apply_sensitive_message_label", "apply_sensitive_thre
 // write drafts or send mail are not.
 func (s *ToolsetSuite) TestGmailOffersOnlyTheToolsItsScopesReach() {
 	srv := s.listing("gmail", gmailTools...)
-	manifest := s.manifest("gmail")
+	manifest := builtInManifest(s.T(), "gmail")
 	resolved, err := manifest.Resolve(oauth2code.Name, nil, nil)
 	s.Require().NoError(err)
 	resolved.Endpoints["mcp"] = srv.URL
