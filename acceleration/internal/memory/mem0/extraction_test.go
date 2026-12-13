@@ -402,7 +402,7 @@ func (s *ExtractionWaitSuite) TestAConversationMem0RefusesIsNotHandedOverAgain()
 
 	hands, err = s.handOver("unknown", "refused")
 	s.Equal(1, hands)
-	s.ErrorContains(err, "will not extract event unknown")
+	s.ErrorContains(err, `will not extract event unknown: it is "WEIRD"`)
 }
 
 func (s *ExtractionWaitSuite) TestAConversationMem0NeverFinishesIsNotHandedOverAgain() {
