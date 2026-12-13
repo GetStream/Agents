@@ -353,6 +353,28 @@ func (s *ExtractionWaitSuite) TestConversationsHandedOverTogetherShareOneBound()
 	s.Less(time.Since(started), 13*s.wait.bound/10)
 }
 
+func (s *ExtractionWaitSuite) TestEachHandOverRoundGetsAFreshBound() {
+	s.wait.bound = 500 * time.Millisecond
+	started := time.Now()
+	s.answers["first"] = func(int) (int, string) {
+		if time.Since(started) > s.wait.bound/2 {
+			return http.StatusOK, `{"status":"FAILED"}`
+		}
+		return http.StatusOK, `{"status":"RUNNING"}`
+	}
+	s.answers["second"] = func(int) (int, string) {
+		if time.Since(started) > 6*s.wait.bound/5 {
+			return http.StatusOK, `{"status":"SUCCEEDED"}`
+		}
+		return http.StatusOK, `{"status":"RUNNING"}`
+	}
+
+	hands, err := s.handOver("first", "second")
+
+	s.Require().NoError(err)
+	s.Equal(2, hands)
+}
+
 func (s *ExtractionWaitSuite) TestOnlyTheConversationsMem0FailedAreHandedOverAgain() {
 	s.answers["ok"] = func(int) (int, string) { return http.StatusOK, `{"status":"SUCCEEDED"}` }
 	s.answers["bad"] = func(int) (int, string) { return http.StatusOK, `{"status":"FAILED"}` }
