@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -50,6 +51,23 @@ type extractionWait struct {
 	every time.Duration
 }
 
+// eventFailed is mem0 giving up on an event, which writes nothing, so only handing the conversation
+// over again can get its memories.
+type eventFailed struct {
+	event string
+	// reason is ": <mem0's error text>" when mem0 gave one, otherwise empty.
+	reason string
+}
+
+func (e *eventFailed) Error() string {
+	return fmt.Sprintf("mem0 will not extract event %s: it is %q%s", e.event, "FAILED", e.reason)
+}
+
+// handAttempts is how many times a conversation is handed to mem0 before a FAILED event fails the
+// test. mem0 fails an event now and then on its side, and one it fails for what it was sent fails
+// every time, so the test still fails after this many.
+const handAttempts = 3
+
 // until returns once every event has SUCCEEDED. An event mem0 does not call PENDING or RUNNING
 // (FAILED, an unknown status, a refused request) ends the wait at once, since waiting longer
 // cannot change it. A request that did not get an answer, or got a 5xx, is asked again.
@@ -57,18 +75,21 @@ func (w extractionWait) until(ctx context.Context, events []string) error {
 	deadline := time.Now().Add(w.bound)
 	for _, event := range events {
 		for {
-			status, working, err := w.status(ctx, event)
+			answer, err := w.status(ctx, event)
 			if err != nil {
 				return err
 			}
-			if status == "SUCCEEDED" {
+			if answer.name == "SUCCEEDED" {
 				break
 			}
-			if !working {
-				return fmt.Errorf("mem0 will not extract event %s: it is %q", event, status)
+			if !answer.working {
+				if answer.name == "FAILED" {
+					return &eventFailed{event: event, reason: answer.reason}
+				}
+				return fmt.Errorf("mem0 will not extract event %s: it is %q", event, answer.name)
 			}
 			if !time.Now().Before(deadline) {
-				return fmt.Errorf("mem0 never extracted event %s: it is %q", event, status)
+				return fmt.Errorf("mem0 never extracted event %s: it is %q", event, answer.name)
 			}
 			time.Sleep(w.every)
 		}
@@ -76,29 +97,61 @@ func (w extractionWait) until(ctx context.Context, events []string) error {
 	return nil
 }
 
-// status is what mem0 says of an event, and whether it may still change: true for PENDING,
-// RUNNING and an answer that is no answer yet.
-func (w extractionWait) status(ctx context.Context, event string) (string, bool, error) {
+// handedOver hands a conversation to mem0 with hand, which returns the events it was queued as,
+// and waits for them. It hands the conversation over again when mem0 fails an event, up to
+// handAttempts times in all. Any other failure, such as a refused request, ends it at once.
+func (w extractionWait) handedOver(ctx context.Context, hand func() ([]string, error)) error {
+	var failed error
+	for range handAttempts {
+		events, err := hand()
+		if err != nil {
+			return err
+		}
+		failed = w.until(ctx, events)
+		if !errors.As(failed, new(*eventFailed)) {
+			return failed
+		}
+	}
+	return fmt.Errorf("mem0 failed the conversation %d times in a row, the last time: %w", handAttempts, failed)
+}
+
+// eventAnswer is what mem0 says of an event.
+type eventAnswer struct {
+	name string
+	// working is whether the status may still change: true for PENDING, RUNNING and an answer
+	// that is no answer yet.
+	working bool
+	// reason is ": <mem0's error text>" for an event mem0 gave a reason for, otherwise empty.
+	reason string
+}
+
+// status is what mem0 says of an event.
+func (w extractionWait) status(ctx context.Context, event string) (eventAnswer, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, w.baseURL+"/v1/event/"+event+"/", nil)
 	if err != nil {
-		return "", false, err
+		return eventAnswer{}, err
 	}
 	request.Header.Set("Authorization", "Token "+w.apiKey)
 	response, err := w.client.Do(request)
 	if err != nil {
-		return err.Error(), true, nil
+		return eventAnswer{name: err.Error(), working: true}, nil
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= http.StatusInternalServerError {
-		return response.Status, true, nil
+		return eventAnswer{name: response.Status, working: true}, nil
 	}
 	var answer struct {
-		Status string `json:"status"`
+		Status string          `json:"status"`
+		Error  json.RawMessage `json:"error"`
 	}
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&answer) != nil {
-		return response.Status, false, nil
+		return eventAnswer{name: response.Status}, nil
 	}
-	return answer.Status, answer.Status == "PENDING" || answer.Status == "RUNNING", nil
+	found := eventAnswer{name: answer.Status, working: answer.Status == "PENDING" || answer.Status == "RUNNING"}
+	if reason := string(answer.Error); reason != "" && reason != "null" {
+		found.reason = ": " + reason
+	}
+	return found, nil
 }
 
 // ExtractionWaitSuite proves the wait ends at once on what waiting cannot change and keeps to
@@ -164,6 +217,85 @@ func (s *ExtractionWaitSuite) TestAFailedEventFailsAtOnce() {
 
 	s.ErrorContains(s.until("ev"), `will not extract event ev: it is "FAILED"`)
 	s.Less(s.finished, s.wait.bound/2)
+}
+
+func (s *ExtractionWaitSuite) TestAFailedEventNamesWhyMem0FailedIt() {
+	s.answers["ev"] = func(int) (int, string) { return http.StatusOK, `{"status":"FAILED","error":"model timed out"}` }
+
+	s.EqualError(s.until("ev"), `mem0 will not extract event ev: it is "FAILED": "model timed out"`)
+}
+
+func (s *ExtractionWaitSuite) TestAFailedEventWithNoReasonNamesNone() {
+	s.answers["null"] = func(int) (int, string) { return http.StatusOK, `{"status":"FAILED","error":null}` }
+	s.answers["absent"] = func(int) (int, string) { return http.StatusOK, `{"status":"FAILED"}` }
+
+	s.EqualError(s.until("null"), `mem0 will not extract event null: it is "FAILED"`)
+	s.EqualError(s.until("absent"), `mem0 will not extract event absent: it is "FAILED"`)
+}
+
+// handOver hands a conversation over, each time as the next of events, and returns how many times
+// it was handed and what the wait made of it.
+func (s *ExtractionWaitSuite) handOver(events ...string) (int, error) {
+	hands := 0
+	err := s.wait.handedOver(context.Background(), func() ([]string, error) {
+		hands++
+		return []string{events[min(hands, len(events))-1]}, nil
+	})
+	return hands, err
+}
+
+func (s *ExtractionWaitSuite) TestAConversationMem0FailedIsHandedOverAgain() {
+	s.answers["first"] = func(int) (int, string) { return http.StatusOK, `{"status":"FAILED"}` }
+	s.answers["second"] = func(int) (int, string) { return http.StatusOK, `{"status":"SUCCEEDED"}` }
+
+	hands, err := s.handOver("first", "second")
+
+	s.Require().NoError(err)
+	s.Equal(2, hands)
+}
+
+func (s *ExtractionWaitSuite) TestAConversationMem0KeepsFailingIsHandedOverThreeTimesAndFails() {
+	s.answers["ev"] = func(int) (int, string) { return http.StatusOK, `{"status":"FAILED","error":"model timed out"}` }
+
+	hands, err := s.handOver("ev")
+
+	s.Equal(3, hands)
+	s.EqualError(err, `mem0 failed the conversation 3 times in a row, the last time: `+
+		`mem0 will not extract event ev: it is "FAILED": "model timed out"`)
+}
+
+func (s *ExtractionWaitSuite) TestAConversationMem0RefusesIsNotHandedOverAgain() {
+	s.answers["refused"] = func(int) (int, string) { return http.StatusNotFound, `{}` }
+	s.answers["unknown"] = func(int) (int, string) { return http.StatusOK, `{"status":"WEIRD"}` }
+
+	hands, err := s.handOver("refused", "unknown")
+	s.Equal(1, hands)
+	s.ErrorContains(err, "will not extract event refused")
+
+	hands, err = s.handOver("unknown", "refused")
+	s.Equal(1, hands)
+	s.ErrorContains(err, "will not extract event unknown")
+}
+
+func (s *ExtractionWaitSuite) TestAConversationMem0NeverFinishesIsNotHandedOverAgain() {
+	s.answers["ev"] = func(int) (int, string) { return http.StatusOK, `{"status":"RUNNING"}` }
+	s.wait.bound = 100 * time.Millisecond
+
+	hands, err := s.handOver("ev")
+
+	s.Equal(1, hands)
+	s.ErrorContains(err, "never extracted event ev")
+}
+
+func (s *ExtractionWaitSuite) TestAHandOverThatFailsIsNotAskedAgain() {
+	hands := 0
+	err := s.wait.handedOver(context.Background(), func() ([]string, error) {
+		hands++
+		return nil, errors.New("mem0 refused the add")
+	})
+
+	s.EqualError(err, "mem0 refused the add")
+	s.Equal(1, hands)
 }
 
 func (s *ExtractionWaitSuite) TestAnUnknownStatusFailsAtOnce() {
