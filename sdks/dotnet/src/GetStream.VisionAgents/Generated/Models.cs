@@ -5508,7 +5508,7 @@ namespace GetStream.VisionAgents.Models
         public bool? OwnerEmail { get; set; } = default!;
 
         /// <summary>
-        /// Your own app at the provider, which sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix followed by the ID. It is absent if the connector reads no events from your own app.
+        /// Your own app at the provider. It sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix followed by the ID. It is absent if the connector reads no events from your own app.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("provider_app")]
         public ConnectorProviderAppFields? ProviderApp { get; set; } = default!;
