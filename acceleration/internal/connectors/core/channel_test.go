@@ -319,11 +319,8 @@ func (s *ChannelSuite) TestAHandshakeNeedsAProviderAppSecret() {
 	s.ErrorContains(err, "channel.handshake: needs a provider_app secret")
 }
 
-// provider_app names the fields of the customer's own provider app, so it is allowed on a channel
-// that reads that app's events: one verified with a provider_app secret, and one on the operator's
-// secret that lets a customer register its own client. Each of its four fields is refused on a
-// manifest with no channel, and on an operator's secret that only the operator's or a managed
-// client uses.
+// provider_app is allowed only on a channel that reads events from the customer's own app, since only then does the router verify with that app's secret.
+// A manifest with no channel, or with the operator's secret and no customer in client.registration, is refused.
 func (s *ChannelSuite) TestProviderAppTextNeedsAChannelThatReadsTheCustomersOwnApp() {
 	const text = "provider_app:\n  id_label: App ID\n  secret_label: App Secret\n"
 	operator := strings.Replace(baseChannel, "secret: provider_app", "secret: operator", 1)

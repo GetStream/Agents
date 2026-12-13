@@ -185,14 +185,9 @@ func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
 		"Copy the phone number ID", "Make a system user token", "Connect the number"}, titles)
 }
 
-// TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp: the connectors that read events
-// from the app's own provider app show provider_app, in the list and in a read. That is the four
-// whose channel is verified with that app's secret, and slack, whose events come from the app's own
-// Slack app since its client is the app's. Only whatsapp has a verify token, and only whatsapp and
-// slack name their fields. A connector with no channel, such as github, or a custom one shows none.
-// The answers for linq, slack_bot, telnyx and whatsapp are those of the base, 5a85a3696, probed
-// with and without ROUTER_PUBLIC_URL; there slack showed no provider_app. Other suites seed copies
-// of slack.yaml as built-ins of other ids, so only the shipped built-ins are compared.
+// TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp: only a connector that reads events
+// from the app's own provider app shows provider_app, in the list and in a read.
+// Only the shipped built-ins are compared, since other suites seed copies of slack.yaml under other ids.
 func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp() {
 	files, err := fs.Glob(providers.FS, "*.yaml")
 	s.Require().NoError(err)
@@ -252,6 +247,32 @@ func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProvi
 	status, raw = s.serverClient.call(http.MethodGet, "/v1/agents/connectors/github", nil)
 	s.Require().Equal(http.StatusOK, status)
 	s.NotContains(string(raw), "provider_app")
+}
+
+// A channel on the operator's secret that no customer can register its own app for reads no
+// app's events, so neither its read nor its list item shows provider_app.
+func (s *ConnectorsSuite) TestAChannelOnTheOperatorsSecretAloneShowsNoProviderApp() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.T().Context(),
+		fstest.MapFS{"events_test_bot.yaml": {Data: []byte(eventsBot)}}))
+
+	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/events_test_bot", nil)
+	s.Require().Equal(http.StatusOK, status, string(raw))
+	s.NotContains(string(raw), "provider_app")
+
+	status, raw = s.serverClient.call(http.MethodGet, "/v1/agents/connectors?limit=200", nil)
+	s.Require().Equal(http.StatusOK, status)
+	var page struct {
+		Items []map[string]any `json:"items"`
+	}
+	s.Require().NoError(json.Unmarshal(raw, &page))
+	var listed map[string]any
+	for _, item := range page.Items {
+		if item["id"] == "events_test_bot" {
+			listed = item
+		}
+	}
+	s.Require().NotNil(listed, "the list shows the connector")
+	s.NotContains(listed, "provider_app")
 }
 
 // TestTheEventsURLPrefixIsROUTER_PUBLIC_URLsProviderAppRoute (AI-2915): with ROUTER_PUBLIC_URL
@@ -367,13 +388,8 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 	}
 }
 
-// TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
-// the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
-// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
-// (AI-3871), tool_sources (AI-4574), telnyx's provider_app (AI-2915) and slack's (KA-226). Without
-// ROUTER_PUBLIC_URL there is no redirect URI. An input whose manifest names no label or
-// description is answered with the keys the base, d3a1dbeb1, answered it with
-// (AI-2915/author-1.md, «Base probe»).
+// The keys of each built-in are fixed, so a new key in the answer fails here until it is added on purpose.
+// Without ROUTER_PUBLIC_URL the answer has no redirect URI, so these are the keys of a built-in on such a router.
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
 	keys := []string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
 		"name", "revision", "schemes", "scopes", "sources", "tool_sources"}
