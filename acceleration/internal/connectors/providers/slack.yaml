@@ -227,19 +227,18 @@ tool_sources:
         needs_scopes: [files:write]
       - name: slack_complete_file_upload
         needs_scopes: [files:write]
-# The customer's own Slack app: provider_app_id is its app ID and signing_secret its Signing
-# Secret. [deeplink]: «Find your Slack app's ID in the app settings under Basic Information»;
-# the label App ID is # unverified, since no fetched page quotes it. [verify], opened again on
-# December 13, 2026: «Grab your Slack Signing Secret, available in the app admin panel under Basic
-# Info». [requrl]: «In the Event Subscriptions section, toggle the feature on», then enter the
-# request URL. [events]: «Subscriptions to app events require no special OAuth scopes», so the
-# two events need no scope beyond scopes.list. "Slack" is ours, so a form says whose app.
+# The customer's own Slack app: provider_app_id is its App ID and signing_secret its Signing Secret.
+# [deeplink] puts the App ID under Basic Information; the label "App ID" is # unverified, since no fetched page quotes it.
+# [verify], opened again on December 13, 2026, puts the Signing Secret under Basic Info.
+# [requrl] says to turn on Event Subscriptions and enter the request URL.
+# [events] says app events need no OAuth scope, so the two events need no scope beyond scopes.list.
+# The labels start with "Slack", so the form says whose app it asks for.
 provider_app:
   id_label: Slack App ID
   id_description: >-
     In your Slack app's settings, open Basic Information and copy the App ID. Save the ID and
     the Signing Secret here first, since Slack checks the Request URL at once. Then open Event
-    Subscriptions, turn events on and set the Request URL to the events URL followed by this
+    Subscriptions, turn events on and set the Request URL to the events URL that ends with this
     ID. Subscribe to the events app_uninstalled and tokens_revoked.
   secret_label: Slack Signing Secret
   secret_description: >-
