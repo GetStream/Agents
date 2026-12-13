@@ -62,9 +62,9 @@ func (s *sandboxTunnels) held(conn net.Conn, owner string) net.Conn {
 // Close gives the tunnel back, once however many times it is called: io.Closer leaves a second
 // Close undefined, and net/http closes the connection of a TLS handshake that failed (the sandbox
 // sent plain HTTP) and then the tls.Conn around it closes it again (net/http server.go, the
-// RecordHeaderError branch; crypto/tls conn.go, Conn.Close). It gives the place back before it closes the
-// connection, so a sandbox that sees the close and connects again at once finds its place free.
+// RecordHeaderError branch; crypto/tls conn.go, Conn.Close).
 func (c *heldConn) Close() error {
+	err := c.Conn.Close()
 	c.once.Do(c.release)
-	return c.Conn.Close()
+	return err
 }

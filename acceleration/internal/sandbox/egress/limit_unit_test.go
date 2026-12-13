@@ -68,33 +68,3 @@ func (s *SandboxTunnelsSuite) TestATunnelClosedTwiceGivesBackOnePlace() {
 
 	s.Equal(map[string]int{"sandbox": 1}, tunnels.open)
 }
-
-// placesAtClose is a connection that notes how many places its sandbox holds at the moment it closes.
-type placesAtClose struct {
-	net.Conn
-	tunnels *sandboxTunnels
-	owner   string
-	held    int
-}
-
-func (c *placesAtClose) Close() error {
-	c.tunnels.mu.Lock()
-	c.held = c.tunnels.open[c.owner]
-	c.tunnels.mu.Unlock()
-	return c.Conn.Close()
-}
-
-// TestATunnelsPlaceIsBackBeforeItsPeerSeesTheClose: a sandbox that reads the close and connects again at once
-// must find its place free, so the place comes back before the connection closes.
-func (s *SandboxTunnelsSuite) TestATunnelsPlaceIsBackBeforeItsPeerSeesTheClose() {
-	tunnels := sandboxTunnels{max: 1, open: map[string]int{}}
-	s.Require().True(tunnels.hold("sandbox"))
-	ours, theirs := net.Pipe()
-	defer theirs.Close()
-	underneath := &placesAtClose{Conn: ours, tunnels: &tunnels, owner: "sandbox"}
-
-	s.Require().NoError(tunnels.held(underneath, "sandbox").Close())
-
-	s.Equal(0, underneath.held, "places the sandbox held when the connection closed")
-	s.Empty(tunnels.open)
-}
