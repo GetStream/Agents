@@ -358,9 +358,9 @@ func replay(request *http.Request) (*http.Request, bool) {
 	return again, true
 }
 
-// CutByDeadline marks a request that failed after its own deadline as a timeout. The client's Timeout
-// stops a request on a wrapped transport twice, by its context and by Request.Cancel, and the transport
-// reports whichever it sees first. "request canceled" is not a timeout to errors.Is.
+// CutByDeadline marks a failure after the request's own deadline as a timeout.
+// The client's Timeout can surface as "request canceled", which errors.Is does not read as a
+// timeout.
 func CutByDeadline(request *http.Request, err error) error {
 	if deadline, ok := request.Context().Deadline(); ok && !time.Now().Before(deadline) {
 		return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)

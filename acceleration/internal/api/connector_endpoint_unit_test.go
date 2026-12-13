@@ -110,8 +110,11 @@ func (s *TransientFailureSuite) TestAFailedSessionDeleteIsNotTheLastFailure() {
 	s.False(transient)
 }
 
-// triedThrough sends one POST through an mcpAnswer over base, with client's timeout, and returns
-// what transientFailure says of the try.
+// canceledText is what net/http's transport reports when Request.Cancel stops a request.
+const canceledText = "net/http: request canceled"
+
+// triedThrough sends one POST through an mcpAnswer with the given client timeout. It returns the
+// reason and the transient flag that transientFailure gives for the failure.
 func (s *TransientFailureSuite) triedThrough(base roundTrip, timeout time.Duration) (string, bool) {
 	answer := &mcpAnswer{base: base}
 	client := &http.Client{Transport: answer, Timeout: timeout}
@@ -125,13 +128,12 @@ func (s *TransientFailureSuite) triedThrough(base roundTrip, timeout time.Durati
 	return transientFailure(err, answer.failure(), 0)
 }
 
-// The client's Timeout stops a request on a wrapped transport by its context and by
-// Request.Cancel. A transport that sees the second first reports "request canceled", which is
-// still a server that did not answer in time.
+// The client's Timeout cancels a request twice: by its context and by Request.Cancel.
+// The transport may report "request canceled", and that is still a timeout.
 func (s *TransientFailureSuite) TestARequestTheClientsTimeoutCutsByCancelIsToldToRetry() {
 	why, transient := s.triedThrough(func(request *http.Request) (*http.Response, error) {
 		<-request.Cancel
-		return nil, errors.New("net/http: request canceled")
+		return nil, errors.New(canceledText)
 	}, 50*time.Millisecond)
 
 	s.True(transient)
@@ -141,16 +143,16 @@ func (s *TransientFailureSuite) TestARequestTheClientsTimeoutCutsByCancelIsToldT
 // A failure well before the deadline is not a timeout, whatever its text.
 func (s *TransientFailureSuite) TestAFailureBeforeTheDeadlineIsNotATimeout() {
 	_, transient := s.triedThrough(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("net/http: request canceled")
+		return nil, errors.New(canceledText)
 	}, time.Minute)
 
 	s.False(transient)
 }
 
-// A request with no deadline has none to run out, so a failure is judged by its cause alone.
+// A request with no deadline cannot time out. Only the error itself decides.
 func (s *TransientFailureSuite) TestAFailureOfARequestWithNoDeadlineIsNotATimeout() {
 	answer := &mcpAnswer{base: roundTrip(func(*http.Request) (*http.Response, error) {
-		return nil, errors.New("net/http: request canceled")
+		return nil, errors.New(canceledText)
 	})}
 	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodPost, "https://8.8.8.8/mcp", nil)
 	s.Require().NoError(err)
@@ -160,4 +162,23 @@ func (s *TransientFailureSuite) TestAFailureOfARequestWithNoDeadlineIsNotATimeou
 	s.Require().Error(err)
 	_, transient := transientFailure(err, answer.failure(), 0)
 	s.False(transient)
+}
+
+// A caller that hangs up before the deadline cancels the request; that is not a timeout.
+func (s *TransientFailureSuite) TestARequestItsCallerCanceledIsNotATimeout() {
+	answer := &mcpAnswer{base: roundTrip(func(request *http.Request) (*http.Response, error) {
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	})}
+	client := &http.Client{Transport: answer, Timeout: time.Minute}
+	ctx, hangUp := context.WithCancel(s.T().Context())
+	time.AfterFunc(10*time.Millisecond, hangUp)
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://8.8.8.8/mcp", nil)
+	s.Require().NoError(err)
+
+	_, err = client.Do(request)
+
+	s.Require().Error(err)
+	why, _ := transientFailure(err, answer.failure(), 0)
+	s.NotEqual("did not answer in time", why)
 }
