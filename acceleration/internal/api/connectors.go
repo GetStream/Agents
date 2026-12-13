@@ -733,7 +733,7 @@ func (a *mcpAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	if err != nil {
 		a.mu.Lock()
-		a.failed = cutByDeadline(request, err)
+		a.failed = core.CutByDeadline(request, err)
 		a.mu.Unlock()
 		return response, err
 	}
@@ -749,16 +749,6 @@ func (a *mcpAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 		a.mu.Unlock()
 	}
 	return response, err
-}
-
-// cutByDeadline marks a request that failed after its own deadline as a timeout. The client's Timeout
-// stops a request on a wrapped transport twice, by its context and by Request.Cancel, and the transport
-// reports whichever it sees first. "request canceled" is not a timeout to errors.Is.
-func cutByDeadline(request *http.Request, err error) error {
-	if deadline, ok := request.Context().Deadline(); ok && !time.Now().Before(deadline) {
-		return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
-	}
-	return err
 }
 
 func (a *mcpAnswer) failure() error {

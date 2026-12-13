@@ -157,6 +157,45 @@ func (s *TransportsSuite) TestAnExchangeRecordsARequestThatLeftAndItsStatus() {
 	s.False(exchange.TimedOut())
 }
 
+// The client's Timeout stops a request on a wrapped transport by its context and by
+// Request.Cancel, so the transport below may report "request canceled" instead of the deadline.
+func (s *TransportsSuite) TestAnExchangeRecordsARequestTheClientsTimeoutCutAsTimedOut() {
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: s.resolver, Timeout: 50 * time.Millisecond,
+		NewClient: func(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
+			return &http.Client{Timeout: timeout, Transport: wrap(roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+				select {
+				case <-request.Cancel:
+					return nil, errors.New("net/http: request canceled")
+				case <-time.After(requestTimeout):
+					return nil, errors.New("the client's timeout never cut the request")
+				}
+			}))}
+		}})
+	s.Require().NoError(err)
+	ctx, exchange := core.WithExchange(context.Background())
+
+	_, err = s.postWith(ctx, transports.Client(s.ref, s.scheme), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.True(exchange.TimedOut())
+}
+
+func (s *TransportsSuite) TestAnExchangeDoesNotRecordAFailureBeforeTheDeadlineAsTimedOut() {
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: s.resolver, Timeout: requestTimeout,
+		NewClient: func(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
+			return &http.Client{Timeout: timeout, Transport: wrap(roundTripperFunc(func(*http.Request) (*http.Response, error) {
+				return nil, errors.New("net/http: request canceled")
+			}))}
+		}})
+	s.Require().NoError(err)
+	ctx, exchange := core.WithExchange(context.Background())
+
+	_, err = s.postWith(ctx, transports.Client(s.ref, s.scheme), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.False(exchange.TimedOut())
+}
+
 func (s *TransportsSuite) TestAnExchangeRecordsTheResolversRefusalAndNothingSent() {
 	s.resolver.disconnect()
 	ctx, exchange := core.WithExchange(context.Background())
