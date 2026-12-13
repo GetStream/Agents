@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/internaltest"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/none"
 	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -189,8 +191,11 @@ func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
 // Slack app since its client is the app's. Only whatsapp has a verify token, and only whatsapp and
 // slack name their fields. A connector with no channel, such as github, or a custom one shows none.
 // The answers for linq, slack_bot, telnyx and whatsapp are those of the base, 5a85a3696, probed
-// with and without ROUTER_PUBLIC_URL; there slack showed no provider_app.
+// with and without ROUTER_PUBLIC_URL; there slack showed no provider_app. Other suites seed copies
+// of slack.yaml as built-ins of other ids, so only the shipped built-ins are compared.
 func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp() {
+	files, err := fs.Glob(providers.FS, "*.yaml")
+	s.Require().NoError(err)
 	public := s.router.publicURL
 	s.T().Cleanup(func() { s.router.publicURL = public })
 	s.router.publicURL = "https://router.example"
@@ -203,7 +208,8 @@ func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProvi
 	s.Require().NoError(json.Unmarshal(raw, &page))
 	shown := map[string]any{}
 	for _, item := range page.Items {
-		if app, ok := item["provider_app"]; ok {
+		app, ok := item["provider_app"]
+		if ok && slices.Contains(files, item["id"].(string)+".yaml") {
 			shown[item["id"].(string)] = app
 		}
 	}
