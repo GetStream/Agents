@@ -129,7 +129,7 @@ type Manifest struct {
 // These fields do not count, each with what reads it instead:
 //   - the revision's own number, and broken_revisions: only the seeder reads them;
 //   - category, description, setup, provider_app, and each input's label and description: only
-//     the catalog shows them, from the connector's latest revision (connectorOf,
+//     the catalog shows them, from the connector's latest revision (toConnector,
 //     internal/api/connectors.go);
 //   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only: the
 //     sensitive-connector check and a connection's tools read them from the latest revision
