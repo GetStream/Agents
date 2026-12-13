@@ -788,8 +788,9 @@ func (m Manifest) problems() error {
 		}
 	}
 
-	if m.ProviderApp != (ProviderAppText{}) && (m.Channel == nil || m.Channel.Verifier.Secret != SecretProviderApp) {
-		fail("provider_app", "names a provider app, which only a channel.verifier.secret provider_app has")
+	if m.ProviderApp != (ProviderAppText{}) && !m.ReadsProviderAppEvents() {
+		fail("provider_app", "is only for a channel that reads events from the customer's own app: "+
+			"set channel.verifier.secret to provider_app, or add customer to client.registration")
 	}
 
 	inputs := map[string]Input{}

@@ -183,13 +183,17 @@ func (s *ConnectorsSuite) TestWhatsAppShowsItsFieldsLabelsAndSetupSteps() {
 		"Copy the phone number ID", "Make a system user token", "Connect the number"}, titles)
 }
 
-// TestOnlyAChannelVerifiedWithAProviderAppShowsOne (AI-2915): the four connectors whose channel
-// is verified with the customer's own app's secret show provider_app, in a read and in the list,
-// and only whatsapp's has a verify token or names its fields. Slack's channel is verified with
-// the operator's secret, and a connector with no channel or a custom one shows none. On the
-// base, d3a1dbeb1, no connector was answered with a provider_app key (AI-2915/author-1.md,
-// «Base probe»).
-func (s *ConnectorsSuite) TestOnlyAChannelVerifiedWithAProviderAppShowsOne() {
+// TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp: the connectors that read events
+// from the app's own provider app show provider_app, in the list and in a read. That is the four
+// whose channel is verified with that app's secret, and slack, whose events come from the app's own
+// Slack app since its client is the app's. Only whatsapp has a verify token, and only whatsapp and
+// slack name their fields. A connector with no channel, such as github, or a custom one shows none.
+// The answers for linq, slack_bot, telnyx and whatsapp are those of the base, 5a85a3696, probed
+// with and without ROUTER_PUBLIC_URL; there slack showed no provider_app.
+func (s *ConnectorsSuite) TestOnlyAConnectorThatReadsTheAppsOwnEventsShowsAProviderApp() {
+	public := s.router.publicURL
+	s.T().Cleanup(func() { s.router.publicURL = public })
+	s.router.publicURL = "https://router.example"
 	s.create(s.customConnector(s.customID()))
 	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors?limit=200", nil)
 	s.Require().Equal(http.StatusOK, status)
@@ -203,16 +207,45 @@ func (s *ConnectorsSuite) TestOnlyAChannelVerifiedWithAProviderAppShowsOne() {
 			shown[item["id"].(string)] = app
 		}
 	}
-	unnamed := map[string]any{"verify_token": false}
-	s.Equal(map[string]any{"slack_bot": unnamed, "linq": unnamed, "telnyx": unnamed}, func() map[string]any {
-		others := maps.Clone(shown)
-		delete(others, "whatsapp")
-		return others
-	}())
-	s.Require().Contains(shown, "whatsapp")
-	s.Equal(true, shown["whatsapp"].(map[string]any)["verify_token"])
-	s.Equal(s.get("whatsapp").ProviderApp.IDLabel, shown["whatsapp"].(map[string]any)["id_label"], "the list shows what the read does")
-	s.Nil(s.get("slack").ProviderApp)
+	unnamed := func(id string) map[string]any {
+		return map[string]any{"verify_token": false, "events_url_prefix": "https://router.example/v1/connectors/events/" + id + "/"}
+	}
+	s.Equal(map[string]any{
+		"linq": unnamed("linq"), "slack_bot": unnamed("slack_bot"), "telnyx": unnamed("telnyx"),
+		"whatsapp": map[string]any{
+			"verify_token":      true,
+			"events_url_prefix": "https://router.example/v1/connectors/events/whatsapp/",
+			"id_label":          "Meta App ID",
+			"id_description": "In the App Dashboard, open your app's Basic settings and copy the App ID. " +
+				"You also enter it as the Verify token when you set up the webhook.",
+			"secret_label": "Meta App Secret",
+			"secret_description": "In the App Dashboard, open your app's Basic settings and copy the App Secret. " +
+				"Meta signs every webhook with it, so the router can check that a message came from Meta.",
+		},
+		"slack": map[string]any{
+			"verify_token":      false,
+			"events_url_prefix": "https://router.example/v1/connectors/events/slack/",
+			"id_label":          "Slack App ID",
+			"id_description": "In your Slack app's settings, open Basic Information and copy the App ID. " +
+				"Save the ID and the Signing Secret here first, since Slack checks the Request URL at once. " +
+				"Then open Event Subscriptions, turn events on and set the Request URL to the events URL followed by this ID. " +
+				"Subscribe to the events app_uninstalled and tokens_revoked.",
+			"secret_label": "Slack Signing Secret",
+			"secret_description": "In your Slack app's settings, open Basic Information and copy the Signing Secret. " +
+				"Slack signs every event with it, so the router can check that an event came from Slack.",
+		},
+	}, shown)
+
+	for id, app := range shown {
+		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
+		s.Require().Equal(http.StatusOK, status)
+		var one map[string]any
+		s.Require().NoError(json.Unmarshal(raw, &one))
+		s.Equal(app, one["provider_app"], "the read of %s shows what the list does", id)
+	}
+	status, raw = s.serverClient.call(http.MethodGet, "/v1/agents/connectors/github", nil)
+	s.Require().Equal(http.StatusOK, status)
+	s.NotContains(string(raw), "provider_app")
 }
 
 // TestTheEventsURLPrefixIsROUTER_PUBLIC_URLsProviderAppRoute (AI-2915): with ROUTER_PUBLIC_URL
@@ -226,6 +259,7 @@ func (s *ConnectorsSuite) TestTheEventsURLPrefixIsROUTER_PUBLIC_URLsProviderAppR
 		s.router.publicURL = set
 		s.Equal("https://router.example/v1/connectors/events/whatsapp/", s.get("whatsapp").ProviderApp.EventsURLPrefix, set)
 		s.Equal("https://router.example/v1/connectors/events/telnyx/", s.get("telnyx").ProviderApp.EventsURLPrefix, set)
+		s.Equal("https://router.example/v1/connectors/events/slack/", s.get("slack").ProviderApp.EventsURLPrefix, set)
 	}
 }
 
@@ -330,7 +364,7 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 // TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
 // the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
 // probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
-// (AI-3871), tool_sources (AI-4574) and telnyx's provider_app (AI-2915). Without
+// (AI-3871), tool_sources (AI-4574), telnyx's provider_app (AI-2915) and slack's (KA-226). Without
 // ROUTER_PUBLIC_URL there is no redirect URI. An input whose manifest names no label or
 // description is answered with the keys the base, d3a1dbeb1, answered it with
 // (AI-2915/author-1.md, «Base probe»).
@@ -338,7 +372,7 @@ func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() 
 	keys := []string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
 		"name", "revision", "schemes", "scopes", "sources", "tool_sources"}
 	// slack allows a scope subset from revision 9; linear does not.
-	slack := slices.Sorted(slices.Values(append(slices.Clone(keys), "scopes_narrowable")))
+	slack := slices.Sorted(slices.Values(append(slices.Clone(keys), "provider_app", "scopes_narrowable")))
 	for id, want := range map[string][]string{"slack": slack, "linear": keys, "telnyx": slices.Sorted(slices.Values(append(slices.Clone(keys), "provider_app")))} {
 		status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/connectors/"+id, nil)
 		s.Require().Equal(http.StatusOK, status)
