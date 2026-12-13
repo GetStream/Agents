@@ -238,8 +238,8 @@ provider_app:
   id_description: >-
     In your Slack app's settings, open Basic Information and copy the App ID. Save the ID and
     the Signing Secret here first, since Slack checks the Request URL at once. Then open Event
-    Subscriptions, turn events on and set the Request URL to the events URL that ends with this
-    ID. Subscribe to the events app_uninstalled and tokens_revoked.
+    Subscriptions, turn events on and set the Request URL to the Callback URL shown here, which
+    ends with this ID. Subscribe to the events app_uninstalled and tokens_revoked.
   secret_label: Slack Signing Secret
   secret_description: >-
     In your Slack app's settings, open Basic Information and copy the Signing Secret. Slack
