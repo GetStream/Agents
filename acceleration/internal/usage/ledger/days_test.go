@@ -98,6 +98,73 @@ func (s *LedgerSuite) TestAReplicaThatStopsWaitingForTheMigrateLockGivesUp() {
 	s.ErrorContains(err, "wait for lock")
 }
 
+// atVersionSeven is a migrated database of its own, with one event and one credit in it and
+// migration 8 undone, as the database of a service about to run it.
+func (s *LedgerSuite) atVersionSeven(name string) (*ledger.Ledger, string) {
+	dsn := usagetest.Database(s.T(), name)
+	opened, err := ledger.Open(ledger.Options{DSN: dsn})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = opened.Close() })
+	_, err = opened.Ingest(s.ctx, []usage.Event{usagetest.Event("o1", func(e *usage.Event) { e.OccurredAt = time.Now().UTC() })})
+	s.Require().NoError(err)
+	_, _, err = opened.AddCredit(s.ctx, ledger.CreditEntry{OrganizationID: "o1", Kind: usage.CreditGrant, AmountMicros: 5, IdempotencyKey: "k1", Actor: "t"})
+	s.Require().NoError(err)
+	for _, statement := range []string{
+		"DROP INDEX usage_events_occurred_idx",
+		"DROP INDEX credit_entries_created_idx",
+		"DELETE FROM goose_db_version WHERE version_id = 8",
+	} {
+		_, err = opened.DB().ExecContext(s.ctx, statement)
+		s.Require().NoError(err)
+	}
+	return opened, dsn
+}
+
+// writesGoOn holds a transaction that wrote to table, starts the migration, waits until its
+// index build waits for that transaction, and then runs write with a deadline.
+func (s *LedgerSuite) writesGoOn(table, index, update string, write func(ctx context.Context, opened *ledger.Ledger) error) {
+	opened, dsn := s.atVersionSeven("usage_ledger_" + table)
+	holder, err := opened.DB().BeginTx(s.ctx, nil)
+	s.Require().NoError(err)
+	_, err = holder.ExecContext(s.ctx, update)
+	s.Require().NoError(err)
+	migrating, err := ledger.Open(ledger.Options{DSN: dsn})
+	s.Require().NoError(err)
+	defer migrating.Close() //nolint:errcheck // a pool the test is done with
+	done := make(chan error, 1)
+	go func() { done <- migrating.Migrate(s.ctx) }()
+	s.Require().Eventually(func() bool {
+		var building int
+		s.Require().NoError(opened.DB().QueryRowContext(s.ctx,
+			"SELECT count(*) FROM pg_stat_activity WHERE query LIKE ? AND wait_event_type IS NOT NULL", "CREATE INDEX CONCURRENTLY "+index+"%").Scan(&building))
+		return building > 0
+	}, 10*time.Second, 50*time.Millisecond, "the build of "+index+" never waited for the open transaction")
+	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+	defer cancel()
+
+	writeErr := write(ctx, opened)
+
+	s.Require().NoError(holder.Commit())
+	s.Require().NoError(<-done)
+	s.NoError(writeErr, "a write while the index of %s is being built", table)
+}
+
+func (s *LedgerSuite) TestEventsAreRecordedWhileTheUsageIndexIsBuilt() {
+	s.writesGoOn("usage_events", "usage_events_occurred_idx", "UPDATE usage_events SET source = source",
+		func(ctx context.Context, opened *ledger.Ledger) error {
+			_, err := opened.Ingest(ctx, []usage.Event{usagetest.Event("o2", func(e *usage.Event) { e.OccurredAt = time.Now().UTC() })})
+			return err
+		})
+}
+
+func (s *LedgerSuite) TestCreditsAreAddedWhileTheCreditIndexIsBuilt() {
+	s.writesGoOn("credit_entries", "credit_entries_created_idx", "UPDATE credit_entries SET note = note",
+		func(ctx context.Context, opened *ledger.Ledger) error {
+			_, _, err := opened.AddCredit(ctx, ledger.CreditEntry{OrganizationID: "o1", Kind: usage.CreditGrant, AmountMicros: 5, IdempotencyKey: "k2", Actor: "t"})
+			return err
+		})
+}
+
 // day is midnight UTC of the date in text, such as 2026-11-02.
 func day(text string) time.Time {
 	parsed, err := time.Parse(time.DateOnly, text)
@@ -420,4 +487,10 @@ func (s *LedgerSuite) TestCreditDaysAfterACursorLookAtNoEntryBeforeItsDay() {
 
 	s.Require().NoError(err)
 	s.Equal(int64(4), read, "a page after a day-two cursor looks at days two and three only")
+}
+
+func (s *LedgerSuite) TestAFailedEventIsARequestToo() {
+	s.ingest(usageEvent(keep), usageEvent(func(e *usage.Event) { e.Success = false }))
+
+	s.Equal([]ledger.UsageDay{usageDay(2, keep)}, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}, 10))
 }
