@@ -90,7 +90,7 @@ func (s *ConnectionProxySuite) refusedCall(as *testClient, id string) (int, Erro
 }
 
 // A call refused for its owner is not sent, so it spends none of the connector's cap.
-func (s *ConnectionProxySuite) TestADirectCallRefusedForItsOwnerIsNotCounted() {
+func (s *ConnectionProxySuite) TestADirectCallOfAConnectionTheConnectorNoLongerTakesIsNotCounted() {
 	owner := s.data.createUser()
 	connector := s.connector("")
 	refused := s.connected(connector, bearer.Name)
