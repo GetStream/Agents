@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"net/http"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
@@ -23,6 +24,14 @@ func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
 		Message:         `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed + `"`,
 		ExceptionFields: map[string]string{"owner.type": `this connector takes only "` + allowed + `"`}}
+}
+
+// ownerConflict is the answer to a new grant for a connection whose owner type the connector no
+// longer takes.
+func ownerConflict(connection, connector, allowed string) ErrorDetail {
+	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connection with ID "` + connection +
+		`" has an owner.type that the connector with ID "` + connector + `" no longer takes: create a connection with owner.type "` +
+		allowed + `"`}
 }
 
 // refused posts body as as and returns the status and the failure.
@@ -111,14 +120,15 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 	s.Zero(s.attempts())
 }
 
-// A user slack_bot connection made before slack_bot took only app connections gets no consent:
-// on the base it got an authorize URL. The connection stays as it was, for its owner to delete.
+// A user slack_bot connection made before slack_bot took only app connections gets no consent
+// and stays as it was, for its owner to delete. It is pinned to a revision without owners.
 func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakesOnlyAppConnectionsIsRefused() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	s.putClient("slack_bot", s.provider.ClientSecret)
-	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(context.Background(), "slack_bot")
+	shipped, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
-	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack_bot", DefinitionRevision: latest.Revision,
+	seedSlackAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), "slack_bot", 6, "")
+	s.putClient("slack_bot", s.provider.ClientSecret)
+	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack_bot", DefinitionRevision: 6,
 		OwnerType: store.OwnerUser, OwnerID: s.client.userID, AuthScheme: oauth2code.Name}
 	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(), s.connectors, &old))
 
@@ -127,9 +137,32 @@ func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakes
 	s.Equal(http.StatusConflict, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-	s.Equal(ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connection with ID "` + old.ID +
-		`" has an owner.type that the connector with ID "slack_bot" no longer takes: create a connection with owner.type "app"`},
-		answered.Error)
+	s.Equal(ownerConflict(old.ID, "slack_bot", "app"), answered.Error)
+	s.Zero(s.attempts())
+	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
+	s.Require().NoError(err)
+	s.Equal(store.ConnectionPending, kept.Status)
+	s.Equal(6, kept.DefinitionRevision)
+}
+
+// An app slack connection made before slack took only user connections gets no consent, since
+// a new grant would share one person's Slack token with every user of the app again.
+func (s *AuthorizationsSuite) TestAConsentOnAnAppConnectionToSlackIsRefused() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	shipped, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+	seedSlackAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), "slack", 10, "")
+	s.putClient("slack", s.provider.ClientSecret)
+	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack", DefinitionRevision: 10,
+		OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(), s.connectors, &old))
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+old.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusConflict, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(ownerConflict(old.ID, "slack", "user"), answered.Error)
 	s.Zero(s.attempts())
 	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
 	s.Require().NoError(err)
