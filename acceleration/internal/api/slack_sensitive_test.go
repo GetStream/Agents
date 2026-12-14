@@ -80,25 +80,20 @@ func (s *ConfigsSuite) TestSlackGrantingAWriteToolWithoutApprovalIsRefusedAndHel
 		map[string]any{"name": "assistant", "connectors": []map[string]any{chat}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector binding "chat" binds "slack", whose tools read private data, and connector binding "chat" `+
-		`can send data out with no person's approval: take them out of this config, or add to each binding's `+
-		`require_approval its tools that do not only read: "chat" `+strings.Join(slackWrites, ", "), failure)
+	s.Equal(slackSendsOut(strings.Join(slackWrites, ", ")), failure)
 	created := s.createConfig(map[string]any{"name": "assistant", "connectors": []map[string]any{approving(chat, slackWrites...)}})
 	s.Equal(slackWrites, value(created.Connectors)[0].RequireApproval)
 }
 
 // A binding that grants slack's tools by a wildcard pattern is outbound until a require_approval entry holds each pattern.
 func (s *ConfigsSuite) TestSlackGrantedByPatternIsRefusedUntilApprovalHoldsEveryPattern() {
-	every := sessionGranting("slack", "chat")
-	every["tool_patterns"] = []string{"slack_*"}
+	every := slackTools("slack_*")
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "assistant", "connectors": []map[string]any{every}})
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(`connector binding "chat" binds "slack", whose tools read private data, and connector binding "chat" `+
-		`can send data out with no person's approval: take them out of this config, or add to each binding's `+
-		`require_approval its tools that do not only read: "chat" slack_*`, failure)
+	s.Equal(slackSendsOut("slack_*"), failure)
 	created := s.createConfig(map[string]any{"name": "assistant", "connectors": []map[string]any{approving(every, "slack_*")}})
 	s.Len(value(created.Connectors), 1)
 }
