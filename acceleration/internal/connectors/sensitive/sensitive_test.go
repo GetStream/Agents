@@ -128,22 +128,45 @@ func (s *SensitiveSuite) TestAPatternThatOneSourceListsReadOnlyAndAnotherMaySend
 	s.Equal([]string{"lookup"}, unheld)
 }
 
-// Every byte from space (0x20) to 0xFF but the four path.Match metacharacters is part of a name:
-// Notion and Calendly name their read tools with "-", and a custom connector may use any other byte.
+// Every byte from 0x01 to 0xFF but the four path.Match metacharacters is part of a name, at the
+// start, in the middle or at the end of it: Notion and Calendly name their read tools with "-",
+// and a custom connector may use any other byte.
 func (s *SensitiveSuite) TestAPatternWithAnyOtherByteIsJudgedAsTheToolItNames() {
-	for c := 0x20; c <= 0xFF; c++ {
+	for c := 0x01; c <= 0xFF; c++ {
 		if strings.ContainsRune(`*?[\`, rune(c)) {
 			continue
 		}
-		name := "read" + string([]byte{byte(c)}) + "x"
-		s.Run(fmt.Sprintf("byte_%02X", c), func() {
-			manifest := core.Manifest{ID: "bytes", ToolSources: []core.SourceRule{
-				{Kind: core.SourceKindMCP, ReadOnlyTools: []string{name}}}}
+		b := string([]byte{byte(c)})
+		for _, name := range []string{b + "read", "read" + b + "x", "read" + b} {
+			s.Run(fmt.Sprintf("byte_%02X_%s", c, name), func() {
+				manifest := core.Manifest{ID: "bytes", ToolSources: []core.SourceRule{
+					{Kind: core.SourceKindMCP, ReadOnlyTools: []string{name}}}}
 
-			unheld, sends := bindingSendsOut(patterns(name), manifest)
+				unheld, sends := bindingSendsOut(patterns(name), manifest)
 
-			s.False(sends)
-			s.Empty(unheld)
-		})
+				s.False(sends)
+				s.Empty(unheld)
+			})
+		}
 	}
+}
+
+// A tool granted by name is held by any require_approval entry that matches its name, a ? entry
+// included, as RequiresApproval reads it.
+func (s *SensitiveSuite) TestAToolGrantedByNameIsHeldByAnEntryWithAWildcardThatMatchesIt() {
+	binding := store.ConnectorBinding{Name: "chat", ConnectorID: "slack", RequireApproval: []string{"slack_send_messag?"},
+		Tools: []store.ToolGrant{{Name: "slack_read_channel"}, {Name: "slack_send_message"}}}
+
+	unheld, sends := bindingSendsOut(binding, s.slack)
+
+	s.False(sends)
+	s.Empty(unheld)
+}
+
+// Every pattern that names a tool sends out on its own, not only the first.
+func (s *SensitiveSuite) TestEveryPatternThatNamesAWriteToolIsNamedAsSendingOut() {
+	unheld, sends := bindingSendsOut(patterns("slack_send_message", "slack_read_channel", "slack_create_canvas"), s.slack)
+
+	s.True(sends)
+	s.Equal([]string{"slack_send_message", "slack_create_canvas"}, unheld)
 }
