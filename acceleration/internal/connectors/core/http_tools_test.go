@@ -256,3 +256,26 @@ func (s *HTTPSourceSuite) TestARevisionChangingOnlyReadOnlyReadsAsTheOneBefore()
 	s.False(pinned.ReadsAsConnection(withTool(func(t *HTTPTool) { t.Path = "/forecasts/{city}" })))
 	s.True(HTTPSource(pinned.ToolSources).HTTPTools[0].ReadOnly, "the comparison leaves the manifest as it was")
 }
+
+// A body is done only when it has every accepted value, not just one of them.
+func (s *HTTPSourceSuite) TestAnAnswerIsDoneOnlyWithEveryAcceptedValue() {
+	tool := HTTPTool{Accepted: map[string]string{"$.a": "1", "$.b": "1"}}
+	for body, want := range map[string]bool{
+		`{"a":"1","b":"2"}`: false,
+		`{"a":"2","b":"1"}`: false,
+		`{"a":"1","b":"1"}`: true,
+	} {
+		done, err := tool.Accepts([]byte(body))
+
+		s.Require().NoError(err, body)
+		s.Equal(want, done, body)
+	}
+}
+
+// Every accepted value is checked when the manifest is validated, not only the first one.
+func (s *HTTPSourceSuite) TestEveryAcceptedPathAndValueIsChecked() {
+	starred := withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.a": "true", "$.items[*].ok": "true"} })
+	s.ErrorContains(starred.Validate(), `http_tools[0].accepted.$.items[*].ok: an answer is about one call, so it has no [*]`)
+	empty := withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.a": "true", "$.z": ""} })
+	s.ErrorContains(empty.Validate(), `http_tools[0].accepted.$.z: is empty`)
+}
