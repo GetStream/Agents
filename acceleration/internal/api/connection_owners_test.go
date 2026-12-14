@@ -121,6 +121,30 @@ func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxIsRefused() {
 	s.unchanged(old)
 }
 
+// A stale write on a refused connection answers the stale revision, since that check comes first.
+func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxWithAStaleRevisionAnswersTheStaleOne() {
+	old := s.connectionMadeBefore("telnyx", 2, store.OwnerUser, bearer.Name)
+
+	status, payload := s.serverClient.actingFor(s.client).call(http.MethodPut, "/v1/agents/connections/"+old.ID+"/credentials",
+		map[string]any{"expected_revision": old.Revision + 1, "values": s.newToken()})
+
+	s.Equal(http.StatusConflict, status, string(payload))
+	s.Contains(string(payload), "the revision of the connection is different from expected_revision")
+	s.unchanged(old)
+}
+
+// The access line of the refused token put says why, as the one of a refused consent does.
+func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxLogsWhyItIsRefused() {
+	old := s.connectionMadeBefore("telnyx", 2, store.OwnerUser, bearer.Name)
+	id := s.utils.uuid()
+
+	status, payload := s.serverClient.actingFor(s.client).with(RequestIDHeader, id).call(http.MethodPut,
+		"/v1/agents/connections/"+old.ID+"/credentials", map[string]any{"expected_revision": old.Revision, "values": s.newToken()})
+
+	s.Require().Equal(http.StatusConflict, status, string(payload))
+	s.Contains(s.logged.accessLine(s.T(), id), ` error="the connector no longer takes a connection of this owner type" `)
+}
+
 // An imported grant on an app slack connection is refused, as a consent on it is.
 func (s *ConnectionsSuite) TestAGrantImportedForAnAppConnectionToSlackIsRefused() {
 	old := s.connectionMadeBefore("slack", 10, store.OwnerApp, oauth2code.Name)
@@ -269,6 +293,28 @@ func (s *AuthorizationsSuite) TestAConsentBegunBeforeTheConnectorStoppedTakingIt
 	s.Equal(s.landing(id, consentFailed), landed)
 	s.Equal(exchanged, s.provider.Hits(fakeprovider.PathToken))
 	s.assertNothingStored(id)
+}
+
+// The same for a user connection: a user slack_bot connection made before slack_bot took only app
+// connections stores no grant either.
+func (s *AuthorizationsSuite) TestAConsentBegunByAUserBeforeTheConnectorStoppedTakingUsersEndsFailed() {
+	connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, "")
+	as := s.serverClient.actingFor(s.client)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, as.do(http.MethodPost, "/v1/agents/connections", userOwned(connector, s.client), &created))
+	var started Authorization
+	s.Require().Equal(http.StatusCreated, as.do(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil, &started))
+	alice := s.browser()
+	authorize := alice.handOff(started)
+	s.builtinAtFake(connector, 2, "owners: [app]\n")
+	exchanged := s.provider.Hits(fakeprovider.PathToken)
+
+	landed := alice.finish(s.consent(authorize)).Header.Get("Location")
+
+	s.Equal(s.landing(created.ID, consentFailed), landed)
+	s.Equal(exchanged, s.provider.Hits(fakeprovider.PathToken))
+	s.assertNothingStored(created.ID)
 }
 
 // The control: the same consent with no change to the connector connects.

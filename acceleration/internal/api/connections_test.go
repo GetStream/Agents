@@ -22,6 +22,8 @@ import (
 // each is, and what a connector's manifest lets one be created with.
 type ConnectionsSuite struct {
 	RouterSuite
+	// logged is what the router logged, for the access line of a refused request.
+	logged *lockedLog
 }
 
 func TestConnectionsSuite(t *testing.T) {
@@ -32,6 +34,8 @@ func TestConnectionsSuite(t *testing.T) {
 // allow two schemes, and bearer, the static one github allows beside oauth2_code; and seeds
 // the built-ins as a router start does.
 func (s *ConnectionsSuite) SetupSuite() {
+	s.logged = &lockedLog{}
+	s.logs = s.logged
 	s.connectors = core.Registry{Schemes: map[string]core.Scheme{
 		"oauth2_code": namedScheme("oauth2_code"),
 		"test_key":    namedScheme("test_key"),
