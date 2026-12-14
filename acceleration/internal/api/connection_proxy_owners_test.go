@@ -56,6 +56,19 @@ func (s *ConnectionProxySuite) TestADirectCallOfAnAppConnectionTheConnectorStill
 	s.Equal(before+1, s.hits.Load())
 }
 
+// A connection the connector no longer takes is refused for its owner first, even when its
+// revision has no api_base for a direct call.
+func (s *ConnectionProxySuite) TestADirectCallOfAConnectionTheConnectorNoLongerTakesIsRefusedForItsOwnerBeforeItsMissingEndpoint() {
+	connector := s.connectorWithout()
+	id := s.connected(connector, bearer.Name)
+	s.reviseOwners(connector, store.OwnerUser)
+
+	status, failure := s.refusedCall(s.serverClient, id)
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal(ownerConflict(connector, store.OwnerUser), failure)
+}
+
 // A call whose connector cannot be read for the owner check sends nothing and says only that
 // something went wrong.
 func (s *ConnectionProxySuite) TestADirectCallWhoseOwnerCheckCannotReadTheConnectorIsNotSent() {
