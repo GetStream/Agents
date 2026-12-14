@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
@@ -670,6 +673,13 @@ func userOwned(connector string, user *testClient) map[string]any {
 		"connector_id": connector,
 		"owner":        map[string]any{"type": "user", "user_id": user.userID},
 	}
+}
+
+// withoutOwners is a manifest file without its owners line, as every revision before that line was.
+func withoutOwners(t testing.TB, file string) string {
+	line := regexp.MustCompile(`(?m)^owners: \[[a-z, ]+\]\n`)
+	require.Len(t, line.FindAllString(file, -1), 1)
+	return line.ReplaceAllString(file, "")
 }
 
 func withScheme(sent map[string]any, scheme string) map[string]any {

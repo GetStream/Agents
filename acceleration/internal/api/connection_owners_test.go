@@ -1,0 +1,162 @@
+//go:build integration
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// A connector's manifest lists the owner types its connections may have. These tests read the
+// answers of POST /connections, of the consents and of the catalog.
+
+// ownerRefusal is the answer to a new connection whose owner type the connector does not take.
+func ownerRefusal(connector, allowed string) ErrorDetail {
+	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+		Message:         `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed + `"`,
+		ExceptionFields: map[string]string{"owner.type": `this connector takes only "` + allowed + `"`}}
+}
+
+// refused posts body as as and returns the status and the failure.
+func (s *ConnectionsSuite) refused(as *testClient, body map[string]any) (int, ErrorDetail) {
+	status, payload := as.call(http.MethodPost, "/v1/agents/connections", body)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	return status, answered.Error
+}
+
+// storedConnections counts the connections of the test's app, whatever their owner.
+func (s *RouterSuite) storedConnections() int {
+	var count int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM connector_connections WHERE customer_id = ?", s.customerID()).Scan(&count))
+	return count
+}
+
+// A slack token is one person's, so an app connection would share it with every user of the app.
+func (s *ConnectionsSuite) TestAnAppConnectionToSlackIsRefusedAndNothingIsStored() {
+	status, failure := s.refused(s.serverClient, appOwned("slack"))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ownerRefusal("slack", "user"), failure)
+	s.Zero(s.storedConnections())
+}
+
+// The control: a user connection to slack is made as on the base.
+func (s *ConnectionsSuite) TestAUserConnectionToSlackIsMade() {
+	as := s.serverClient.actingFor(s.client)
+
+	created := s.create(as, userOwned("slack", s.client))
+
+	s.Equal(ConnectionOwner{Type: store.OwnerUser, UserID: s.client.userID}, created.Owner)
+	s.Equal("slack", created.ConnectorID)
+	s.Equal(1, s.storedConnections())
+}
+
+// A channel delivers messages only to an app connection, so a user connection to telnyx would
+// never get one.
+func (s *ConnectionsSuite) TestAUserConnectionToTelnyxIsRefusedAndNothingIsStored() {
+	body := userOwned("telnyx", s.client)
+	body["inputs"] = map[string]string{"phone_number": "+12025550100"}
+
+	status, failure := s.refused(s.serverClient.actingFor(s.client), body)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ownerRefusal("telnyx", "app"), failure)
+	s.Zero(s.storedConnections())
+}
+
+// The control: an app connection to telnyx is made as on the base.
+func (s *ConnectionsSuite) TestAnAppConnectionToTelnyxIsMade() {
+	created := s.create(s.serverClient, appOwned("telnyx", "phone_number", "+12025550100"))
+
+	s.Equal(ConnectionOwner{Type: store.OwnerApp}, created.Owner)
+	s.Equal("telnyx", created.ConnectorID)
+	s.Equal(1, s.storedConnections())
+}
+
+// A connector whose manifest leaves owners out takes both, as every connector did before.
+func (s *ConnectionsSuite) TestAConnectorWithoutOwnersTakesBothOwners() {
+	app := s.create(s.serverClient, appOwned("github"))
+	user := s.create(s.serverClient.actingFor(s.client), userOwned("github", s.client))
+
+	s.Equal(ConnectionOwner{Type: store.OwnerApp}, app.Owner)
+	s.Equal(ConnectionOwner{Type: store.OwnerUser, UserID: s.client.userID}, user.Owner)
+	s.Equal(2, s.storedConnections())
+}
+
+// A consent from the chat makes a user connection, so for slack_bot, which takes only app
+// connections, it is refused before any consent is started. Defect caught: a user slack_bot
+// connection and an authorize URL made for a bot that never answers it.
+func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConnectionsIsRefused() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.putClient("slack_bot", s.provider.ClientSecret)
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: "slack_bot", UserID: s.client.userID}
+
+	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, s.publicURL)(context.Background(), request)
+
+	refusal, ok := errors.AsType[APIError](err)
+	s.Require().True(ok, "%v", err)
+	s.Equal(ownerRefusal("slack_bot", "app"), ErrorDetail{Type: refusal.Type, Code: refusal.Code,
+		Message: refusal.Message, ExceptionFields: refusal.ExceptionFields()})
+	s.Zero(s.storedConnections())
+	s.Zero(s.attempts())
+}
+
+// A user slack_bot connection made before slack_bot took only app connections gets no consent:
+// on the base it got an authorize URL. The connection stays as it was, for its owner to delete.
+func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakesOnlyAppConnectionsIsRefused() {
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
+	s.putClient("slack_bot", s.provider.ClientSecret)
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(context.Background(), "slack_bot")
+	s.Require().NoError(err)
+	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack_bot", DefinitionRevision: latest.Revision,
+		OwnerType: store.OwnerUser, OwnerID: s.client.userID, AuthScheme: oauth2code.Name}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(), s.connectors, &old))
+
+	status, payload := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/connections/"+old.ID+"/authorizations", nil)
+
+	s.Equal(http.StatusConflict, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connection with ID "` + old.ID +
+		`" has an owner.type that the connector with ID "slack_bot" no longer takes: create a connection with owner.type "app"`},
+		answered.Error)
+	s.Zero(s.attempts())
+	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
+	s.Require().NoError(err)
+	s.Equal(store.ConnectionPending, kept.Status)
+}
+
+// attempts counts the consents started for the test's app.
+func (s *AuthorizationsSuite) attempts() int {
+	var count int
+	s.Require().NoError(s.store.GlobalDB().QueryRowContext(context.Background(),
+		"SELECT count(*) FROM connector_authorization_attempts WHERE customer_id = ?", s.customerID()).Scan(&count))
+	return count
+}
+
+// The catalog shows the owner types of each connector, so a dashboard offers only those.
+func (s *ConnectorsSuite) TestTheCatalogShowsTheOwnersEachConnectorTakes() {
+	custom := s.create(s.customConnector(s.customID()))
+
+	s.Equal([]ConnectionOwnerType{"user"}, s.get("slack").Owners)
+	s.Equal([]ConnectionOwnerType{"app"}, s.get("telnyx").Owners)
+	s.Equal([]ConnectionOwnerType{"app", "user"}, s.get("github").Owners)
+	s.Equal([]ConnectionOwnerType{"app", "user"}, custom.Owners)
+	s.Equal([]ConnectionOwnerType{"app", "user"}, s.get(custom.ID).Owners)
+	listed := map[string][]ConnectionOwnerType{}
+	for _, connector := range s.list("").Items {
+		listed[connector.ID] = connector.Owners
+	}
+	s.Equal([]ConnectionOwnerType{"user"}, listed["slack"])
+	s.Equal([]ConnectionOwnerType{"app", "user"}, listed[custom.ID])
+}
