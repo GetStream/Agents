@@ -49,8 +49,8 @@ func (s *SensitiveSuite) TestOfPatternsThatNameToolsOnlyTheWriteToolSendsOut() {
 	s.Equal([]string{"slack_send_message"}, unheld)
 }
 
-// A pattern with no wildcard is held as a tool granted by name is: by any require_approval
-// entry that matches the name, one with ? included.
+// A pattern with no wildcard is held by any require_approval entry that matches its name, a ?
+// entry included.
 func (s *SensitiveSuite) TestAPatternThatNamesAWriteToolIsHeldByAnEntryThatMatchesTheName() {
 	binding := patterns("slack_read_channel", "slack_send_message")
 	binding.RequireApproval = []string{"slack_send_messag?"}
@@ -61,7 +61,7 @@ func (s *SensitiveSuite) TestAPatternThatNamesAWriteToolIsHeldByAnEntryThatMatch
 	s.Empty(unheld)
 }
 
-// Control: the base 91d234f6e answered the same.
+// Control: a pattern with a wildcard is refused, as it was before this change.
 func (s *SensitiveSuite) TestAWildcardPatternOfReadOnlyToolsSendsOutAsBefore() {
 	unheld, sends := bindingSendsOut(patterns("slack_read_*"), s.slack)
 
@@ -69,10 +69,9 @@ func (s *SensitiveSuite) TestAWildcardPatternOfReadOnlyToolsSendsOutAsBefore() {
 	s.Equal([]string{"slack_read_*"}, unheld)
 }
 
-// path.Match reads *, ?, a class and an escape as wildcards, so a pattern with any of them is
-// held only as a wildcard is. Each entry here matches the pattern's own text, as it would match
-// a tool of that name, yet does not hold all the pattern matches. The base 91d234f6e answered
-// the same.
+// A pattern with *, ?, a class or an escape is held only by an entry that holds everything the
+// pattern can match. Each entry here matches the pattern's own text but not everything the
+// pattern matches.
 func (s *SensitiveSuite) TestAPatternWithAnyWildcardIsHeldOnlyAsAWildcardIs() {
 	for pattern, entry := range map[string]string{
 		"slack_send_*":         "slack_send_?*",
@@ -92,7 +91,7 @@ func (s *SensitiveSuite) TestAPatternWithAnyWildcardIsHeldOnlyAsAWildcardIs() {
 	}
 }
 
-// Control: the base 91d234f6e answered the same for tools granted by name.
+// Control: tools granted by name are judged as before this change.
 func (s *SensitiveSuite) TestToolsGrantedByNameAreJudgedAsBefore() {
 	binding := store.ConnectorBinding{Name: "chat", ConnectorID: "slack",
 		Tools: []store.ToolGrant{{Name: "slack_read_channel"}, {Name: "slack_send_message"}}}
@@ -103,8 +102,8 @@ func (s *SensitiveSuite) TestToolsGrantedByNameAreJudgedAsBefore() {
 	s.Equal([]string{"slack_send_message"}, unheld)
 }
 
-// A pattern pins no schema digest, so a session pins the http tool it names on first use,
-// perhaps at a revision where the tool writes. It sends out as a grant by name with no digest.
+// A pattern pins no schema digest, so a session pins the tool on first use, possibly at a
+// revision where it writes. The tool therefore sends out, as a grant by name with no digest does.
 func (s *SensitiveSuite) TestAPatternThatNamesAReadOnlyHTTPToolSendsOut() {
 	api := core.Manifest{ID: "api", ToolSources: []core.SourceRule{{Kind: core.SourceKindHTTP,
 		HTTPTools: []core.HTTPTool{{Name: "get_report", Method: "GET", Path: "/report", ReadOnly: true}}}}}
@@ -113,4 +112,27 @@ func (s *SensitiveSuite) TestAPatternThatNamesAReadOnlyHTTPToolSendsOut() {
 
 	s.True(sends)
 	s.Equal([]string{"get_report"}, unheld)
+}
+
+// One source lists the tool in read_only_tools and another may send it, so a pattern that names
+// the tool sends out, as the same tool granted by name does.
+func (s *SensitiveSuite) TestAPatternThatOneSourceListsReadOnlyAndAnotherMaySendSendsOut() {
+	manifest := core.Manifest{ID: "two", ToolSources: []core.SourceRule{
+		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"lookup"}}, {Kind: core.SourceKindMCP}}}
+
+	unheld, sends := bindingSendsOut(patterns("lookup"), manifest)
+
+	s.True(sends)
+	s.Equal([]string{"lookup"}, unheld)
+}
+
+// A "-" is no wildcard: Notion and Calendly name their read tools with it.
+func (s *SensitiveSuite) TestAPatternWithADashIsJudgedAsTheToolItNames() {
+	manifest := core.Manifest{ID: "dash", ToolSources: []core.SourceRule{
+		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"notion-fetch"}}}}
+
+	unheld, sends := bindingSendsOut(patterns("notion-fetch"), manifest)
+
+	s.False(sends)
+	s.Empty(unheld)
 }

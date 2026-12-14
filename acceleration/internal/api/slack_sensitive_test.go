@@ -87,7 +87,7 @@ func (s *ConfigsSuite) TestSlackGrantingAWriteToolWithoutApprovalIsRefusedAndHel
 	s.Equal(slackWrites, value(created.Connectors)[0].RequireApproval)
 }
 
-// A binding that grants slack's tools by pattern is outbound until a require_approval entry holds each pattern.
+// A binding that grants slack's tools by a wildcard pattern is outbound until a require_approval entry holds each pattern.
 func (s *ConfigsSuite) TestSlackGrantedByPatternIsRefusedUntilApprovalHoldsEveryPattern() {
 	every := sessionGranting("slack", "chat")
 	every["tool_patterns"] = []string{"slack_*"}
@@ -140,7 +140,8 @@ func slackTools(patterns ...string) map[string]any {
 	return binding
 }
 
-// slackSendsOut is the 400 for a config whose slack binding "chat" grants unheld, which may send data out.
+// slackSendsOut is the 400 message for slack binding "chat" when it grants a tool in `unheld` that may
+// send data out with no approval.
 func slackSendsOut(unheld string) string {
 	return `connector binding "chat" binds "slack", whose tools read private data, and connector binding "chat" ` +
 		`can send data out with no person's approval: take them out of this config, or add to each binding's ` +
@@ -158,7 +159,7 @@ func (s *ConfigsSuite) TestSlackToolPatternsThatNameReadToolsAreAcceptedAndOneTh
 	s.Equal(slackSendsOut("slack_send_message"), failure)
 }
 
-// Control: the base 91d234f6e answered the same.
+// Control: a pattern with a wildcard is refused, as it was before this change.
 func (s *ConfigsSuite) TestSlackWildcardPatternOfReadToolsIsRefusedAsBefore() {
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "assistant", "connectors": []map[string]any{slackTools("slack_read_*")}})
@@ -192,7 +193,7 @@ func (s *SyncSuite) TestASyncedSlackBindingIsJudgedAsTheToolsItsPatternsName() {
 	s.Equal(slackReadPatterns, *value(synced.Config.Connectors)[0].ToolPatterns)
 }
 
-// A config stored before the rule judged patterns this way is weighed again when a session opens.
+// A config saved before this change can hold patterns the rule now judges differently, so a session checks it again when it opens.
 func (s *ChildAgentsSuite) TestASessionOfASlackConfigIsJudgedAsTheToolsItsPatternsName() {
 	agent := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}})
 	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &agent.Id})
@@ -228,7 +229,8 @@ func (s *ChildAgentsSuite) TestADelegationBesideSlackIsJudgedAsTheToolsThePatter
 		strconv.Quote(writer.Name)+`'s "code" create_issue`)
 }
 
-// An import writes only into an app with no agent config, so the refused row goes first.
+// An import is refused into an app that already holds data, so the import that must be refused runs
+// first and leaves the app empty for the one that must pass.
 func (s *DataMoveSuite) TestAnImportedSlackBindingIsJudgedAsTheToolsItsPatternsName() {
 	template := s.agentTemplate()
 	s.useApp(s.data.createApp())
