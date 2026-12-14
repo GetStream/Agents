@@ -338,9 +338,10 @@ type Limits struct {
 	// page, and the operator's. Either empty links nothing.
 	AppURL   string `koanf:"app_url"`
 	StaffURL string `koanf:"staff_url"`
-	// RefusalsByAppOrganizations are the organizations whose refusals at a money limit
-	// router_limit_refusals_by_app_total counts by app, so an alert can name the app that ran
-	// out. Every other organization is left out of it, which keeps it to a few series.
+	// RefusalsByAppOrganizations lists the organizations whose admissions over a money limit are
+	// counted by app in router_limit_refusals_by_app_total: the app's paid work is refused, its free
+	// work (free models, guest tokens) still runs, and one turn can add more than one. Keep the list
+	// short: each app adds a series.
 	RefusalsByAppOrganizations []string `koanf:"refusals_by_app_organizations"`
 }
 
@@ -1381,19 +1382,11 @@ func (c Config) validate() error {
 		return fmt.Errorf("config: permissions.mode (ROUTER_PERMISSIONS_MODE) is %s, %s or %s, got %q",
 			PermissionsEnforce, PermissionsShadow, PermissionsOff, c.Permissions.Mode)
 	}
-	for _, app := range c.Permissions.EnforceApps {
-		if app == "" {
-			return errors.New("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) has an empty app id: " +
-				"remove the empty item")
-		}
-		if app != strings.TrimSpace(app) {
-			return fmt.Errorf("config: permissions.enforce_apps (ROUTER_PERMISSIONS_ENFORCE_APPS) holds app ids "+
-				"with no spaces around them, got %q", app)
-		}
-		if !enforceAppID.MatchString(app) {
-			return fmt.Errorf("config: permissions.enforce_apps holds one app id per item, made of letters, digits, "+
-				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", app)
-		}
+	if err := checkIDs("permissions.enforce_apps", "app id", c.Permissions.EnforceApps); err != nil {
+		return err
+	}
+	if err := checkIDs("limits.refusals_by_app_organizations", "organization id", c.Limits.RefusalsByAppOrganizations); err != nil {
+		return err
 	}
 	if err := c.Async.validate(); err != nil {
 		return err
@@ -1401,9 +1394,28 @@ func (c Config) validate() error {
 	return c.validateShard()
 }
 
-// enforceAppID is the shape of an app id in enforce_apps: a comma, a space or a semicolon in it would
-// mean the operator meant two ids, and one id that matches no app leaves that app in shadow.
-var enforceAppID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
+// checkIDs refuses an id of the list setting key that is empty, has spaces around it or holds
+// two ids. A variable is split at commas and trimmed, but a YAML file is not, and an id that
+// matches nothing turns the setting off for it without a word.
+func checkIDs(key, noun string, ids []string) error {
+	for _, id := range ids {
+		if id == "" {
+			return fmt.Errorf("config: %s (%s) has an empty %s: remove the empty item", key, variables[key], noun)
+		}
+		if id != strings.TrimSpace(id) {
+			return fmt.Errorf("config: %s (%s) holds %ss with no spaces around them, got %q", key, variables[key], noun, id)
+		}
+		if !listedID.MatchString(id) {
+			return fmt.Errorf("config: %s holds one %s per item, made of letters, digits, "+
+				"'.', '_', '~' and '-', got %q: write the ids as a YAML list", key, noun, id)
+		}
+	}
+	return nil
+}
+
+// listedID is the shape of an id in a list setting: a comma, a space or a semicolon in it would
+// mean the operator meant two ids.
+var listedID = regexp.MustCompile(`^[A-Za-z0-9._~-]+$`)
 
 // asyncQueueScopes mirrors internal/tasks.QueueCatalog for config validation without an import cycle.
 var asyncQueueScopes = map[string]struct{ shard, global bool }{

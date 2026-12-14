@@ -8,9 +8,10 @@ import (
 var refusalsByApp = promauto.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "router",
 	Name:      "limit_refusals_by_app_total",
-	Help: "Work refused at a money limit (kind: no_credit, spend_hard_limit or spend_limit), by organization and " +
-		"app, for the organizations limits.refusals_by_app_organizations (ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS) " +
-		"names; every other organization is left out",
+	Help: "Admissions of an app over a money limit (kind: no_credit, spend_hard_limit or spend_limit), by " +
+		"organization and app, for the organizations limits.refusals_by_app_organizations " +
+		"(ROUTER_LIMITS_REFUSALS_BY_APP_ORGANIZATIONS) names. The app's paid work is refused, its free work " +
+		"(free models, guest tokens) still runs, and one turn can add more than one",
 }, []string{"organization", "app", "kind"})
 
 // RefusalsByApp is a Settings.LimitHits publisher that counts the hits of a few organizations
@@ -19,7 +20,7 @@ type RefusalsByApp struct {
 	organizations map[string]bool
 }
 
-// NewRefusalsByApp counts the hits of organizations, or is nil for none.
+// NewRefusalsByApp returns a publisher for these organizations, or nil when the list is empty.
 func NewRefusalsByApp(organizations []string) *RefusalsByApp {
 	if len(organizations) == 0 {
 		return nil
