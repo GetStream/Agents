@@ -401,6 +401,8 @@ func (s *SessionConnectorsSuite) TestABindingWhoseConnectorAForcedDeleteRemovedS
 func (s *SessionConnectorsSuite) TestAFixedBindingToSlackAfterAnotherBindingOpensNoSession() {
 	github := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
 	github.Required = false
+	// Slack is sensitive, so a github binding that grants a tool would be refused for that first.
+	github.Tools = []store.ToolGrant{}
 	slack := storedFixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", ""))
 	slack.Required = false
 	config := s.config()

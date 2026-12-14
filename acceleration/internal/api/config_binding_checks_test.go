@@ -366,10 +366,11 @@ func (r *RouterSuite) storedConnection(connector, scheme, user string) string {
 	return connection.ID
 }
 
-// fixedBinding is fixedLinear bound to connector instead.
+// fixedBinding is fixedLinear bound to connector instead, granting readTool(connector).
 func fixedBinding(alias, connector, connection string) map[string]any {
 	binding := fixedLinear(alias, connection)
 	binding["connector_id"] = connector
+	binding["tools"] = []map[string]any{{"name": readTool(connector), "schema_digest": toolDigest}}
 	return binding
 }
 
@@ -377,7 +378,16 @@ func fixedBinding(alias, connector, connection string) map[string]any {
 func storedFixedBinding(alias, connector, connection string) store.ConnectorBinding {
 	return store.ConnectorBinding{Name: alias, ConnectorID: connector, Required: true, TimeoutMs: 5000,
 		Connection: store.ConnectionBinding{Type: string(AgentConnectorSelectionTypeFixed), ConnectionID: connection},
-		Tools:      []store.ToolGrant{{Name: "search", SchemaDigest: toolDigest}}}
+		Tools:      []store.ToolGrant{{Name: readTool(connector), SchemaDigest: toolDigest}}}
+}
+
+// readTool is a tool a binding to connector grants. Slack is sensitive, so a config that binds it
+// is refused unless the tool is one of slack's read-only tools.
+func readTool(connector string) string {
+	if connector == "slack" {
+		return slackReadTool
+	}
+	return "search"
 }
 
 // TestAFixedBindingToSlackIsRefusedOnEveryWrite catches one person's Slack token handed to every

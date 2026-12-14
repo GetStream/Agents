@@ -2169,12 +2169,12 @@ var toolDigest = strings.Repeat("ab", 32)
 const slackReadTool = "slack_search_public"
 
 // fixedLinear binds Linear, which takes app and user connections, through a connection named in
-// the config.
+// the config. It grants a tool linear.yaml lists in read_only_tools, so it may sit beside slack.
 func fixedLinear(alias, connectionID string) map[string]any {
 	return map[string]any{
 		"name": alias, "connector_id": "linear",
 		"connection": map[string]any{"type": "fixed", "connection_id": connectionID},
-		"tools":      []map[string]any{{"name": "search", "schema_digest": toolDigest}},
+		"tools":      []map[string]any{{"name": "list_comments", "schema_digest": toolDigest}},
 		"required":   true, "timeout_ms": 5000,
 	}
 }
