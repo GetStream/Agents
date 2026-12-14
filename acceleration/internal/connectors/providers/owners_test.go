@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 )
 
@@ -68,4 +69,19 @@ func (s *OwnersSuite) TestEachBuiltInTakesTheOwnersItsConnectionsWorkWith() {
 	for _, id := range ids {
 		s.Equal(owners[id], builtInManifest(s.T(), id).AllowedOwners(), id)
 	}
+}
+
+// A channel delivers messages only to an app connection, so every channel built-in lists only app.
+// Leaving the line out would let a user connection be made that never gets a message.
+func (s *OwnersSuite) TestEveryChannelBuiltInListsOnlyTheApp() {
+	channels := 0
+	for _, id := range s.builtInIDs() {
+		manifest := builtInManifest(s.T(), id)
+		if !manifest.IsChannel() {
+			continue
+		}
+		channels++
+		s.Equal([]string{core.OwnerApp}, manifest.Owners, id)
+	}
+	s.GreaterOrEqual(channels, 4, "slack_bot, telnyx, whatsapp and linq are channel built-ins")
 }
