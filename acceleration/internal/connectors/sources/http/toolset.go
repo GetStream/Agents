@@ -39,10 +39,6 @@ const nonText = "The tool returned content that is not text, which the agent can
 // core/manifest.go).
 var placeholder = regexp.MustCompile(`\{([^{}]*)\}`)
 
-// bodyMethods are the methods whose parameters go in a JSON body (AI-3669, «Decided»); those of
-// GET, HEAD and DELETE go in the query.
-var bodyMethods = []string{http.MethodPost, http.MethodPut, http.MethodPatch}
-
 // The sentences the model reads of a call refused before anything was sent, each with the
 // tool's name, so it can call again with what the tool takes.
 const (
@@ -235,7 +231,7 @@ func (t *Toolset) request(ctx context.Context, tool core.HTTPTool, arguments map
 		value, given := arguments[name]
 		switch {
 		case !given || inPath[name]:
-		case slices.Contains(bodyMethods, tool.Method):
+		case slices.Contains(core.HTTPBodyMethods, tool.Method):
 			fields[name] = value
 		default:
 			query.Set(name, fmt.Sprint(value))
@@ -246,7 +242,8 @@ func (t *Toolset) request(ctx context.Context, tool core.HTTPTool, arguments map
 		target += "?" + query.Encode()
 	}
 	var body io.Reader
-	if slices.Contains(bodyMethods, tool.Method) {
+	if slices.Contains(core.HTTPBodyMethods, tool.Method) {
+		tool.Flags.SetOn(fields)
 		encoded, err := json.Marshal(fields)
 		if err != nil {
 			return nil, stack.Wrap(fmt.Errorf("http: %s: encode the body: %w", tool.Name, err))

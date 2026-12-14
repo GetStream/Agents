@@ -91,6 +91,9 @@ func (s *HTTPSourceSuite) TestAValidHTTPSourceIsAccepted() {
 		"a header that is no override":        withSource(func(r *SourceRule) { r.Headers = map[string]string{"X-Api-Version": "2"} }),
 		"outbound true":                       withSource(func(r *SourceRule) { r.Outbound = new(true) }),
 		"an accepted value":                   withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.ok": "true"} }),
+		"flags on a POST":                     withTool(func(t *HTTPTool) { t.Method, t.ReadOnly, t.Flags = "POST", false, BodyFlags{"unfurl_links": false} }),
+		"flags on a PUT":                      withTool(func(t *HTTPTool) { t.Method, t.ReadOnly, t.Flags = "PUT", false, BodyFlags{"unfurl_links": false} }),
+		"flags on a PATCH":                    withTool(func(t *HTTPTool) { t.Method, t.ReadOnly, t.Flags = "PATCH", false, BodyFlags{"unfurl_links": false} }),
 		"a base_url of 2048 bytes": func() Manifest {
 			m := httpManifest(forecast())
 			m.Endpoints[SourceKindHTTP] = "https://api.example.com/" + strings.Repeat("a", 2024)
@@ -205,6 +208,12 @@ func (s *HTTPSourceSuite) TestAnHTTPSourceBreakingARuleIsRefused() {
 			`http_tools[0].accepted.ok: "ok" is not a path of member names`},
 		"an empty accepted value": {withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.ok": ""} }),
 			`http_tools[0].accepted.$.ok: is empty`},
+		"flags on a GET": {withTool(func(t *HTTPTool) { t.Flags = BodyFlags{"unfurl_links": false} }),
+			`http_tools[0].flags: must be empty if method is "GET", since only ["POST" "PUT" "PATCH"] send a JSON body`},
+		"flags on a HEAD": {withTool(func(t *HTTPTool) { t.Method, t.Flags = "HEAD", BodyFlags{"unfurl_links": false} }),
+			`http_tools[0].flags: must be empty if method is "HEAD"`},
+		"flags on a DELETE": {withTool(func(t *HTTPTool) { t.Method, t.ReadOnly, t.Flags = "DELETE", false, BodyFlags{"unfurl_links": false} }),
+			`http_tools[0].flags: must be empty if method is "DELETE"`},
 	} {
 		s.ErrorContains(test.manifest.Validate(), test.refusal, name)
 	}

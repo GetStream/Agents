@@ -56,7 +56,8 @@ func (s *SlackBotPostSuite) SetupTest() {
 }
 
 // The tool is Slack's chat.postMessage: a POST of JSON with the connection's bot token, and
-// thread_ts only when the model gives one. The model reads Slack's answer.
+// thread_ts only when the model gives one. Each post asks for no link preview, as a reply does.
+// The model reads Slack's answer.
 func (s *SlackBotPostSuite) TestThePostToolSendsChatPostMessageWithTheBotToken() {
 	result, err := s.call(`{"channel":"C0000CHAN","text":"Weekly report","thread_ts":"1759740000.000100"}`)
 	s.Require().NoError(err)
@@ -72,8 +73,17 @@ func (s *SlackBotPostSuite) TestThePostToolSendsChatPostMessageWithTheBotToken()
 		s.Equal("Bearer "+botToken, sent.Header.Get("Authorization"))
 		s.Equal("application/json", sent.Header.Get("Content-Type"))
 	}
-	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report","thread_ts":"1759740000.000100"}`, s.slack.bodies[0])
-	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report"}`, s.slack.bodies[1])
+	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report","thread_ts":"1759740000.000100","unfurl_links":false,"unfurl_media":false}`, s.slack.bodies[0])
+	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report","unfurl_links":false,"unfurl_media":false}`, s.slack.bodies[1])
+}
+
+// Every post asks Slack for no link preview (above), so Slack's servers fetch no link the model
+// wrote. The model cannot ask for one: the tool has no such parameter, so nothing is sent.
+func (s *SlackBotPostSuite) TestTheModelCannotAskForALinkPreview() {
+	_, err := s.call(`{"channel":"C0000CHAN","text":"see https://example.com","unfurl_links":true}`)
+
+	s.ErrorContains(err, "an argument is not one of the tool's parameters, so nothing was sent")
+	s.Empty(s.slack.bodies)
 }
 
 // The test's Slack answers "ok": false, as for a channel the bot is not in. The model reads a tool

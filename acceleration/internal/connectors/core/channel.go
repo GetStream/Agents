@@ -289,7 +289,18 @@ type ReplyRule struct {
 	// name. Slack's unfurl_links is one. They are constants, so a reply reads them from the
 	// connector's latest revision (ReplyValues.Flags) and a connection pinned to an earlier
 	// revision sends them without a reconnect.
-	Flags map[string]bool `yaml:"flags,omitempty" json:"flags,omitempty"`
+	Flags BodyFlags `yaml:"flags,omitempty" json:"flags,omitempty"`
+}
+
+// BodyFlags are booleans a request sets at the top of its JSON body, such as Slack's
+// unfurl_links. A body template holds no booleans, and a model must not choose these values.
+type BodyFlags map[string]bool
+
+// SetOn sets each flag on body, replacing any key of the same name.
+func (flags BodyFlags) SetOn(body map[string]any) {
+	for name, flag := range flags {
+		body[name] = flag
+	}
 }
 
 // IsZero is whether the block declares no reply, as MessageRule.IsZero.
@@ -536,7 +547,7 @@ type ReplyValues struct {
 	SinceInbound time.Duration
 	// Flags are set at the top of the body: the reply flags of the connector's latest
 	// revision (ReplyRule.Flags), not of the pinned one.
-	Flags map[string]bool
+	Flags BodyFlags
 }
 
 // checkChannel reports every problem in the channel block, each naming its field.
@@ -1403,9 +1414,7 @@ func (m ResolvedManifest) Reply(r ReplyValues) (string, []byte, error) {
 		return "", nil, stack.Wrap(fmt.Errorf("manifest %q: channel.reply: %w", m.ConnectorID, err))
 	}
 	if object, ok := filled.(map[string]any); ok {
-		for name, flag := range r.Flags {
-			object[name] = flag
-		}
+		r.Flags.SetOn(object)
 	}
 	body, err := json.Marshal(filled)
 	if err != nil {

@@ -35,6 +35,10 @@ type HTTPTool struct {
 	// does. Some APIs, such as Slack's, answer a refusal with a 2xx and {"ok": false}. If Accepted
 	// is empty, every 2xx counts as done.
 	Accepted map[string]string `yaml:"accepted,omitempty" json:"accepted,omitempty"`
+	// Flags are booleans the request sets at the top of its JSON body, as channel.reply.flags
+	// does, replacing any parameter of the same name, so the model cannot change them. Only a
+	// tool whose method sends a body (HTTPBodyMethods) may have them.
+	Flags BodyFlags `yaml:"flags,omitempty" json:"flags,omitempty"`
 }
 
 // Accepts is whether a 2xx answer's body says the call was done: it has every Accepted value.
@@ -82,6 +86,9 @@ var (
 	// httpMethods are the methods an http tool may send: the five a connection's direct call
 	// forwards (proxyMethods, internal/api/connection_proxy.go) and HEAD.
 	httpMethods = []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+	// HTTPBodyMethods are the methods of httpMethods whose parameters go in a JSON body (AI-3669,
+	// «Decided»); those of GET, HEAD and DELETE go in the query.
+	HTTPBodyMethods = []string{http.MethodPost, http.MethodPut, http.MethodPatch}
 	// httpReadMethods are the methods of httpMethods that RFC 9110 section 9.2.1 calls safe,
 	// the only ones a read_only tool may send.
 	httpReadMethods = []string{http.MethodGet, http.MethodHead}
@@ -172,6 +179,9 @@ func checkHTTPSource(fail func(field, format string, args ...any), field string,
 		}
 		if tool.ReadOnly && !slices.Contains(httpReadMethods, tool.Method) {
 			fail(field+".read_only", "must be false if method is %q", tool.Method)
+		}
+		if len(tool.Flags) > 0 && !slices.Contains(HTTPBodyMethods, tool.Method) {
+			fail(field+".flags", "must be empty if method is %q, since only %q send a JSON body", tool.Method, HTTPBodyMethods)
 		}
 		checkHTTPPath(fail, field, tool)
 		checkAccepted(fail, field+".accepted", tool.Accepted, "an answer is about one call")

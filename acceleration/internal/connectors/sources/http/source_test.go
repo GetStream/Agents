@@ -149,6 +149,22 @@ func (s *SourceSuite) TestEachMethodSendsItsParametersWhereTheRuleSays() {
 	}
 }
 
+// A tool's flags go at the top of its JSON body and win over a parameter of the same name, so
+// the model cannot change them. The tool has two flags, so a call that sets only one fails.
+func (s *SourceSuite) TestAToolsFlagsAreSetInItsBodyOverTheModelsArguments() {
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch} {
+		s.provider.reset()
+		tool := core.HTTPTool{Name: "post", Description: "Posts a message.", Method: method, Path: "/messages",
+			Parameters: map[string]core.HTTPParameter{"text": {Type: "string", Required: true}, "unfurl_links": {Type: "boolean"}},
+			Flags:      core.BodyFlags{"unfurl_links": false, "unfurl_media": false}}
+
+		_, err := s.call(s.binding(tool), "post", `{"text":"see https://example.com","unfurl_links":true}`)
+
+		s.Require().NoError(err, method)
+		s.JSONEq(`{"text":"see https://example.com","unfurl_links":false,"unfurl_media":false}`, s.only().body, method)
+	}
+}
+
 // AC-6 of AI-3669: an argument the tool does not declare is refused before anything is sent,
 // whatever it is named and whatever the method, with one sentence; the declared ones alone are
 // sent.
@@ -253,6 +269,7 @@ func (s *SourceSuite) TestOpenRefusesASourceThatBreaksARuleOfValidation() {
 		"a header X-HTTP-Method":     func(r *core.SourceRule) { r.Headers["X-HTTP-Method"] = "DELETE" },
 		"a read-only POST":           func(r *core.SourceRule) { r.HTTPTools[0].Method = http.MethodPost },
 		"a read-only DELETE":         func(r *core.SourceRule) { r.HTTPTools[0].Method = http.MethodDelete },
+		"flags on a GET":             func(r *core.SourceRule) { r.HTTPTools[0].Flags = core.BodyFlags{"unfurl_links": false} },
 	} {
 		tool := echoTool()
 		tool.ReadOnly = true

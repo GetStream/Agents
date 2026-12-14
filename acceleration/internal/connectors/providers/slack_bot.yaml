@@ -32,7 +32,7 @@ id: slack_bot
 # 5 (AI-958) adds endpoints.api_base, so a backend can call Slack's Web API through the
 # connection proxy. 6 (AI-4172) asks Slack for no link preview in a reply (channel.reply.flags).
 # 7 lets only the app own a connection (owners). 8 adds post_message_as_bot, a tool that posts
-# to a channel as the bot.
+# to a channel as the bot, with no link preview.
 revision: 8
 # Only the app may own a connection: the channel bridge delivers a message only to an app
 # connection, so a user connection would never get one.
@@ -111,6 +111,11 @@ tool_sources:
         # refusal has «"ok": false» and an error name.
         accepted:
           $.ok: "true"
+        # [unfurling], [post]: the same two flags as a reply sends. The model writes the text, so
+        # Slack's servers fetch no link in it for a preview.
+        flags:
+          unfurl_links: false
+          unfurl_media: false
 # The workspace: one bot token per workspace the app is installed in (T35, «identity = the
 # Slack team»). The bridge finds the connection of an event's workspace by it.
 identity: [team_id]

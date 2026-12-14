@@ -29,7 +29,8 @@ Toolset.Call(call)
                out "", "." or ".." -> "a path parameter is empty, . or ..", nothing sent
   others       GET, HEAD, DELETE -> query;  POST, PUT, PATCH -> JSON object body
                (an empty object when every parameter is in the path)
-               only declared parameters; numbers as the model wrote them
+               only declared parameters; numbers as the model wrote them;
+               the tool's flags set at the top of the body, over a parameter of the same name
   headers      tool_sources[].headers, then the connection's transport adds the credential
   no answer    not sent, refused by egress, or cut short -> *core.UnreachedError: one sentence
                "http: <tool>: the API could not be reached, or its answer did not arrive whole";
@@ -64,7 +65,7 @@ Toolset.Call(call)
 - **An answer that is not a 2xx is a `*core.ToolError`** naming the status, with the API's words when it said any. Check: `go test -run 'TestHTTPSourceContract/TestAnErrorWithNoText|TestSourceSuite/(TestAnAnswerThatIsNotA2xx|TestA2xx|TestAToolErrorOverTheCap)' ./internal/connectors/sources/http`.
 - **A call that got no whole answer reads one sentence.** The model never reads the request's URL, an argument, or what the egress policy or the resolver said, which would tell a private host from one that does not resolve (AI-3674, S1.1). Check: `go test -run 'TestSourceSuite/(TestACallThatReachesNoAPI|TestABodyCutShort)' ./internal/connectors/sources/http`.
 - **Bounded.** One body is read up to 4 MiB (`maxResponseBytes`, the mcp source's cap); one result or tool error is at most `core.MaxResultBytes` (32 KiB), ending with `core.TruncatedMarker`. An opened toolset's client waits at least `callTimeout` (35 s), past the longest `timeout_ms` a binding may ask for (30 s), and `Binding.Timeout` bounds a call when set. Check: `go test -run 'TestHTTPSourceContract/TestAResultOverTheCap|TestSourceSuite/(TestABodyIsRead|TestAnOpenedToolsetWaits|TestTheBindingsTimeout)' ./internal/connectors/sources/http`.
-- **Every hardcoded value says where it comes from**, beside it: `Separator`, `defaultCallTimeout`, `maxResponseBytes`, `nonText`, `bodyMethods`.
+- **Every hardcoded value says where it comes from**, beside it: `Separator`, `defaultCallTimeout`, `maxResponseBytes`, `nonText`. Which methods send a body is `core.HTTPBodyMethods`.
 
 A grant reads only at its digest: `internal/connectors/sensitive` judges an http tool read_only (`GrantSendsOut`, for a config saved beside a sensitive connector, for a delegation to child agents, and for `internal/api`'s listing of a connection's tools) only when the grant, or the connection's listed tool, pins the latest revision's read-only digest, since a session opens a tool only at its pinned digest, which covers method and read_only (AI-3675, from AI-3674's Q1). A manifest that sets `tool_sources[].tools` (the `needs_scopes` rules) on an http source is refused (`checkHTTPSource`), as the source reads none: no tool is left out for a scope and validate reports none.
 
