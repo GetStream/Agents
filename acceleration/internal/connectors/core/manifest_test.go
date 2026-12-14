@@ -115,6 +115,39 @@ func (s *ManifestSuite) TestAllowedOwnersIsACopy() {
 	s.Equal([]string{"app", "user"}, both.AllowedOwners())
 }
 
+// A fixed binding uses the app's connection and a session binding the session user's own, so
+// each is refused only where the manifest leaves out that owner.
+func (s *ManifestSuite) TestOwnerComplaintRefusesTheBindingWhoseOwnerTheManifestLeavesOut() {
+	user, err := ParseManifest(minimal("owners: [user]\n"))
+	s.Require().NoError(err)
+	app, err := ParseManifest(minimal("owners: [app]\n"))
+	s.Require().NoError(err)
+	both, err := ParseManifest(minimal(""))
+	s.Require().NoError(err)
+
+	fixed, fixedOK := user.OwnerComplaint("chat", "inbox", "fixed")
+	session, sessionOK := app.OwnerComplaint("line", "sms", "session")
+
+	s.False(fixedOK)
+	s.Equal(`the connector "chat" of the connector binding "inbox" takes only user connections: set connection.type to session`, fixed)
+	s.False(sessionOK)
+	s.Equal(`the connector "line" of the connector binding "sms" takes only app connections: `+
+		`set connection.type to fixed and connection.connection_id to an app connection`, session)
+	for name, kept := range map[string]struct {
+		manifest  Manifest
+		selection string
+	}{
+		"a session binding of a user-only connector": {user, "session"},
+		"a fixed binding of an app-only connector":   {app, "fixed"},
+		"a fixed binding of a connector taking both": {both, "fixed"},
+		"a session binding of one taking both":       {both, "session"},
+	} {
+		message, ok := kept.manifest.OwnerComplaint("chat", "inbox", kept.selection)
+		s.True(ok, name)
+		s.Empty(message, name)
+	}
+}
+
 // An empty list would refuse every connection, so it is refused rather than read as "both".
 func (s *ManifestSuite) TestAnEmptyOwnersListIsRefused() {
 	_, err := ParseManifest(minimal("owners: []\n"))

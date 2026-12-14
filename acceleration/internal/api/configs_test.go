@@ -1517,7 +1517,7 @@ func (s *ConfigsSuite) createConfig(body map[string]any) AgentConfig {
 }
 
 func (s *ConfigsSuite) TestAConfigsBindingsAreReadBackExactlyAsTheyWereWritten() {
-	bindings := []map[string]any{fixedSlack("crm", s.connection("")), sessionSlack("inbox")}
+	bindings := []map[string]any{fixedLinear("crm", s.connection("")), sessionSlack("inbox")}
 	created := s.createConfig(map[string]any{"name": "support", "connectors": bindings})
 
 	status, raw := s.serverClient.call(http.MethodGet, "/v1/agents/configs/"+created.Id, nil)
@@ -1548,7 +1548,7 @@ func (s *ConfigsSuite) readConnectors(id string) (json.RawMessage, string) {
 func (s *ConfigsSuite) TestABindingsPolicyIsReadBackExactlyAsItWasWritten() {
 	speaking := sessionSlack("inbox")
 	speaking["policy"] = map[string]any{"pre_speech": "Let me look in Slack.", "on_interrupt": "wait", "cancellable": false}
-	waiting := fixedSlack("crm", s.connection(""))
+	waiting := fixedLinear("crm", s.connection(""))
 	waiting["policy"] = map[string]any{"on_interrupt": "cancel"}
 	bindings := []map[string]any{speaking, waiting}
 
@@ -1653,7 +1653,7 @@ func (s *ConfigsSuite) TestAFixedBindingToAUsersConnectionIsRefused() {
 	connection := s.connection(s.utils.uuid())
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{fixedSlack("crm", connection)}})
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedLinear("crm", connection)}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, `"crm"`)
@@ -1667,7 +1667,7 @@ func (s *ConfigsSuite) TestAFixedBindingToAnotherAppsConnectionIsRefused() {
 	s.useApp(mine)
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{fixedSlack("crm", theirs)}})
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedLinear("crm", theirs)}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, theirs)
@@ -1678,14 +1678,14 @@ func (s *ConfigsSuite) TestAFixedBindingToADeletedConnectionIsRefused() {
 	s.Require().NoError(s.store.ConnectorConnections.Delete(context.Background(), s.customerID(), connection))
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
-		map[string]any{"name": "support", "connectors": []map[string]any{fixedSlack("crm", connection)}})
+		map[string]any{"name": "support", "connectors": []map[string]any{fixedLinear("crm", connection)}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, connection)
 }
 
 func (s *ConfigsSuite) TestAFixedBindingNeedsAConnection() {
-	binding := fixedSlack("crm", "")
+	binding := fixedLinear("crm", "")
 	binding["connection"] = map[string]any{"type": "fixed"}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
@@ -1792,7 +1792,7 @@ func (s *ConfigsSuite) TestASessionBindingMayGrantAToolByNameAlone() {
 // TestAFixedBindingCannotGrantAToolByNameAlone: its connection is the app's own, whose tools
 // the developer lists and grants at their digests.
 func (s *ConfigsSuite) TestAFixedBindingCannotGrantAToolByNameAlone() {
-	binding := fixedSlack("inbox", s.connection(""))
+	binding := fixedLinear("inbox", s.connection(""))
 	binding["tools"] = []map[string]any{{"name": "search"}}
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
@@ -1817,7 +1817,7 @@ func (s *ConfigsSuite) TestASessionBindingGrantingAToolItsConnectorLeavesOutIsRe
 }
 
 func (s *ConfigsSuite) TestAFixedBindingGrantingAToolItsConnectorLeavesOutIsRefused() {
-	binding := fixedSlack("metabase", s.connectionTo("metabase", ""))
+	binding := fixedLinear("metabase", s.connectionTo("metabase", ""))
 	binding["connector_id"] = "metabase"
 	binding["tools"] = []map[string]any{{"name": "execute_sql", "schema_digest": toolDigest}}
 
@@ -1890,7 +1890,7 @@ func (s *ConfigsSuite) TestReplacingOrPatchingInAToolTheConnectorLeavesOutIsRefu
 // TestABindingGrantingOnlyToolsItsConnectorOffersIsStored is the control: the same bindings
 // without execute_sql are stored, as on the base b7cea98f.
 func (s *ConfigsSuite) TestABindingGrantingOnlyToolsItsConnectorOffersIsStored() {
-	fixed := fixedSlack("analytics", s.connectionTo("metabase", ""))
+	fixed := fixedLinear("analytics", s.connectionTo("metabase", ""))
 	fixed["connector_id"] = "metabase"
 	fixed["tools"] = []map[string]any{{"name": "search", "schema_digest": toolDigest}}
 
@@ -1988,7 +1988,7 @@ func (s *ConfigsSuite) TestMoreThan128ToolPatternsAreRefused() {
 }
 
 func (s *ConfigsSuite) TestAFixedBindingWithPatternsAndNoDigestsIsAccepted() {
-	binding := fixedSlack("inbox", s.connection(""))
+	binding := fixedLinear("inbox", s.connection(""))
 	binding["tools"] = []map[string]any{}
 	binding["tool_patterns"] = []string{"search", "linear_*"}
 	binding["require_approval"] = []string{"search", "linear_*"}
@@ -2141,7 +2141,7 @@ func (s *ConfigsSuite) TestPatchingBindingsReplacesTheOnesStored() {
 	connection := s.connection("")
 
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{fixedSlack("crm", connection)}}, nil))
+		map[string]any{"connectors": []map[string]any{fixedLinear("crm", connection)}}, nil))
 
 	bindings := value(s.read(created.Id).Connectors)
 	s.Require().Len(bindings, 1)
@@ -2153,7 +2153,7 @@ func (s *ConfigsSuite) TestPatchingAFixedBindingToAUsersConnectionIsRefused() {
 	created := s.createConfig(map[string]any{"name": "support"})
 
 	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
-		map[string]any{"connectors": []map[string]any{fixedSlack("crm", s.connection(s.utils.uuid()))}})
+		map[string]any{"connectors": []map[string]any{fixedLinear("crm", s.connection(s.utils.uuid()))}})
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, "belongs to a user: set connection.type to session")
@@ -2168,12 +2168,13 @@ var toolDigest = strings.Repeat("ab", 32)
 // that grants a tool outside that list is refused unless it holds the tool in require_approval.
 const slackReadTool = "slack_search_public"
 
-// fixedSlack binds Slack through a connection named in the config.
-func fixedSlack(alias, connectionID string) map[string]any {
+// fixedLinear binds Linear, which takes app and user connections, through a connection named in
+// the config. It grants a tool linear.yaml lists in read_only_tools, so it may sit beside slack.
+func fixedLinear(alias, connectionID string) map[string]any {
 	return map[string]any{
-		"name": alias, "connector_id": "slack",
+		"name": alias, "connector_id": "linear",
 		"connection": map[string]any{"type": "fixed", "connection_id": connectionID},
-		"tools":      []map[string]any{{"name": slackReadTool, "schema_digest": toolDigest}},
+		"tools":      []map[string]any{{"name": "list_comments", "schema_digest": toolDigest}},
 		"required":   true, "timeout_ms": 5000,
 	}
 }
@@ -2201,11 +2202,11 @@ func sessionMetabase(tools ...string) map[string]any {
 	return binding
 }
 
-// connection stores a Slack connection of the suite's app, the app's own when owner is
+// connection stores a Linear connection of the suite's app, the app's own when owner is
 // empty and that user's otherwise, and returns its id. It is written through the store,
 // since no endpoint makes one yet.
 func (s *ConfigsSuite) connection(owner string) string {
-	return s.connectionTo("slack", owner)
+	return s.connectionTo("linear", owner)
 }
 
 // connectionTo is connection to another built-in connector.
@@ -2252,9 +2253,8 @@ func (s *ConfigsSuite) TestAnAliasEndingInAnUnderscoreIsRefused() {
 }
 
 func (s *ConfigsSuite) TestAFixedBindingThroughAnotherConnectorsConnectionIsRefused() {
-	slack := s.connection("")
-	binding := fixedSlack("crm", slack)
-	binding["connector_id"] = "linear"
+	slack := s.connectionTo("slack", "")
+	binding := fixedLinear("crm", slack)
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "support", "connectors": []map[string]any{binding}})

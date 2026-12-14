@@ -61,6 +61,8 @@ In the Volt dashboard: **Library › Connectors**. It has two tabs.
    The connector's `owners` in the catalog lists the owners it takes: `slack` takes only a
    user, and `slack_bot`, `telnyx`, `whatsapp` and `linq` only the app. Another owner is a 400.
    A consent or new credentials for an older connection with another owner is a 409.
+   A config save and a session open follow `owners` too: a `fixed` binding needs a connector that
+   takes the app, and a `session` binding one that takes a user.
 
 The same with the API (operations in `acceleration/api/openapi.yaml`):
 
@@ -338,11 +340,16 @@ The Python, Ruby, Rust, .NET and PHP SDKs read the block too, and refuse the syn
 when a `connection:` names no app connection. In every SDK, `connection: user`, or no
 `connection`, is a session binding (a user connection, each user signs in); Go and Python warn
 about a missing key when they sync. An app connection labelled `user` is named by its id.
-Every config write (create, update, patch, sync) refuses a new or changed session binding to a
-channel (`whatsapp`, `telnyx`, `linq`, `slack_bot`: `channel` is true) with a 400
-`validation_failed`; one the config already stores is kept, and a sync warns about it. A sync also
-warns about a session binding whose users sign in only with the app's own OAuth client when the app
-has none (`unboundConnectors`, `bindingWarnings` in `internal/api/configs.go`).
+Every config write (create, update, patch, sync) follows the connector's `owners`. A `fixed`
+binding needs a connector that takes the app, and a `session` binding one that takes a user. So a
+session binding to `whatsapp`, `telnyx`, `linq` or `slack_bot`, and a fixed binding to `slack`, are
+refused with a 400 `validation_failed`. A binding the config already stores, with the same name,
+connector and connection, still saves on an unrelated edit, and a sync warns about it. A session
+open refuses such a config, even when the binding is optional. It also refuses a fixed binding
+whose stored connection has an owner the connector does not take. A sync also warns about a session
+binding whose users sign in only with the app's own OAuth client when the app has none
+(`unboundConnectors`, `bindingWarnings` in `internal/api/configs.go`, `attachConnectors` and
+`openBinding` in `internal/session/connector_tools.go`).
 
 ### Sandbox access
 

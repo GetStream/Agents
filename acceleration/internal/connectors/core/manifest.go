@@ -233,6 +233,21 @@ func (m Manifest) AllowsOwner(owner string) bool {
 	return slices.Contains(m.AllowedOwners(), owner)
 }
 
+// OwnerComplaint says why the binding named binding is refused when the manifest does not list
+// the owner its selection needs. A fixed binding needs an app connection, and a session binding
+// needs the session user's own.
+func (m Manifest) OwnerComplaint(connectorID, binding, selection string) (string, bool) {
+	owner, fix := OwnerUser, "set connection.type to fixed and connection.connection_id to an app connection"
+	if selection == "fixed" {
+		owner, fix = OwnerApp, "set connection.type to session"
+	}
+	if m.AllowsOwner(owner) {
+		return "", true
+	}
+	return fmt.Sprintf("the connector %q of the connector binding %q takes only %s connections: %s",
+		quote.Value(connectorID), quote.Value(binding), m.AllowedOwners()[0], fix), false
+}
+
 // Setup is a provider's setup page and the steps a person takes there.
 type Setup struct {
 	// URL is where the steps start, an https page of the provider's.
