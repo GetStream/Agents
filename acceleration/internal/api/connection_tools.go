@@ -284,6 +284,10 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	if sent.ExpectedRevision != connection.Revision {
 		return nil, errStaleRevision
 	}
+	scheme, found := s.connectors.Schemes[connection.AuthScheme]
+	if !found {
+		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
+	}
 	// New credentials would make the connection work again, as a consent would (begin). The
 	// one read of the latest definition serves this check and the revision below.
 	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
@@ -292,10 +296,6 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	}
 	if err := ownerTakenBy(latest, connection); err != nil {
 		return nil, err
-	}
-	scheme, found := s.connectors.Schemes[connection.AuthScheme]
-	if !found {
-		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
 	}
 	// A token or key saved again is the static scheme's reconnect: no consent ever runs for one,
 	// so this write is what moves it to the connector's latest revision, off one marked broken

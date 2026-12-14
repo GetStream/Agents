@@ -152,21 +152,55 @@ func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatCannot
 	s.Equal("the revision of the connection is different from expected_revision: read the connection again", message)
 }
 
-// A token put whose owner the connector does not take is refused for its owner, even when the
-// connection's scheme is not available on the deployment.
-func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatDoesNotTakeItsOwnerIsRefusedWhateverItsScheme() {
+// A token put for a scheme the deployment does not have is refused for the scheme, as on main,
+// even when the connector no longer takes the connection's owner.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionWhoseSchemeIsNotAvailableIsRefusedForItsSchemeWhateverItsOwner() {
 	connector := s.builtin(bearer.Name, 1, "")
 	id := s.connectionTo(connector)
 	s.builtin(bearer.Name, 2, "owners: [user]\n")
-	scheme := s.connectors.Schemes[bearer.Name]
-	delete(s.connectors.Schemes, bearer.Name)
-	s.T().Cleanup(func() { s.connectors.Schemes[bearer.Name] = scheme })
+	s.withoutScheme(bearer.Name)
 
-	status, message := s.serverClient.failure(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+	status, failure := s.refusedPut(id)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(schemeUnavailable(bearer.Name), failure)
+}
+
+// A token put for a scheme the deployment does not have is refused for the scheme, as on main,
+// even when the app no longer sees the connector.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionWhoseSchemeIsNotAvailableIsRefusedForItsSchemeWhenTheAppNoLongerSeesTheConnector() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	id := s.connectionTo(s.internalConnector())
+	s.dropInternalConnectors()
+	s.withoutScheme(bearer.Name)
+
+	status, failure := s.refusedPut(id)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(schemeUnavailable(bearer.Name), failure)
+}
+
+// schemeUnavailable is the answer to a token put whose scheme the deployment does not have.
+func schemeUnavailable(scheme string) ErrorDetail {
+	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: "invalid_request",
+		Message: `the auth_scheme "` + scheme + `" of the connection is not available on this deployment`}
+}
+
+// withoutScheme takes the scheme name off the deployment until the test ends.
+func (s *ConnectionToolsSuite) withoutScheme(name string) {
+	scheme := s.connectors.Schemes[name]
+	delete(s.connectors.Schemes, name)
+	s.T().Cleanup(func() { s.connectors.Schemes[name] = scheme })
+}
+
+// refusedPut puts a new token for the connection with ID id at its current revision, and returns
+// the status and the error.
+func (s *ConnectionToolsSuite) refusedPut(id string) (int, ErrorDetail) {
+	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
 		s.bearerToken(s.get(id).Revision, s.token))
-
-	s.Equal(http.StatusConflict, status)
-	s.Contains(message, `takes only connections with owner.type "user"`)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	return status, answered.Error
 }
 
 // stored is the connection's row as the store holds it.
