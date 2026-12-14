@@ -224,7 +224,7 @@ func (s *Server) registerAuthorizations(route *apirouting.Router) {
 			"last email that the backend set for the user. " +
 			"The consent uses the latest revision of the connector. After the consent connects the connection, the " +
 			"connection uses that revision. If the caller cannot read the connection, the response is a 404. " +
-			"If the connector no longer takes the owner.type of the connection, the response is a 409. " +
+			ownerNoLongerTakenDoc +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"201": {Description: "The started consent"}},
 		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict},

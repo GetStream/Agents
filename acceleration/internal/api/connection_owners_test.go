@@ -22,6 +22,9 @@ import (
 // A connector's manifest lists the owner types its connections may have. These tests read the
 // answers of POST /connections, of the consents and of the catalog.
 
+// definitionsTable is where connector definitions are stored, for a test that makes reading them fail.
+const definitionsTable = "connector_definitions"
+
 // ownerRefusal is the answer to a new connection whose owner type the connector does not take.
 func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
@@ -111,7 +114,7 @@ func (s *ConnectionsSuite) TestAConnectorWithoutOwnersTakesBothOwners() {
 func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxIsRefused() {
 	old := s.connectionMadeBefore("telnyx", 2, store.OwnerUser, bearer.Name)
 
-	status, failure := s.putCredentials(old, map[string]string{bearer.SuppliedToken: "tok-" + s.utils.uuid()})
+	status, failure := s.putCredentials(old, s.newToken())
 
 	s.Equal(http.StatusConflict, status)
 	s.Equal(ownerConflict(old.ID, "telnyx", "app"), failure)
@@ -132,13 +135,18 @@ func (s *ConnectionsSuite) TestAGrantImportedForAnAppConnectionToSlackIsRefused(
 // A token put whose connector cannot be read stores nothing and says only that something went wrong.
 func (s *ConnectionsSuite) TestATokenPutWhoseConnectorCannotBeReadStoresNothing() {
 	old := s.connectionMadeBefore("telnyx", 2, store.OwnerApp, bearer.Name)
-	s.failFirstQueries("connector_definitions", 1)
+	s.failFirstQueries(definitionsTable, 1)
 
-	status, failure := s.putCredentials(old, map[string]string{bearer.SuppliedToken: "tok-" + s.utils.uuid()})
+	status, failure := s.putCredentials(old, s.newToken())
 
 	s.Equal(http.StatusInternalServerError, status)
 	s.Equal("internal_error", failure.Code)
 	s.unchanged(old)
+}
+
+// newToken is a bearer token for a credentials put.
+func (s *ConnectionsSuite) newToken() map[string]string {
+	return map[string]string{bearer.SuppliedToken: "tok-" + s.utils.uuid()}
 }
 
 // connectionMadeBefore stores a connection to the built-in connector pinned to revision, a copy of
@@ -277,7 +285,7 @@ func (s *AuthorizationsSuite) TestAConsentWhoseConnectorCannotBeReadAtTheCallbac
 	_, id := s.appConnectionToABuiltInAtFake()
 	alice := s.browser()
 	authorize := alice.handOff(s.start(id))
-	s.failFirstQueries("connector_definitions", 1)
+	s.failFirstQueries(definitionsTable, 1)
 
 	landed := alice.finish(s.consent(authorize)).Header.Get("Location")
 

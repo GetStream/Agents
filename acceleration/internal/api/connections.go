@@ -785,6 +785,9 @@ func ownerNotAllowed(definition store.ConnectorDefinition) APIError {
 		WithExceptionFields(map[string]string{"owner.type": fmt.Sprintf("this connector takes only %q", allowed)})
 }
 
+// ownerNoLongerTakenDoc is the sentence of each operation that answers ownerNoLongerTaken.
+const ownerNoLongerTakenDoc = "If the connector no longer takes the owner.type of the connection, the response is a 409. "
+
 // ownerNoLongerTaken refuses a new grant for a stored connection whose owner type the connector's
 // latest manifest does not list.
 func ownerNoLongerTaken(connection store.ConnectorConnection, latest store.ConnectorDefinition) APIError {
