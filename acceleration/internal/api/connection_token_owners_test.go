@@ -11,7 +11,9 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
@@ -65,6 +67,27 @@ func (s *ConnectionTokenSuite) TestTheTokenOfAnAppConnectionToSlackIsRefused() {
 	s.Empty(s.exports(old.ID))
 }
 
+// A user's connection to a connector that now takes only app connections exports no key either,
+// even for a backend acting for that user.
+func (s *ConnectionTokenSuite) TestTheTokenOfAUserConnectionToAConnectorThatNowTakesOnlyTheAppIsRefused() {
+	alice := s.data.createUser()
+	asAlice := s.serverClient.actingFor(alice)
+	connector := s.connector(apikey.Name)
+	var created Connection
+	s.Require().Equal(http.StatusCreated, asAlice.do(http.MethodPost, "/v1/agents/connections", userOwned(connector, alice), &created))
+	s.Require().Equal(http.StatusOK, asAlice.do(http.MethodPut, "/v1/agents/connections/"+created.ID+"/credentials", keyValues(), nil))
+	s.reviseOwners(connector, apikey.Name, store.OwnerApp)
+
+	status, payload := asAlice.call(http.MethodPost, tokenPath(created.ID), nil)
+
+	s.Equal(http.StatusConflict, status)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(ownerConflict(connector, store.OwnerApp), answered.Error)
+	s.NotContains(string(payload), "the-key")
+	s.Empty(s.exports(created.ID))
+}
+
 // An export whose connector cannot be read exports nothing and says only that something went
 // wrong, as a credentials put does.
 func (s *ConnectionTokenSuite) TestAnExportWhoseConnectorCannotBeReadExportsNothing() {
@@ -92,6 +115,15 @@ func (s *ConnectionTokenSuite) appConnectionDueForRenewal() (connector, id strin
 			oauth2code.SuppliedExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), oauth2code.SuppliedScope: "chat:write"}})
 	s.Require().Equal(http.StatusOK, status, string(body))
 	return connector, id
+}
+
+// reviseOwners stores revision 2 of the app's own connector, taking scheme and only owner.
+func (s *ConnectionTokenSuite) reviseOwners(connector, scheme, owner string) {
+	manifest, err := core.ParseManifest([]byte(strings.Replace(s.manifest(connector, scheme), "revision: 1", "revision: 2", 1) +
+		"owners: [" + owner + "]\n"))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
 }
 
 // refusedExport asks for the token of the connection with ID id and returns the status and the error.
