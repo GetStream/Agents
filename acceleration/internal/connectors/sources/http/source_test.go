@@ -465,6 +465,33 @@ func (s *SourceSuite) TestAnAnswerThatIsNotA2xxIsAToolErrorNamingItsStatus() {
 	s.Equal("ok", llm.TextOf(result.Parts))
 }
 
+// A 2xx counts as done only when its JSON has the tool's accepted values, since an API such as
+// Slack's answers a refusal with 200 and {"ok": false}. A tool without accepted takes any 2xx.
+func (s *SourceSuite) TestA2xxWithoutTheToolsAcceptedValuesIsAToolError() {
+	accepted := map[string]string{"$.ok": "true"}
+	for path, want := range map[string]string{
+		"/declined":   `The API answered 200 OK: {"ok":false,"error":"not_in_channel"}`,
+		"/target":     "The API answered 200 OK: moved here",
+		"/no-content": "The API answered 204 No Content",
+	} {
+		tool := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: path, Accepted: accepted}
+
+		_, err := s.call(s.binding(tool), "post", `{}`)
+
+		var reported *core.ToolError
+		s.Require().ErrorAs(err, &reported, path)
+		s.Equal(want, reported.Message, path)
+	}
+	done := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: "/accepted", Accepted: accepted}
+	result, err := s.call(s.binding(done), "post", `{}`)
+	s.Require().NoError(err)
+	s.Equal(`{"ok":true,"ts":"1759740000.000100"}`, llm.TextOf(result.Parts))
+	unchecked := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: "/declined"}
+	result, err = s.call(s.binding(unchecked), "post", `{}`)
+	s.Require().NoError(err, "a tool without accepted takes any 2xx")
+	s.Equal(`{"ok":false,"error":"not_in_channel"}`, llm.TextOf(result.Parts))
+}
+
 // R1.5: a 2xx with no body, such as a DELETE's 204 or any HEAD's answer, is its status line, so
 // the model can tell done from nothing.
 func (s *SourceSuite) TestAnEmpty2xxIsItsStatus() {
@@ -918,6 +945,10 @@ func (p *provider) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "no such item")
 	case "/multiple-choices":
 		w.WriteHeader(http.StatusMultipleChoices)
+	case "/declined":
+		_, _ = io.WriteString(w, `{"ok":false,"error":"not_in_channel"}`)
+	case "/accepted":
+		_, _ = io.WriteString(w, `{"ok":true,"ts":"1759740000.000100"}`)
 	case "/last-2xx":
 		w.WriteHeader(299)
 		_, _ = io.WriteString(w, "ok")

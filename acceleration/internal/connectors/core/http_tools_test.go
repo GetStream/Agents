@@ -90,6 +90,7 @@ func (s *HTTPSourceSuite) TestAValidHTTPSourceIsAccepted() {
 		"a parameter merely holding method":   withTool(func(t *HTTPTool) { t.Parameters["http_method_name"] = HTTPParameter{Type: "string"} }),
 		"a header that is no override":        withSource(func(r *SourceRule) { r.Headers = map[string]string{"X-Api-Version": "2"} }),
 		"outbound true":                       withSource(func(r *SourceRule) { r.Outbound = new(true) }),
+		"an accepted value":                   withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.ok": "true"} }),
 		"a base_url of 2048 bytes": func() Manifest {
 			m := httpManifest(forecast())
 			m.Endpoints[SourceKindHTTP] = "https://api.example.com/" + strings.Repeat("a", 2024)
@@ -198,6 +199,12 @@ func (s *HTTPSourceSuite) TestAnHTTPSourceBreakingARuleIsRefused() {
 		}(),
 			`tool_sources[1].kind: is http a second time`},
 		"http_tools on another kind": {withSource(func(r *SourceRule) { r.Kind = "rest" }), `tool_sources[0].http_tools: is set only on a source of kind http`},
+		"an accepted path with [*]": {withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.items[*].ok": "true"} }),
+			`http_tools[0].accepted.$.items[*].ok: an answer is about one call, so it has no [*]`},
+		"an accepted path that is no path": {withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"ok": "true"} }),
+			`http_tools[0].accepted.ok: "ok" is not a path of member names`},
+		"an empty accepted value": {withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.ok": ""} }),
+			`http_tools[0].accepted.$.ok: is empty`},
 	} {
 		s.ErrorContains(test.manifest.Validate(), test.refusal, name)
 	}

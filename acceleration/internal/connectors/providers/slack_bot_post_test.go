@@ -1,0 +1,202 @@
+package providers_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/suite"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	httpsource "github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/http"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
+)
+
+// postTool is the tool slack_bot's binding grants to post as the bot, as the model calls it under
+// the alias slack.
+const postTool = "post_message_as_bot"
+
+// botToken is the synthetic bot token the test connection holds.
+const botToken = "xoxb-synthetic-bot-token"
+
+// SlackBotPostSuite runs slack_bot's post tool through the http source and the oauth2_code
+// scheme, against a Slack on loopback that records each request and answers as told.
+type SlackBotPostSuite struct {
+	suite.Suite
+	manifest core.Manifest
+	slack    *recordingSlack
+}
+
+func TestSlackBotPostSuite(t *testing.T) {
+	suite.Run(t, new(SlackBotPostSuite))
+}
+
+func (s *SlackBotPostSuite) SetupTest() {
+	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
+	s.Require().NoError(err)
+	s.manifest, err = core.ParseManifest(raw)
+	s.Require().NoError(err)
+	s.slack = &recordingSlack{answer: `{"ok":true,"channel":"C0000CHAN","ts":"1759740000.000200"}`}
+	server := httptest.NewTLSServer(s.slack)
+	s.T().Cleanup(server.Close)
+	s.slack.server = server
+}
+
+// The tool is Slack's chat.postMessage: a POST of JSON with the connection's bot token, and
+// thread_ts only when the model gives one. The model reads Slack's answer.
+func (s *SlackBotPostSuite) TestThePostToolSendsChatPostMessageWithTheBotToken() {
+	result, err := s.call(`{"channel":"C0000CHAN","text":"Weekly report","thread_ts":"1759740000.000100"}`)
+	s.Require().NoError(err)
+	s.Equal(`{"ok":true,"channel":"C0000CHAN","ts":"1759740000.000200"}`, llm.TextOf(result.Parts))
+
+	_, err = s.call(`{"channel":"C0000CHAN","text":"Weekly report"}`)
+	s.Require().NoError(err)
+
+	s.Require().Len(s.slack.received, 2)
+	for _, sent := range s.slack.received {
+		s.Equal(http.MethodPost, sent.Method)
+		s.Equal("/api/chat.postMessage", sent.URL.RequestURI())
+		s.Equal("Bearer "+botToken, sent.Header.Get("Authorization"))
+		s.Equal("application/json", sent.Header.Get("Content-Type"))
+	}
+	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report","thread_ts":"1759740000.000100"}`, s.slack.bodies[0])
+	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report"}`, s.slack.bodies[1])
+}
+
+// Slack refuses a post with HTTP 200 and "ok": false, such as in a channel the bot is not in.
+// The model reads it as a tool error with Slack's reason, not as a message that was posted.
+func (s *SlackBotPostSuite) TestAPostSlackRefusesIsAToolErrorWithSlacksReason() {
+	s.slack.answer = `{"ok":false,"error":"not_in_channel"}`
+
+	_, err := s.call(`{"channel":"C0000OTHER","text":"Weekly report"}`)
+
+	var refused *core.ToolError
+	s.Require().ErrorAs(err, &refused)
+	s.Equal(`The API answered 200 OK: {"ok":false,"error":"not_in_channel"}`, refused.Message)
+}
+
+// A binding gets a tool only when it names it, so an inbound line that binds slack_bot with no
+// tools gets none, as on revision 7.
+func (s *SlackBotPostSuite) TestABindingThatNamesNoToolGetsNone() {
+	source, binding := httpsource.New(), s.binding()
+
+	none, err := source.Open(s.T().Context(), binding, nil)
+	s.Require().NoError(err)
+	granted, err := source.Open(s.T().Context(), binding, s.grant(binding))
+	s.Require().NoError(err)
+
+	s.Empty(none.Tools())
+	s.Require().Len(granted.Tools(), 1)
+	s.Equal("slack"+httpsource.Separator+postTool, granted.Tools()[0].Name)
+}
+
+// Revision 8 adds only the tool and a longer description to revision 7: the reply, the events
+// and the scopes stay. chat:write already covers the post, and chat:write.public is not asked
+// for, so the bot posts only where it is a member. A connection on revision 7 reads as outdated,
+// since its sessions read revision 7, which has no tool.
+func (s *SlackBotPostSuite) TestRevision8OnlyAddsThePostToolToRevision7() {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "slack_bot-revision-7.json"))
+	s.Require().NoError(err)
+	var seven core.Manifest
+	s.Require().NoError(json.Unmarshal(raw, &seven))
+	s.Require().Equal(7, seven.Revision)
+
+	s.Equal(8, s.manifest.Revision)
+	s.False(s.manifest.Sensitive)
+	s.Equal([]string{"chat:write", "channels:history", "im:history"}, s.manifest.Scopes.List)
+	s.False(seven.ReadsAsConnection(s.manifest))
+	without := s.manifest
+	without.Revision, without.ToolSources, without.Description = 7, nil, seven.Description
+	s.Equal(seven, without)
+}
+
+// call runs the post tool with arguments, granted at the digest it has now.
+func (s *SlackBotPostSuite) call(arguments string) (core.Result, error) {
+	source, binding := httpsource.New(), s.binding()
+	set, err := source.Open(s.T().Context(), binding, s.grant(binding))
+	s.Require().NoError(err)
+	s.T().Cleanup(set.Close)
+	return set.Call(s.T().Context(), llm.ToolCall{Name: "slack" + httpsource.Separator + postTool, Arguments: arguments})
+}
+
+// grant is the post tool at the digest the source lists it at.
+func (s *SlackBotPostSuite) grant(binding core.ResolvedBinding) []core.ToolGrant {
+	specs, err := httpsource.New().Discover(s.T().Context(), binding)
+	s.Require().NoError(err)
+	s.Require().Len(specs, 1)
+	s.Require().Equal(postTool, specs[0].Name)
+	return []core.ToolGrant{{Name: specs[0].Name, SchemaDigest: specs[0].SchemaDigest}}
+}
+
+// binding is slack_bot bound as slack on a connection holding botToken, with the Web API at the
+// test's Slack.
+func (s *SlackBotPostSuite) binding() core.ResolvedBinding {
+	resolved, err := s.manifest.Resolve(oauth2code.Name, nil, map[string]string{"team_id": "T0000TEAM", "bot_user_id": "U0000BOT"})
+	s.Require().NoError(err)
+	resolved.Endpoints["api_base"] = s.slack.server.URL + "/api"
+	scheme, err := oauth2code.New(oauth2code.Config{HTTP: http.DefaultClient})
+	s.Require().NoError(err)
+	server := s.slack.server.Client()
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: botResolver{}, Timeout: 5 * time.Second,
+		NewClient: func(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
+			return &http.Client{Transport: wrap(server.Transport), Timeout: timeout}
+		}})
+	s.Require().NoError(err)
+	return core.ResolvedBinding{
+		Binding:  core.Binding{Name: "slack", ConnectorID: "slack_bot"},
+		Manifest: resolved,
+		HTTP:     transports.Client(core.ConnectionRef{CustomerID: "app", ConnectionID: "bot-1"}, scheme),
+	}
+}
+
+// recordingSlack records each request and answers each with answer.
+type recordingSlack struct {
+	server   *httptest.Server
+	mu       sync.Mutex
+	answer   string
+	received []*http.Request
+	bodies   []string
+}
+
+func (r *recordingSlack) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	body, _ := io.ReadAll(request.Body)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.received = append(r.received, request.Clone(request.Context()))
+	r.bodies = append(r.bodies, string(body))
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, r.answer)
+}
+
+// botResolver hands out botToken as an oauth2_code access token for every connection.
+type botResolver struct{}
+
+func (botResolver) Resolve(_ context.Context, _ core.ConnectionRef, _ core.CredentialRequest) (core.AccessCredential, error) {
+	secret, err := json.Marshal(map[string]string{"access_token": botToken})
+	if err != nil {
+		return core.AccessCredential{}, err
+	}
+	credential := core.NewAccessCredential(oauth2code.Name, time.Time{}, secret)
+	credential.Revision = 1
+	return credential, nil
+}
+
+// Invalidate does nothing: Slack never refuses the token here.
+func (botResolver) Invalidate(context.Context, core.ConnectionRef, core.AccessCredential, core.Outcome) error {
+	return nil
+}
+
+// Revoke does nothing: no signal reaches a tool call.
+func (botResolver) Revoke(context.Context, core.ConnectionRef, core.SignalKind, time.Time) error {
+	return nil
+}

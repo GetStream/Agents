@@ -31,6 +31,16 @@ type HTTPTool struct {
 	// (SourceRule.SendsOutTool), as a name in an mcp source's read_only_tools does. Only a GET
 	// or HEAD tool may say it.
 	ReadOnly bool `yaml:"read_only,omitempty" json:"read_only,omitempty"`
+	// Accepted is values a 2xx answer's JSON body must have for the call to count as done, as in
+	// channel.reply.accepted, since an API such as Slack's answers a refusal with a 2xx and
+	// {"ok": false}. Empty means every 2xx is done.
+	Accepted map[string]string `yaml:"accepted,omitempty" json:"accepted,omitempty"`
+}
+
+// Accepts is whether a 2xx answer's body says the call was done: it has every Accepted value.
+// An error means a body Accepted reads is not a JSON object.
+func (tool HTTPTool) Accepts(body []byte) (bool, error) {
+	return accepts(tool.Accepted, body)
 }
 
 // HTTPParameter is one value a model gives an http tool.
@@ -164,6 +174,7 @@ func checkHTTPSource(fail func(field, format string, args ...any), field string,
 			fail(field+".read_only", "must be false if method is %q", tool.Method)
 		}
 		checkHTTPPath(fail, field, tool)
+		checkAccepted(fail, field+".accepted", tool.Accepted, "an answer is about one call")
 		if len(tool.Parameters) > maxHTTPParameters {
 			fail(field+".parameters", "must have %d items or fewer", maxHTTPParameters)
 		}

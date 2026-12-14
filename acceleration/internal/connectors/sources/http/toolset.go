@@ -91,8 +91,8 @@ func (*Toolset) Instructions() string {
 // Call runs one offered tool: one request, whose answer the model reads as text, with the
 // connection's credential taken out of it. A name this toolset did not offer, or arguments its
 // input schema refuses, never reach the API. An answer that is not a 2xx is a *core.ToolError
-// naming its status, and an empty 2xx is its status. A result past core.MaxResultBytes is cut
-// and ends with core.TruncatedMarker.
+// naming its status, and so is a 2xx without the tool's accepted values. An empty 2xx is its
+// status. A result past core.MaxResultBytes is cut and ends with core.TruncatedMarker.
 func (t *Toolset) Call(ctx context.Context, call llm.ToolCall) (core.Result, error) {
 	offered, found := t.targets[call.Name]
 	if !found {
@@ -156,7 +156,13 @@ func (t *Toolset) Call(ctx context.Context, call llm.ToolCall) (core.Result, err
 	if slices.Contains(ranRedirects, response.StatusCode) && !slices.Contains(redirectMethods, offered.tool.Method) {
 		return core.Result{Parts: llm.TextParts("The API answered " + status(response) + "; the request may have run.")}, nil
 	}
-	if response.StatusCode < 200 || response.StatusCode > 299 {
+	// An API such as Slack's answers a refusal with a 2xx, so a 2xx without the tool's accepted
+	// values is an error too: the model must not take the call for one that was done.
+	done := response.StatusCode >= 200 && response.StatusCode <= 299
+	if done {
+		done, _ = offered.tool.Accepts(read)
+	}
+	if !done {
 		message := "The API answered " + status(response)
 		if len(body) > 0 {
 			message += ": " + text

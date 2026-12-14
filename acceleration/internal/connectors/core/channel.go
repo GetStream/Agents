@@ -301,20 +301,42 @@ func (rule ReplyRule) IsZero() bool {
 // Accepts is whether a 2xx answer's body says the reply was sent: it has every Accepted
 // value. An error means a body Accepted reads is not a JSON object.
 func (rule ReplyRule) Accepts(body []byte) (bool, error) {
-	if len(rule.Accepted) == 0 {
+	return accepts(rule.Accepted, body)
+}
+
+// accepts is whether a JSON body has every value of accepted, compared as exact strings. An
+// empty accepted takes any body.
+func accepts(accepted map[string]string, body []byte) (bool, error) {
+	if len(accepted) == 0 {
 		return true, nil
 	}
 	root, err := decodeBody(FormatJSON, body)
 	if err != nil {
 		return false, err
 	}
-	for _, path := range slices.Sorted(maps.Keys(rule.Accepted)) {
+	for _, path := range slices.Sorted(maps.Keys(accepted)) {
 		value, found, err := readPath(root, path, nil)
-		if err != nil || !found || value != rule.Accepted[path] {
+		if err != nil || !found || value != accepted[path] {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// checkAccepted reports each path of accepted that is not a lookup path of one value, and each
+// empty value. why says what one answer is about, for the [*] refusal.
+func checkAccepted(fail func(field, format string, args ...any), field string, accepted map[string]string, why string) {
+	for _, path := range slices.Sorted(maps.Keys(accepted)) {
+		field := field + "." + path
+		if _, err := parsePath(path); err != nil {
+			fail(field, "%v", err)
+		} else if strings.Contains(path, "[*]") {
+			fail(field, "%s, so it has no [*]", why)
+		}
+		if accepted[path] == "" {
+			fail(field, "is empty")
+		}
+	}
 }
 
 // VerifierKind is the registered verifier a channel uses.
@@ -851,17 +873,7 @@ func (m Manifest) checkChannel(fail func(field, format string, args ...any), inp
 		fail("channel.reply.after_window", "is set exactly when window is: it is what is sent once the window has passed")
 	}
 	m.checkBody(fail, "channel.reply.after_window", c.Reply.AfterWindow, inputs, captures, extra)
-	for _, path := range slices.Sorted(maps.Keys(c.Reply.Accepted)) {
-		field := "channel.reply.accepted." + path
-		if _, err := parsePath(path); err != nil {
-			fail(field, "%v", err)
-		} else if strings.Contains(path, "[*]") {
-			fail(field, "an answer is about one reply, so it has no [*]")
-		}
-		if c.Reply.Accepted[path] == "" {
-			fail(field, "is empty")
-		}
-	}
+	checkAccepted(fail, "channel.reply.accepted", c.Reply.Accepted, "an answer is about one reply")
 }
 
 // checkSignals reports every problem in channel.signals, each naming its field. Paths follow
