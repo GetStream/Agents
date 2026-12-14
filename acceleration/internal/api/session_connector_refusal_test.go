@@ -77,7 +77,7 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 		{"a fixed binding to a connector that takes only user connections", s.session(s.storedConfig(slack), nil),
 			fixedSlackRefusal("inbox")},
 		{"a fixed binding to a user's connection of a connector that takes only app connections",
-			s.session(s.storedConfig(line), nil), ownerOfConnectionRefusal(user, "sms", "telnyx")},
+			s.session(s.storedConfig(line), nil), ownerOfConnectionRefusal("sms", "telnyx")},
 	}
 
 	for _, refused := range cases {
@@ -324,7 +324,7 @@ func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOp
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", refused.Code)
-	s.Equal(ownerOfConnectionRefusal(user, "sms", "telnyx"), refused.Message)
+	s.Equal(ownerOfConnectionRefusal("sms", "telnyx"), refused.Message)
 	_, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), user)
 	s.NoError(err)
 }
@@ -365,11 +365,11 @@ func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToGitHubStillOpensThe
 	s.Equal(config, value(opened.ConfigId))
 }
 
-// ownerOfConnectionRefusal is the message for a fixed binding named alias whose connection has an
-// owner that connector does not take.
-func ownerOfConnectionRefusal(connection, alias, connector string) string {
-	return `the connection "` + connection + `" of the connector binding "` + alias + `" has an owner that the connector "` +
-		connector + `" does not take: set connection.connection_id to an app connection`
+// ownerOfConnectionRefusal is the message for a fixed binding named alias to a connector that takes
+// only app connections, when the binding's connection is a user's.
+func ownerOfConnectionRefusal(alias, connector string) string {
+	return `the connector with ID "` + connector + `" takes only connections with owner.type "app": ` +
+		`set connection.connection_id of the connector binding "` + alias + `" to an app connection`
 }
 
 // TestASessionOpenReadsTheLatestDefinitionOfABindingOnce catches a second read of the same
@@ -449,7 +449,7 @@ func (s *SessionConnectorsSuite) TestAUsersConnectionInTheSecondFixedBindingOpen
 	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
 
 	s.Equal(http.StatusBadRequest, status)
-	s.Equal(ownerOfConnectionRefusal(user, "sms", "telnyx"), refused.Message)
+	s.Equal(ownerOfConnectionRefusal("sms", "telnyx"), refused.Message)
 }
 
 // TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession is the control: github takes

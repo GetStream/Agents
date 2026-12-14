@@ -28,16 +28,27 @@ const definitionsTable = "connector_definitions"
 // ownerRefusal is the answer to a new connection whose owner type the connector does not take.
 func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-		Message:         `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed + `"`,
-		ExceptionFields: map[string]string{"owner.type": `this connector takes only "` + allowed + `"`}}
+		Message: `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed +
+			`": set owner.type to "` + allowed + `"`,
+		ExceptionFields: map[string]string{"owner.type": `the connector takes only connections with owner.type "` + allowed + `"`}}
 }
 
-// ownerConflict is the answer to a new grant for a connection whose owner type the connector no
-// longer takes.
-func ownerConflict(connection, connector, allowed string) ErrorDetail {
-	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connection with ID "` + connection +
-		`" has an owner.type that the connector with ID "` + connector + `" no longer takes: create a connection with owner.type "` +
-		allowed + `"`}
+// ownerConflict is the answer to a request for a stored connection whose owner type the connector
+// no longer takes.
+func ownerConflict(connector, allowed string) ErrorDetail {
+	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connector with ID "` + connector +
+		`" takes only connections with owner.type "` + allowed + `": delete the connection and create one with owner.type "` + allowed + `"`}
+}
+
+// internalFailure is the answer to a request whose connector cannot be read.
+var internalFailure = ErrorDetail{Type: ErrorTypeInternal, Code: "internal_error", Message: "something went wrong"}
+
+// dropInternalConnectors takes internal_connectors off the test's app, so it no longer sees an
+// internal connector it has connections to.
+func (s *RouterSuite) dropInternalConnectors() {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE apps SET settings = settings - 'internal_connectors' WHERE id = ?", s.app.app.ID)
+	s.Require().NoError(err)
 }
 
 // refused posts body to POST /v1/agents/connections as the client as, and returns the status and
@@ -117,7 +128,7 @@ func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxIsRefused() {
 	status, failure := s.putCredentials(old, s.newToken())
 
 	s.Equal(http.StatusConflict, status)
-	s.Equal(ownerConflict(old.ID, "telnyx", "app"), failure)
+	s.Equal(ownerConflict("telnyx", "app"), failure)
 	s.unchanged(old)
 }
 
@@ -152,7 +163,7 @@ func (s *ConnectionsSuite) TestAGrantImportedForAnAppConnectionToSlackIsRefused(
 	status, failure := s.putCredentials(old, map[string]string{oauth2code.SuppliedAccessToken: "xoxp-" + s.utils.uuid()})
 
 	s.Equal(http.StatusConflict, status)
-	s.Equal(ownerConflict(old.ID, "slack", "user"), failure)
+	s.Equal(ownerConflict("slack", "user"), failure)
 	s.unchanged(old)
 }
 
@@ -224,9 +235,30 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 
 	refusal, ok := errors.AsType[APIError](err)
 	s.Require().True(ok, "%v", err)
-	s.Equal(ownerRefusal("slack_bot", "app"), ErrorDetail{Type: refusal.Type, Code: refusal.Code,
-		Message: refusal.Message, ExceptionFields: refusal.ExceptionFields()})
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+		Message:         `the connector with ID "slack_bot" takes only connections with owner.type "app"`,
+		ExceptionFields: map[string]string{"owner.type": `the connector takes only connections with owner.type "app"`}},
+		ErrorDetail{Type: refusal.Type, Code: refusal.Code, Message: refusal.Message, ExceptionFields: refusal.ExceptionFields()})
 	s.Zero(s.storedConnections())
+	s.Zero(s.attempts())
+}
+
+// A consent on a connection whose internal connector the app no longer sees answers as it did
+// before the owner rule: a 500, and no attempt is stored.
+func (s *AuthorizationsSuite) TestAConsentOnAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.withFakeClient(s.connectorRegistering("customer", "internal: true\n"))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	id := created.ID
+	s.dropInternalConnectors()
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(internalFailure, answered.Error)
 	s.Zero(s.attempts())
 }
 
@@ -247,7 +279,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakes
 	s.Equal(http.StatusConflict, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-	s.Equal(ownerConflict(old.ID, "slack_bot", "app"), answered.Error)
+	s.Equal(ownerConflict("slack_bot", "app"), answered.Error)
 	s.Zero(s.attempts())
 	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
 	s.Require().NoError(err)
@@ -272,7 +304,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAnAppConnectionToSlackIsRefused() {
 	s.Equal(http.StatusConflict, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-	s.Equal(ownerConflict(old.ID, "slack", "user"), answered.Error)
+	s.Equal(ownerConflict("slack", "user"), answered.Error)
 	s.Zero(s.attempts())
 	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
 	s.Require().NoError(err)

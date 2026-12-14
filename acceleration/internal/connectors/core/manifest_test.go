@@ -129,10 +129,11 @@ func (s *ManifestSuite) TestOwnerComplaintRefusesTheBindingWhoseOwnerTheManifest
 	session, sessionOK := app.OwnerComplaint("line", "sms", "session")
 
 	s.False(fixedOK)
-	s.Equal(`the connector "chat" of the connector binding "inbox" takes only user connections: set connection.type to session`, fixed)
+	s.Equal(`the connector with ID "chat" takes only connections with owner.type "user": `+
+		`set connection.type of the connector binding "inbox" to session`, fixed)
 	s.False(sessionOK)
-	s.Equal(`the connector "line" of the connector binding "sms" takes only app connections: `+
-		`set connection.type to fixed and connection.connection_id to an app connection`, session)
+	s.Equal(`the connector with ID "line" takes only connections with owner.type "app": `+
+		`set connection.type of the connector binding "sms" to fixed and connection.connection_id to an app connection`, session)
 	for name, kept := range map[string]struct {
 		manifest  Manifest
 		selection string
