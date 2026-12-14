@@ -25,8 +25,8 @@ func (s *LedgerSuite) validIndexes(opened *ledger.Ledger, names []string) []stri
 	return valid
 }
 
-// TestTwoReplicasStartingAtOnceBothMigrate: an index built concurrently waits for every older
-// snapshot to end, so a replica that waits for the migrate lock must not hold one.
+// TestTwoReplicasStartingAtOnceBothMigrate checks that a replica waiting for the migrate lock holds no
+// snapshot, because CREATE INDEX CONCURRENTLY waits for every older snapshot to end.
 func (s *LedgerSuite) TestTwoReplicasStartingAtOnceBothMigrate() {
 	fresh := usagetest.EmptyDatabase(s.T(), "usage_ledger_replicas")
 	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
@@ -96,6 +96,26 @@ func (s *LedgerSuite) TestAReplicaThatStopsWaitingForTheMigrateLockGivesUp() {
 
 	s.ErrorIs(err, context.DeadlineExceeded)
 	s.ErrorContains(err, "wait for lock")
+}
+
+func (s *LedgerSuite) TestAReplicaTakesTheMigrateLockSoonAfterItIsFree() {
+	held, err := s.ledger.DB().Conn(s.ctx)
+	s.Require().NoError(err)
+	defer held.Close() //nolint:errcheck // a connection the test is done with
+	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
+	s.Require().NoError(err)
+	done := make(chan error, 1)
+	go func() { done <- s.ledger.Migrate(s.ctx) }()
+	time.Sleep(300 * time.Millisecond)
+	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))")
+	s.Require().NoError(err)
+
+	select {
+	case err := <-done:
+		s.NoError(err)
+	case <-time.After(3 * time.Second):
+		s.Fail("the replica did not take the migrate lock within 3 s of its release")
+	}
 }
 
 // atVersionSeven is a migrated database of its own, with one event and one credit in it and
@@ -239,8 +259,8 @@ func usageDay(requests int64, change func(*ledger.UsageDay)) ledger.UsageDay {
 
 func keep[T any](*T) {}
 
-// ingestKeyed records one event, or two for the first, of each key a usage day splits by: every
-// row differs from the one before it in one column only, the last ones first.
+// ingestKeyed records one event for each key a usage day splits by, and two for the first key.
+// Each key differs from the one before it in one column, starting with the last column of the key.
 func (s *LedgerSuite) ingestKeyed() []ledger.UsageDay {
 	s.ingest(
 		usageEvent(keep),
@@ -311,7 +331,7 @@ func (s *LedgerSuite) TestAnEventCountsForItsUTCDayWhateverTheSessionsTimeZone()
 		usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-03").Add(-time.Microsecond) }),
 		usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-03") }),
 	)
-	// UTC+14, where both events are on 2026-11-03.
+	// Pacific/Kiritimati is UTC+14, so both events fall on 2026-11-03 in its local time.
 	kiritimati := s.inZone("Pacific/Kiritimati")
 
 	first, _, err := kiritimati.UsageDays(s.ctx, ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-03"), Limit: 1})
@@ -493,4 +513,28 @@ func (s *LedgerSuite) TestAFailedEventIsARequestToo() {
 	s.ingest(usageEvent(keep), usageEvent(func(e *usage.Event) { e.Success = false }))
 
 	s.Equal([]ledger.UsageDay{usageDay(2, keep)}, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}, 10))
+}
+
+func (s *LedgerSuite) TestFilterAndCursorValuesAreBoundNeverPartOfTheSQL() {
+	s.ingest(usageEvent(keep), usageEvent(func(e *usage.Event) { e.OrganizationID = "o2" }))
+	filter := ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02"), Limit: 10}
+	for _, tier := range []string{"verified' OR '1'='1", "?", "x') OR true --", `\`, "$1"} {
+		filter.OrganizationTier = tier
+		rows, more, err := s.ledger.UsageDays(s.ctx, filter)
+		s.NoError(err, tier)
+		s.Empty(rows, tier)
+		s.False(more, tier)
+	}
+	filter.OrganizationTier = ""
+	for _, org := range []string{"o1') OR (true", "o1' OR '1'='1", "o1?", `o1\`, "o1$1"} {
+		filter.After = &ledger.UsageDayKey{Day: day("2026-11-02"), OrganizationID: org, AppID: "?", Provider: "'", Model: "?", OrganizationTier: "?"}
+		rows, _, err := s.ledger.UsageDays(s.ctx, filter)
+		s.NoError(err, org)
+		s.Equal([]ledger.UsageDay{usageDay(1, func(r *ledger.UsageDay) { r.OrganizationID = "o2" })}, rows, org)
+	}
+	s.addCredit("o1", usage.CreditGrant, 5, day("2026-11-02"))
+	credits, _, err := s.ledger.CreditDays(s.ctx, ledger.CreditDayFilter{From: day("2026-11-02"), To: day("2026-11-02"), Limit: 10,
+		After: &ledger.CreditDayKey{Day: day("2026-11-01"), OrganizationID: "o1", Kind: "x'); DROP TABLE credit_entries; --"}})
+	s.NoError(err)
+	s.Equal([]ledger.CreditDay{creditDay("2026-11-02", "o1", usage.CreditGrant, 5, 1)}, credits)
 }
