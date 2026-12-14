@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/uptrace/bun"
+
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
@@ -52,8 +54,17 @@ const (
 // UsageDays are the usage days the filter picks, in key order, at most its limit; and whether
 // there are more.
 func (l *Ledger) UsageDays(ctx context.Context, filter UsageDayFilter) ([]UsageDay, bool, error) {
-	start, end := dayRange(filter.From, filter.To)
 	var rows []UsageDay
+	if err := l.usageDaysQuery(filter).Scan(ctx, &rows); err != nil {
+		return nil, false, fmt.Errorf("ledger: usage days: %w", err)
+	}
+	more := len(rows) > filter.Limit
+	return rows[:min(len(rows), filter.Limit)], more, nil
+}
+
+// usageDaysQuery is the read of UsageDays, kept apart so a test can ask Postgres for its plan.
+func (l *Ledger) usageDaysQuery(filter UsageDayFilter) *bun.SelectQuery {
+	start, end := dayRange(filter.From, filter.To)
 	// A SUM over no values, such as the charge of free events only, is NULL, and bun reads it as 0.
 	query := l.db.NewSelect().Model((*UsageEvent)(nil)).
 		ColumnExpr(usageDay+" AS day, "+usageDayColumns).
@@ -67,14 +78,12 @@ func (l *Ledger) UsageDays(ctx context.Context, filter UsageDayFilter) ([]UsageD
 		query = query.Where("organization_tier = ?", filter.OrganizationTier)
 	}
 	if after := filter.After; after != nil {
+		// The row comparison cannot narrow the scan, so the days before the cursor's are left out here.
+		query = query.Where("occurred_at >= ?", afterStart(after.Day))
 		query = query.Where("("+usageDayKey+") > (?::date, ?, ?, ?, ?, ?, ?)", after.Day.UTC().Format(time.DateOnly),
 			after.OrganizationID, after.AppID, after.Provider, after.Model, after.BYOK, after.OrganizationTier)
 	}
-	if err := query.GroupExpr(usageDayKey).OrderExpr(usageDayKey).Limit(filter.Limit+1).Scan(ctx, &rows); err != nil {
-		return nil, false, fmt.Errorf("ledger: usage days: %w", err)
-	}
-	more := len(rows) > filter.Limit
-	return rows[:min(len(rows), filter.Limit)], more, nil
+	return query.GroupExpr(usageDayKey).OrderExpr(usageDayKey).Limit(filter.Limit + 1)
 }
 
 // CreditDayKey is what a credit day groups credit entries by. Days are UTC dates, at midnight UTC.
@@ -110,21 +119,33 @@ const (
 // CreditDays are the credit days the filter picks, every kind, in key order, at most its limit;
 // and whether there are more.
 func (l *Ledger) CreditDays(ctx context.Context, filter CreditDayFilter) ([]CreditDay, bool, error) {
-	start, end := dayRange(filter.From, filter.To)
 	var rows []CreditDay
+	if err := l.creditDaysQuery(filter).Scan(ctx, &rows); err != nil {
+		return nil, false, fmt.Errorf("ledger: credit days: %w", err)
+	}
+	more := len(rows) > filter.Limit
+	return rows[:min(len(rows), filter.Limit)], more, nil
+}
+
+// creditDaysQuery is the read of CreditDays, kept apart so a test can ask Postgres for its plan.
+func (l *Ledger) creditDaysQuery(filter CreditDayFilter) *bun.SelectQuery {
+	start, end := dayRange(filter.From, filter.To)
 	query := l.db.NewSelect().Model((*CreditEntry)(nil)).
 		ColumnExpr(creditDay+" AS day, "+creditDayColumns).
 		ColumnExpr("SUM(amount_micros)::bigint AS amount_micros").
 		ColumnExpr("count(*) AS entries").
 		Where("created_at >= ? AND created_at < ?", start, end)
 	if after := filter.After; after != nil {
+		query = query.Where("created_at >= ?", afterStart(after.Day))
 		query = query.Where("("+creditDayKey+") > (?::date, ?, ?)", after.Day.UTC().Format(time.DateOnly), after.OrganizationID, after.Kind)
 	}
-	if err := query.GroupExpr(creditDayKey).OrderExpr(creditDayKey).Limit(filter.Limit+1).Scan(ctx, &rows); err != nil {
-		return nil, false, fmt.Errorf("ledger: credit days: %w", err)
-	}
-	more := len(rows) > filter.Limit
-	return rows[:min(len(rows), filter.Limit)], more, nil
+	return query.GroupExpr(creditDayKey).OrderExpr(creditDayKey).Limit(filter.Limit + 1)
+}
+
+// afterStart is the start of the UTC day of a cursor's day.
+func afterStart(day time.Time) time.Time {
+	start, _ := usage.Window(usage.Daily, day)
+	return start
 }
 
 // dayRange is the instants from the start of the UTC day of from to the end of the UTC day of to.

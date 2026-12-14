@@ -388,3 +388,36 @@ func (s *LedgerSuite) TestACreditCountsForItsUTCDayWhateverTheSessionsTimeZone()
 	s.Equal([]ledger.CreditDay{creditDay("2026-11-03", "o1", usage.CreditGrant, 20, 1)},
 		s.creditDays(kiritimati, ledger.CreditDayFilter{From: day("2026-11-03"), To: day("2026-11-03")}, 1))
 }
+
+func (s *LedgerSuite) TestUsageDaysAfterACursorLookAtNoEventBeforeItsDay() {
+	for _, date := range []string{"2026-11-01", "2026-11-02", "2026-11-03"} {
+		s.ingest(usageEvent(func(e *usage.Event) { e.OccurredAt = day(date) }), usageEvent(func(e *usage.Event) { e.OccurredAt, e.Model = day(date), "m2" }))
+	}
+	filter := ledger.UsageDayFilter{From: day("2026-11-01"), To: day("2026-11-03"), Limit: 10}
+	first, err := s.ledger.UsageDaysRowsRead(s.ctx, filter)
+	s.Require().NoError(err)
+	s.Equal(int64(6), first, "a read from the start looks at the whole range")
+	filter.After = &ledger.UsageDayKey{Day: day("2026-11-02"), OrganizationID: "o1", AppID: "a1", Provider: "openai", Model: "m2", OrganizationTier: "verified"}
+
+	read, err := s.ledger.UsageDaysRowsRead(s.ctx, filter)
+
+	s.Require().NoError(err)
+	s.Equal(int64(4), read, "a page after a day-two cursor looks at days two and three only")
+}
+
+func (s *LedgerSuite) TestCreditDaysAfterACursorLookAtNoEntryBeforeItsDay() {
+	for _, date := range []string{"2026-11-01", "2026-11-02", "2026-11-03"} {
+		s.addCredit("o1", usage.CreditTopUp, 5, day(date))
+		s.addCredit("o1", usage.CreditGrant, 5, day(date))
+	}
+	filter := ledger.CreditDayFilter{From: day("2026-11-01"), To: day("2026-11-03"), Limit: 10}
+	first, err := s.ledger.CreditDaysRowsRead(s.ctx, filter)
+	s.Require().NoError(err)
+	s.Equal(int64(6), first, "a read from the start looks at the whole range")
+	filter.After = &ledger.CreditDayKey{Day: day("2026-11-02"), OrganizationID: "o1", Kind: usage.CreditTopUp}
+
+	read, err := s.ledger.CreditDaysRowsRead(s.ctx, filter)
+
+	s.Require().NoError(err)
+	s.Equal(int64(4), read, "a page after a day-two cursor looks at days two and three only")
+}
