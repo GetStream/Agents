@@ -39,6 +39,17 @@ func ownerConflict(connector, allowed string) ErrorDetail {
 		`" takes only connections with owner.type "` + allowed + `": create a new connection`}
 }
 
+// internalFailure is the answer to a request whose connector cannot be read.
+var internalFailure = ErrorDetail{Type: ErrorTypeInternal, Code: "internal_error", Message: "something went wrong"}
+
+// dropInternalConnectors takes internal_connectors off the test's app, so it no longer sees an
+// internal connector it has connections to.
+func (s *RouterSuite) dropInternalConnectors() {
+	_, err := s.store.GlobalDB().ExecContext(context.Background(),
+		"UPDATE apps SET settings = settings - 'internal_connectors' WHERE id = ?", s.app.app.ID)
+	s.Require().NoError(err)
+}
+
 // refused posts body to POST /v1/agents/connections as the client as, and returns the status and
 // the error.
 func (s *ConnectionsSuite) refused(as *testClient, body map[string]any) (int, ErrorDetail) {

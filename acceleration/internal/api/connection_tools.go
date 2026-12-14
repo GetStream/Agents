@@ -249,9 +249,12 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. " +
 			"A validate does not pin tools again: use POST .../tools/approve. " +
 			"After the approval, or after an OAuth connection connects again, sessions use the changed tools and instructions. " +
-			"If the caller cannot read the connection, the response is a 404. A client device cannot call it.",
+			"If the caller cannot read the connection, the response is a 404. " +
+			ownerNoLongerTakenDoc +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The result of the validate"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusConflict},
 	}, s.validateConnection))
 	route.Get("/agents/connections/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionTools",
@@ -445,6 +448,11 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	// The revision the validate checks: the credential's, or, when none was resolved, the
 	// connection's as read before, so a credential saved since is never shown with this result.
 	revision := connection.Revision
+	// A session and a consent refuse this connection, so a validate refuses it before it renews the
+	// credential.
+	if err := s.ownerStillTaken(ctx, connection); err != nil {
+		return nil, err
+	}
 	// The resolver refuses a connection that is not connected before anything is sent, and
 	// moves one whose renewal the provider refused; either way the row says what to do.
 	credential, err := s.connectorResolver.Resolve(ctx, ref, core.CredentialRequest{})

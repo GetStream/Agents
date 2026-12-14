@@ -60,13 +60,9 @@ func (s *Server) exportConnectionToken(ctx context.Context, request *connectionR
 	if s.connectorResolver == nil || len(s.connectors.Schemes) == 0 {
 		return nil, errTokenExportOff
 	}
-	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-	if err != nil {
+	// A session and a consent refuse this connection, so a token export refuses it too.
+	if err := s.ownerStillTaken(ctx, connection); err != nil {
 		return nil, err
-	}
-	// An exported token would let the backend use a connection that a session and a consent refuse.
-	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
-		return nil, ownerNoLongerTaken(latest)
 	}
 	exporter, ok := s.connectors.Schemes[connection.AuthScheme].(core.Exporter)
 	if !ok {

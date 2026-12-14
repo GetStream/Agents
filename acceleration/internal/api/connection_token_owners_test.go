@@ -14,7 +14,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/apikey"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
@@ -98,7 +100,7 @@ func (s *ConnectionTokenSuite) TestAnExportWhoseConnectorCannotBeReadExportsNoth
 	status, failure := s.refusedExport(id)
 
 	s.Equal(http.StatusInternalServerError, status)
-	s.Equal(ErrorDetail{Type: ErrorTypeInternal, Code: "internal_error", Message: "something went wrong"}, failure)
+	s.Equal(internalFailure, failure)
 	s.Equal(renewals, s.provider.Refreshes(), "the export asked for a renewal")
 	s.Empty(s.exports(id))
 }
@@ -115,6 +117,39 @@ func (s *ConnectionTokenSuite) appConnectionDueForRenewal() (connector, id strin
 			oauth2code.SuppliedExpiresAt: time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), oauth2code.SuppliedScope: "chat:write"}})
 	s.Require().Equal(http.StatusOK, status, string(body))
 	return connector, id
+}
+
+// An export of a connection whose internal connector the app no longer sees answers as it did
+// before the owner rule: a scheme that does not export is still a 403, and one that does is a 500.
+func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+	for scheme, want := range map[string]struct {
+		status int
+		error  ErrorDetail
+	}{
+		bearer.Name: {http.StatusForbidden, ErrorDetail{Type: ErrorTypePermission, Code: errcode.Forbidden,
+			Message: `the token of a connection with the auth scheme "bearer" cannot be exported`}},
+		apikey.Name: {http.StatusInternalServerError, internalFailure},
+	} {
+		s.Run(scheme, func() {
+			s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+			connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+			s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
+				fstest.MapFS{connector + ".yaml": {Data: []byte(s.manifest(connector, scheme) + "internal: true\n")}}))
+			id := s.connection(appOwned(connector))
+			credentials := keyValues()
+			if scheme == bearer.Name {
+				credentials = map[string]any{"expected_revision": 1, "values": map[string]string{bearer.SuppliedToken: "the-token"}}
+			}
+			s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", credentials, nil))
+			s.dropInternalConnectors()
+
+			status, failure := s.refusedExport(id)
+
+			s.Equal(want.status, status)
+			s.Equal(want.error, failure)
+			s.Empty(s.exports(id))
+		})
+	}
 }
 
 // reviseOwners stores revision 2 of the app's own connector, taking scheme and only owner.
