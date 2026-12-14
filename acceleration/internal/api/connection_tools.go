@@ -229,6 +229,7 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"revision of the connector, if that revision accepts the auth_scheme and the inputs of the connection. " +
 			"If the revision of such a connection is broken and the latest revision does not accept the connection, " +
 			"the response is a 400. If the caller cannot read the connection, the response is a 404. " +
+			"If the connector no longer takes the owner.type of the connection, the response is a 409. " +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connected connection"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
