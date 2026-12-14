@@ -1,6 +1,7 @@
 package sensitive
 
 import (
+	"fmt"
 	"io/fs"
 	"strings"
 	"testing"
@@ -127,15 +128,15 @@ func (s *SensitiveSuite) TestAPatternThatOneSourceListsReadOnlyAndAnotherMaySend
 	s.Equal([]string{"lookup"}, unheld)
 }
 
-// Every printable byte but the four path.Match metacharacters is part of a name: Notion and
-// Calendly name their read tools with "-", and a custom connector may use any other byte.
+// Every byte from space (0x20) to 0xFF but the four path.Match metacharacters is part of a name:
+// Notion and Calendly name their read tools with "-", and a custom connector may use any other byte.
 func (s *SensitiveSuite) TestAPatternWithAnyOtherByteIsJudgedAsTheToolItNames() {
-	for c := byte('!'); c <= '~'; c++ {
+	for c := 0x20; c <= 0xFF; c++ {
 		if strings.ContainsRune(`*?[\`, rune(c)) {
 			continue
 		}
-		name := "read" + string(c) + "x"
-		s.Run(name, func() {
+		name := "read" + string([]byte{byte(c)}) + "x"
+		s.Run(fmt.Sprintf("byte_%02X", c), func() {
 			manifest := core.Manifest{ID: "bytes", ToolSources: []core.SourceRule{
 				{Kind: core.SourceKindMCP, ReadOnlyTools: []string{name}}}}
 
