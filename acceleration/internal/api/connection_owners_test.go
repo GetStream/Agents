@@ -8,7 +8,9 @@ import (
 	"errors"
 	"io/fs"
 	"net/http"
+	"strings"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
@@ -243,6 +245,54 @@ func (s *AuthorizationsSuite) TestAConsentOnAnAppConnectionToSlackIsRefused() {
 	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
 	s.Require().NoError(err)
 	s.Equal(store.ConnectionPending, kept.Status)
+}
+
+// A consent begun before its connector stopped taking the connection's owner type stores no
+// grant when the person comes back, and the code is never exchanged.
+func (s *AuthorizationsSuite) TestAConsentBegunBeforeTheConnectorStoppedTakingItsOwnerTypeEndsFailed() {
+	connector, id := s.appConnectionToABuiltInAtFake()
+	alice := s.browser()
+	authorize := alice.handOff(s.start(id))
+	s.builtinAtFake(connector, 2, "owners: [user]\n")
+	exchanged := s.provider.Hits(fakeprovider.PathToken)
+
+	landed := alice.finish(s.consent(authorize)).Header.Get("Location")
+
+	s.Equal(s.landing(id, consentFailed), landed)
+	s.Equal(exchanged, s.provider.Hits(fakeprovider.PathToken))
+	s.assertNothingStored(id)
+}
+
+// The control: the same consent with no change to the connector connects.
+func (s *AuthorizationsSuite) TestAConsentOnABuiltInThatTakesBothOwnersConnectsAnAppConnection() {
+	_, id := s.appConnectionToABuiltInAtFake()
+
+	s.connect(id)
+
+	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(id).Status)
+}
+
+// A consent whose connector cannot be read when the person comes back stores no grant.
+func (s *AuthorizationsSuite) TestAConsentWhoseConnectorCannotBeReadAtTheCallbackEndsFailed() {
+	_, id := s.appConnectionToABuiltInAtFake()
+	alice := s.browser()
+	authorize := alice.handOff(s.start(id))
+	s.failFirstQueries("connector_definitions", 1)
+
+	landed := alice.finish(s.consent(authorize)).Header.Get("Location")
+
+	s.Equal(s.landing(id, consentFailed), landed)
+	s.assertNothingStored(id)
+}
+
+// appConnectionToABuiltInAtFake seeds a built-in at the fake whose manifest leaves owners out, and
+// makes an app connection to it.
+func (s *AuthorizationsSuite) appConnectionToABuiltInAtFake() (connector, id string) {
+	connector = "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.builtinAtFake(connector, 1, "")
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	return connector, created.ID
 }
 
 // attempts counts the consents started for the test's app.

@@ -995,6 +995,19 @@ func (s *Server) completeConsent(ctx context.Context, row store.ConnectorAuthori
 			"connector", sealed.ConnectorID, "error", err)
 		return consentFailed
 	}
+	latest, err := s.store.ConnectorDefinitions.Latest(ctx, row.CustomerID, connection.ConnectorID)
+	if err != nil {
+		s.logger.Error("could not read the connector a consent finished for", "connection", row.ConnectionID,
+			"connector", sealed.ConnectorID, "error", err)
+		return consentFailed
+	}
+	// A consent begun before the connector stopped taking this owner type stores no grant, as begin
+	// would refuse it now.
+	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
+		s.logger.Info("a consent ended for a connection whose owner type the connector no longer takes",
+			"connection", row.ConnectionID, "connector", sealed.ConnectorID)
+		return consentFailed
+	}
 	manifest, err := s.connectionManifest(ctx, connection, sealed.DefinitionRevision)
 	if err != nil {
 		s.logger.Error("could not resolve a connection's manifest for its consent", "connection", row.ConnectionID, "error", err)
