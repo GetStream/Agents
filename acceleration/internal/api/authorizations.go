@@ -446,8 +446,8 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	}
 	// We refuse a consent here, since it would connect a connection whose owner type the connector
 	// no longer takes.
-	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
-		return Authorization{}, ownerNoLongerTaken(latest)
+	if err := ownerStillTaken(ctx, c.store, connection); err != nil {
+		return Authorization{}, err
 	}
 	manifest, err := connectionManifest(ctx, c.store, connection, latest.Revision)
 	if err != nil {

@@ -243,6 +243,25 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 	s.Zero(s.attempts())
 }
 
+// A consent on a connection whose internal connector the app no longer sees answers as it did
+// before the owner rule: a 500, and no attempt is stored.
+func (s *AuthorizationsSuite) TestAConsentOnAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	connector := s.withFakeClient(s.connectorRegistering("customer", "internal: true\n"))
+	var created Connection
+	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
+	id := created.ID
+	s.dropInternalConnectors()
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+id+"/authorizations", nil)
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(internalFailure, answered.Error)
+	s.Zero(s.attempts())
+}
+
 // A user slack_bot connection made before slack_bot took only app connections gets no consent
 // and stays as it was, for its owner to delete. It is pinned to a revision without owners.
 func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakesOnlyAppConnectionsIsRefused() {

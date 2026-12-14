@@ -114,7 +114,7 @@ func (s *Server) proxyConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A session and a consent refuse this connection, so a direct call refuses it too.
-	if err := s.ownerStillTaken(ctx, connection); err != nil {
+	if err := ownerStillTaken(ctx, s.store, connection); err != nil {
 		writeHandError(w, r, err)
 		return
 	}

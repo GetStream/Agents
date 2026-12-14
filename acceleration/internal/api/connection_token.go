@@ -61,7 +61,7 @@ func (s *Server) exportConnectionToken(ctx context.Context, request *connectionR
 		return nil, errTokenExportOff
 	}
 	// A session and a consent refuse this connection, so a token export refuses it too.
-	if err := s.ownerStillTaken(ctx, connection); err != nil {
+	if err := ownerStillTaken(ctx, s.store, connection); err != nil {
 		return nil, err
 	}
 	exporter, ok := s.connectors.Schemes[connection.AuthScheme].(core.Exporter)

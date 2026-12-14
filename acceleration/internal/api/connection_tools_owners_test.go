@@ -91,6 +91,22 @@ func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLon
 	s.Equal("the router cannot validate the connection because of an internal error: try again later", validation.Error)
 }
 
+// A token saved for a connection whose internal connector the app no longer sees answers as it did
+// before the owner rule: a 500, and the saved token stays as it was.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLongerSeesAnswersAsBefore() {
+	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
+	id := s.connectionTo(s.internalConnector())
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.dropInternalConnectors()
+
+	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(2, s.token))
+
+	s.Equal(http.StatusInternalServerError, status, string(payload))
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(internalFailure, answered.Error)
+}
+
 // internalConnector stores a bearer connector of the app's own that only an internal app sees. It
 // is the app's own, so no other test's app lists it.
 func (s *ConnectionToolsSuite) internalConnector() string {

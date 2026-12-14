@@ -284,13 +284,9 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	if sent.ExpectedRevision != connection.Revision {
 		return nil, errStaleRevision
 	}
-	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-	if err != nil {
-		return nil, err
-	}
 	// New credentials would make the connection work again, as a consent would (begin).
-	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
-		return nil, ownerNoLongerTaken(latest)
+	if err := ownerStillTaken(ctx, s.store, connection); err != nil {
+		return nil, err
 	}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {
@@ -307,6 +303,10 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	var manifest core.ResolvedManifest
 	moved := false
 	if savedAgain {
+		latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+		if err != nil {
+			return nil, err
+		}
 		// The latest revision may no longer take the connection's scheme or inputs, which no
 		// write changes after create. A connection on a revision that still works keeps it, as
 		// before AI-1002; one on a broken revision has none it can read.
@@ -450,7 +450,7 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	revision := connection.Revision
 	// A session and a consent refuse this connection, so a validate refuses it before it renews the
 	// credential.
-	if err := s.ownerStillTaken(ctx, connection); err != nil {
+	if err := ownerStillTaken(ctx, s.store, connection); err != nil {
 		return nil, err
 	}
 	// The resolver refuses a connection that is not connected before anything is sent, and

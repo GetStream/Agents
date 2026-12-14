@@ -806,8 +806,8 @@ const ownerNoLongerTakenDoc = "If the connector no longer takes the owner.type o
 
 // ownerStillTaken refuses a connection whose owner type the connector's latest manifest no longer
 // lists, with ownerNoLongerTaken. Its other error is a store failure.
-func (s *Server) ownerStillTaken(ctx context.Context, connection store.ConnectorConnection) error {
-	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+func ownerStillTaken(ctx context.Context, db *store.Store, connection store.ConnectorConnection) error {
+	latest, err := db.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
 	// The app no longer sees the connector, for example an internal one. The caller's own read of
 	// the connector then fails as it did before this check.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
