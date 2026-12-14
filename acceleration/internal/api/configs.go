@@ -1075,7 +1075,8 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 }
 
 // unboundConnectors returns the first binding the app cannot use, with the reason. A fixed binding
-// may not name a user's connection, since every session of the config would then use it. The
+// may not name a user's connection, since every session of the config would then use it. A binding
+// whose owner the connector does not take is refused too, unless stored already holds it. The
 // error is a store failure, noWABA or bindingOwnerRefusal: return it as is. groups are the
 // config's tool groups. cache keeps each definition it reads for a later check of the request.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
