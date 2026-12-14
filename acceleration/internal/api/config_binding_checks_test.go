@@ -540,8 +540,8 @@ func (s *SyncSuite) TestAnUnchangedSyncWhoseConnectorCannotBeReadIsStillUnchange
 }
 
 // TestASyncReadsTheConnectorOfABindingNoMoreThanBefore catches the warnings reading a definition
-// again that the binding checks of the same sync already read. The counts are the reads of a sync before
-// the owner rule, minus the second read of a session binding.
+// again that the binding checks of the same sync already read. A sync reads a connector for the binding
+// check and the sensitive check, and a fixed binding once more in the store write; an unchanged sync reads session bindings only.
 func (s *SyncSuite) TestASyncReadsTheConnectorOfABindingNoMoreThanBefore() {
 	drive := map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{
 		fixedBinding("drive", "google_drive", s.storedConnection("google_drive", "oauth2_code", ""))}}
