@@ -10,11 +10,11 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// botPostTool is slack_bot's post tool under the binding the suite's agent calls slack.
+// botPostTool is the name the model calls the post tool by: the binding is named slack.
 const botPostTool = "slack" + mcp.Separator + "post_message_as_bot"
 
-// The agent that answers on the bot also posts a report to another channel when its binding
-// names the post tool: the session sends it with the bot's token, and nobody is asked first.
+// When its binding names the post tool, the agent can post a report to another channel. The
+// session sends it with the bot's token and asks nobody first.
 func (s *SlackChannelSuite) TestTheBotsAgentPostsToAChannelWithoutApproval() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
 		s.posting(s.postBinding()), nil))
@@ -31,8 +31,8 @@ func (s *SlackChannelSuite) TestTheBotsAgentPostsToAChannelWithoutApproval() {
 	s.True(posts[0].Token == s.botToken, "posted with the bot's token")
 }
 
-// Slack refuses a post in a channel the bot is not in with HTTP 200 and "ok": false. The model
-// reads Slack's reason as the call's error.
+// The test's Slack refuses a post in a channel the bot is not in with "ok": false. The model reads
+// Slack's reason as the call's error.
 func (s *SlackChannelSuite) TestAPostSlackRefusesReachesTheModelAsAnError() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
 		s.posting(s.postBinding()), nil))
@@ -45,8 +45,8 @@ func (s *SlackChannelSuite) TestAPostSlackRefusesReachesTheModelAsAnError() {
 	s.Equal(store.ConnectionConnected, s.status(s.bot), "a refusal that is not the token's leaves the connection")
 }
 
-// Slack refuses a revoked bot token with 200 and invalid_auth. The model reads it as an error and
-// the connection needs a new consent, as when a reply is refused for its token.
+// The test's Slack refuses a revoked bot token with invalid_auth. The model reads an error, and the
+// connection needs a new consent, as when a reply is refused for its token.
 func (s *SlackChannelSuite) TestAPostSlackRefusesForItsTokenMovesTheConnection() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
 		s.posting(s.postBinding()), nil))
@@ -61,8 +61,8 @@ func (s *SlackChannelSuite) TestAPostSlackRefusesForItsTokenMovesTheConnection()
 	s.Empty(s.slack.Posts())
 }
 
-// Slack posts the message and its 200 answer cannot be read: the model reads a result saying the
-// post may have run, never an error it answers by posting again.
+// The test's Slack posts the message, but its answer cannot be read. The model reads a result that
+// says the post may have run, not an error it could answer by posting again.
 func (s *SlackChannelSuite) TestAPostWhoseAnswerCannotBeReadMayHaveRun() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
 		s.posting(s.postBinding()), nil))
@@ -75,8 +75,8 @@ func (s *SlackChannelSuite) TestAPostWhoseAnswerCannotBeReadMayHaveRun() {
 	s.Len(s.slack.Posts(), 1)
 }
 
-// A binding of the bot that names no tools, as every line's does, offers the model no post tool,
-// as on revision 7: the model's call reaches nothing.
+// A binding that names no tools gets no post tool, as every Slack line does today. The model's
+// call to it is refused.
 func (s *SlackChannelSuite) TestTheBotsAgentWithoutThePostToolPostsNothing() {
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
 		s.posting(s.botBindings()[0]), nil))
@@ -88,9 +88,8 @@ func (s *SlackChannelSuite) TestTheBotsAgentWithoutThePostToolPostsNothing() {
 	s.Empty(s.slack.Posts())
 }
 
-// The post tool sends data out, so beside slack, which reads a person's messages, it must wait
-// for a person's approval. slack_bot itself reads nothing private, so it stays beside slack's
-// read tools when the post tool is held.
+// The post tool sends data out, so it must wait for a person's approval when it sits beside slack,
+// which reads a person's messages. The same config saves once the tool is in require_approval.
 func (s *SlackChannelSuite) TestThePostToolBesideSlackMustWaitForApproval() {
 	slack := sessionGranting("slack", "chat", slackReads...)
 
@@ -104,13 +103,13 @@ func (s *SlackChannelSuite) TestThePostToolBesideSlackMustWaitForApproval() {
 		s.posting(approving(s.postBinding(), "post_message_as_bot"), slack), nil))
 }
 
-// posting is the body of the suite's config with the posting model and bindings.
+// posting returns the suite's config body, with the posting model and the given bindings.
 func (s *SlackChannelSuite) posting(bindings ...map[string]any) map[string]any {
 	return map[string]any{"name": s.config.Name, "mode": "text", "llm": "posting/posting-model", "connectors": bindings}
 }
 
-// postBinding is the bot's fixed binding granting the post tool at the digest the connection's
-// validate lists it at.
+// postBinding returns the bot's binding with the post tool granted, at the schema digest that the
+// connection's tool list shows.
 func (s *SlackChannelSuite) postBinding() map[string]any {
 	var validation ConnectionValidation
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/agents/connections/"+s.bot.ConnectionID+"/validate", nil, &validation))
@@ -123,8 +122,8 @@ func (s *SlackChannelSuite) postBinding() map[string]any {
 	return binding
 }
 
-// postRan is the tool_ran frame of a session of the suite's config, whose model posts on its
-// first turn.
+// postRan opens a session on the suite's config, sends one message and returns the tool_ran event.
+// The model posts on its first turn.
 func (s *SlackChannelSuite) postRan() map[string]any {
 	opened := s.client.createSession(CreateSessionRequest{ConfigId: &s.config.ID})
 	events := s.client.opens("/v1/agents/sessions/" + opened.Id + "/events")

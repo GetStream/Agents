@@ -88,12 +88,12 @@ func (*Toolset) Instructions() string {
 	return ""
 }
 
-// Call runs one offered tool: one request, whose answer the model reads as text, with the
-// connection's credential taken out of it. A name this toolset did not offer, or arguments its
-// input schema refuses, never reach the API. An answer that is not a 2xx is a *core.ToolError
-// naming its status, and so is a 2xx without the tool's accepted values, unless that answer's
-// body cannot be read for them: it is a result saying the request may have run. An empty 2xx is
-// its status. A result past core.MaxResultBytes is cut and ends with core.TruncatedMarker.
+// Call runs one offered tool. It makes one request, and the model reads the answer as text, with
+// the connection's credential removed. A name this toolset did not offer, or arguments that its
+// input schema refuses, never reach the API. An answer that is not a 2xx is a *core.ToolError with
+// its status. So is a 2xx without the tool's accepted values, unless its body cannot be read for
+// them: then the result says the request may have run. An empty 2xx returns its status. A result
+// past core.MaxResultBytes is cut and ends with core.TruncatedMarker.
 func (t *Toolset) Call(ctx context.Context, call llm.ToolCall) (core.Result, error) {
 	offered, found := t.targets[call.Name]
 	if !found {

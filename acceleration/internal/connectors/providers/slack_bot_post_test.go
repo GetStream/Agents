@@ -23,15 +23,15 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/llm"
 )
 
-// postTool is the tool slack_bot's binding grants to post as the bot, as the model calls it under
-// the alias slack.
+// postTool is the name of slack_bot's post tool. The model calls it through the binding's name,
+// slack.
 const postTool = "post_message_as_bot"
 
 // botToken is the synthetic bot token the test connection holds.
 const botToken = "xoxb-synthetic-bot-token"
 
-// SlackBotPostSuite runs slack_bot's post tool through the http source and the oauth2_code
-// scheme, against a Slack on loopback that records each request and answers as told.
+// SlackBotPostSuite calls slack_bot's post tool through the http source and the oauth2_code
+// scheme. Its Slack is a local server that records each request and answers as the test sets it.
 type SlackBotPostSuite struct {
 	suite.Suite
 	manifest core.Manifest
@@ -76,8 +76,8 @@ func (s *SlackBotPostSuite) TestThePostToolSendsChatPostMessageWithTheBotToken()
 	s.JSONEq(`{"channel":"C0000CHAN","text":"Weekly report"}`, s.slack.bodies[1])
 }
 
-// Slack refuses a post with HTTP 200 and "ok": false, such as in a channel the bot is not in.
-// The model reads it as a tool error with Slack's reason, not as a message that was posted.
+// The test's Slack answers "ok": false, as for a channel the bot is not in. The model reads a tool
+// error with Slack's reason, not a message that was posted.
 func (s *SlackBotPostSuite) TestAPostSlackRefusesIsAToolErrorWithSlacksReason() {
 	s.slack.answer = `{"ok":false,"error":"not_in_channel"}`
 
@@ -88,9 +88,9 @@ func (s *SlackBotPostSuite) TestAPostSlackRefusesIsAToolErrorWithSlacksReason() 
 	s.Equal(`The API answered 200 OK: {"ok":false,"error":"not_in_channel"}`, refused.Message)
 }
 
-// Slack refuses a token that no longer works with HTTP 200, "ok": false and one of three error
-// names. The scheme reads it as the provider ending the grant, and the connection is told, as it
-// is when a reply is refused. Any other refusal leaves the connection as it is.
+// The test's Slack refuses a token that no longer works with "ok": false and one of three error
+// names. The scheme reads that as the grant ending, and the connection is told, as when a reply is
+// refused. Any other refusal leaves the connection as it is.
 func (s *SlackBotPostSuite) TestAPostSlackRefusesForItsTokenEndsTheGrant() {
 	for _, code := range []string{"invalid_auth", "token_revoked", "account_inactive"} {
 		s.resolver.invalidated = nil
@@ -113,8 +113,8 @@ func (s *SlackBotPostSuite) TestAPostSlackRefusesForItsTokenEndsTheGrant() {
 	}
 }
 
-// A binding gets a tool only when it names it, so an inbound line that binds slack_bot with no
-// tools gets none, as on revision 7.
+// A binding gets a tool only when it names it, so a slack_bot binding with no tools gets none, as
+// before revision 8.
 func (s *SlackBotPostSuite) TestABindingThatNamesNoToolGetsNone() {
 	source, binding := httpsource.New(), s.binding()
 
@@ -128,10 +128,8 @@ func (s *SlackBotPostSuite) TestABindingThatNamesNoToolGetsNone() {
 	s.Equal("slack"+httpsource.Separator+postTool, granted.Tools()[0].Name)
 }
 
-// Revision 8 adds only the tool and a longer description to revision 7: the reply, the events
-// and the scopes stay. chat:write already covers the post, and chat:write.public is not asked
-// for, so the bot posts only where it is a member. A connection on revision 7 reads as outdated,
-// since its sessions read revision 7, which has no tool.
+// Revision 8 only adds the tool and a longer description to revision 7. A connection on revision 7
+// reads as outdated, since its sessions read revision 7, which has no tool.
 func (s *SlackBotPostSuite) TestRevision8OnlyAddsThePostToolToRevision7() {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "slack_bot-revision-7.json"))
 	s.Require().NoError(err)
@@ -148,7 +146,7 @@ func (s *SlackBotPostSuite) TestRevision8OnlyAddsThePostToolToRevision7() {
 	s.Equal(seven, without)
 }
 
-// call runs the post tool with arguments, granted at the digest it has now.
+// call runs the post tool with these arguments. The tool is granted at its current schema digest.
 func (s *SlackBotPostSuite) call(arguments string) (core.Result, error) {
 	source, binding := httpsource.New(), s.binding()
 	set, err := source.Open(s.T().Context(), binding, s.grant(binding))
@@ -157,7 +155,7 @@ func (s *SlackBotPostSuite) call(arguments string) (core.Result, error) {
 	return set.Call(s.T().Context(), llm.ToolCall{Name: "slack" + httpsource.Separator + postTool, Arguments: arguments})
 }
 
-// grant is the post tool at the digest the source lists it at.
+// grant returns the grant for the post tool, at the schema digest that the source lists for it.
 func (s *SlackBotPostSuite) grant(binding core.ResolvedBinding) []core.ToolGrant {
 	specs, err := httpsource.New().Discover(s.T().Context(), binding)
 	s.Require().NoError(err)
@@ -166,8 +164,8 @@ func (s *SlackBotPostSuite) grant(binding core.ResolvedBinding) []core.ToolGrant
 	return []core.ToolGrant{{Name: specs[0].Name, SchemaDigest: specs[0].SchemaDigest}}
 }
 
-// binding is slack_bot bound as slack on a connection holding botToken, with the Web API at the
-// test's Slack.
+// binding returns slack_bot as a binding named slack, on a connection that holds botToken. Its Web
+// API address is the test's Slack.
 func (s *SlackBotPostSuite) binding() core.ResolvedBinding {
 	resolved, err := s.manifest.Resolve(oauth2code.Name, nil, map[string]string{"team_id": "T0000TEAM", "bot_user_id": "U0000BOT"})
 	s.Require().NoError(err)

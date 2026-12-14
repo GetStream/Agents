@@ -31,9 +31,9 @@ type HTTPTool struct {
 	// (SourceRule.SendsOutTool), as a name in an mcp source's read_only_tools does. Only a GET
 	// or HEAD tool may say it.
 	ReadOnly bool `yaml:"read_only,omitempty" json:"read_only,omitempty"`
-	// Accepted is values a 2xx answer's JSON body must have for the call to count as done, as in
-	// channel.reply.accepted, since an API such as Slack's answers a refusal with a 2xx and
-	// {"ok": false}. Empty means every 2xx is done.
+	// Accepted lists values that the JSON body of a 2xx answer must have, as channel.reply.accepted
+	// does. Some APIs, such as Slack's, answer a refusal with a 2xx and {"ok": false}. If Accepted
+	// is empty, every 2xx counts as done.
 	Accepted map[string]string `yaml:"accepted,omitempty" json:"accepted,omitempty"`
 }
 

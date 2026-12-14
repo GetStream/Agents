@@ -84,12 +84,12 @@ func (s *SlackChannelSuite) SetupSuite() {
 		Verifiers:   map[string]core.Verifier{verifier.Name(): verifier},
 	}
 	s.channelProvider = func() string { return strings.TrimPrefix(s.slack.URL, "https://") }
-	// A session's connector tools reach the test's Slack too, as the bridge's replies do.
+	// The session's connector tools call the test's Slack through this client, as the bridge's replies do.
 	s.connectorHTTP = &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, s.channelProvider())
 		},
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the test's own fake provider
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the server is the test's own fake Slack
 	}}
 	s.llmInstances = []routing.ProviderConfig{{Provider: "posting", Model: "posting-model", Languages: []string{"la"}}}
 	s.llmFactories = func(registry *llmrouter.Registry) {

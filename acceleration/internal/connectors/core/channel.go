@@ -323,8 +323,8 @@ func accepts(accepted map[string]string, body []byte) (bool, error) {
 	return true, nil
 }
 
-// checkAccepted reports each path of accepted that is not a lookup path of one value, and each
-// empty value. why says what one answer is about, for the [*] refusal.
+// checkAccepted fails each path in accepted that does not point to one value, and each empty
+// value. why describes one answer and goes into the message for [*].
 func checkAccepted(fail func(field, format string, args ...any), field string, accepted map[string]string, why string) {
 	for _, path := range slices.Sorted(maps.Keys(accepted)) {
 		field := field + "." + path
