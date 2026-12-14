@@ -60,6 +60,7 @@ In the Volt dashboard: **Library › Connectors**. It has two tabs.
    in. **Validate** checks the credential at the provider.
    The connector's `owners` in the catalog lists the owners it takes: `slack` takes only a
    user, and `slack_bot`, `telnyx`, `whatsapp` and `linq` only the app. Another owner is a 400.
+   A consent or new credentials for an older connection with another owner is a 409.
 
 The same with the API (operations in `acceleration/api/openapi.yaml`):
 

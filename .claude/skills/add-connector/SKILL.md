@@ -98,7 +98,7 @@ Start from the closest existing file:
    its `read_only_tools` when others write (`google_drive.yaml`); left out, a tool counts as
    writing.
    Set `owners` when a connection works for only one owner: `[user]` for a token that is one
-   person's (`slack.yaml`), `[app]` for a channel (`telnyx.yaml`). Left out, both are allowed.
+   person's (`slack.yaml`), `[app]` for a channel (`telnyx.yaml`). When it is left out, both are allowed.
    A tool's `needs_scopes` is the scope the consent asks for; when the provider documents a
    broader scope that gives all it gives, list it under `scopes.covered_by`
    (`google_drive.yaml`), so a grant holding the broader one is not told to consent again.
