@@ -389,7 +389,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 			}
 			// Said on every sync, not only the one that wrote them, until they are fixed. A fixed binding
 			// is warned about only by a sync that writes, so a sync that writes nothing reads no connector for it.
-			bindings, err := s.bindingWarnings(ctx, customerID, userBindings(existing.Connectors), latestDefinitions{})
+			bindings, err := s.bindingWarnings(ctx, customerID, userBindings(existing.Connectors), definitionCache{})
 			if err != nil {
 				return nil, err
 			}
@@ -404,7 +404,7 @@ func (s *Server) trySyncAgent(ctx context.Context, request *syncAgentRequest) (*
 	if groups == nil && found {
 		groups = renderedToolGroups(existing.ToolGroups)
 	}
-	latest := latestDefinitions{}
+	latest := definitionCache{}
 	if message, ok, err := s.unboundConnectors(ctx, customerID, body.Connectors, groups, existing.Connectors, latest); err != nil {
 		return nil, err
 	} else if !ok {

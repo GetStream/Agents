@@ -164,7 +164,7 @@ func (s *Server) createAgentConfig(ctx context.Context, request *createAgentConf
 	if err != nil {
 		return nil, err
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools, copied, latestDefinitions{}); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, request.Body.Tools, copied, definitionCache{}); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -301,7 +301,7 @@ func (s *Server) tryUpdateAgentConfig(ctx context.Context, request *updateAgentC
 	if groups == nil {
 		groups = renderedToolGroups(existing.ToolGroups)
 	}
-	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups, existing.Connectors, latestDefinitions{}); err != nil {
+	if message, ok, err := s.unboundConnectors(ctx, customerID, request.Body.Connectors, groups, existing.Connectors, definitionCache{}); err != nil {
 		return nil, err
 	} else if !ok {
 		return nil, invalidRequest(message)
@@ -1083,7 +1083,7 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 // is. groups are the config's tool groups, which say when a binding names one of their functions
 // instead. latest keeps each definition read, for a later check of the same request.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
-	groups *[]ToolGroup, stored []store.ConnectorBinding, latest latestDefinitions) (string, bool, error) {
+	groups *[]ToolGroup, stored []store.ConnectorBinding, latest definitionCache) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
 	}
@@ -1172,12 +1172,13 @@ func userBindings(bindings []store.ConnectorBinding) []store.ConnectorBinding {
 	})
 }
 
-// latestDefinitions are the latest connector definitions one request has read, by connector ID.
-type latestDefinitions map[string]store.ConnectorDefinition
+// definitionCache holds the latest connector definitions one request has read, by connector ID.
+// It reads a definition the first time a check asks for it.
+type definitionCache map[string]store.ConnectorDefinition
 
 // read returns the latest definition of the connector with ID id. It asks definitions only for a
 // connector it has not read yet, so two checks of one request make one read.
-func (l latestDefinitions) read(ctx context.Context, definitions store.Definitions, customerID, id string) (store.ConnectorDefinition, error) {
+func (l definitionCache) read(ctx context.Context, definitions store.Definitions, customerID, id string) (store.ConnectorDefinition, error) {
 	if definition, found := l[id]; found {
 		return definition, nil
 	}
@@ -1204,7 +1205,7 @@ func holdsBinding(stored []store.ConnectorBinding, binding AgentConnectorBinding
 // client its users sign in with (usesOwnClient). It reads only the definitions latest does not
 // hold. err is a store failure.
 func (s *Server) bindingWarnings(ctx context.Context, customerID string, bindings []store.ConnectorBinding,
-	latest latestDefinitions) ([]string, error) {
+	latest definitionCache) ([]string, error) {
 	var warnings []string
 	for _, binding := range bindings {
 		definition, err := latest.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorID)
