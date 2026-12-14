@@ -98,7 +98,8 @@ func (s *SlackSuite) TestRevision12OnlyAddsOwnersToRevision11() {
 	s.Equal(eleven, without)
 }
 
-// Revision 13 only marks slack sensitive, so a connection on revision 10, 11 or 12 stays current.
+// Revision 13 only marks slack sensitive and rewords its description, so a connection on revision
+// 10, 11 or 12 stays current.
 // Defects caught: a change a connection reads slipped into 13, or the mark left off.
 func (s *SlackSuite) TestRevision13OnlyMarksRevision12Sensitive() {
 	s.Require().Equal(13, s.manifest.Revision)
@@ -111,6 +112,9 @@ func (s *SlackSuite) TestRevision13OnlyMarksRevision12Sensitive() {
 
 	without := s.manifest
 	without.Revision, without.Sensitive = 12, false
+	s.Equal("Search the workspace, read messages, send them with a person's approval, and look people up.",
+		without.Description)
+	without.Description = s.stored(12).Description
 	s.Equal(s.stored(12), without)
 }
 
