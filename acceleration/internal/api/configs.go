@@ -3143,7 +3143,9 @@ func (AgentConnectorSelectionType) Schema(registry huma.Registry) *huma.Schema {
 		"The end user selects the connection when the session starts. If the user selects none, the session uses the only "+
 		"connection of the user to the connector. A session that the router opens for an MCP event has "+
 		"no end user. For a WhatsApp or SMS message, the end user is the sender (phone:+E164) or the user that "+
-		"the number is linked to. A new or changed binding to a connector with channel true must be fixed.",
+		"the number is linked to. A new or changed binding is refused when the owners of its connector do not "+
+		"include the owner its type needs: app for fixed, user for session. For example, a binding to a built-in "+
+		"connector with channel true must be fixed, and a binding to slack must be session.",
 		string(AgentConnectorSelectionTypeFixed), string(AgentConnectorSelectionTypeSession))
 }
 
