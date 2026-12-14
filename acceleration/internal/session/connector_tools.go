@@ -392,8 +392,8 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	if err != nil {
 		return "", err
 	}
-	// Only a data import or a direct database write can store a fixed binding to a user connection.
-	// A session binding's connection is the caller's choice, so mayUse leaves a wrong one out.
+	// A stored fixed binding can hold a connection whose owner the connector does not take, such as
+	// an app connection of slack. A session binding uses the caller's own connection, so mayUse checks it.
 	if manifest := latest[binding.ConnectorID].Manifest; binding.Connection.Type == selectionFixed && !manifest.AllowsOwner(connection.OwnerType) {
 		return "", stack.Wrap(connectorSetup(fmt.Errorf("%s: set connection.connection_id of the connector binding %q to an app connection",
 			manifest.OwnerRule(binding.ConnectorID), quote.Value(binding.Name))))
