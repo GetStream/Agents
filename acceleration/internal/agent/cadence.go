@@ -324,7 +324,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 		// updates the utterance to its own numbering.
 		if !newUtterance || !numberedTogether(transcript.Utterance, current.utterance) || current.candidateID == "" {
 			current.utterance = transcript.Utterance
-			current.floor = transcript.Floor
+			current.floor = transcript.Floor && transcript.Final()
 		}
 		current.ended = transcript.Mode == stt.ModeFinal
 		c.marksEnds = c.marksEnds || current.ended
@@ -352,7 +352,7 @@ func (c *cadence) Observe(transcript stt.Transcript) (superseded string, saying 
 	current.confidence = transcript.Confidence
 	current.latencyMs = transcript.ProcessingTimeMs
 	current.utterance = transcript.Utterance
-	current.floor = transcript.Floor
+	current.floor = transcript.Floor && transcript.Final()
 	current.ended = transcript.Mode == stt.ModeFinal
 	c.marksEnds = c.marksEnds || current.ended
 
@@ -505,6 +505,7 @@ func (c *cadence) Hold(ready *candidate) bool {
 			current.timer = nil
 		}
 		ready.Utterance = current.utterance
+		ready.Floor = current.floor
 		current.held = &heldTranscript{
 			candidate:  *ready,
 			carried:    current.carried,
