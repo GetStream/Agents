@@ -1892,6 +1892,7 @@ func (s *ConfigsSuite) TestReplacingOrPatchingInAToolTheConnectorLeavesOutIsRefu
 func (s *ConfigsSuite) TestABindingGrantingOnlyToolsItsConnectorOffersIsStored() {
 	fixed := fixedSlack("analytics", s.connectionTo("metabase", ""))
 	fixed["connector_id"] = "metabase"
+	fixed["tools"] = []map[string]any{{"name": "search", "schema_digest": toolDigest}}
 
 	created := s.createConfig(map[string]any{
 		"name": "support", "connectors": []map[string]any{fixed, sessionMetabase("search")},
@@ -1899,7 +1900,7 @@ func (s *ConfigsSuite) TestABindingGrantingOnlyToolsItsConnectorOffersIsStored()
 
 	got := value(s.read(created.Id).Connectors)
 	s.Require().Len(got, 2)
-	s.Equal([]ConnectorToolGrant{{Name: slackReadTool, SchemaDigest: toolDigest}}, got[0].Tools)
+	s.Equal([]ConnectorToolGrant{{Name: "search", SchemaDigest: toolDigest}}, got[0].Tools)
 	s.Equal([]ConnectorToolGrant{{Name: "search"}}, got[1].Tools)
 }
 
