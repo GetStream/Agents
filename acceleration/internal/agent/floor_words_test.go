@@ -555,13 +555,19 @@ func (s *AgentSuite) TestStaleStoppedOnRulingDoesNotHijackLaterUtterance() {
 		// Utterance 2 (within ruledFor = 5 s): ends with the same word "stop", and its own
 		// pause check hits a transient 500 -> pauseFailedFallback -> endOnWords. ruledFirst.Hear
 		// must ask chorus-asr (freeChecks == 3 -> Ignore) instead of reusing utterance 1's stale
-		// Respond ruling and answering background speech.
+		// Respond ruling. With Ignore, the reply model is only asked as a second opinion carrying
+		// HeardIgnoredNote rather than answering directly as a Respond turn.
 		s.model.reply = []string{"[ignore]"}
-		respondedBefore := countOf[Responded](s.reported())
+		reqsBefore := len(s.model.requests())
 		line.sayPaced(300, true, time.Millisecond)
 		s.transcriberWrites(alice, 2, stt.ModeFinal, "Next bus stop.")
 		line.sayPaced(400, false, time.Millisecond)
 		s.eventually(func() bool { return freeChecks.Load() >= 3 }, "utterance 2 was hijacked by utterance 1's stale Respond ruling instead of asking chorus-asr")
-		s.Equal(respondedBefore, countOf[Responded](s.reported()), "agent answered background speech using utterance 1's stale Respond ruling")
+		s.eventually(func() bool { return len(s.model.requests()) > reqsBefore }, "second-opinion request for ignored utterance 2 never ran")
+		reqs := s.model.requests()
+		told := slices.ContainsFunc(reqs[len(reqs)-1].Input, func(message llm.Message) bool {
+			return strings.Contains(message.Content, harness.HeardIgnoredNote)
+		})
+		s.True(told, "utterance 2 was answered directly as Respond instead of ruled Ignore by chorus-asr")
 	})
 }
