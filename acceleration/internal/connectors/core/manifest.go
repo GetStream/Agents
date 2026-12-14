@@ -138,8 +138,8 @@ type Manifest struct {
 //     sensitive-connector check and a connection's tools read them from the latest revision
 //     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
 //     internal/api/connection_tools.go);
-//   - owners: a new connection, a consent and a credentials put read it from the latest revision
-//     (createConnection, consents and putConnectionCredentials, internal/api);
+//   - owners: a new connection, a consent, a credentials put, a token export and a config save
+//     read it from the latest revision (internal/api), and so does a session open (internal/session);
 //   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
 //     internal/session/sandbox_grants.go);
 //   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
@@ -233,19 +233,25 @@ func (m Manifest) AllowsOwner(owner string) bool {
 	return slices.Contains(m.AllowedOwners(), owner)
 }
 
+// OwnerRule is the clause each refusal of the owner rule starts with, so every caller reads the
+// rule in the same words. It names one owner, since a refused owner leaves only the other.
+func (m Manifest) OwnerRule(connectorID string) string {
+	return fmt.Sprintf("the connector with ID %q takes only connections with owner.type %q",
+		quote.Value(connectorID), m.AllowedOwners()[0])
+}
+
 // OwnerComplaint says why the binding named binding is refused when the manifest does not list
 // the owner its selection needs. A fixed binding needs an app connection, and a session binding
 // needs the session user's own.
 func (m Manifest) OwnerComplaint(connectorID, binding, selection string) (string, bool) {
-	owner, fix := OwnerUser, "set connection.type to fixed and connection.connection_id to an app connection"
+	owner, fix := OwnerUser, "set connection.type of the connector binding %q to fixed and connection.connection_id to an app connection"
 	if selection == "fixed" {
-		owner, fix = OwnerApp, "set connection.type to session"
+		owner, fix = OwnerApp, "set connection.type of the connector binding %q to session"
 	}
 	if m.AllowsOwner(owner) {
 		return "", true
 	}
-	return fmt.Sprintf("the connector %q of the connector binding %q takes only %s connections: %s",
-		quote.Value(connectorID), quote.Value(binding), m.AllowedOwners()[0], fix), false
+	return m.OwnerRule(connectorID) + ": " + fmt.Sprintf(fix, quote.Value(binding)), false
 }
 
 // Setup is a provider's setup page and the steps a person takes there.

@@ -287,7 +287,7 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	}
 	// New credentials would make the connection work again, as a consent would (begin).
 	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
-		return nil, ownerNoLongerTaken(connection, latest)
+		return nil, ownerNoLongerTaken(latest)
 	}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {

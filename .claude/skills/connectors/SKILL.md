@@ -60,7 +60,7 @@ In the Volt dashboard: **Library › Connectors**. It has two tabs.
    in. **Validate** checks the credential at the provider.
    The connector's `owners` in the catalog lists the owners it takes: `slack` takes only a
    user, and `slack_bot`, `telnyx`, `whatsapp` and `linq` only the app. Another owner is a 400.
-   A consent or new credentials for an older connection with another owner is a 409.
+   A consent, new credentials or a token export for an older connection with another owner is a 409.
    A config save and a session open follow `owners` too: a `fixed` binding needs a connector that
    takes the app, and a `session` binding one that takes a user.
 
@@ -344,7 +344,7 @@ Every config write (create, update, patch, sync) follows the connector's `owners
 binding needs a connector that takes the app, and a `session` binding one that takes a user. So a
 session binding to `whatsapp`, `telnyx`, `linq` or `slack_bot`, and a fixed binding to `slack`, are
 refused with a 400 `validation_failed`. A binding the config already stores, with the same name,
-connector and connection, still saves on an unrelated edit, and a sync warns about it. A session
+connector and connection, still saves on an unrelated edit, and a sync that writes the config warns about it. A session
 open refuses such a config, even when the binding is optional. It also refuses a fixed binding
 whose stored connection has an owner the connector does not take. A sync also warns about a session
 binding whose users sign in only with the app's own OAuth client when the app has none

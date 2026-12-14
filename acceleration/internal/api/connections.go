@@ -259,6 +259,7 @@ func (s *Server) registerConnections(route *apirouting.Router) {
 			"An oauth2_code connection must have a grant that was issued to your own OAuth client, and this " +
 			"client must still be the OAuth client of the connector. Otherwise, and for other auth schemes, " +
 			"the response is a 403. If the connection has no credential, the response is a 409. " +
+			ownerNoLongerTakenDoc +
 			"The router records each export in the connector audit as token_export. " +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The access credential"}},
@@ -779,21 +780,22 @@ func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string,
 // ownerNotAllowed refuses a new connection whose owner type the connector's manifest does not list.
 // There are two owner types, so a refused one leaves exactly one that the connector takes.
 func ownerNotAllowed(definition store.ConnectorDefinition) APIError {
-	allowed := definition.Manifest.AllowedOwners()[0]
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: fmt.Sprintf(
-		"the connector with ID %q takes only connections with owner.type %q", definition.ID, allowed)}.
-		WithExceptionFields(map[string]string{"owner.type": fmt.Sprintf("this connector takes only %q", allowed)})
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: definition.Manifest.OwnerRule(definition.ID)}.
+		WithExceptionFields(map[string]string{"owner.type": ownerField(definition.Manifest)})
+}
+
+// ownerField is the exception_fields text of each refusal of the owner rule.
+func ownerField(manifest core.Manifest) string {
+	return fmt.Sprintf("the connector takes only connections with owner.type %q", manifest.AllowedOwners()[0])
 }
 
 // ownerNoLongerTakenDoc is the sentence of each operation that answers ownerNoLongerTaken.
 const ownerNoLongerTakenDoc = "If the connector no longer takes the owner.type of the connection, the response is a 409. "
 
-// ownerNoLongerTaken refuses a new grant for a stored connection whose owner type the connector's
-// latest manifest does not list.
-func ownerNoLongerTaken(connection store.ConnectorConnection, latest store.ConnectorDefinition) APIError {
-	return conflict(fmt.Sprintf(
-		"the connection with ID %q has an owner.type that the connector with ID %q no longer takes: "+
-			"create a connection with owner.type %q", connection.ID, latest.ID, latest.Manifest.AllowedOwners()[0])).
+// ownerNoLongerTaken refuses a new grant or a token export for a stored connection whose owner type
+// the connector's latest manifest does not list.
+func ownerNoLongerTaken(latest store.ConnectorDefinition) APIError {
+	return conflict(latest.Manifest.OwnerRule(latest.ID) + ": create a new connection").
 		Because("the connector no longer takes a connection of this owner type")
 }
 

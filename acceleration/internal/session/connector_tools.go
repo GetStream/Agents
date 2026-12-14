@@ -389,11 +389,12 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	if err != nil {
 		return "", err
 	}
-	// A fixed binding stored before its connector's owners changed can name a user's connection.
+	// No config write stores a fixed binding to a user's connection, so only a config from a data
+	// import or written straight to the database gets here.
 	// A session binding's connection is the caller's choice: mayUse leaves a wrong one out.
-	if binding.Connection.Type == selectionFixed && !latest[binding.ConnectorID].Manifest.AllowsOwner(connection.OwnerType) {
-		return "", stack.Wrap(connectorSetup(fmt.Errorf("the connection %q of the connector binding %q has an owner that the connector %q does not take: "+
-			"set connection.connection_id to an app connection", connection.ID, quote.Value(binding.Name), quote.Value(binding.ConnectorID))))
+	if manifest := latest[binding.ConnectorID].Manifest; binding.Connection.Type == selectionFixed && !manifest.AllowsOwner(connection.OwnerType) {
+		return "", stack.Wrap(connectorSetup(fmt.Errorf("%s: set connection.connection_id of the connector binding %q to an app connection",
+			manifest.OwnerRule(binding.ConnectorID), quote.Value(binding.Name))))
 	}
 	if !mayUse(spec, binding, connection) {
 		return unavailableConnection, nil

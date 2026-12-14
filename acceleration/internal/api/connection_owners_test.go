@@ -29,15 +29,14 @@ const definitionsTable = "connector_definitions"
 func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
 		Message:         `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed + `"`,
-		ExceptionFields: map[string]string{"owner.type": `this connector takes only "` + allowed + `"`}}
+		ExceptionFields: map[string]string{"owner.type": `the connector takes only connections with owner.type "` + allowed + `"`}}
 }
 
 // ownerConflict is the answer to a new grant for a connection whose owner type the connector no
 // longer takes.
-func ownerConflict(connection, connector, allowed string) ErrorDetail {
-	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connection with ID "` + connection +
-		`" has an owner.type that the connector with ID "` + connector + `" no longer takes: create a connection with owner.type "` +
-		allowed + `"`}
+func ownerConflict(connector, allowed string) ErrorDetail {
+	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connector with ID "` + connector +
+		`" takes only connections with owner.type "` + allowed + `": create a new connection`}
 }
 
 // refused posts body to POST /v1/agents/connections as the client as, and returns the status and
@@ -117,7 +116,7 @@ func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxIsRefused() {
 	status, failure := s.putCredentials(old, s.newToken())
 
 	s.Equal(http.StatusConflict, status)
-	s.Equal(ownerConflict(old.ID, "telnyx", "app"), failure)
+	s.Equal(ownerConflict("telnyx", "app"), failure)
 	s.unchanged(old)
 }
 
@@ -152,7 +151,7 @@ func (s *ConnectionsSuite) TestAGrantImportedForAnAppConnectionToSlackIsRefused(
 	status, failure := s.putCredentials(old, map[string]string{oauth2code.SuppliedAccessToken: "xoxp-" + s.utils.uuid()})
 
 	s.Equal(http.StatusConflict, status)
-	s.Equal(ownerConflict(old.ID, "slack", "user"), failure)
+	s.Equal(ownerConflict("slack", "user"), failure)
 	s.unchanged(old)
 }
 
@@ -247,7 +246,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAUserConnectionToAConnectorThatTakes
 	s.Equal(http.StatusConflict, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-	s.Equal(ownerConflict(old.ID, "slack_bot", "app"), answered.Error)
+	s.Equal(ownerConflict("slack_bot", "app"), answered.Error)
 	s.Zero(s.attempts())
 	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
 	s.Require().NoError(err)
@@ -272,7 +271,7 @@ func (s *AuthorizationsSuite) TestAConsentOnAnAppConnectionToSlackIsRefused() {
 	s.Equal(http.StatusConflict, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
-	s.Equal(ownerConflict(old.ID, "slack", "user"), answered.Error)
+	s.Equal(ownerConflict("slack", "user"), answered.Error)
 	s.Zero(s.attempts())
 	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), old.ID)
 	s.Require().NoError(err)
