@@ -56,6 +56,11 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 	appOwned, appsEcho := s.connection(nil, connector)
 	fixed := s.config(s.binding("crm", connector, "fixed", appOwned, appsEcho))
 	sensitive := s.sensitiveConfig()
+	slack := storedFixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", ""))
+	slack.Required = false
+	user := s.storedConnection("telnyx", "bearer", "user-"+s.utils.uuid())
+	line := storedFixedBinding("sms", "telnyx", user)
+	line.Required = false
 	cases := []struct {
 		name    string
 		request CreateSessionRequest
@@ -69,6 +74,10 @@ func (s *SessionConnectorsSuite) TestADeviceRefusedByTheConfigsConnectorBindings
 			`the connector binding "crm" has a fixed connection in the agent config: remove the binding from connector_bindings`},
 		{"a connection for a binding the config does not have", s.session(fixed, map[string]string{"billing": mine}),
 			`the agent config has no connector binding "billing"`},
+		{"a fixed binding to a connector that takes only user connections", s.session(s.storedConfig(slack), nil),
+			fixedSlackRefusal("inbox")},
+		{"a fixed binding to a user's connection of a connector that takes only app connections",
+			s.session(s.storedConfig(line), nil), ownerOfConnectionRefusal(user, "sms", "telnyx")},
 	}
 
 	for _, refused := range cases {
@@ -316,8 +325,7 @@ func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOp
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal("invalid_request", refused.Code)
-	s.Equal(`the connection "`+user+`" of the connector binding "sms" has an owner that the connector "telnyx" `+
-		`does not take: set connection.connection_id to an app connection`, refused.Message)
+	s.Equal(ownerOfConnectionRefusal(user, "sms", "telnyx"), refused.Message)
 	_, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), user)
 	s.NoError(err)
 }
@@ -334,4 +342,130 @@ func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToGitHubStillOpensThe
 	s.client.stopSession(opened.Id)
 
 	s.Equal(config, value(opened.ConfigId))
+}
+
+// ownerOfConnectionRefusal is the message for a fixed binding named alias whose connection has an
+// owner that connector does not take.
+func ownerOfConnectionRefusal(connection, alias, connector string) string {
+	return `the connection "` + connection + `" of the connector binding "` + alias + `" has an owner that the connector "` +
+		connector + `" does not take: set connection.connection_id to an app connection`
+}
+
+// TestASessionOpenReadsTheLatestDefinitionOfABindingOnce catches a second read of the same
+// definition on every session open. The sensitive check and the owner check share one read, so a
+// failed second read of github's definition leaves the session open.
+func (s *SessionConnectorsSuite) TestASessionOpenReadsTheLatestDefinitionOfABindingOnce() {
+	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
+	binding.Required = false
+	config := s.storedConfig(binding)
+	s.failQueriesAfter("id = 'github'", 1, 1)
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
+// TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession catches a session
+// refused for a binding a forced delete left behind. The delete keeps the binding on purpose, and
+// the session opens without it.
+func (s *SessionConnectorsSuite) TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession() {
+	connector := s.connector()
+	appOwned, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", appOwned, echo))
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connections/"+appOwned+"?force=true", nil, nil))
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
+// TestABindingWhoseConnectorAForcedDeleteRemovedStillOpensTheSession catches a session refused
+// because a binding's connector has no definition any more. A forced delete of a custom connector
+// leaves its bindings behind, and the session opens without them.
+func (s *SessionConnectorsSuite) TestABindingWhoseConnectorAForcedDeleteRemovedStillOpensTheSession() {
+	connector := s.connector()
+	appOwned, echo := s.connection(nil, connector)
+	config := s.config(s.binding("crm", connector, "fixed", appOwned, echo))
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
+// TestAFixedBindingToSlackAfterAnotherBindingOpensNoSession catches an owner check that stops at
+// the first binding. The github binding before it is fine.
+func (s *SessionConnectorsSuite) TestAFixedBindingToSlackAfterAnotherBindingOpensNoSession() {
+	github := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
+	github.Required = false
+	slack := storedFixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", ""))
+	slack.Required = false
+	config := s.config()
+	s.storeBindings(config, github, slack)
+
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(fixedSlackRefusal("inbox"), refused.Message)
+}
+
+// TestAUsersConnectionInTheSecondFixedBindingOpensNoSession catches a connection owner check that
+// stops at the first binding. The github binding before it is fine.
+func (s *SessionConnectorsSuite) TestAUsersConnectionInTheSecondFixedBindingOpensNoSession() {
+	github := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
+	github.Required = false
+	user := s.storedConnection("telnyx", "bearer", "user-"+s.utils.uuid())
+	line := storedFixedBinding("sms", "telnyx", user)
+	line.Required = false
+	config := s.config()
+	s.storeBindings(config, github, line)
+
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ownerOfConnectionRefusal(user, "sms", "telnyx"), refused.Message)
+}
+
+// TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession is the control: github takes
+// both owners, so a fixed binding to a user's connection is left out and the session opens, as on
+// the base. It catches a check that refuses every connection the app does not own.
+func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession() {
+	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", "user-"+s.utils.uuid()))
+	binding.Required = false
+	config := s.storedConfig(binding)
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
+// TestAFailedReadOfTheLatestDefinitionRefusesTheSession catches an owner check that fails open:
+// a session that skipped the binding would run with one person's Slack token.
+func (s *SessionConnectorsSuite) TestAFailedReadOfTheLatestDefinitionRefusesTheSession() {
+	binding := storedFixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", ""))
+	binding.Required = false
+	config := s.storedConfig(binding)
+	s.failQueriesAfter("id = 'slack'", 0, 1)
+
+	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusInternalServerError, status)
+}
+
+// TestAFailedReadOfAFixedBindingsConnectionRefusesTheSession catches an owner check that fails
+// open: a session that skipped the binding would not know whose connection it holds.
+func (s *SessionConnectorsSuite) TestAFailedReadOfAFixedBindingsConnectionRefusesTheSession() {
+	user := s.storedConnection("telnyx", "bearer", "user-"+s.utils.uuid())
+	binding := storedFixedBinding("sms", "telnyx", user)
+	binding.Required = false
+	config := s.storedConfig(binding)
+	s.failQueriesAfter("id = '"+user+"'", 0, 1)
+
+	status, _ := s.serverClient.actingFor(s.client).call(http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusInternalServerError, status)
 }
