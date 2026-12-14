@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
@@ -80,7 +81,7 @@ func (s *ConnectionToolsSuite) TestAValidateWhoseOwnerCheckCannotReadTheConnecto
 // before the owner rule: the credential cannot be read, so the validate failed.
 func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLongerSeesFailsAsBefore() {
 	s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-	id := s.connectionTo(s.builtin(bearer.Name, 1, "internal: true\n"))
+	id := s.connectionTo(s.internalConnector())
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.dropInternalConnectors()
 
@@ -88,6 +89,17 @@ func (s *ConnectionToolsSuite) TestAValidateOfAConnectionToAConnectorTheAppNoLon
 
 	s.Equal(validationFailed, string(validation.Status))
 	s.Equal("the router cannot validate the connection because of an internal error: try again later", validation.Error)
+}
+
+// internalConnector stores a bearer connector of the app's own that only an internal app sees. It
+// is the app's own, so no other test's app lists it.
+func (s *ConnectionToolsSuite) internalConnector() string {
+	id := "custom_tools" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	manifest, err := core.ParseManifest([]byte(s.manifest(id, 1, bearer.Name, "") + "internal: true\n"))
+	s.Require().NoError(err)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+	s.Require().NoError(err)
+	return id
 }
 
 // reviseOwners stores revision 2 of the app's own connector, a bearer one with no more tools,

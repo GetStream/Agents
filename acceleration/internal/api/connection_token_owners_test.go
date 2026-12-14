@@ -132,9 +132,12 @@ func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLong
 	} {
 		s.Run(scheme, func() {
 			s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-			connector := "fake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-			s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(),
-				fstest.MapFS{connector + ".yaml": {Data: []byte(s.manifest(connector, scheme) + "internal: true\n")}}))
+			// The app's own connector, so no other test's app lists it.
+			connector := "custom_export" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+			manifest, err := core.ParseManifest([]byte(s.manifest(connector, scheme) + "internal: true\n"))
+			s.Require().NoError(err)
+			_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), manifest)
+			s.Require().NoError(err)
 			id := s.connection(appOwned(connector))
 			credentials := keyValues()
 			if scheme == bearer.Name {
