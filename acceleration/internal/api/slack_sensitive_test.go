@@ -4,6 +4,8 @@ package api
 
 import (
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/sandbox"
@@ -122,4 +124,122 @@ func (s *ChildAgentsSuite) TestASessionOfAConfigStoredWithSlackBesideANetworkedS
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Contains(failure, slackNetworkRefusal)
+}
+
+// A folder sync sends the tools: list of an agent.yaml as tool_patterns. A pattern with no
+// wildcard names one tool, so each caller of the rule judges it as that tool granted by name.
+var (
+	slackReadPatterns  = []string{"slack_read_channel", "slack_search_public"}
+	slackWritePatterns = []string{"slack_read_channel", "slack_send_message"}
+)
+
+// slackTools is the slack binding "chat" granting patterns as tool_patterns.
+func slackTools(patterns ...string) map[string]any {
+	binding := sessionGranting("slack", "chat")
+	binding["tool_patterns"] = patterns
+	return binding
+}
+
+// slackSendsOut is the 400 for a config whose slack binding "chat" grants unheld, which may send data out.
+func slackSendsOut(unheld string) string {
+	return `connector binding "chat" binds "slack", whose tools read private data, and connector binding "chat" ` +
+		`can send data out with no person's approval: take them out of this config, or add to each binding's ` +
+		`require_approval its tools that do not only read: "chat" ` + unheld
+}
+
+func (s *ConfigsSuite) TestSlackToolPatternsThatNameReadToolsAreAcceptedAndOneThatNamesAWriteToolIsRefused() {
+	created := s.createConfig(map[string]any{"name": "assistant", "connectors": []map[string]any{slackTools(slackReadPatterns...)}})
+	s.Equal(slackReadPatterns, *value(created.Connectors)[0].ToolPatterns)
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "writer", "connectors": []map[string]any{slackTools(slackWritePatterns...)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(slackSendsOut("slack_send_message"), failure)
+}
+
+// Control: the base 91d234f6e answered the same.
+func (s *ConfigsSuite) TestSlackWildcardPatternOfReadToolsIsRefusedAsBefore() {
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
+		map[string]any{"name": "assistant", "connectors": []map[string]any{slackTools("slack_read_*")}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(slackSendsOut("slack_read_*"), failure)
+}
+
+func (s *ConfigsSuite) TestSlackToolPatternsInAPatchAreJudgedAsTheToolsTheyName() {
+	created := s.createConfig(map[string]any{"name": "assistant"})
+
+	status, failure := s.serverClient.failure(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{slackTools(slackWritePatterns...)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(slackSendsOut("slack_send_message"), failure)
+	var patched AgentConfig
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPatch, "/v1/agents/configs/"+created.Id,
+		map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}}, &patched))
+	s.Equal(slackReadPatterns, *value(patched.Connectors)[0].ToolPatterns)
+}
+
+func (s *SyncSuite) TestASyncedSlackBindingIsJudgedAsTheToolsItsPatternsName() {
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sync", map[string]any{
+		"name": "assistant", "hash": "v1", "connectors": []map[string]any{slackTools(slackWritePatterns...)}})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(slackSendsOut("slack_send_message"), failure)
+	s.Empty(s.configsNamed("assistant"))
+	synced := s.sync(map[string]any{"name": "assistant", "hash": "v2", "connectors": []map[string]any{slackTools(slackReadPatterns...)}})
+	s.Equal(slackReadPatterns, *value(synced.Config.Connectors)[0].ToolPatterns)
+}
+
+// A config stored before the rule judged patterns this way is weighed again when a session opens.
+func (s *ChildAgentsSuite) TestASessionOfASlackConfigIsJudgedAsTheToolsItsPatternsName() {
+	agent := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}})
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &agent.Id})
+	s.Equal(http.StatusCreated, status, string(payload))
+	s.change(agent.Id, func(config *store.AgentConfig) {
+		config.Connectors[0].ToolPatterns = new(slices.Clone(slackWritePatterns))
+	})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/sessions", CreateSessionRequest{ConfigId: &agent.Id})
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(slackSendsOut("slack_send_message"), failure)
+}
+
+// github.yaml lists get_me in read_only_tools and not create_issue.
+func (s *ChildAgentsSuite) TestADelegationBesideSlackIsJudgedAsTheToolsThePatternsName() {
+	parent := s.agentWith("fanning/fanning-model", map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}})
+	reader := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{patterned("code", "get_me")}})
+	s.delegate(parent, map[string]AgentConfig{"ask_a": reader})
+
+	run := s.run(CreateRunRequest{ConfigId: parent.Id, Input: "review this"})
+
+	s.Empty(s.refusals(parent))
+	s.Equal(len(fanned), strings.Count(run.FinalText, "tool: be brief"), run.FinalText)
+	writer := s.agentWith("echo/echo-model", map[string]any{"connectors": []map[string]any{patterned("code", "create_issue")}})
+	s.delegate(parent, map[string]AgentConfig{"ask_a": writer})
+
+	s.refusedAll(s.run(CreateRunRequest{ConfigId: parent.Id, Input: "review this"}))
+	s.Contains(s.refusals(parent), strconv.Quote(parent.Name)+`'s connector binding "chat" binds "slack", whose tools `+
+		`read private data, and connector binding "code" of the agent `+strconv.Quote(writer.Name)+` can send data out `+
+		`with no person's approval, and a parent and its child agents pass on to each other what they read: take them `+
+		`out of these agents, or add to each binding's require_approval its tools that do not only read: the agent `+
+		strconv.Quote(writer.Name)+`'s "code" create_issue`)
+}
+
+// An import writes only into an app with no agent config, so the refused row goes first.
+func (s *DataMoveSuite) TestAnImportedSlackBindingIsJudgedAsTheToolsItsPatternsName() {
+	template := s.agentTemplate()
+	s.useApp(s.data.createApp())
+	writes, writesID := s.importedAgent(template, map[string]any{"connectors": []map[string]any{slackTools(slackWritePatterns...)}})
+	reads, readsID := s.importedAgent(template, map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}})
+
+	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{writes}))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(`the agent config with ID "`+writesID+`" cannot be imported: `+slackSendsOut("slack_send_message"), failure)
+	s.False(s.holds(writesID))
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/data/import", ndjson([]dataLine{reads}), nil))
+	s.True(s.holds(readsID))
 }
