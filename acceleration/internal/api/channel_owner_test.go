@@ -119,21 +119,16 @@ func (s *SlackChannelSuite) TestASessionBindingOfTheBotIsNotRefusedAsTakingTheCo
 
 // TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMessages: slack's channel block reads
 // signals only (slack.yaml: «Nobody writes to this connector»), so its connection answers no
-// message, and any number of configs may bind it, as on base.
+// message, and any number of configs may bind it, as on base. The API now refuses a fixed
+// binding to slack, so both configs store it as an older router did.
 func (s *SlackChannelSuite) TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMessages() {
-	// The app made this connection before slack took only user connections.
-	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.T().Context(), "slack")
-	s.Require().NoError(err)
-	created := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: "slack", DefinitionRevision: latest.Revision,
-		OwnerType: store.OwnerApp, AuthScheme: oauth2code.Name}
-	s.Require().NoError(s.store.ConnectorConnections.Insert(s.T().Context(), s.connectors, &created))
+	slack := s.storedConnection("slack", oauth2code.Name, "")
 	for range 2 {
-		body := map[string]any{"name": "slack-tools-" + s.utils.uuid(), "mode": "text", "connectors": []map[string]any{{
-			"name": "slack", "connector_id": "slack", "tools": []map[string]any{}, "tool_patterns": []string{"*"},
-			"connection": map[string]any{"type": "fixed", "connection_id": created.ID},
-		}}}
-		status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/configs", body)
-		s.Equal(http.StatusCreated, status, string(payload))
+		var created AgentConfig
+		s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/configs",
+			map[string]any{"name": "slack-tools-" + s.utils.uuid(), "mode": "text"}, &created))
+
+		s.storeBindings(created.Id, storedFixedBinding("slack", "slack", slack))
 	}
 }
 
