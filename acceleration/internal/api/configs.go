@@ -1074,8 +1074,8 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 	return "grant a function of an SDK or a worker in a tool group under tools"
 }
 
-// unboundConnectors returns the first binding the app cannot use, with the reason. Its error is a
-// store failure, noWABA or bindingOwnerRefusal, and callers return it as is.
+// unboundConnectors returns the first binding the app cannot use (a connector it cannot see, a fixed connection that is not
+// its live one), with the reason. Its error is a store failure, noWABA, or bindingOwnerRefusal unless stored holds the binding.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
 	groups *[]ToolGroup, stored []store.ConnectorBinding, cache definitionCache) (string, bool, error) {
 	if bindings == nil {
