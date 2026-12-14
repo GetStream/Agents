@@ -208,6 +208,10 @@ type credentialed struct {
 //
 // A 401 or 403 of a request whose context is Unjudged's is the answer as it is: it is not
 // classified, renewed past or told to the Resolver.
+//
+// A 2xx of a request whose context is JudgeAnswer's is classified too. If the scheme says
+// invalid_grant, the Resolver is told with the credential that was sent, and the request is
+// not renewed or sent again. Any other outcome leaves the 2xx as the answer.
 func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) {
 	c.used.Store(c.now().UnixNano())
 	exchange := exchangeOf(request.Context())
@@ -316,10 +320,10 @@ func unjudged(ctx context.Context) bool {
 // judgedKey marks the context of a request whose 2xx answer may refuse the credential (JudgeAnswer).
 type judgedKey struct{}
 
-// JudgeAnswer is ctx for a request to an API that refuses a credential in a 2xx answer, as Slack
-// does with 200 and "ok": false, "error": "invalid_auth". The scheme reads the answer as it reads
-// a 401, and the Resolver is told when it is InvalidGrant. Only for a request that asks, since
-// the answer is read before the caller gets it.
+// JudgeAnswer is ctx for a request to an API that can refuse a credential with a 2xx answer, as
+// Slack does with 200 and "ok": false, "error": "invalid_auth". The scheme reads that answer as it
+// reads a 401, and if it says invalid_grant the Resolver is told. Only a request that asks is read,
+// because the transport reads the answer before the caller does.
 func JudgeAnswer(ctx context.Context) context.Context {
 	return context.WithValue(ctx, judgedKey{}, true)
 }
