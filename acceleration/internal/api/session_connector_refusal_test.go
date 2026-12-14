@@ -381,6 +381,24 @@ func (s *SessionConnectorsSuite) TestASessionOpenReadsTheLatestDefinitionOfABind
 	s.Equal(config, value(opened.ConfigId))
 }
 
+// TestAConfigThatBindsOneConnectorTwiceReadsItsDefinitionOnce: a config that binds one connector
+// under two aliases reads its definition once, so a failed second read leaves the session open.
+func (s *SessionConnectorsSuite) TestAConfigThatBindsOneConnectorTwiceReadsItsDefinitionOnce() {
+	connection := s.storedConnection("github", "oauth2_code", "")
+	first := storedFixedBinding("code", "github", connection)
+	first.Required = false
+	second := storedFixedBinding("code2", "github", connection)
+	second.Required = false
+	config := s.config()
+	s.storeBindings(config, first, second)
+	s.failQueriesAfter("id = 'github'", 1, 1)
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
+
 // TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession: a forced delete keeps the
 // binding on purpose, so the session opens without it.
 func (s *SessionConnectorsSuite) TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession() {
