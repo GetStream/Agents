@@ -1,6 +1,7 @@
 ![StreamAgents](assets/stream_agents.png)
 
 Stream Agents is a Go backend for building text, voice and video agents.
+It has backend SDKs for Python, Node, Go, Ruby, PHP, .NET and Rust.
 You can build AI/agentic apps like Muse, Decagon and Harvey in a day.
 Built for speed & sovereign AI.
 
