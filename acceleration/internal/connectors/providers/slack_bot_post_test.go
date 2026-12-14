@@ -90,7 +90,8 @@ func (s *SlackBotPostSuite) TestAPostSlackRefusesIsAToolErrorWithSlacksReason() 
 
 // The test's Slack refuses a token that no longer works with "ok": false and one of three error
 // names. The scheme reads that as the grant ending, and the connection is told, as when a reply is
-// refused. Any other refusal leaves the connection as it is.
+// refused. Any other refusal leaves the connection as it is, including Slack's own failures
+// (internal_error, fatal_error), which the scheme cannot tell from a working token.
 func (s *SlackBotPostSuite) TestAPostSlackRefusesForItsTokenEndsTheGrant() {
 	for _, code := range []string{"invalid_auth", "token_revoked", "account_inactive"} {
 		s.resolver.invalidated = nil
@@ -103,7 +104,7 @@ func (s *SlackBotPostSuite) TestAPostSlackRefusesForItsTokenEndsTheGrant() {
 		s.Contains(refused.Message, code)
 		s.Equal([]core.Outcome{{Kind: core.OutcomeInvalidGrant}}, s.resolver.invalidated, code)
 	}
-	for _, answer := range []string{`{"ok":false,"error":"not_in_channel"}`, `{"ok":true,"ts":"1759740000.000200"}`} {
+	for _, answer := range []string{`{"ok":false,"error":"not_in_channel"}`, `{"ok":false,"error":"internal_error"}`, `{"ok":false,"error":"fatal_error"}`, `{"ok":true,"ts":"1759740000.000200"}`} {
 		s.resolver.invalidated = nil
 		s.slack.answer = answer
 
