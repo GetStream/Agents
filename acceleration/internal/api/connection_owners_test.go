@@ -236,8 +236,7 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 	refusal, ok := errors.AsType[APIError](err)
 	s.Require().True(ok, "%v", err)
 	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-		Message: `the connector with ID "slack_bot" takes only connections with owner.type "app": ` +
-			`delete the connection and create one with owner.type "app"`,
+		Message:         `the connector with ID "slack_bot" takes only connections with owner.type "app"`,
 		ExceptionFields: map[string]string{"owner.type": `the connector takes only connections with owner.type "app"`}},
 		ErrorDetail{Type: refusal.Type, Code: refusal.Code, Message: refusal.Message, ExceptionFields: refusal.ExceptionFields()})
 	s.Zero(s.storedConnections())
