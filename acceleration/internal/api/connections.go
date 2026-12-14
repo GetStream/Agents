@@ -785,6 +785,15 @@ func ownerNotAllowed(definition store.ConnectorDefinition) APIError {
 		WithExceptionFields(map[string]string{"owner.type": fmt.Sprintf("this connector takes only %q", allowed)})
 }
 
+// ownerNoLongerTaken refuses a new grant for a stored connection whose owner type the connector's
+// latest manifest does not list.
+func ownerNoLongerTaken(connection store.ConnectorConnection, latest store.ConnectorDefinition) APIError {
+	return conflict(fmt.Sprintf(
+		"the connection with ID %q has an owner.type that the connector with ID %q no longer takes: "+
+			"create a connection with owner.type %q", connection.ID, latest.ID, latest.Manifest.AllowedOwners()[0])).
+		Because("the connector no longer takes a connection of this owner type")
+}
+
 // actingUser is the user a server-side caller acts for, and empty for anyone else. A device
 // never reaches these operations, which are server-side only; the check is kept so the
 // owner rule does not lean on that alone.

@@ -10,6 +10,7 @@ import (
 	"net/http"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/providers"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/session"
@@ -100,6 +101,81 @@ func (s *ConnectionsSuite) TestAConnectorWithoutOwnersTakesBothOwners() {
 	s.Equal(ConnectionOwner{Type: store.OwnerApp}, app.Owner)
 	s.Equal(ConnectionOwner{Type: store.OwnerUser, UserID: s.client.userID}, user.Owner)
 	s.Equal(2, s.storedConnections())
+}
+
+// A user telnyx connection made before telnyx took only app connections gets no new token, since
+// it would connect a line that never gets a message.
+func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxIsRefused() {
+	old := s.connectionMadeBefore("telnyx", 2, store.OwnerUser, bearer.Name)
+
+	status, failure := s.putCredentials(old, map[string]string{bearer.SuppliedToken: "tok-" + s.utils.uuid()})
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal(ownerConflict(old.ID, "telnyx", "app"), failure)
+	s.unchanged(old)
+}
+
+// An imported grant on an app slack connection is refused, as a consent on it is.
+func (s *ConnectionsSuite) TestAGrantImportedForAnAppConnectionToSlackIsRefused() {
+	old := s.connectionMadeBefore("slack", 10, store.OwnerApp, oauth2code.Name)
+
+	status, failure := s.putCredentials(old, map[string]string{oauth2code.SuppliedAccessToken: "xoxp-" + s.utils.uuid()})
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal(ownerConflict(old.ID, "slack", "user"), failure)
+	s.unchanged(old)
+}
+
+// A token put whose connector cannot be read stores nothing and says only that something went wrong.
+func (s *ConnectionsSuite) TestATokenPutWhoseConnectorCannotBeReadStoresNothing() {
+	old := s.connectionMadeBefore("telnyx", 2, store.OwnerApp, bearer.Name)
+	s.failFirstQueries("connector_definitions", 1)
+
+	status, failure := s.putCredentials(old, map[string]string{bearer.SuppliedToken: "tok-" + s.utils.uuid()})
+
+	s.Equal(http.StatusInternalServerError, status)
+	s.Equal("internal_error", failure.Code)
+	s.unchanged(old)
+}
+
+// connectionMadeBefore stores a connection to the built-in connector pinned to revision, a copy of
+// the shipped file without its owners line, as a connection made before the rule is.
+func (s *ConnectionsSuite) connectionMadeBefore(connector string, revision int, owner, scheme string) store.ConnectorConnection {
+	shipped, err := fs.ReadFile(providers.FS, connector+".yaml")
+	s.Require().NoError(err)
+	seedSlackAs(s.T(), s.store, withoutOwners(s.T(), string(shipped)), connector, revision, "")
+	old := store.ConnectorConnection{CustomerID: s.customerID(), ConnectorID: connector, DefinitionRevision: revision,
+		OwnerType: owner, AuthScheme: scheme}
+	if owner == store.OwnerUser {
+		old.OwnerID = s.client.userID
+	}
+	if connector == "telnyx" {
+		old.Inputs = map[string]string{"phone_number": "+12025550100"}
+	}
+	s.Require().NoError(s.store.ConnectorConnections.Insert(context.Background(), s.connectors, &old))
+	return old
+}
+
+// putCredentials puts values as the credentials of connection, as the backend acting for its owner.
+func (s *ConnectionsSuite) putCredentials(connection store.ConnectorConnection, values map[string]string) (int, ErrorDetail) {
+	as := s.serverClient
+	if connection.OwnerType == store.OwnerUser {
+		as = as.actingFor(s.client)
+	}
+	status, payload := as.call(http.MethodPut, "/v1/agents/connections/"+connection.ID+"/credentials",
+		map[string]any{"expected_revision": connection.Revision, "values": values})
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	return status, answered.Error
+}
+
+// unchanged checks that connection is still pending, with no credentials, on the revision it had.
+func (s *ConnectionsSuite) unchanged(connection store.ConnectorConnection) {
+	kept, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), connection.ID)
+	s.Require().NoError(err)
+	s.Equal(store.ConnectionPending, kept.Status)
+	s.Empty(kept.CredentialsSealed)
+	s.Equal(connection.DefinitionRevision, kept.DefinitionRevision)
 }
 
 // A consent from the chat makes a user connection, so for slack_bot, which takes only app
