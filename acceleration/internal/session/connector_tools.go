@@ -189,6 +189,11 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 	} else if !ok {
 		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New(message)))
 	}
+	if message, ok, err := m.ownerComplaint(ctx, *spec); err != nil {
+		return nil, nil, nil, err
+	} else if !ok {
+		return nil, nil, nil, stack.Wrap(connectorSetup(errors.New(message)))
+	}
 	d := &dispatcher{store: m.options.Store, spec: *spec, routes: map[string]route{}, invocations: m.invocations,
 		limiter: m.options.Connectors.Limiter, slots: &m.slots, logger: m.logger,
 		approvals: approvals{wait: m.options.Connectors.ApprovalWait, poll: m.options.Connectors.LoginPoll,
@@ -234,6 +239,40 @@ func (m *Manager) attachConnectors(ctx context.Context, spec *Spec) (*dispatcher
 		}
 	}
 	return d, d.tools, unavailable, nil
+}
+
+// ownerComplaint names a binding that uses a connection of an owner its connector does not take
+// now. A config or a connection stored before the connector's owners changed can still hold one,
+// and the session is refused even for an optional binding, since only a fix of the config helps.
+func (m *Manager) ownerComplaint(ctx context.Context, spec Spec) (string, bool, error) {
+	for _, binding := range spec.ConnectorBindings {
+		latest, err := m.options.Store.ConnectorDefinitions.Latest(ctx, spec.CustomerID, binding.ConnectorID)
+		if errors.Is(err, store.ErrNoConnectorDefinition) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if message, ok := latest.Manifest.OwnerComplaint(binding.ConnectorID, binding.Name, binding.Connection.Type); !ok {
+			return message, false, nil
+		}
+		if binding.Connection.Type != selectionFixed {
+			continue
+		}
+		connection, err := m.options.Store.ConnectorConnections.Get(ctx, spec.CustomerID, binding.Connection.ConnectionID)
+		if errors.Is(err, store.ErrNoConnectorConnection) {
+			continue
+		}
+		if err != nil {
+			return "", false, err
+		}
+		if !latest.Manifest.AllowsOwner(connection.OwnerType) {
+			return fmt.Sprintf("the connection %q of the connector binding %q has an owner that the connector %q does not take: "+
+				"set connection.connection_id to an app connection", connection.ID, quote.Value(binding.Name),
+				quote.Value(binding.ConnectorID)), false, nil
+		}
+	}
+	return "", true, nil
 }
 
 // impliedSelection is the connection a session binding the session named none for uses: the

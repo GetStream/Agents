@@ -262,3 +262,76 @@ func (s *SessionConnectorsSuite) TestAToolNameClashIsHiddenFromADeviceOnlyWhenTh
 		})
 	}
 }
+
+// storedConfig is a config of the suite's app whose only binding is binding, stored past the
+// config writes' check, as a router stored one before the connector listed its owners.
+func (s *SessionConnectorsSuite) storedConfig(binding store.ConnectorBinding) string {
+	config := s.config()
+	s.storeBindings(config, binding)
+	return config
+}
+
+// TestAnOptionalFixedBindingToSlackOpensNoSession catches one person's Slack token shared with
+// every session of a config stored before slack took only user connections. The app's slack
+// connection, stored as such a router stored it, refuses the session though its binding is
+// optional, and the connection is kept.
+func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToSlackOpensNoSession() {
+	slack := s.storedConnection("slack", "oauth2_code", "")
+	binding := storedFixedBinding("inbox", "slack", slack)
+	binding.Required = false
+	config := s.storedConfig(binding)
+
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", refused.Code)
+	s.Equal(fixedSlackRefusal("inbox"), refused.Message)
+	kept, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), slack)
+	s.Require().NoError(err)
+	s.Equal(store.OwnerApp, kept.OwnerType)
+}
+
+// TestAnOptionalSessionBindingToAChannelOpensNoSession catches the other direction: telnyx takes
+// only app connections, so a session binding to it stored before that rule refuses the session.
+func (s *SessionConnectorsSuite) TestAnOptionalSessionBindingToAChannelOpensNoSession() {
+	config := s.storedConfig(storedSessionBinding("sms", "telnyx"))
+
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", refused.Code)
+	s.Equal(userChannelRefusal("sms", "telnyx"), refused.Message)
+}
+
+// TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession catches a fixed binding read only
+// by its type: its stored connection is a user's, which telnyx no longer takes, so the session is
+// refused though the binding is optional, and the connection is kept.
+func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession() {
+	user := s.storedConnection("telnyx", "bearer", "user-"+s.utils.uuid())
+	binding := storedFixedBinding("sms", "telnyx", user)
+	binding.Required = false
+	config := s.storedConfig(binding)
+
+	status, refused := s.refusedAs(s.serverClient.actingFor(s.client), http.MethodPost, "/v1/agents/sessions", s.session(config, nil))
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal("invalid_request", refused.Code)
+	s.Equal(`the connection "`+user+`" of the connector binding "sms" has an owner that the connector "telnyx" `+
+		`does not take: set connection.connection_id to an app connection`, refused.Message)
+	_, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), user)
+	s.NoError(err)
+}
+
+// TestAnOptionalFixedBindingToGitHubStillOpensTheSession is the control: github takes app
+// connections, so the session opens without the binding, whose connection is not connected, as
+// on the base. Defect caught: a check that refuses every fixed binding.
+func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToGitHubStillOpensTheSession() {
+	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
+	binding.Required = false
+	config := s.storedConfig(binding)
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
