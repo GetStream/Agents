@@ -128,18 +128,30 @@ type Manifest struct {
 }
 
 // ReadsAsConnection reports whether a connection pinned to m reads the same as one pinned to
-// other. It ignores the revision's own number and broken_revisions, which only the seeder reads,
-// and the fields that are read only from the connector's latest revision:
-//   - category, description, setup, provider_app, and each input's label and description;
-//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only;
-//   - owners;
-//   - sandbox.reads and channel.reply.flags.
+// other: whether they differ only in fields that no connection reads from its pinned revision.
+// These fields do not count, each with what reads it instead:
+//   - the revision's own number, and broken_revisions: only the seeder reads them;
+//   - category, description, setup, provider_app, and each input's label and description: only
+//     the catalog shows them, from the connector's latest revision (toConnector,
+//     internal/api/connectors.go);
+//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only: the
+//     sensitive-connector check and a connection's tools read them from the latest revision
+//     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
+//     internal/api/connection_tools.go);
+//   - owners: the owner checks read it from the latest revision (ownerStillTaken,
+//     internal/api/connections.go; the session open, internal/session/connector_tools.go), so a
+//     connection stays current when only owners changes and is refused when the latest drops its owner;
+//   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
+//     internal/session/sandbox_grants.go);
+//   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
+//     internal/channelbridge).
 //
 // A client.registration in other that only adds methods to m's reads the same too, since the
 // client a connection's grant came from is still one other takes. One that drops or replaces
 // a method does not.
 //
-// Any other field counts, the name among them, since a consent shows the pinned name.
+// Any other field counts, the name among them, since a consent shows the pinned name
+// (ConnectorConsents, internal/api/authorizations.go).
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
 	pinned, later := m.connectionReads(), other.connectionReads()
 	if !slices.ContainsFunc(pinned.Client.Registration, func(method ClientRegistrationMethod) bool {
