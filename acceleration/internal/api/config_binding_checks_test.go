@@ -533,7 +533,7 @@ func (s *SyncSuite) TestASyncKeepsAStoredFixedBindingToSlackAndWarns() {
 }
 
 // TestAnUnchangedSyncWhoseConnectorCannotBeReadIsStillUnchanged catches a sync that changes nothing
-// yet reads the connector of a fixed binding, so a failed read answers 500 where it was unchanged.
+// but still reads the connector of a fixed binding. A failed read would then answer 500, not unchanged.
 func (s *SyncSuite) TestAnUnchangedSyncWhoseConnectorCannotBeReadIsStillUnchanged() {
 	declaration := map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{
 		fixedBinding("drive", "google_drive", s.storedConnection("google_drive", "oauth2_code", ""))}}
@@ -546,9 +546,9 @@ func (s *SyncSuite) TestAnUnchangedSyncWhoseConnectorCannotBeReadIsStillUnchange
 	s.Empty(synced.Warnings)
 }
 
-// TestASyncReadsTheConnectorOfABindingNoMoreThanBefore catches the warnings reading again a
-// definition that the binding checks of the same sync read. The counts are those of a router from
-// before the owner rule, less the second read of a session binding.
+// TestASyncReadsTheConnectorOfABindingNoMoreThanBefore catches the warnings reading a definition
+// again that the binding checks of the same sync already read. The counts are those of a router
+// before the owner rule, minus the second read of a session binding.
 func (s *SyncSuite) TestASyncReadsTheConnectorOfABindingNoMoreThanBefore() {
 	drive := map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{
 		fixedBinding("drive", "google_drive", s.storedConnection("google_drive", "oauth2_code", ""))}}
@@ -560,7 +560,7 @@ func (s *SyncSuite) TestASyncReadsTheConnectorOfABindingNoMoreThanBefore() {
 	s.Equal(int64(1), s.definitionReads.during("github", func() { s.sync(code) }), "the same sync again, which writes nothing")
 }
 
-// during counts the reads of connector's definitions while run runs.
+// during counts the reads of connector's definitions while run executes.
 func (r *definitionReads) during(connector string, run func()) int64 {
 	r.reads.Store(0)
 	r.connector.Store(&connector)

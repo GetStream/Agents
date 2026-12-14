@@ -39,8 +39,8 @@ func (s *ConnectionTokenSuite) TestTheTokenOfAConnectionWhoseOwnerTheConnectorNo
 	s.Empty(s.exports(id))
 }
 
-// The control: for the same connection on a connector that still takes the app, the export asks
-// the provider to renew the grant. The fake does not know the grant, so the answer is a 503.
+// The control: a connector that still takes the app renews the grant on export. The fake provider
+// refuses the renewal, so the answer is a 503.
 func (s *ConnectionTokenSuite) TestAnExportForAConnectionTheConnectorStillTakesRenewsItsGrant() {
 	_, id := s.appConnectionDueForRenewal()
 	renewals := s.provider.Refreshes()

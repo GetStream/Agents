@@ -1074,21 +1074,17 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 	return "grant a function of an SDK or a worker in a tool group under tools"
 }
 
-// unboundConnectors reports the first binding the app cannot use, with the reason. A binding
-// fails when its connector is not one the app can see (built-in, or the app's own), or when it
-// is fixed to anything but a live connection the app owns. A user's connection is theirs to use
-// in their own sessions, and a fixed binding would hand it to every session the config runs.
-// A binding that needs an owner its connector does not take is refused too, unless stored
-// already holds it. The error is a store failure, noWABA or bindingOwnerRefusal: return it as
-// is. groups are the config's tool groups, which say when a binding names one of their functions
-// instead. latest keeps each definition read, for a later check of the same request.
+// unboundConnectors returns the first binding the app cannot use, with the reason. A fixed binding
+// may not name a user's connection, since every session of the config would then use it. The
+// error is a store failure, noWABA or bindingOwnerRefusal: return it as is. groups are the
+// config's tool groups. cache keeps each definition it reads for a later check of the request.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
-	groups *[]ToolGroup, stored []store.ConnectorBinding, latest definitionCache) (string, bool, error) {
+	groups *[]ToolGroup, stored []store.ConnectorBinding, cache definitionCache) (string, bool, error) {
 	if bindings == nil {
 		return "", true, nil
 	}
 	for index, binding := range *bindings {
-		definition, err := latest.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorId)
+		definition, err := cache.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorId)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
 			return fmt.Sprintf("the connector %q of the connector binding %q does not exist: %s",
 				binding.ConnectorId, binding.Name, notAConnector(binding.ConnectorId, groups)), false, nil
@@ -1199,16 +1195,15 @@ func holdsBinding(stored []store.ConnectorBinding, binding AgentConnectorBinding
 	})
 }
 
-// bindingWarnings returns what a sync warns about bindings that no session can use. One kind is a
-// binding stored before unboundConnectors refused it, whose connection.type needs an owner its
-// connector does not take. The other is a user connection when the app has not set the OAuth
-// client its users sign in with (usesOwnClient). It reads only the definitions latest does not
-// hold. err is a store failure.
+// bindingWarnings returns warnings for bindings that no session can use: a stored binding whose
+// connection.type needs an owner its connector does not take, and a user connection when the app
+// has no OAuth client (usesOwnClient) for its users to sign in with. It reads only the definitions
+// that cache does not hold yet. err is a store failure.
 func (s *Server) bindingWarnings(ctx context.Context, customerID string, bindings []store.ConnectorBinding,
-	latest definitionCache) ([]string, error) {
+	cache definitionCache) ([]string, error) {
 	var warnings []string
 	for _, binding := range bindings {
-		definition, err := latest.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorID)
+		definition, err := cache.read(ctx, s.store.ConnectorDefinitions, customerID, binding.ConnectorID)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
 			continue
 		}

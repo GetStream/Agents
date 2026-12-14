@@ -128,29 +128,18 @@ type Manifest struct {
 }
 
 // ReadsAsConnection reports whether a connection pinned to m reads the same as one pinned to
-// other: whether they differ only in fields that no connection reads from its pinned revision.
-// These fields do not count, each with what reads it instead:
-//   - the revision's own number, and broken_revisions: only the seeder reads them;
-//   - category, description, setup, provider_app, and each input's label and description: only
-//     the catalog shows them, from the connector's latest revision (toConnector,
-//     internal/api/connectors.go);
-//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only: the
-//     sensitive-connector check and a connection's tools read them from the latest revision
-//     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
-//     internal/api/connection_tools.go);
-//   - owners: a new connection, a consent, a credentials put, a token export and a config save
-//     read it from the latest revision (internal/api), and so does a session open (internal/session);
-//   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
-//     internal/session/sandbox_grants.go);
-//   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
-//     internal/channelbridge).
+// other. It ignores the revision's own number and broken_revisions, which only the seeder reads,
+// and the fields that are read only from the connector's latest revision:
+//   - category, description, setup, provider_app, and each input's label and description;
+//   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only;
+//   - owners, whose readers core/AGENTS.md lists;
+//   - sandbox.reads and channel.reply.flags.
 //
 // A client.registration in other that only adds methods to m's reads the same too, since the
 // client a connection's grant came from is still one other takes. One that drops or replaces
 // a method does not.
 //
-// Any other field counts, the name among them, since a consent shows the pinned name
-// (ConnectorConsents, internal/api/authorizations.go).
+// Any other field counts, the name among them, since a consent shows the pinned name.
 func (m Manifest) ReadsAsConnection(other Manifest) bool {
 	pinned, later := m.connectionReads(), other.connectionReads()
 	if !slices.ContainsFunc(pinned.Client.Registration, func(method ClientRegistrationMethod) bool {
@@ -233,8 +222,8 @@ func (m Manifest) AllowsOwner(owner string) bool {
 	return slices.Contains(m.AllowedOwners(), owner)
 }
 
-// OwnerRule is the clause each refusal of the owner rule starts with, so every caller reads the
-// rule in the same words. It names one owner, since a refused owner leaves only the other.
+// OwnerRule is the start of every owner refusal, so all callers use the same words. It names the
+// one owner the connector takes: there are two owners, and the caller's was refused.
 func (m Manifest) OwnerRule(connectorID string) string {
 	return fmt.Sprintf("the connector with ID %q takes only connections with owner.type %q",
 		quote.Value(connectorID), m.AllowedOwners()[0])
