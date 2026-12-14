@@ -39,6 +39,8 @@ Toolset.Call(call)
                "The API answered <code> <text>; the request may have run.", a result
   2xx without the tool's accepted values
                a *core.ToolError, as any other answer that is not a 2xx
+  2xx whose body cannot be read for them (not JSON, empty, cut at 4 MiB)
+               "The API answered <code> <text>; the request may have run.", a result
   2xx          text, the credential taken out (core.Exchange.RedactCredential), cut at 32 KiB +
                marker (core.CutResult); empty -> "The API answered <status>."
   otherwise    *core.ToolError "The API answered <status>[: <body>]", redacted with the call's

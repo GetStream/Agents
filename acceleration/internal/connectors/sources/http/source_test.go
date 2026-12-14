@@ -469,19 +469,13 @@ func (s *SourceSuite) TestAnAnswerThatIsNotA2xxIsAToolErrorNamingItsStatus() {
 // Slack's answers a refusal with 200 and {"ok": false}. A tool without accepted takes any 2xx.
 func (s *SourceSuite) TestA2xxWithoutTheToolsAcceptedValuesIsAToolError() {
 	accepted := map[string]string{"$.ok": "true"}
-	for path, want := range map[string]string{
-		"/declined":   `The API answered 200 OK: {"ok":false,"error":"not_in_channel"}`,
-		"/target":     "The API answered 200 OK: moved here",
-		"/no-content": "The API answered 204 No Content",
-	} {
-		tool := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: path, Accepted: accepted}
+	tool := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: "/declined", Accepted: accepted}
 
-		_, err := s.call(s.binding(tool), "post", `{}`)
+	_, err := s.call(s.binding(tool), "post", `{}`)
 
-		var reported *core.ToolError
-		s.Require().ErrorAs(err, &reported, path)
-		s.Equal(want, reported.Message, path)
-	}
+	var reported *core.ToolError
+	s.Require().ErrorAs(err, &reported)
+	s.Equal(`The API answered 200 OK: {"ok":false,"error":"not_in_channel"}`, reported.Message)
 	done := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: "/accepted", Accepted: accepted}
 	result, err := s.call(s.binding(done), "post", `{}`)
 	s.Require().NoError(err)
@@ -490,6 +484,25 @@ func (s *SourceSuite) TestA2xxWithoutTheToolsAcceptedValuesIsAToolError() {
 	result, err = s.call(s.binding(unchecked), "post", `{}`)
 	s.Require().NoError(err, "a tool without accepted takes any 2xx")
 	s.Equal(`{"ok":false,"error":"not_in_channel"}`, llm.TextOf(result.Parts))
+}
+
+// A 2xx whose body cannot be read for the accepted values may have run the request, so the model
+// reads a result and does not call again, as it does for a write's 303. It is a body that is not
+// JSON, one with nothing in it, and one the 4 MiB cap cuts.
+func (s *SourceSuite) TestA2xxWhoseBodyHidesTheAcceptedValuesMayHaveRun() {
+	for path, want := range map[string]string{
+		"/target":                "The API answered 200 OK; the request may have run.",
+		"/no-content":            "The API answered 204 No Content; the request may have run.",
+		"/accepted-past-the-cap": "The API answered 200 OK; the request may have run.",
+	} {
+		tool := core.HTTPTool{Name: "post", Description: "Calls the API.", Method: http.MethodPost, Path: path,
+			Accepted: map[string]string{"$.ok": "true"}}
+
+		result, err := s.call(s.binding(tool), "post", `{}`)
+
+		s.Require().NoError(err, path)
+		s.Equal(want, llm.TextOf(result.Parts), path)
+	}
 }
 
 // R1.5: a 2xx with no body, such as a DELETE's 204 or any HEAD's answer, is its status line, so
@@ -903,6 +916,9 @@ func (p *provider) serve(w http.ResponseWriter, r *http.Request) {
 		// 4 MiB, the cap AI-3669 decided, written out so a changed maxResponseBytes fails the test.
 		_, _ = io.WriteString(w, strings.Repeat("a", 4<<20))
 		_, _ = w.Write([]byte{0xff})
+	case "/accepted-past-the-cap":
+		// An accepted answer whose JSON the 4 MiB cap cuts before its end.
+		_, _ = io.WriteString(w, `{"ok":true,"pad":"`+strings.Repeat("a", 4<<20)+`"}`)
 	case "/huge-runes":
 		// The cut at 4 MiB falls inside the first é.
 		_, _ = io.WriteString(w, strings.Repeat("a", 4<<20-1)+"éééé")

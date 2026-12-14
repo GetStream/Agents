@@ -42,6 +42,20 @@ func (s *SlackChannelSuite) TestAPostSlackRefusesReachesTheModelAsAnError() {
 	s.Empty(s.slack.Posts())
 }
 
+// Slack posts the message and its 200 answer cannot be read: the model reads a result saying the
+// post may have run, never an error it answers by posting again.
+func (s *SlackChannelSuite) TestAPostWhoseAnswerCannotBeReadMayHaveRun() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
+		s.posting(s.postBinding()), nil))
+	s.slack.GarblePosts(1)
+
+	ran := s.postRan()
+
+	s.Equal(botPostTool, ran["tool"])
+	s.Empty(ran["error"])
+	s.Len(s.slack.Posts(), 1)
+}
+
 // A binding of the bot that names no tools, as every line's does, offers the model no post tool,
 // as on revision 7: the model's call reaches nothing.
 func (s *SlackChannelSuite) TestTheBotsAgentWithoutThePostToolPostsNothing() {
