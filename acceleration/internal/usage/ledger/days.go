@@ -51,8 +51,8 @@ const (
 	usageDayKey     = usageDay + ", " + usageDayColumns
 )
 
-// UsageDays are the usage days the filter picks, in key order, at most its limit; and whether
-// there are more.
+// UsageDays returns the usage days the filter picks, in key order, at most Limit of them.
+// It also returns true when more days follow.
 func (l *Ledger) UsageDays(ctx context.Context, filter UsageDayFilter) ([]UsageDay, bool, error) {
 	var rows []UsageDay
 	if err := l.usageDaysQuery(filter).Scan(ctx, &rows); err != nil {
@@ -116,8 +116,8 @@ const (
 	creditDayKey     = creditDay + ", " + creditDayColumns
 )
 
-// CreditDays are the credit days the filter picks, every kind, in key order, at most its limit;
-// and whether there are more.
+// CreditDays returns the credit days the filter picks, of every kind, in key order, at most Limit
+// of them. It also returns true when more days follow.
 func (l *Ledger) CreditDays(ctx context.Context, filter CreditDayFilter) ([]CreditDay, bool, error) {
 	var rows []CreditDay
 	if err := l.creditDaysQuery(filter).Scan(ctx, &rows); err != nil {

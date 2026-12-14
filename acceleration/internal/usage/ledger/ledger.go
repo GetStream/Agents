@@ -104,8 +104,8 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 	if err := lockMigrations(ctx, conn); err != nil {
 		return err
 	}
-	// Released by hand: closing hands the connection back to the pool, session and lock intact.
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock("+migrateLockKey+")") //nolint:errcheck // a failed unlock ends with the session
+	// Unlock by hand: closing the connection only returns it to the pool, with the lock still held.
+	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock("+migrateLockKey+")") //nolint:errcheck // the lock is freed when the session ends
 
 	files, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
@@ -129,9 +129,8 @@ const migrateLockKey = "hashtextextended('usage.migrate', 0)"
 // migrateLockPause is how long a replica waits before it tries the migrate lock again.
 const migrateLockPause = 100 * time.Millisecond
 
-// lockMigrations takes the migrate lock on conn, trying until it is free. A replica that waits in
-// pg_advisory_lock holds a snapshot all the while, and CREATE INDEX CONCURRENTLY in the holder's
-// migration waits for every older snapshot to end, so the two would wait for each other forever.
+// lockMigrations polls for the migrate lock instead of blocking in pg_advisory_lock. A blocked replica
+// holds a snapshot, and the holder's CREATE INDEX CONCURRENTLY waits for that snapshot forever.
 func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 	for {
 		var locked bool
