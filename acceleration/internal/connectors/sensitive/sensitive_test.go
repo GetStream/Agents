@@ -2,6 +2,7 @@ package sensitive
 
 import (
 	"io/fs"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
@@ -126,13 +127,22 @@ func (s *SensitiveSuite) TestAPatternThatOneSourceListsReadOnlyAndAnotherMaySend
 	s.Equal([]string{"lookup"}, unheld)
 }
 
-// A "-" is no wildcard: Notion and Calendly name their read tools with it.
-func (s *SensitiveSuite) TestAPatternWithADashIsJudgedAsTheToolItNames() {
-	manifest := core.Manifest{ID: "dash", ToolSources: []core.SourceRule{
-		{Kind: core.SourceKindMCP, ReadOnlyTools: []string{"notion-fetch"}}}}
+// Every printable byte but the four path.Match metacharacters is part of a name: Notion and
+// Calendly name their read tools with "-", and a custom connector may use any other byte.
+func (s *SensitiveSuite) TestAPatternWithAnyOtherByteIsJudgedAsTheToolItNames() {
+	for c := byte('!'); c <= '~'; c++ {
+		if strings.ContainsRune(`*?[\`, rune(c)) {
+			continue
+		}
+		name := "read" + string(c) + "x"
+		s.Run(name, func() {
+			manifest := core.Manifest{ID: "bytes", ToolSources: []core.SourceRule{
+				{Kind: core.SourceKindMCP, ReadOnlyTools: []string{name}}}}
 
-	unheld, sends := bindingSendsOut(patterns("notion-fetch"), manifest)
+			unheld, sends := bindingSendsOut(patterns(name), manifest)
 
-	s.False(sends)
-	s.Empty(unheld)
+			s.False(sends)
+			s.Empty(unheld)
+		})
+	}
 }
