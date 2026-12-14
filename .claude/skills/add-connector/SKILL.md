@@ -139,8 +139,8 @@ Start from the closest existing file:
 - **Existing connections keep their pinned revision.** They move to the new one at their next
   consent (OAuth) or token save. So a new field, such as `api_base`, reaches old connections
   only then. The API shows them `outdated` only when the new revision changes what they read
-  (`core.Manifest.ReadsAsConnection`): a revision that changes only `sensitive`, `outbound` or
-  `read_only_tools` leaves them `current`, since the config check reads those from the latest,
+  (`core.Manifest.ReadsAsConnection`): a revision that changes only `sensitive`, `outbound`,
+  `read_only_tools` or `owners` leaves them `current`, since the checks that use them read the latest,
   as does one that changes only what the catalog shows (`category`, `description`, `setup`,
   `provider_app`, an input's `label` and `description`).
   `channel.reply.flags` reaches every connection at once: a reply reads it from the latest
