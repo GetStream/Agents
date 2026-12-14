@@ -88,15 +88,34 @@ func (s *SlackSuite) TestRevision11OnlyAddsTheProviderAppTextToRevision10() {
 // current and the dashboard keeps the provider app's text. Defect caught: a change a connection
 // reads slipped into 12, or the provider app's text dropped.
 func (s *SlackSuite) TestRevision12OnlyAddsOwnersToRevision11() {
-	ten, eleven := s.stored(10), s.stored(11)
-	s.Require().Equal(12, s.manifest.Revision)
-	s.Equal([]string{core.OwnerUser}, s.manifest.Owners)
-	s.True(ten.ReadsAsConnection(s.manifest))
-	s.True(eleven.ReadsAsConnection(s.manifest))
+	ten, eleven, twelve := s.stored(10), s.stored(11), s.stored(12)
+	s.Equal([]string{core.OwnerUser}, twelve.Owners)
+	s.True(ten.ReadsAsConnection(twelve))
+	s.True(eleven.ReadsAsConnection(twelve))
 
-	without := s.manifest
+	without := twelve
 	without.Revision, without.Owners = 11, nil
 	s.Equal(eleven, without)
+}
+
+// Revision 13 only marks slack sensitive and rewords its description, so a connection on revision
+// 10, 11 or 12 stays current.
+// Defects caught: a change a connection reads slipped into 13, or the mark left off.
+func (s *SlackSuite) TestRevision13OnlyMarksRevision12Sensitive() {
+	s.Require().Equal(13, s.manifest.Revision)
+	s.True(s.manifest.Sensitive)
+	for _, revision := range []int{10, 11, 12} {
+		old := s.stored(revision)
+		s.False(old.Sensitive, revision)
+		s.True(old.ReadsAsConnection(s.manifest), revision)
+	}
+
+	without := s.manifest
+	without.Revision, without.Sensitive = 12, false
+	s.Equal("Search the workspace, read messages, send them with a person's approval, and look people up.",
+		without.Description)
+	without.Description = s.stored(12).Description
+	s.Equal(s.stored(12), without)
 }
 
 // A connection on revision 8 reads its tools without needs_scopes, so it keeps every tool.

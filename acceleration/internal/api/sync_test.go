@@ -1145,6 +1145,7 @@ func (s *SyncSuite) TestASyncAnswersToolPatterns() {
 	binding := sessionSlack("inbox")
 	binding["tools"] = []map[string]any{}
 	binding["tool_patterns"] = []string{"*"}
+	binding["require_approval"] = []string{"*"}
 
 	synced := s.sync(map[string]any{"name": "support", "hash": "v1", "connectors": []map[string]any{binding}})
 
