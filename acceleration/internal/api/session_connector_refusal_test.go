@@ -272,8 +272,8 @@ func (s *SessionConnectorsSuite) TestAToolNameClashIsHiddenFromADeviceOnlyWhenTh
 	}
 }
 
-// storedConfig is a config of the suite's app whose only binding is binding, stored past the
-// config writes' check, as a router stored one before the connector listed its owners.
+// storedConfig stores a config of the suite's app with binding as its only binding. It skips the
+// check of a config write, as an older router did.
 func (s *SessionConnectorsSuite) storedConfig(binding store.ConnectorBinding) string {
 	config := s.config()
 	s.storeBindings(config, binding)
@@ -281,9 +281,8 @@ func (s *SessionConnectorsSuite) storedConfig(binding store.ConnectorBinding) st
 }
 
 // TestAnOptionalFixedBindingToSlackOpensNoSession catches one person's Slack token shared with
-// every session of a config stored before slack took only user connections. The app's slack
-// connection, stored as such a router stored it, refuses the session though its binding is
-// optional, and the connection is kept.
+// every session of a config stored before slack took only user connections. The binding is
+// optional, but the session is still refused, and the app's slack connection is kept.
 func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToSlackOpensNoSession() {
 	slack := s.storedConnection("slack", "oauth2_code", "")
 	binding := storedFixedBinding("inbox", "slack", slack)
@@ -300,8 +299,8 @@ func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToSlackOpensNoSession
 	s.Equal(store.OwnerApp, kept.OwnerType)
 }
 
-// TestAnOptionalSessionBindingToAChannelOpensNoSession catches the other direction: telnyx takes
-// only app connections, so a session binding to it stored before that rule refuses the session.
+// TestAnOptionalSessionBindingToAChannelOpensNoSession catches the opposite case: telnyx takes
+// only app connections, so a stored session binding to it refuses the session.
 func (s *SessionConnectorsSuite) TestAnOptionalSessionBindingToAChannelOpensNoSession() {
 	config := s.storedConfig(storedSessionBinding("sms", "telnyx"))
 
@@ -312,9 +311,9 @@ func (s *SessionConnectorsSuite) TestAnOptionalSessionBindingToAChannelOpensNoSe
 	s.Equal(userChannelRefusal("sms", "telnyx"), refused.Message)
 }
 
-// TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession catches a fixed binding read only
-// by its type: its stored connection is a user's, which telnyx no longer takes, so the session is
-// refused though the binding is optional, and the connection is kept.
+// TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession catches a check that reads only the
+// type of a fixed binding. Its stored connection is a user's, which telnyx does not take, so the
+// session is refused even though the binding is optional. The connection is kept.
 func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession() {
 	user := s.storedConnection("telnyx", "bearer", "user-"+s.utils.uuid())
 	binding := storedFixedBinding("sms", "telnyx", user)
@@ -331,8 +330,8 @@ func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOp
 }
 
 // TestAnOptionalFixedBindingToGitHubStillOpensTheSession is the control: github takes app
-// connections, so the session opens without the binding, whose connection is not connected, as
-// on the base. Defect caught: a check that refuses every fixed binding.
+// connections, so the session opens without the optional binding, whose connection is not
+// connected. It catches a check that refuses every fixed binding.
 func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToGitHubStillOpensTheSession() {
 	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
 	binding.Required = false
@@ -432,8 +431,8 @@ func (s *SessionConnectorsSuite) TestAUsersConnectionInTheSecondFixedBindingOpen
 }
 
 // TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession is the control: github takes
-// both owners, so a fixed binding to a user's connection is left out and the session opens, as on
-// the base. It catches a check that refuses every connection the app does not own.
+// both owners, so a fixed binding to a user's connection is left out and the session opens. It
+// catches a check that refuses every connection the app does not own.
 func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession() {
 	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", "user-"+s.utils.uuid()))
 	binding.Required = false

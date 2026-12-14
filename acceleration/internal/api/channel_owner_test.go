@@ -119,8 +119,8 @@ func (s *SlackChannelSuite) TestASessionBindingOfTheBotIsNotRefusedAsTakingTheCo
 
 // TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMessages: slack's channel block reads
 // signals only (slack.yaml: «Nobody writes to this connector»), so its connection answers no
-// message, and any number of configs may bind it, as on base. The API now refuses a fixed
-// binding to slack, so both configs store it as an older router did.
+// message, and any number of configs may bind it, as on base. The API refuses a fixed binding
+// to slack, so both configs store it as an older router did.
 func (s *SlackChannelSuite) TestTwoAgentsMayBindAConnectionWhoseChannelReadsNoMessages() {
 	slack := s.storedConnection("slack", oauth2code.Name, "")
 	for range 2 {

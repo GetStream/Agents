@@ -233,9 +233,9 @@ func (m Manifest) AllowsOwner(owner string) bool {
 	return slices.Contains(m.AllowedOwners(), owner)
 }
 
-// OwnerComplaint says what is wrong with the binding named binding when its selection uses a
-// connection of an owner that the manifest does not list: a fixed binding uses the app's
-// connection, and a session binding uses the session user's own.
+// OwnerComplaint says why the binding named binding is refused when the manifest does not list
+// the owner its selection needs. A fixed binding needs an app connection, and a session binding
+// needs the session user's own.
 func (m Manifest) OwnerComplaint(connectorID, binding, selection string) (string, bool) {
 	owner, fix := OwnerUser, "set connection.type to fixed and connection.connection_id to an app connection"
 	if selection == "fixed" {

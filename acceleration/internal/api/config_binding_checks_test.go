@@ -10,9 +10,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// What every write of a config (create, update, patch, sync) checks of a binding's owner: a
-// session binding to a channel connector and a fixed binding to slack are refused unless the
-// config already stores them, and a sync warns about a session binding that no user can sign in to.
+// Every write of a config (create, update, patch, sync) checks the owner of a binding. It refuses a
+// session binding to a channel connector and a fixed binding to slack, unless the config already
+// stores that binding. A sync also warns about a session binding that no user can sign in to.
 
 // sessionBinding binds connector through the connection a session's end user picks, granting
 // every tool: a binding that grants nothing is refused (toollessBindingRefusal).
@@ -33,7 +33,7 @@ func userChannelRefusal(alias, connector string) string {
 		`set connection.type to fixed and connection.connection_id to an app connection`
 }
 
-// fixedSlackRefusal is what a write of a fixed binding named alias to slack is refused with.
+// fixedSlackRefusal is the message for a fixed binding named alias to slack.
 func fixedSlackRefusal(alias string) string {
 	return `the connector "slack" of the connector binding "` + alias + `" takes only user connections: ` +
 		`set connection.type to session`
@@ -350,8 +350,8 @@ func (s *SyncSuite) TestASyncWarnsOfEveryConnectorThatTakesOnlyTheAppsOAuthClien
 	}, synced.Warnings)
 }
 
-// storedConnection is a connection to connector that the store keeps as a router stored one
-// before the connector listed its owners: the app's when user is empty, and that user's otherwise.
+// storedConnection stores a connection to connector the way an older router did, before connectors
+// listed owners: the app's when user is empty, that user's otherwise.
 func (r *RouterSuite) storedConnection(connector, scheme, user string) string {
 	ctx := context.Background()
 	definition, err := r.store.ConnectorDefinitions.Latest(ctx, r.customerID(), connector)
@@ -390,16 +390,16 @@ func readTool(connector string) string {
 	return "search"
 }
 
-// TestAFixedBindingToSlackIsRefusedOnEveryWrite catches one person's Slack token handed to every
-// session of a config: slack takes only user connections, so create, update and patch refuse a
-// fixed binding to it, also to an app connection stored before that rule.
+// TestAFixedBindingToSlackIsRefusedOnEveryWrite catches a fixed binding to slack that gives one
+// person's token to every session. Slack takes only user connections, so create, update and patch
+// refuse the binding, even for an app connection stored before the rule.
 func (s *ConfigsSuite) TestAFixedBindingToSlackIsRefusedOnEveryWrite() {
 	s.refusedEverywhere(fixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", "")),
 		fixedSlackRefusal("inbox"))
 }
 
-// TestTheRefusalOfAFixedBindingToSlackNamesTheField catches a refusal that a form cannot show at
-// the binding that caused it.
+// TestTheRefusalOfAFixedBindingToSlackNamesTheField catches a refusal that does not name
+// connectors.N.connection.type in exception_fields, so a form cannot show it at the binding.
 func (s *ConfigsSuite) TestTheRefusalOfAFixedBindingToSlackNamesTheField() {
 	status, answered := s.refusalOf(http.MethodPost, "/v1/agents/configs", map[string]any{"name": "support",
 		"connectors": []map[string]any{sessionSlack("mail"),
@@ -411,9 +411,9 @@ func (s *ConfigsSuite) TestTheRefusalOfAFixedBindingToSlackNamesTheField() {
 	s.Equal(map[string]string{"connectors.1.connection.type": "the connector takes only user connections"}, answered.ExceptionFields)
 }
 
-// TestAFixedBindingToSlackIsRefusedForItsOwnerWhateverItsConnection catches the connection read
-// before the owner: an id that does not exist would be answered "does not exist", and a user's
-// connection "belongs to a user", though no connection makes a fixed binding to slack work.
+// TestAFixedBindingToSlackIsRefusedForItsOwnerWhateverItsConnection catches a refusal that reads
+// the connection before the owner. An unknown id would answer that it does not exist and a user's
+// connection that it belongs to a user, but no connection makes a fixed binding to slack work.
 func (s *ConfigsSuite) TestAFixedBindingToSlackIsRefusedForItsOwnerWhateverItsConnection() {
 	for name, connection := range map[string]string{
 		"a connection that does not exist": "missing-" + s.utils.uuid(),
@@ -429,8 +429,8 @@ func (s *ConfigsSuite) TestAFixedBindingToSlackIsRefusedForItsOwnerWhateverItsCo
 }
 
 // TestAFixedBindingToGitHubIsKeptOnEveryWrite is the control: github takes app and user
-// connections, so create, update and patch keep a fixed binding to the app's, as on the base.
-// Defect caught: a rule that refuses every fixed binding.
+// connections, so create, update and patch keep a fixed binding to an app connection. It catches
+// a rule that refuses every fixed binding.
 func (s *ConfigsSuite) TestAFixedBindingToGitHubIsKeptOnEveryWrite() {
 	code := fixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{code}})
@@ -444,8 +444,8 @@ func (s *ConfigsSuite) TestAFixedBindingToGitHubIsKeptOnEveryWrite() {
 }
 
 // TestAStoredFixedBindingToSlackDoesNotRefuseAnUnrelatedSave catches a rule that locks a config
-// stored before it: a save that leaves the binding as it is, or sends it again as it is stored,
-// is kept, by an update and a patch alike.
+// stored before it. An update or a patch that leaves the binding as it is, or sends it back as
+// stored, still saves.
 func (s *ConfigsSuite) TestAStoredFixedBindingToSlackDoesNotRefuseAnUnrelatedSave() {
 	created := s.createConfig(map[string]any{"name": "support"})
 	slack := s.storedConnection("slack", "oauth2_code", "")
@@ -467,9 +467,9 @@ func (s *ConfigsSuite) TestAStoredFixedBindingToSlackDoesNotRefuseAnUnrelatedSav
 	s.Equal(slack, value(value(s.read(created.Id).Connectors)[0].Connection.ConnectionId))
 }
 
-// TestAStoredFixedBindingToSlackDoesNotLetAChangedOneThrough catches the stored binding letting
-// through any other: the same binding moved to another connection, or a second one beside it,
-// is new and refused.
+// TestAStoredFixedBindingToSlackDoesNotLetAChangedOneThrough catches a stored binding that lets
+// other bindings through. Moving it to another connection, or adding a second one beside it,
+// makes a new binding, and that is refused.
 func (s *ConfigsSuite) TestAStoredFixedBindingToSlackDoesNotLetAChangedOneThrough() {
 	created := s.createConfig(map[string]any{"name": "support"})
 	slack := s.storedConnection("slack", "oauth2_code", "")
@@ -508,9 +508,9 @@ func (s *SyncSuite) TestASyncRefusesAFixedBindingToSlack() {
 	s.Empty(s.configsNamed("support"))
 }
 
-// TestASyncKeepsAFixedBindingToGoogleDriveWithNoWarning is the control for the sync: google_drive
-// takes app connections, and an app connection signs no user in with the app's own OAuth client,
-// which the app has not set. Defect caught: a sync that refuses or warns of every fixed binding.
+// TestASyncKeepsAFixedBindingToGoogleDriveWithNoWarning is the control: google_drive takes app
+// connections, so a sync keeps a fixed binding to it with no warning. An app connection needs no
+// OAuth client of the app. It catches a sync that refuses or warns about every fixed binding.
 func (s *SyncSuite) TestASyncKeepsAFixedBindingToGoogleDriveWithNoWarning() {
 	synced := s.sync(map[string]any{"name": "support", "hash": "v1",
 		"connectors": []map[string]any{fixedBinding("drive", "google_drive", s.storedConnection("google_drive", "oauth2_code", ""))}})
@@ -519,8 +519,8 @@ func (s *SyncSuite) TestASyncKeepsAFixedBindingToGoogleDriveWithNoWarning() {
 	s.Equal([]string{"google_drive"}, boundConnectors(s.configsNamed("support")[0]))
 }
 
-// TestASyncKeepsAStoredFixedBindingToSlackAndWarns catches a sync that fails on, forgets or says
-// nothing of a fixed binding to slack stored before the rule.
+// TestASyncKeepsAStoredFixedBindingToSlackAndWarns catches a sync that fails on a fixed binding
+// to slack stored before the rule, drops it, or keeps it without a warning.
 func (s *SyncSuite) TestASyncKeepsAStoredFixedBindingToSlackAndWarns() {
 	first := s.sync(map[string]any{"name": "support", "hash": "v0"})
 	s.storeBindings(first.Config.Id, storedFixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", "")))
@@ -533,7 +533,8 @@ func (s *SyncSuite) TestASyncKeepsAStoredFixedBindingToSlackAndWarns() {
 }
 
 // TestASyncWarnsOnceOfAStoredUserConnectionToSlackBot catches a second warning about the app's
-// OAuth client on a binding no user can use anyway: slack_bot takes only app connections.
+// OAuth client. Slack_bot takes only app connections, so no user can use the stored user
+// connection, and the first warning is enough.
 func (s *SyncSuite) TestASyncWarnsOnceOfAStoredUserConnectionToSlackBot() {
 	first := s.sync(map[string]any{"name": "support", "hash": "v0"})
 	s.storeBindings(first.Config.Id, storedSessionBinding("bot", "slack_bot"))

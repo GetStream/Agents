@@ -1078,11 +1078,10 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 // fails when its connector is not one the app can see (built-in, or the app's own), or when it
 // is fixed to anything but a live connection the app owns. A user's connection is theirs to use
 // in their own sessions, and a fixed binding would hand it to every session the config runs.
-// A binding whose connection.type gives its connection an owner the connector does not take is
-// refused too, unless stored is already holding it, so an unrelated save of a config stored
-// before the rule is kept (a sync warns: bindingWarnings). The error is a store failure, noWABA
-// or bindingOwnerRefusal, which callers return as it is. groups are the config's tool groups,
-// which say when a binding names one of their functions instead.
+// A binding that needs an owner its connector does not take is refused too, unless stored
+// already holds it. The error is a store failure, noWABA or bindingOwnerRefusal: return it as
+// is. groups are the config's tool groups, which say when a binding names one of their functions
+// instead.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
 	groups *[]ToolGroup, stored []store.ConnectorBinding) (string, bool, error) {
 	if bindings == nil {
@@ -1134,9 +1133,9 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 	return "", true, nil
 }
 
-// copiedBindings are the bindings of the config that a test copy names in its draft_of tag, so
-// that the copy of an agent stored before unboundConnectors refused a binding its connector does
-// not take can still be made and tested. They are none when the tag names no config of the app.
+// copiedBindings returns the bindings of the config named in a test copy's draft_of tag, so a
+// copy of a config stored before the owner rule can still be made. It returns none when the tag
+// names no config of the app.
 func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *map[string]string) ([]store.ConnectorBinding, error) {
 	source := value(tags)[store.DraftOfTag]
 	if source == "" {
@@ -1152,9 +1151,9 @@ func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *ma
 	return config.Connectors, nil
 }
 
-// bindingOwnerRefusal refuses a binding whose connection.type gives its connection an owner that
-// the connector does not take. A channel answers messages on one account of the app, so no
-// message reaches each user's own, and a user-only connector holds one person's token.
+// bindingOwnerRefusal refuses a binding whose connection.type needs an owner the connector does
+// not take. A channel answers on one account of the app, and a user-only connector holds one
+// person's token.
 func bindingOwnerRefusal(index int, binding AgentConnectorBinding, manifest core.Manifest) (APIError, bool) {
 	message, ok := manifest.OwnerComplaint(binding.ConnectorId, binding.Name, string(binding.Connection.Type))
 	if ok {
@@ -1176,10 +1175,10 @@ func holdsBinding(stored []store.ConnectorBinding, binding AgentConnectorBinding
 	})
 }
 
-// bindingWarnings are what a sync says about bindings that no session can use: one whose
-// connection.type gives an owner its connector does not take, stored before unboundConnectors
-// refused it, and a user connection whose users sign in with the app's own OAuth client when the
-// app has not set one (usesOwnClient). err is a store failure.
+// bindingWarnings returns what a sync warns about bindings that no session can use. One kind is a
+// binding stored before unboundConnectors refused it, whose connection.type needs an owner its
+// connector does not take. The other is a user connection when the app has not set the OAuth
+// client its users sign in with (usesOwnClient). err is a store failure.
 func (s *Server) bindingWarnings(ctx context.Context, customerID string, bindings []store.ConnectorBinding) ([]string, error) {
 	var warnings []string
 	for _, binding := range bindings {
