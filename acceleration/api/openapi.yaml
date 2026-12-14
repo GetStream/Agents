@@ -3639,6 +3639,12 @@ components:
         owner_email:
           description: If true, the first consent of a user must sign in with the email that you gave for that user. It is present only for a custom connector.
           type: boolean
+        owners:
+          description: The owner types that a connection to the connector can have. When you create a connection, set owner.type to one of them.
+          items:
+            $ref: '#/components/schemas/ConnectionOwnerType'
+          readOnly: true
+          type: array
         provider_app:
           $ref: '#/components/schemas/ConnectorProviderAppFields'
           description: The provider app of the customer that signs the events of this channel. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix and the ID. It is absent if the connector is not a channel, or if the operator secret signs the events.
@@ -3716,6 +3722,7 @@ components:
         - name
         - custom
         - schemes
+        - owners
         - inputs
         - scopes
         - sources

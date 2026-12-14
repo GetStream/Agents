@@ -290,7 +290,7 @@ func (s *ManifestSuite) TestARevisionThatReplacesAClientRegistrationReadsOtherwi
 // field of Manifest, Input or SourceRule counts, so one added later counts until it is named here
 // with the check that reads it.
 var readsAsConnectionIgnores = map[string]bool{
-	"Revision": true, "BrokenRevisions": true, "Sensitive": true,
+	"Revision": true, "BrokenRevisions": true, "Sensitive": true, "Owners": true,
 	"Category": true, "Description": true, "Setup": true, "ProviderApp": true,
 	"Input.Label": true, "Input.Description": true,
 	"SourceRule.Outbound": true, "SourceRule.ReadOnlyTools": true,

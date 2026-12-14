@@ -5508,6 +5508,12 @@ namespace GetStream.VisionAgents.Models
         public bool? OwnerEmail { get; set; } = default!;
 
         /// <summary>
+        /// The owner types that a connection to the connector can have. When you create a connection, set owner.type to one of them.
+        /// </summary>
+        [System.Text.Json.Serialization.JsonPropertyName("owners")]
+        public System.Collections.Generic.List<string> Owners { get; set; } = new System.Collections.Generic.List<string>();
+
+        /// <summary>
         /// The provider app of the customer that signs the events of this channel. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix and the ID. It is absent if the connector is not a channel, or if the operator secret signs the events.
         /// </summary>
         [System.Text.Json.Serialization.JsonPropertyName("provider_app")]

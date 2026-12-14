@@ -55,6 +55,10 @@ type Manifest struct {
 	// sending out what it read (AI-1545). Left out of the JSON when false, so the JSON of every
 	// manifest stored before it stays as it was.
 	Sensitive bool `yaml:"sensitive,omitempty" json:"sensitive,omitempty"`
+	// Owners are the owners a connection to the connector may have (OwnerApp, OwnerUser). Left out, a
+	// connection may have either. It is left out of the JSON when empty, so the JSON of every manifest
+	// stored before it stays as it was.
+	Owners []string `yaml:"owners,omitempty" json:"owners,omitempty"`
 	// Setup is what a person does at the provider before the first consent, as the removed plugin
 	// catalog's setup_url and setup_steps said it, so a
 	// dashboard's setup page can show it over a connector (architecture doc on
@@ -135,6 +139,8 @@ type Manifest struct {
 //     sensitive-connector check and a connection's tools read them from the latest revision
 //     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
 //     internal/api/connection_tools.go);
+//   - owners: a new connection and a consent read it from the latest revision (createConnection
+//     and consents, internal/api);
 //   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
 //     internal/session/sandbox_grants.go);
 //   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,
@@ -158,7 +164,7 @@ func (m Manifest) ReadsAsConnection(other Manifest) bool {
 
 // connectionReads is m without the fields ReadsAsConnection leaves out.
 func (m Manifest) connectionReads() Manifest {
-	m.Revision, m.BrokenRevisions, m.Sensitive = 0, nil, false
+	m.Revision, m.BrokenRevisions, m.Sensitive, m.Owners = 0, nil, false, nil
 	m.Category, m.Description, m.Setup, m.ProviderApp = "", "", Setup{}, ProviderAppText{}
 	m.Inputs = slices.Clone(m.Inputs)
 	for i := range m.Inputs {
@@ -201,6 +207,29 @@ func (m Manifest) Broken() map[int]string {
 		}
 	}
 	return broken
+}
+
+// The two owners a connection can have: the app, or one user of the app.
+const (
+	OwnerApp  = "app"
+	OwnerUser = "user"
+)
+
+// connectionOwners is every owner a connection can have, in the order a catalog shows them.
+var connectionOwners = []string{OwnerApp, OwnerUser}
+
+// AllowedOwners are the owners a connection to the connector may have: Owners, or both when the
+// manifest leaves it out.
+func (m Manifest) AllowedOwners() []string {
+	if len(m.Owners) == 0 {
+		return slices.Clone(connectionOwners)
+	}
+	return slices.Clone(m.Owners)
+}
+
+// AllowsOwner reports whether a connection to the connector may have owner.
+func (m Manifest) AllowsOwner(owner string) bool {
+	return slices.Contains(m.AllowedOwners(), owner)
 }
 
 // Setup is a provider's setup page and the steps a person takes there.
@@ -775,6 +804,16 @@ func (m Manifest) problems() error {
 	}
 	if m.Name == "" {
 		fail("name", "must not be empty")
+	}
+	if m.Owners != nil && len(m.Owners) == 0 {
+		fail("owners", "must list %s, %s or both: leave it out to allow both", OwnerApp, OwnerUser)
+	}
+	for i, owner := range m.Owners {
+		if !slices.Contains(connectionOwners, owner) {
+			fail(fmt.Sprintf("owners[%d]", i), "%q is not one of %v", owner, connectionOwners)
+		} else if slices.Index(m.Owners, owner) < i {
+			fail(fmt.Sprintf("owners[%d]", i), "%q is listed twice", owner)
+		}
 	}
 
 	if m.Setup.URL != "" {

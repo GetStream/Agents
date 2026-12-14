@@ -387,6 +387,9 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 	if err != nil {
 		return store.ConnectorConnection{}, err
 	}
+	if !definition.Manifest.AllowsOwner(store.OwnerUser) {
+		return store.ConnectorConnection{}, ownerNotAllowed(definition)
+	}
 	// The chat cannot ask for a scheme or an input, so only a connector that needs neither is
 	// connected from it, as createConnection takes one with neither named.
 	scheme, found := defaultScheme(definition.Manifest, c.registry.Schemes)
@@ -439,6 +442,14 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	latest, err := c.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
 	if err != nil {
 		return Authorization{}, err
+	}
+	// A connection made before its connector limited the owner type gets no new grant, since a
+	// consent would connect it again.
+	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
+		return Authorization{}, conflict(fmt.Sprintf(
+			"the connection with ID %q has an owner.type that the connector with ID %q no longer takes: "+
+				"create a connection with owner.type %q", connection.ID, latest.ID, latest.Manifest.AllowedOwners()[0])).
+			Because("the connector no longer takes a connection of this owner type")
 	}
 	manifest, err := connectionManifest(ctx, c.store, connection, latest.Revision)
 	if err != nil {

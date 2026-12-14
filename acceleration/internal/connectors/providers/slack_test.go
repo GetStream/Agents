@@ -47,15 +47,16 @@ func (s *SlackSuite) TestARevision7ConnectionReadsAsRevision8() {
 
 // Revision 9 added scopes.narrowable and the tools' needs_scopes to revision 8, whose stored
 // copy is internal/store/testdata/slack-revision-8.json. Revision 10 only drops the operator
-// from client.registration.
-func (s *SlackSuite) TestRevision10OnlyDropsTheOperatorFromRevision9() {
-	s.Require().Equal(10, s.manifest.Revision)
+// from client.registration, and revision 11 only adds owners.
+func (s *SlackSuite) TestRevision11OnlyDropsTheOperatorAndAddsOwnersToRevision9() {
+	s.Require().Equal(11, s.manifest.Revision)
+	s.Equal([]string{core.OwnerUser}, s.manifest.Owners)
 	s.Equal([]core.ClientRegistrationMethod{core.ClientCustomer}, s.manifest.Client.Registration)
 	s.True(s.manifest.Scopes.Narrowable)
 	s.NotEmpty(s.manifest.ToolSources[0].Tools)
 
 	without := s.manifest
-	without.Revision, without.Scopes.Narrowable = 8, false
+	without.Revision, without.Scopes.Narrowable, without.Owners = 8, false, nil
 	without.Client.Registration = []core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}
 	without.ToolSources = slices.Clone(without.ToolSources)
 	without.ToolSources[0].Tools = nil

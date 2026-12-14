@@ -24,8 +24,12 @@ id: slack
 # read. 8 takes a customer's own Slack app (client.registration customer), whose events reach
 # the app's own Request URL. 9 lets an app ask for a subset of the scopes (scopes.narrowable),
 # and says which scopes each tool needs (tool_sources[].tools). 10 drops operator from
-# client.registration, so a consent needs the app's own Slack app.
-revision: 10
+# client.registration, so a consent needs the app's own Slack app. 11 lets only a user own a
+# connection (owners).
+revision: 11
+# Only a user may own a connection: its token is one person's Slack user token ([user]), so an
+# app connection would share that person's messages with every user of the app.
+owners: [user]
 # Revisions 1 to 4 captured user_id at $.authed_user.id. The live oauth.v2.user.access
 # response (token rotation on) has user_id at the top and no authed_user: router log
 # «capture user_id: token_response has no $.authed_user.id» on 2026-10-08, and the shape the
