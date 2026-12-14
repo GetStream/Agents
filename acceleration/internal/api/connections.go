@@ -122,7 +122,7 @@ type ConnectionOwnerType string
 func (ConnectionOwnerType) Schema(registry huma.Registry) *huma.Schema {
 	ref := namedEnum(registry, "ConnectionOwnerType",
 		"The owner type of a connection. With app, the app owns the connection. "+
-			"With user, one user of the app owns the connection.", store.OwnerApp, store.OwnerUser)
+			"With user, one user of the app owns the connection.", core.ConnectionOwners()...)
 	// AgentLogSource has user too. When two enums share a constant name oapi-codegen prefixes
 	// both with their type (enumsConflict, pkg/codegen/codegen.go:1553 in v2.8.0), which would
 	// rename the Go SDK's User, Agent, System and Tool. Naming these constants keeps the

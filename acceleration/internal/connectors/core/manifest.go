@@ -215,14 +215,16 @@ const (
 	OwnerUser = "user"
 )
 
-// connectionOwners is every owner a connection can have, in the order a catalog shows them.
-var connectionOwners = []string{OwnerApp, OwnerUser}
+// ConnectionOwners is every owner a connection can have, in the order a catalog shows them.
+func ConnectionOwners() []string {
+	return []string{OwnerApp, OwnerUser}
+}
 
 // AllowedOwners are the owners a connection to the connector may have: Owners, or both when the
 // manifest leaves it out.
 func (m Manifest) AllowedOwners() []string {
 	if len(m.Owners) == 0 {
-		return slices.Clone(connectionOwners)
+		return ConnectionOwners()
 	}
 	return slices.Clone(m.Owners)
 }
@@ -810,8 +812,8 @@ func (m Manifest) problems() error {
 	}
 	for i, owner := range m.Owners {
 		field := fmt.Sprintf("owners[%d]", i)
-		if !slices.Contains(connectionOwners, owner) {
-			fail(field, "%q is not one of %v", owner, connectionOwners)
+		if !slices.Contains(ConnectionOwners(), owner) {
+			fail(field, "%q is not one of %v", owner, ConnectionOwners())
 		} else if slices.Index(m.Owners, owner) < i {
 			fail(field, "%q is listed twice", owner)
 		}
