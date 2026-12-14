@@ -113,6 +113,19 @@ func (s *SlackBotPostSuite) TestAPostSlackRefusesForItsTokenEndsTheGrant() {
 	}
 }
 
+// A tool with no accepted values does not ask for its answer to be read, so a 2xx that looks like a
+// refused token is the tool's result and the connection is not told.
+func (s *SlackBotPostSuite) TestAToolWithoutAcceptedValuesLeavesA2xxUnread() {
+	s.manifest.ToolSources[0].HTTPTools[0].Accepted = nil
+	s.slack.answer = `{"ok":false,"error":"invalid_auth"}`
+
+	result, err := s.call(`{"channel":"C0000CHAN","text":"Weekly report"}`)
+
+	s.Require().NoError(err)
+	s.Equal(`{"ok":false,"error":"invalid_auth"}`, llm.TextOf(result.Parts))
+	s.Empty(s.resolver.invalidated)
+}
+
 // A binding gets a tool only when it names it, so a slack_bot binding with no tools gets none, as
 // before revision 8.
 func (s *SlackBotPostSuite) TestABindingThatNamesNoToolGetsNone() {

@@ -840,6 +840,34 @@ func (s *TransportsSuite) TestA2xxTheSchemeFindsNothingInLeavesTheConnectionAlon
 	s.True(s.resolver.isConnected())
 }
 
+// Only a 2xx is read for a refused credential: a 404 or a 500 with the same body is the caller's
+// answer, as any non-2xx without a 401 is. Any 2xx counts, not only a 200.
+func (s *TransportsSuite) TestOnlyA2xxIsReadForARefusedCredential() {
+	for status, ended := range map[int]bool{
+		http.StatusOK: true, http.StatusCreated: true, 299: true,
+		http.StatusNotFound: false, http.StatusInternalServerError: false, http.StatusFound: false,
+	} {
+		s.resolver = &memoryResolver{token: "token-1", revision: 1, connected: true}
+		s.provider.answer(status, nil, `{"ok":false,"error":"invalid_auth"}`)
+
+		response, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+		s.Require().NoError(err, status)
+		s.Equal(`{"ok":false,"error":"invalid_auth"}`, s.read(response), status)
+		s.Equal(!ended, s.resolver.isConnected(), status)
+	}
+}
+
+// A judged request that gets no answer fails as any request does.
+func (s *TransportsSuite) TestAJudgedRequestThatGetsNoAnswerFails() {
+	s.provider.Close()
+
+	_, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+	s.Require().Error(err)
+	s.True(s.resolver.isConnected())
+}
+
 // TestAScopeChallengeIsRecordedAndLeavesTheGrantAlone: a 403 insufficient_scope (RFC 6750
 // section 3.1) is the provider asking for more access, which a renewed token of the same grant
 // does not have. Nothing is sent again, the grant stays connected for what it covers, and the
