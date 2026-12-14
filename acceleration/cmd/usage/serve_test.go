@@ -117,6 +117,26 @@ func (s *ServeSuite) TestABadTierFileStopsTheStart() {
 	s.Require().ErrorContains(err, `tier "tier-a" is named twice`)
 }
 
+func (s *ServeSuite) TestASignalWhileTheServiceWaitsToMigrateStopsItCleanly() {
+	opened, err := ledger.Open(ledger.Options{DSN: s.dsn})
+	s.Require().NoError(err)
+	defer opened.Close() //nolint:errcheck // a pool the test is done with
+	held, err := opened.DB().Conn(context.Background())
+	s.Require().NoError(err)
+	defer held.Close() //nolint:errcheck // a connection the test is done with
+	_, err = held.ExecContext(context.Background(), "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
+	s.Require().NoError(err)
+	defer held.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))") //nolint:errcheck // the session ends with the test
+	ctx, signal := context.WithCancel(context.Background())
+	time.AfterFunc(500*time.Millisecond, signal)
+	var logged bytes.Buffer
+
+	err = serve(ctx, settings{Addr: s.freeAddress(), PostgresDSN: s.dsn, IngestToken: "token"}, slog.New(slog.NewTextHandler(&logged, nil)))
+
+	s.NoError(err)
+	s.Contains(logged.String(), "usage service stopped while it waited to migrate")
+}
+
 func (s *ServeSuite) TestTiersSyncDryRunPrintsWhatTheNextStartAdds() {
 	environ := environment("USAGE_POSTGRES_DSN="+s.dsn, "USAGE_TIERS_FILE=../../tiers/dev.json")
 	var before, after bytes.Buffer

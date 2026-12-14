@@ -330,6 +330,10 @@ func serve(ctx context.Context, settings settings, logger *slog.Logger) error {
 	}
 	defer opened.Close() //nolint:errcheck // the process is ending
 	if err := opened.Migrate(ctx); err != nil {
+		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+			logger.Info("usage service stopped while it waited to migrate")
+			return nil
+		}
 		return err
 	}
 	api, err := server.New(server.Options{Ledger: opened, IngestToken: settings.IngestToken, ManageKey: settings.ManageKey, Logger: logger})
