@@ -443,8 +443,8 @@ func (c consents) begin(ctx context.Context, connection store.ConnectorConnectio
 	if err != nil {
 		return Authorization{}, err
 	}
-	// A connection made before its connector limited the owner type gets no new grant, since a
-	// consent would connect it again.
+	// An old connection whose owner type the connector no longer takes gets no new grant, since a
+	// consent would make it work again.
 	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
 		return Authorization{}, conflict(fmt.Sprintf(
 			"the connection with ID %q has an owner.type that the connector with ID %q no longer takes: "+

@@ -809,10 +809,11 @@ func (m Manifest) problems() error {
 		fail("owners", "must list %s, %s or both: leave it out to allow both", OwnerApp, OwnerUser)
 	}
 	for i, owner := range m.Owners {
+		field := fmt.Sprintf("owners[%d]", i)
 		if !slices.Contains(connectionOwners, owner) {
-			fail(fmt.Sprintf("owners[%d]", i), "%q is not one of %v", owner, connectionOwners)
+			fail(field, "%q is not one of %v", owner, connectionOwners)
 		} else if slices.Index(m.Owners, owner) < i {
-			fail(fmt.Sprintf("owners[%d]", i), "%q is listed twice", owner)
+			fail(field, "%q is listed twice", owner)
 		}
 	}
 
