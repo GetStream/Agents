@@ -281,11 +281,12 @@ func (s *AgentSuite) TestShortenTailPauseCheckDoesNotHammerDecide() {
 		// check should fire (not one per 20 ms frame).
 		line.sayPaced(440, false, time.Millisecond)
 		s.eventually(func() bool { return speakingChecks.Load() >= 2 }, "pause check during shortenTail never ran")
-		s.LessOrEqual(speakingChecks.Load(), int32(2), "standsOver hammered /v1/decide during shortenTail")
-
-		// Once shortenTail finishes and abandonReply stops the agent, standsOver must recheck on the free floor.
+		// Feed more silence frames across the rest of shortenTail before it expires to confirm
+		// standsOver does not hammer /v1/decide later in the tail either.
+		line.sayPaced(200, false, time.Millisecond)
 		time.Sleep(shortenTail + 10*time.Millisecond)
 		s.eventually(func() bool { return s.agent.abandonedTurn(turn) }, "shortened reply never abandoned after shortenTail")
+		s.Equal(int32(2), speakingChecks.Load(), "standsOver hammered /v1/decide during shortenTail")
 		line.sayPaced(200, false, time.Millisecond)
 		s.eventually(func() bool { return freeChecks.Load() > freeBefore }, "standsOver did not recheck once shortenTail ended")
 	})
