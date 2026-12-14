@@ -389,7 +389,7 @@ func (c consents) connectionFor(ctx context.Context, request session.ConsentRequ
 		return store.ConnectorConnection{}, err
 	}
 	if !definition.Manifest.AllowsOwner(store.OwnerUser) {
-		return store.ConnectorConnection{}, ownerNotAllowed(definition)
+		return store.ConnectorConnection{}, ownerNotAllowed(definition, storedOwnerRefusal(definition))
 	}
 	// The chat cannot ask for a scheme or an input, so only a connector that needs neither is
 	// connected from it, as createConnection takes one with neither named.

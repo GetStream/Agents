@@ -28,15 +28,16 @@ const definitionsTable = "connector_definitions"
 // ownerRefusal is the answer to a new connection whose owner type the connector does not take.
 func ownerRefusal(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
-		Message:         `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed + `"`,
+		Message: `the connector with ID "` + connector + `" takes only connections with owner.type "` + allowed +
+			`": set owner.type to "` + allowed + `"`,
 		ExceptionFields: map[string]string{"owner.type": `the connector takes only connections with owner.type "` + allowed + `"`}}
 }
 
-// ownerConflict is the answer to a new grant for a connection whose owner type the connector no
-// longer takes.
+// ownerConflict is the answer to a request for a stored connection whose owner type the connector
+// no longer takes.
 func ownerConflict(connector, allowed string) ErrorDetail {
 	return ErrorDetail{Type: ErrorTypeConflict, Code: errcode.Conflict, Message: `the connector with ID "` + connector +
-		`" takes only connections with owner.type "` + allowed + `": create a new connection`}
+		`" takes only connections with owner.type "` + allowed + `": delete the connection and create one with owner.type "` + allowed + `"`}
 }
 
 // internalFailure is the answer to a request whose connector cannot be read.
@@ -234,8 +235,11 @@ func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConne
 
 	refusal, ok := errors.AsType[APIError](err)
 	s.Require().True(ok, "%v", err)
-	s.Equal(ownerRefusal("slack_bot", "app"), ErrorDetail{Type: refusal.Type, Code: refusal.Code,
-		Message: refusal.Message, ExceptionFields: refusal.ExceptionFields()})
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed,
+		Message: `the connector with ID "slack_bot" takes only connections with owner.type "app": ` +
+			`delete the connection and create one with owner.type "app"`,
+		ExceptionFields: map[string]string{"owner.type": `the connector takes only connections with owner.type "app"`}},
+		ErrorDetail{Type: refusal.Type, Code: refusal.Code, Message: refusal.Message, ExceptionFields: refusal.ExceptionFields()})
 	s.Zero(s.storedConnections())
 	s.Zero(s.attempts())
 }

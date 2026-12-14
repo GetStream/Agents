@@ -313,7 +313,7 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 	}
 	nameConnector(ctx, definition.ID)
 	if !definition.Manifest.AllowsOwner(string(sent.Owner.Type)) {
-		return nil, ownerNotAllowed(definition).Because("the connector does not take a connection of this owner type")
+		return nil, ownerNotAllowed(definition, newOwnerRefusal(definition)).Because("the connector does not take a connection of this owner type")
 	}
 	scheme := sent.AuthScheme
 	if scheme == "" {
@@ -777,11 +777,23 @@ func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string,
 	}
 }
 
-// ownerNotAllowed refuses a new connection whose owner type the connector's manifest does not list.
-// There are two owner types, so a refused one leaves exactly one that the connector takes.
-func ownerNotAllowed(definition store.ConnectorDefinition) APIError {
-	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: definition.Manifest.OwnerRule(definition.ID)}.
+// ownerNotAllowed refuses a new connection whose owner type the connector's manifest does not
+// list, with message.
+func ownerNotAllowed(definition store.ConnectorDefinition, message string) APIError {
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: message}.
 		WithExceptionFields(map[string]string{"owner.type": ownerField(definition.Manifest)})
+}
+
+// newOwnerRefusal is the message for a new connection whose owner.type the caller sent.
+func newOwnerRefusal(definition store.ConnectorDefinition) string {
+	return definition.Manifest.OwnerRule(definition.ID) + fmt.Sprintf(": set owner.type to %q", definition.Manifest.AllowedOwners()[0])
+}
+
+// storedOwnerRefusal is the message for a connection the caller did not send an owner.type for.
+// The owner of a stored connection never changes, so only a new connection fixes it.
+func storedOwnerRefusal(definition store.ConnectorDefinition) string {
+	return definition.Manifest.OwnerRule(definition.ID) +
+		fmt.Sprintf(": delete the connection and create one with owner.type %q", definition.Manifest.AllowedOwners()[0])
 }
 
 // ownerField is the exception_fields text of each refusal of the owner rule.
@@ -810,10 +822,10 @@ func (s *Server) ownerStillTaken(ctx context.Context, connection store.Connector
 	return nil
 }
 
-// ownerNoLongerTaken refuses a new grant or a token export for a stored connection whose owner type
-// the connector's latest manifest does not list.
+// ownerNoLongerTaken refuses a stored connection whose owner type the connector's latest manifest
+// does not list: a new grant, a token export, a direct call or a validate.
 func ownerNoLongerTaken(latest store.ConnectorDefinition) APIError {
-	return conflict(latest.Manifest.OwnerRule(latest.ID) + ": create a new connection").
+	return conflict(storedOwnerRefusal(latest)).
 		Because("the connector no longer takes a connection of this owner type")
 }
 
