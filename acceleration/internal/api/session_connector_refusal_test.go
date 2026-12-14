@@ -329,6 +329,28 @@ func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOp
 	s.NoError(err)
 }
 
+// TestAnAppConnectionSelectedForASlackSessionBindingLeavesTheBindingOut catches the check of a
+// fixed binding's stored connection running for a session binding too. There the caller picks the
+// connection, so an app's slack connection is a wrong choice, not a stale config: the optional
+// binding is left out as before, for a backend and for a device.
+func (s *SessionConnectorsSuite) TestAnAppConnectionSelectedForASlackSessionBindingLeavesTheBindingOut() {
+	slack := s.storedConnection("slack", "oauth2_code", "")
+	binding := storedSessionBinding("inbox", "slack")
+	binding.Required = false
+	config := s.storedConfig(binding)
+
+	for name, caller := range map[string]*testClient{"a backend": s.serverClient.actingFor(s.client), "a device": s.client} {
+		s.Run(name, func() {
+			opened := caller.createSession(s.session(config, map[string]string{"inbox": slack}))
+			left := s.await(caller.opens("/v1/agents/sessions/"+opened.Id+"/events"), "connector_unavailable")
+			caller.stopSession(opened.Id)
+
+			s.Equal("inbox", left["name"])
+			s.Equal("connection_unavailable", left["reason"])
+		})
+	}
+}
+
 // TestAnOptionalFixedBindingToGitHubStillOpensTheSession is the control: github takes app
 // connections, so the session opens without the optional binding, whose connection is not
 // connected. It catches a check that refuses every fixed binding.
