@@ -191,7 +191,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().True(found)
 	_, rest, found := strings.Cut(marks, "\n# [proto]:3-5\n")
 	s.Require().True(found)
-	five = strings.Replace(five, "\nrevision: 12\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
+	five = strings.Replace(five, "\nrevision: 13\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
 	before["slack.yaml"] = &fstest.MapFile{Data: []byte(five)}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
 	latest := func() map[string]int {
@@ -212,7 +212,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the marks are a new revision, not refused")
 
 	now := latest()
-	s.Equal(12, now["slack"])
+	s.Equal(13, now["slack"])
 	delete(was, "slack")
 	delete(now, "slack")
 	s.Equal(was, now)
@@ -698,9 +698,9 @@ func (s *StoreSuite) TestSlackRevisionElevenLeavesAConnectionOnRevisionTenCurren
 	s.Equal(want, statuses)
 }
 
-// The shipped slack.yaml (revision 12) only adds owners to revision 11, and a connection does not
-// read owners, so a connection on revision 10 or 11 stays current. Defect caught: every slack
-// connection shown as outdated.
+// slack.yaml revision 12 (testdata/slack-revision-12.json) only adds owners to revision 11, and a
+// connection does not read owners, so a connection on revision 10 or 11 stays current. Defect
+// caught: every slack connection shown as outdated.
 func (s *StoreSuite) TestSlackRevisionTwelveLeavesConnectionsOnRevisionsTenAndElevenCurrent() {
 	s.seedSlackRevisions(8, 10, 11)
 	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10), pinnedTo("slack 11", "slack", 11)}
@@ -712,16 +712,47 @@ func (s *StoreSuite) TestSlackRevisionTwelveLeavesConnectionsOnRevisionsTenAndEl
 	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
 	s.Require().Equal(want, statuses)
-	twelve, err := fs.ReadFile(providers.FS, "slack.yaml")
-	s.Require().NoError(err)
 
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: twelve}}))
+	s.seedSlackRevisions(12)
 
 	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
 	s.Require().NoError(err)
 	s.Equal(12, latest.Revision)
 	s.Equal([]string{"user"}, latest.Manifest.Owners)
 	s.Equal("Slack App ID", latest.Manifest.ProviderApp.IDLabel)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(want, statuses)
+}
+
+// The shipped slack.yaml (revision 13) only marks slack sensitive, and a connection does not read
+// that mark, so a connection on revision 10, 11 or 12 stays current. The sensitive rule reads the
+// latest revision, so it also covers those connections. Defect caught: every slack connection
+// shown as outdated, which asks each person to log in again.
+func (s *StoreSuite) TestSlackRevisionThirteenLeavesConnectionsOnRevisionsTenToTwelveCurrent() {
+	s.seedSlackRevisions(8, 10, 11, 12)
+	pinned := []ConnectorConnection{
+		pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10),
+		pinnedTo("slack 11", "slack", 11), pinnedTo("slack 12", "slack", 12),
+	}
+	want := map[string]DefinitionStatus{
+		"slack 8":  {Status: DefinitionOutdated},
+		"slack 10": {Status: DefinitionCurrent},
+		"slack 11": {Status: DefinitionCurrent},
+		"slack 12": {Status: DefinitionCurrent},
+	}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(want, statuses)
+	thirteen, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: thirteen}}))
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
+	s.Require().NoError(err)
+	s.Equal(13, latest.Revision)
+	s.True(latest.Manifest.Sensitive)
 	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
 	s.Equal(want, statuses)

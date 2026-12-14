@@ -385,10 +385,10 @@ func (s *ConfigsSuite) TestABindingWithoutTemplatesIsReadAndStoredWithoutThem() 
 	created := s.createConfig(map[string]any{"name": "support", "connectors": []map[string]any{sessionSlack("inbox"), fixedWhatsApp(line)}})
 
 	read, stored := s.readConnectors(created.Id)
-	s.JSONEq(`[{"name":"inbox","connector_id":"slack","connection":{"type":"session"},"tools":[{"name":"search",`+
+	s.JSONEq(`[{"name":"inbox","connector_id":"slack","connection":{"type":"session"},"tools":[{"name":"`+slackReadTool+`",`+
 		`"schema_digest":"`+toolDigest+`"}],"required":false},{"name":"whatsapp","connector_id":"whatsapp",`+
 		`"connection":{"type":"fixed","connection_id":"`+line+`"},"tools":[],"required":false}]`, string(read))
-	s.Equal(`[{"name": "inbox", "tools": [{"name": "search", "schema_digest": "`+toolDigest+`"}], "required": false, `+
+	s.Equal(`[{"name": "inbox", "tools": [{"name": "`+slackReadTool+`", "schema_digest": "`+toolDigest+`"}], "required": false, `+
 		`"connection": {"type": "session"}, "connector_id": "slack"}, {"name": "whatsapp", "tools": [], "required": false, `+
 		`"connection": {"type": "fixed", "connection_id": "`+line+`"}, "connector_id": "whatsapp"}]`, stored)
 }
