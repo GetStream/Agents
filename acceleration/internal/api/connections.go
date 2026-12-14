@@ -122,7 +122,7 @@ type ConnectionOwnerType string
 func (ConnectionOwnerType) Schema(registry huma.Registry) *huma.Schema {
 	ref := namedEnum(registry, "ConnectionOwnerType",
 		"The owner type of a connection. With app, the app owns the connection. "+
-			"With user, one user of the app owns the connection.", store.OwnerApp, store.OwnerUser)
+			"With user, one user of the app owns the connection.", core.ConnectionOwners()...)
 	// AgentLogSource has user too. When two enums share a constant name oapi-codegen prefixes
 	// both with their type (enumsConflict, pkg/codegen/codegen.go:1553 in v2.8.0), which would
 	// rename the Go SDK's User, Agent, System and Tool. Naming these constants keeps the
@@ -311,6 +311,9 @@ func (s *Server) createConnection(ctx context.Context, request *createConnection
 		return nil, err
 	}
 	nameConnector(ctx, definition.ID)
+	if !definition.Manifest.AllowsOwner(string(sent.Owner.Type)) {
+		return nil, ownerNotAllowed(definition).Because("the connector does not take a connection of this owner type")
+	}
 	scheme := sent.AuthScheme
 	if scheme == "" {
 		chosen, found := defaultScheme(definition.Manifest, s.connectors.Schemes)
@@ -771,6 +774,27 @@ func resolveConnectionOwner(ctx context.Context, owner ConnectionOwner) (string,
 	default:
 		return "", stack.Wrap(fmt.Errorf("owner.type must be %q or %q", store.OwnerApp, store.OwnerUser))
 	}
+}
+
+// ownerNotAllowed refuses a new connection whose owner type the connector's manifest does not list.
+// There are two owner types, so a refused one leaves exactly one that the connector takes.
+func ownerNotAllowed(definition store.ConnectorDefinition) APIError {
+	allowed := definition.Manifest.AllowedOwners()[0]
+	return APIError{Type: ErrorTypeInvalidRequest, Code: codeValidationFailed, Message: fmt.Sprintf(
+		"the connector with ID %q takes only connections with owner.type %q", definition.ID, allowed)}.
+		WithExceptionFields(map[string]string{"owner.type": fmt.Sprintf("this connector takes only %q", allowed)})
+}
+
+// ownerNoLongerTakenDoc is the sentence of each operation that answers ownerNoLongerTaken.
+const ownerNoLongerTakenDoc = "If the connector no longer takes the owner.type of the connection, the response is a 409. "
+
+// ownerNoLongerTaken refuses a new grant for a stored connection whose owner type the connector's
+// latest manifest does not list.
+func ownerNoLongerTaken(connection store.ConnectorConnection, latest store.ConnectorDefinition) APIError {
+	return conflict(fmt.Sprintf(
+		"the connection with ID %q has an owner.type that the connector with ID %q no longer takes: "+
+			"create a connection with owner.type %q", connection.ID, latest.ID, latest.Manifest.AllowedOwners()[0])).
+		Because("the connector no longer takes a connection of this owner type")
 }
 
 // actingUser is the user a server-side caller acts for, and empty for anyone else. A device

@@ -229,6 +229,7 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"revision of the connector, if that revision accepts the auth_scheme and the inputs of the connection. " +
 			"If the revision of such a connection is broken and the latest revision does not accept the connection, " +
 			"the response is a 400. If the caller cannot read the connection, the response is a 404. " +
+			ownerNoLongerTakenDoc +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connected connection"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
@@ -280,6 +281,14 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	if sent.ExpectedRevision != connection.Revision {
 		return nil, errStaleRevision
 	}
+	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+	if err != nil {
+		return nil, err
+	}
+	// New credentials would make the connection work again, as a consent would (begin).
+	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
+		return nil, ownerNoLongerTaken(connection, latest)
+	}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
 	if !found {
 		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
@@ -295,10 +304,6 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	var manifest core.ResolvedManifest
 	moved := false
 	if savedAgain {
-		latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-		if err != nil {
-			return nil, err
-		}
 		// The latest revision may no longer take the connection's scheme or inputs, which no
 		// write changes after create. A connection on a revision that still works keeps it, as
 		// before AI-1002; one on a broken revision has none it can read.
