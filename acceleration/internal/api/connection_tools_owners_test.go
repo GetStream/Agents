@@ -15,9 +15,8 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
-// latestDefinitionQuery is in each read of a connector's latest definition and in no read of a
-// revision. latestReadsBeforePut is how many of those reads a token put's request makes before
-// the put's own.
+// latestDefinitionQuery matches only reads of a connector's latest definition. latestReadsBeforePut
+// counts those reads that a token put's request makes before the put's own read.
 const (
 	latestDefinitionQuery = "ORDER BY \"revision\" DESC"
 	latestReadsBeforePut  = 1
@@ -236,8 +235,8 @@ func (s *ConnectionToolsSuite) internalConnector() string {
 	return id
 }
 
-// reviseOwners stores revision 2 of the app's own connector, a bearer one with no more tools,
-// taking only owner.
+// reviseOwners stores revision 2 of the app's own bearer connector, with no tool rules, and lets it
+// take only owner.
 func (s *ConnectionToolsSuite) reviseOwners(connector, owner string) {
 	manifest, err := core.ParseManifest([]byte(s.manifest(connector, 2, bearer.Name, "") + "owners: [" + owner + "]\n"))
 	s.Require().NoError(err)

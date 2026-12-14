@@ -674,11 +674,8 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurr
 	s.Equal(want, statuses)
 }
 
-// slack.yaml revision 11 (testdata/slack-revision-11.json) is revision 10
-// (testdata/slack-revision-10.json) with the provider app's text, which only the catalog shows. A
-// router that ships it, on a database the build before it seeded with revision 10, stores 11 as the
-// latest and leaves a connection pinned to 10 current. A connection pinned to 8, whose tools differ,
-// is outdated before and after.
+// slack.yaml revision 11 adds only the provider app's text to revision 10, so a connection on 10
+// stays current. One on 8, whose tools differ, is outdated before and after.
 func (s *StoreSuite) TestSlackRevisionElevenLeavesAConnectionOnRevisionTenCurrent() {
 	s.seedSlackRevisions(8, 10)
 	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10)}
@@ -698,9 +695,8 @@ func (s *StoreSuite) TestSlackRevisionElevenLeavesAConnectionOnRevisionTenCurren
 	s.Equal(want, statuses)
 }
 
-// slack.yaml revision 12 (testdata/slack-revision-12.json) only adds owners to revision 11, and a
-// connection does not read owners, so a connection on revision 10 or 11 stays current. Defect
-// caught: every slack connection shown as outdated.
+// slack.yaml revision 12 adds only owners to revision 11, which a connection does not read, so
+// connections on 10 and 11 stay current. Defect caught: every slack connection shown as outdated.
 func (s *StoreSuite) TestSlackRevisionTwelveLeavesConnectionsOnRevisionsTenAndElevenCurrent() {
 	s.seedSlackRevisions(8, 10, 11)
 	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10), pinnedTo("slack 11", "slack", 11)}
@@ -725,10 +721,8 @@ func (s *StoreSuite) TestSlackRevisionTwelveLeavesConnectionsOnRevisionsTenAndEl
 	s.Equal(want, statuses)
 }
 
-// The shipped slack.yaml (revision 13) only marks slack sensitive, and a connection does not read
-// that mark, so a connection on revision 10, 11 or 12 stays current. The sensitive rule reads the
-// latest revision, so it also covers those connections. Defect caught: every slack connection
-// shown as outdated, which asks each person to log in again.
+// The shipped slack.yaml (revision 13) only marks slack sensitive, which a connection does not read,
+// so connections on 10 to 12 stay current and no one has to log in again.
 func (s *StoreSuite) TestSlackRevisionThirteenLeavesConnectionsOnRevisionsTenToTwelveCurrent() {
 	s.seedSlackRevisions(8, 10, 11, 12)
 	pinned := []ConnectorConnection{

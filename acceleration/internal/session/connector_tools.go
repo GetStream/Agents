@@ -363,9 +363,8 @@ func selections(spec Spec) (map[string]string, []ConnectorUnavailable, error) {
 	return selected, dropped, nil
 }
 
-// openBinding opens one binding's tools into d, or says why the binding cannot be used. An
-// error is the store failing, or a connection whose owner the connector's latest definition does
-// not take, which refuses the session.
+// openBinding opens one binding's tools into d, or returns why it cannot be used. An error refuses
+// the session: a store failure, or a fixed connection with an owner the connector does not take.
 func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.ConnectorBinding, selection string,
 	latest latestDefinitions, d *dispatcher) (string, error) {
 	id := binding.Connection.ConnectionID
@@ -393,9 +392,8 @@ func (m *Manager) openBinding(ctx context.Context, spec Spec, binding store.Conn
 	if err != nil {
 		return "", err
 	}
-	// No config write stores a fixed binding to a user's connection, so only a config from a data
-	// import or written straight to the database gets here.
-	// A session binding's connection is the caller's choice: mayUse leaves a wrong one out.
+	// Only a data import or a direct database write can store a fixed binding to a user connection.
+	// A session binding's connection is the caller's choice, so mayUse leaves a wrong one out.
 	if manifest := latest[binding.ConnectorID].Manifest; binding.Connection.Type == selectionFixed && !manifest.AllowsOwner(connection.OwnerType) {
 		return "", stack.Wrap(connectorSetup(fmt.Errorf("%s: set connection.connection_id of the connector binding %q to an app connection",
 			manifest.OwnerRule(binding.ConnectorID), quote.Value(binding.Name))))

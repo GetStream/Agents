@@ -1074,11 +1074,8 @@ func notAConnector(name string, groups *[]ToolGroup) string {
 	return "grant a function of an SDK or a worker in a tool group under tools"
 }
 
-// unboundConnectors returns the first binding the app cannot use, with the reason. A fixed binding
-// may not name a user's connection, since every session of the config would then use it. A binding
-// whose owner the connector does not take is refused too, unless stored already holds it. The
-// error is a store failure, noWABA or bindingOwnerRefusal: return it as is. groups are the
-// config's tool groups. cache keeps each definition it reads for a later check of the request.
+// unboundConnectors returns the first binding the app cannot use, with the reason. Its error is a
+// store failure, noWABA or bindingOwnerRefusal, and callers return it as is.
 func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindings *[]AgentConnectorBinding,
 	groups *[]ToolGroup, stored []store.ConnectorBinding, cache definitionCache) (string, bool, error) {
 	if bindings == nil {
@@ -1130,9 +1127,8 @@ func (s *Server) unboundConnectors(ctx context.Context, customerID string, bindi
 	return "", true, nil
 }
 
-// copiedBindings returns the bindings of the config named in a test copy's draft_of tag, so a
-// copy of a config stored before the owner rule can still be made. It returns none when the tag
-// names no config of the app.
+// copiedBindings returns the bindings of the config that a test copy's draft_of tag names, so the
+// copy keeps the bindings its config already has. It returns nil when the tag names no config of the app.
 func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *map[string]string) ([]store.ConnectorBinding, error) {
 	source := value(tags)[store.DraftOfTag]
 	if source == "" {
@@ -1148,9 +1144,8 @@ func (s *Server) copiedBindings(ctx context.Context, customerID string, tags *ma
 	return config.Connectors, nil
 }
 
-// bindingOwnerRefusal refuses a binding whose connection.type needs an owner the connector does
-// not take. A channel answers on one account of the app, and a user-only connector holds one
-// person's token.
+// bindingOwnerRefusal refuses a binding whose connection.type needs an owner the connector does not
+// take. A channel answers on one account of the app, and a user-only token is one person's.
 func bindingOwnerRefusal(index int, binding AgentConnectorBinding, manifest core.Manifest) (APIError, bool) {
 	message, ok := manifest.OwnerComplaint(binding.ConnectorId, binding.Name, string(binding.Connection.Type))
 	if ok {
@@ -1196,10 +1191,8 @@ func holdsBinding(stored []store.ConnectorBinding, binding AgentConnectorBinding
 	})
 }
 
-// bindingWarnings returns warnings for bindings that no session can use: a stored binding whose
-// connection.type needs an owner its connector does not take, and a user connection when the app
-// has no OAuth client (usesOwnClient) for its users to sign in with. It reads only the definitions
-// that cache does not hold yet. err is a store failure.
+// bindingWarnings returns a warning for each binding that no session can use: its owner is one the
+// connector does not take, or its users have no OAuth client of the app to sign in with.
 func (s *Server) bindingWarnings(ctx context.Context, customerID string, bindings []store.ConnectorBinding,
 	cache definitionCache) ([]string, error) {
 	var warnings []string

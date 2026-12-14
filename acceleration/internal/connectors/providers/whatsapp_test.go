@@ -143,9 +143,8 @@ func (s *WhatsAppSuite) tap(button any) []byte {
 // test there (TestAPhotoIsReadByItsCaptionAndNothingElseNew), with no file. The old build is
 // this rule without kind media and without media_lookup.
 func (s *WhatsAppSuite) TestABuildWithoutKindMediaReadsRevision3AsRevision2() {
-	// Revision 5 added the button kind, the last also entry; without it the channel block is
-	// revision 3's. Revision 6 changed no channel rule, revision 7 changes only what the
-	// catalog shows, and revision 8 only adds owners.
+	// Revision 5 added the button kind, the last also entry; without it the channel is revision 3's.
+	// Revisions 6 to 8 changed no channel rule.
 	s.Require().Equal(8, s.manifest.Revision)
 	older := *s.manifest.Channel
 	last := older.Messages.Also[len(older.Messages.Also)-1]

@@ -74,7 +74,7 @@ func (s *ConnectionProxySuite) TestADirectCallOfAConnectionTheConnectorNoLongerT
 func (s *ConnectionProxySuite) TestADirectCallWhoseOwnerCheckCannotReadTheConnectorIsNotSent() {
 	id := s.connected(s.connector(""), bearer.Name)
 	before := s.hits.Load()
-	// The first read is the connection's own revision, the second the latest one.
+	// The handler reads the connection's own revision first and the latest revision second.
 	s.failQueriesAfter(definitionsTable, 1, 1)
 
 	status, failure := s.refusedCall(s.serverClient, id)

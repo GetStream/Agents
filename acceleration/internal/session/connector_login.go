@@ -408,7 +408,7 @@ func (d *dispatcher) openLogin(ctx context.Context, l *login, connectionID strin
 	// Opened as attachConnectors opens a binding, on the context a call runs on, so a refresh
 	// while the tools are listed names this session, whether the turn or the consent's
 	// callback asked for it.
-	// A login opens a session binding, whose owner the session's open already checked.
+	// A login opens a session binding, and the session's open already checked its owner.
 	reason, err := d.logins.open(d.correlated(ctx), d.spec, l.binding, connectionID, nil, opened)
 	// A granted tool whose schema changed is left out, and the binding opens with the rest, as
 	// it does when the session opens: no login brings that tool back, so asking again would

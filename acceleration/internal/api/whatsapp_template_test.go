@@ -551,7 +551,7 @@ func (s *WhatsAppChannelSuite) TestALineWithoutTemplatesOrAWABAIsNotOfferedTheTo
 	s.Empty(s.meta.reads())
 
 	unit = s.templateLine("", confirmationTemplate)
-	// A binding of another line, which can send templates, matches no other line.
+	// The binding of another line, which can send templates, does not offer the tool on this line.
 	_, other := s.connectNumber(s.digits())
 	s.config.Connectors = append(s.config.Connectors, store.ConnectorBinding{Name: "whatsapp_other", ConnectorID: "whatsapp",
 		Connection: store.ConnectionBinding{Type: "fixed", ConnectionID: other}, Templates: []store.WhatsAppTemplate{confirmationTemplate}})

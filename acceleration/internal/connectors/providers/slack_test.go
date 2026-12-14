@@ -84,9 +84,8 @@ func (s *SlackSuite) TestRevision11OnlyAddsTheProviderAppTextToRevision10() {
 	s.Equal(ten, without)
 }
 
-// Revision 12 only adds owners to revision 11, so a connection on revision 10 or 11 stays
-// current and the dashboard keeps the provider app's text. Defect caught: a change a connection
-// reads slipped into 12, or the provider app's text dropped.
+// Revision 12 only adds owners to revision 11, so connections on 10 and 11 stay current and the
+// provider app's text stays. Defects caught: a change a connection reads, or the text dropped.
 func (s *SlackSuite) TestRevision12OnlyAddsOwnersToRevision11() {
 	ten, eleven, twelve := s.stored(10), s.stored(11), s.stored(12)
 	s.Equal([]string{core.OwnerUser}, twelve.Owners)
@@ -98,9 +97,8 @@ func (s *SlackSuite) TestRevision12OnlyAddsOwnersToRevision11() {
 	s.Equal(eleven, without)
 }
 
-// Revision 13 only marks slack sensitive and rewords its description, so a connection on revision
-// 10, 11 or 12 stays current.
-// Defects caught: a change a connection reads slipped into 13, or the mark left off.
+// Revision 13 only marks slack sensitive and rewords its description, so connections on 10 to 12
+// stay current. Defects caught: a change a connection reads, or the mark left off.
 func (s *SlackSuite) TestRevision13OnlyMarksRevision12Sensitive() {
 	s.Require().Equal(13, s.manifest.Revision)
 	s.True(s.manifest.Sensitive)

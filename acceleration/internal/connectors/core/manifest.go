@@ -132,7 +132,7 @@ type Manifest struct {
 // and the fields that are read only from the connector's latest revision:
 //   - category, description, setup, provider_app, and each input's label and description;
 //   - sensitive, each source's outbound and read_only_tools, and each http tool's read_only;
-//   - owners, whose readers core/AGENTS.md lists;
+//   - owners;
 //   - sandbox.reads and channel.reply.flags.
 //
 // A client.registration in other that only adds methods to m's reads the same too, since the
@@ -229,9 +229,8 @@ func (m Manifest) OwnerRule(connectorID string) string {
 		quote.Value(connectorID), m.AllowedOwners()[0])
 }
 
-// OwnerComplaint says why the binding named binding is refused when the manifest does not list
-// the owner its selection needs. A fixed binding needs an app connection, and a session binding
-// needs the session user's own.
+// OwnerComplaint says why the binding is refused when the manifest leaves out the owner its
+// selection needs: app for fixed, user for session.
 func (m Manifest) OwnerComplaint(connectorID, binding, selection string) (string, bool) {
 	owner, fix := OwnerUser, "set connection.type of the connector binding %q to fixed and connection.connection_id to an app connection"
 	if selection == "fixed" {

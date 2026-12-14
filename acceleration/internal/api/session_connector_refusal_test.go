@@ -280,9 +280,8 @@ func (s *SessionConnectorsSuite) storedConfig(binding store.ConnectorBinding) st
 	return config
 }
 
-// TestAnOptionalFixedBindingToSlackOpensNoSession catches one person's Slack token shared with
-// every session of a config stored before slack took only user connections. The binding is
-// optional, but the session is still refused, and the app's slack connection is kept.
+// TestAnOptionalFixedBindingToSlackOpensNoSession catches one person's slack token shared with every
+// session. The session is refused although the binding is optional, and the connection is kept.
 func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToSlackOpensNoSession() {
 	slack := s.storedConnection("slack", "oauth2_code", "")
 	binding := storedFixedBinding("inbox", "slack", slack)
@@ -311,9 +310,8 @@ func (s *SessionConnectorsSuite) TestAnOptionalSessionBindingToAChannelOpensNoSe
 	s.Equal(userChannelRefusal("sms", "telnyx"), refused.Message)
 }
 
-// TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession catches a check that reads only the
-// type of a fixed binding. Its stored connection is a user's, which telnyx does not take, so the
-// session is refused even though the binding is optional. The connection is kept.
+// TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession catches a check of the type alone: telnyx
+// does not take the binding's user connection, so the session is refused and the connection is kept.
 func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOpensNoSession() {
 	user := s.storedConnection("telnyx", "bearer", "user-"+s.utils.uuid())
 	binding := storedFixedBinding("sms", "telnyx", user)
@@ -329,10 +327,8 @@ func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfAChannelOp
 	s.NoError(err)
 }
 
-// TestAnAppConnectionSelectedForASlackSessionBindingLeavesTheBindingOut catches the check of a
-// fixed binding's stored connection running for a session binding too. There the caller picks the
-// connection, so an app's slack connection is a wrong choice, not a stale config: the optional
-// binding is left out as before, for a backend and for a device.
+// TestAnAppConnectionSelectedForASlackSessionBindingLeavesTheBindingOut catches the fixed binding check
+// running for a session binding. The caller picked the wrong connection, so only the binding is left out.
 func (s *SessionConnectorsSuite) TestAnAppConnectionSelectedForASlackSessionBindingLeavesTheBindingOut() {
 	slack := s.storedConnection("slack", "oauth2_code", "")
 	binding := storedSessionBinding("inbox", "slack")
@@ -351,9 +347,8 @@ func (s *SessionConnectorsSuite) TestAnAppConnectionSelectedForASlackSessionBind
 	}
 }
 
-// TestAnOptionalFixedBindingToGitHubStillOpensTheSession is the control: github takes app
-// connections, so the session opens without the optional binding, whose connection is not
-// connected. It catches a check that refuses every fixed binding.
+// TestAnOptionalFixedBindingToGitHubStillOpensTheSession is the control: github takes app connections,
+// so the session opens without the unconnected binding. It catches a check of every fixed binding.
 func (s *SessionConnectorsSuite) TestAnOptionalFixedBindingToGitHubStillOpensTheSession() {
 	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
 	binding.Required = false
@@ -372,9 +367,8 @@ func ownerOfConnectionRefusal(alias, connector string) string {
 		`set connection.connection_id of the connector binding "` + alias + `" to an app connection`
 }
 
-// TestASessionOpenReadsTheLatestDefinitionOfABindingOnce catches a second read of the same
-// definition on every session open. The sensitive check and the owner check share one read, so a
-// failed second read of github's definition leaves the session open.
+// TestASessionOpenReadsTheLatestDefinitionOfABindingOnce: the sensitive and owner checks share one
+// read, so a failed second read of github's definition leaves the session open.
 func (s *SessionConnectorsSuite) TestASessionOpenReadsTheLatestDefinitionOfABindingOnce() {
 	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
 	binding.Required = false
@@ -387,9 +381,8 @@ func (s *SessionConnectorsSuite) TestASessionOpenReadsTheLatestDefinitionOfABind
 	s.Equal(config, value(opened.ConfigId))
 }
 
-// TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession catches a session
-// refused for a binding a forced delete left behind. The delete keeps the binding on purpose, and
-// the session opens without it.
+// TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession: a forced delete keeps the
+// binding on purpose, so the session opens without it.
 func (s *SessionConnectorsSuite) TestAFixedBindingWhoseConnectionAForcedDeleteRemovedStillOpensTheSession() {
 	connector := s.connector()
 	appOwned, echo := s.connection(nil, connector)
@@ -402,9 +395,8 @@ func (s *SessionConnectorsSuite) TestAFixedBindingWhoseConnectionAForcedDeleteRe
 	s.Equal(config, value(opened.ConfigId))
 }
 
-// TestABindingWhoseConnectorAForcedDeleteRemovedStillOpensTheSession catches a session refused
-// because a binding's connector has no definition any more. A forced delete of a custom connector
-// leaves its bindings behind, and the session opens without them.
+// TestABindingWhoseConnectorAForcedDeleteRemovedStillOpensTheSession: a forced delete of a custom
+// connector leaves its bindings, so the session opens without them.
 func (s *SessionConnectorsSuite) TestABindingWhoseConnectorAForcedDeleteRemovedStillOpensTheSession() {
 	connector := s.connector()
 	appOwned, echo := s.connection(nil, connector)
@@ -422,7 +414,7 @@ func (s *SessionConnectorsSuite) TestABindingWhoseConnectorAForcedDeleteRemovedS
 func (s *SessionConnectorsSuite) TestAFixedBindingToSlackAfterAnotherBindingOpensNoSession() {
 	github := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", ""))
 	github.Required = false
-	// Slack is sensitive, so a github binding that grants a tool would be refused for that first.
+	// Slack is sensitive, so a github tool grant would refuse the session before the owner check runs.
 	github.Tools = []store.ToolGrant{}
 	slack := storedFixedBinding("inbox", "slack", s.storedConnection("slack", "oauth2_code", ""))
 	slack.Required = false
@@ -452,9 +444,8 @@ func (s *SessionConnectorsSuite) TestAUsersConnectionInTheSecondFixedBindingOpen
 	s.Equal(ownerOfConnectionRefusal("sms", "telnyx"), refused.Message)
 }
 
-// TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession is the control: github takes
-// both owners, so a fixed binding to a user's connection is left out and the session opens. It
-// catches a check that refuses every connection the app does not own.
+// TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession is the control: github takes both
+// owners, so the session opens without the binding. It catches a refusal of every user connection.
 func (s *SessionConnectorsSuite) TestAFixedBindingToAUsersConnectionOfGitHubStillOpensTheSession() {
 	binding := storedFixedBinding("code", "github", s.storedConnection("github", "oauth2_code", "user-"+s.utils.uuid()))
 	binding.Required = false
@@ -493,9 +484,8 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfAFixedBindingsConnectionRefuse
 	s.Equal(http.StatusInternalServerError, status)
 }
 
-// TestABindingWhoseConnectorIsGoneDoesNotCountBesideASensitiveOne catches the shared definitions
-// answering a connector that a forced delete removed with an empty one. The sensitive check would
-// then count its sandbox binding as one that sends data out, and refuse the slack binding beside it.
+// TestABindingWhoseConnectorIsGoneDoesNotCountBesideASensitiveOne catches a removed connector read as
+// an empty manifest, whose sandbox binding would then count as sending data out beside slack.
 func (s *SessionConnectorsSuite) TestABindingWhoseConnectorIsGoneDoesNotCountBesideASensitiveOne() {
 	slack := storedSessionBinding("inbox", "slack")
 	slack.Tools = []store.ToolGrant{{Name: slackReadTool}}

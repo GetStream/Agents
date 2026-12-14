@@ -1697,8 +1697,8 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesNoProviderAppWhereT
 	s.Contains(failure.Message, "oauth-client")
 }
 
-// A chat consent without a client names PUT provider-app only on an https ROUTER_PUBLIC_URL, since
-// that operation needs one. A chat consent makes a user connection, so this uses slack_bot without owners.
+// A chat consent without a client names PUT provider-app only on an https ROUTER_PUBLIC_URL. The test
+// drops owners from slack_bot, since a chat consent makes a user connection.
 func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS() {
 	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)

@@ -2202,9 +2202,8 @@ func sessionMetabase(tools ...string) map[string]any {
 	return binding
 }
 
-// connection stores a Linear connection of the suite's app, the app's own when owner is
-// empty and that user's otherwise, and returns its id. It is written through the store,
-// since no endpoint makes one yet.
+// connection stores a Linear connection of the suite's app through the store and returns its id. It
+// is the app's own when owner is empty, and that user's otherwise.
 func (s *ConfigsSuite) connection(owner string) string {
 	return s.connectionTo("linear", owner)
 }
@@ -3297,9 +3296,8 @@ func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOf
 	s.Len(value(created.Connectors), 3)
 }
 
-// TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarAndLinear is the
-// control: a config with no sensitive connector keeps the write tools of Calendar and Linear.
-// Gmail and Slack are sensitive, so they are not here.
+// TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarAndLinear is the control. Gmail
+// and Slack are sensitive, so the config has neither.
 func (s *ConfigsSuite) TestAConfigWithoutASensitiveConnectorKeepsTheWriteToolsOfCalendarAndLinear() {
 	created := s.createConfig(map[string]any{"name": "builder", "connectors": []map[string]any{
 		sessionGranting("google_calendar", "calendar", "create_event", "delete_event"),

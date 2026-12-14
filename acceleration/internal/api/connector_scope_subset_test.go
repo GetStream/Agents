@@ -341,8 +341,8 @@ func (s *ConnectorScopeSubsetSuite) consentURLAt(connector string) string {
 	return withoutNonces(answered.AuthorizationURL)
 }
 
-// userConnection is a new connection of the suite's user to connector, and the backend acting for
-// that user. A slack connection belongs to one user.
+// userConnection creates a connection of the suite's user to connector and returns it with the
+// backend acting for that user, since slack takes only user connections.
 func (s *ConnectorScopeSubsetSuite) userConnection(connector string) (string, *testClient) {
 	as := s.serverClient.actingFor(s.client)
 	var created Connection

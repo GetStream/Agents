@@ -144,7 +144,7 @@ func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxWithAStaleRevisio
 	s.unchanged(old)
 }
 
-// The access line of the refused token put says why, as the one of a refused consent does.
+// A refused token put logs why in its access line, as a refused consent does.
 func (s *ConnectionsSuite) TestATokenForAUserConnectionToTelnyxLogsWhyItIsRefused() {
 	old := s.connectionMadeBefore("telnyx", 2, store.OwnerUser, bearer.Name)
 	id := s.utils.uuid()
@@ -184,8 +184,8 @@ func (s *ConnectionsSuite) newToken() map[string]string {
 	return map[string]string{bearer.SuppliedToken: "tok-" + s.utils.uuid()}
 }
 
-// connectionMadeBefore stores a connection to the built-in connector pinned to revision, a copy of
-// the shipped file without its owners line, as a connection made before the rule is.
+// connectionMadeBefore stores a connection pinned to revision, which is the shipped connector file
+// without its owners line. That is how a connection made before the connector set owners looks.
 func (s *ConnectionsSuite) connectionMadeBefore(connector string, revision int, owner, scheme string) store.ConnectorConnection {
 	shipped, err := fs.ReadFile(providers.FS, connector+".yaml")
 	s.Require().NoError(err)

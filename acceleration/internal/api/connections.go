@@ -808,8 +808,8 @@ const ownerNoLongerTakenDoc = "If the connector no longer takes the owner.type o
 // lists, with ownerNoLongerTaken. Its other error is a store failure.
 func ownerStillTaken(ctx context.Context, db *store.Store, connection store.ConnectorConnection) error {
 	latest, err := db.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-	// The app no longer sees the connector, for example an internal one. The caller's own read of
-	// the connector then fails as it did before this check.
+	// If the app can no longer see the connector (for example an internal one), skip this check so
+	// the caller's own read handles the error.
 	if errors.Is(err, store.ErrNoConnectorDefinition) {
 		return nil
 	}

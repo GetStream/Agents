@@ -288,8 +288,8 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	if !found {
 		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
 	}
-	// New credentials would make the connection work again, as a consent would (begin). The
-	// one read of the latest definition serves this check and the revision below.
+	// New credentials make the connection work again, so the connector must still take its owner.
+	// One read of the latest definition serves this check and the revision move below.
 	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
 	if err != nil {
 		return nil, err

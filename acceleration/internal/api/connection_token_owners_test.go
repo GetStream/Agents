@@ -132,7 +132,7 @@ func (s *ConnectionTokenSuite) TestAnExportOfAConnectionToAConnectorTheAppNoLong
 	} {
 		s.Run(scheme, func() {
 			s.useApp(s.data.createAppAdmitting(store.AppSettings{InternalConnectors: new(true)}))
-			// The app's own connector, so no other test's app lists it.
+			// The connector is the app's own, so no other test's app lists it.
 			connector := "custom_export" + strings.ReplaceAll(s.utils.uuid(), "-", "")
 			manifest, err := core.ParseManifest([]byte(s.manifest(connector, scheme) + "internal: true\n"))
 			s.Require().NoError(err)
