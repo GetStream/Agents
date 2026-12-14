@@ -224,19 +224,20 @@ func (s *ChildAgentsSuite) TestADelegationBesideSlackIsJudgedAsTheToolsThePatter
 		strconv.Quote(writer.Name)+`'s "code" create_issue`)
 }
 
-// An import is refused into an app that already holds data, so the import that must be refused runs
-// first and leaves the app empty for the one that must pass.
+// An import is refused into an app that already holds data, and a refused import still writes an
+// activity row after it answers, so the import that must pass goes into an app of its own.
 func (s *DataMoveSuite) TestAnImportedSlackBindingIsJudgedAsTheToolsItsPatternsName() {
 	template := s.agentTemplate()
 	s.useApp(s.data.createApp())
 	writes, writesID := s.importedAgent(template, map[string]any{"connectors": []map[string]any{slackTools(slackWritePatterns...)}})
-	reads, readsID := s.importedAgent(template, map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}})
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/data/import", ndjson([]dataLine{writes}))
 
 	s.Equal(http.StatusBadRequest, status)
 	s.Equal(`the agent config with ID "`+writesID+`" cannot be imported: `+slackSendsOut("slack_send_message"), failure)
 	s.False(s.holds(writesID))
+	s.useApp(s.data.createApp())
+	reads, readsID := s.importedAgent(template, map[string]any{"connectors": []map[string]any{slackTools(slackReadPatterns...)}})
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPost, "/v1/data/import", ndjson([]dataLine{reads}), nil))
 	s.True(s.holds(readsID))
 }
