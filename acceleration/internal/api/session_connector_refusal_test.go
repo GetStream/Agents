@@ -470,3 +470,25 @@ func (s *SessionConnectorsSuite) TestAFailedReadOfAFixedBindingsConnectionRefuse
 
 	s.Equal(http.StatusInternalServerError, status)
 }
+
+// TestABindingWhoseConnectorIsGoneDoesNotCountBesideASensitiveOne catches the shared definitions
+// answering a connector that a forced delete removed with an empty one. The sensitive check would
+// then count its sandbox binding as one that sends data out, and refuse the slack binding beside it.
+func (s *SessionConnectorsSuite) TestABindingWhoseConnectorIsGoneDoesNotCountBesideASensitiveOne() {
+	slack := storedSessionBinding("inbox", "slack")
+	slack.Tools = []store.ToolGrant{{Name: slackReadTool}}
+	connector := s.connector()
+	appOwned, _ := s.connection(nil, connector)
+	gone := storedFixedBinding("crm", connector, appOwned)
+	gone.Required = false
+	// A sandbox binding sends data out whatever its connector's manifest says.
+	gone.Sandbox = true
+	config := s.config()
+	s.storeBindings(config, slack, gone)
+	s.Require().Equal(http.StatusNoContent, s.serverClient.do(http.MethodDelete, "/v1/agents/connectors/"+connector+"?force=true", nil, nil))
+
+	opened := s.client.createSession(s.session(config, nil))
+	s.client.stopSession(opened.Id)
+
+	s.Equal(config, value(opened.ConfigId))
+}
