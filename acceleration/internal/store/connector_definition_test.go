@@ -191,7 +191,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().True(found)
 	_, rest, found := strings.Cut(marks, "\n# [proto]:3-5\n")
 	s.Require().True(found)
-	five = strings.Replace(five, "\nrevision: 11\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
+	five = strings.Replace(five, "\nrevision: 12\n", "\nrevision: 5\n", 1) + "\n# [proto]:3-5\n" + rest
 	before["slack.yaml"] = &fstest.MapFile{Data: []byte(five)}
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, before))
 	latest := func() map[string]int {
@@ -212,7 +212,7 @@ func (s *StoreSuite) TestSlackRevisionSixSeedsOverTheRevisionFiveTheBuildBeforeS
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, providers.FS), "the marks are a new revision, not refused")
 
 	now := latest()
-	s.Equal(11, now["slack"])
+	s.Equal(12, now["slack"])
 	delete(was, "slack")
 	delete(now, "slack")
 	s.Equal(was, now)
@@ -674,31 +674,67 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurr
 	s.Equal(want, statuses)
 }
 
-// Slack revision 11 only adds owners, which a connection does not read, so a connection on revision
-// 10 stays current. Defect caught: every slack connection shown as outdated.
+// slack.yaml revision 11 (testdata/slack-revision-11.json) is revision 10
+// (testdata/slack-revision-10.json) with the provider app's text, which only the catalog shows. A
+// router that ships it, on a database the build before it seeded with revision 10, stores 11 as the
+// latest and leaves a connection pinned to 10 current. A connection pinned to 8, whose tools differ,
+// is outdated before and after.
 func (s *StoreSuite) TestSlackRevisionElevenLeavesAConnectionOnRevisionTenCurrent() {
-	eleven, err := fs.ReadFile(providers.FS, "slack.yaml")
-	s.Require().NoError(err)
-	owners := "\nowners: [user]\n"
-	s.Require().Contains(string(eleven), owners)
-	s.Require().Contains(string(eleven), "\nrevision: 11\n")
-	ten := strings.NewReplacer("\nrevision: 11\n", "\nrevision: 10\n", owners, "\n").Replace(string(eleven))
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: []byte(ten)}}))
-	pinned := []ConnectorConnection{pinnedTo("slack 10", "slack", 10)}
-	current := map[string]DefinitionStatus{"slack 10": {Status: DefinitionCurrent}}
+	s.seedSlackRevisions(8, 10)
+	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10)}
+	want := map[string]DefinitionStatus{"slack 8": {Status: DefinitionOutdated}, "slack 10": {Status: DefinitionCurrent}}
 	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
-	s.Require().Equal(current, statuses)
+	s.Require().Equal(want, statuses)
 
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: eleven}}))
+	s.seedSlackRevisions(11)
 
 	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
 	s.Require().NoError(err)
 	s.Equal(11, latest.Revision)
-	s.Equal([]string{"user"}, latest.Manifest.Owners)
+	s.Equal("Slack App ID", latest.Manifest.ProviderApp.IDLabel)
 	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
 	s.Require().NoError(err)
-	s.Equal(current, statuses)
+	s.Equal(want, statuses)
+}
+
+// The shipped slack.yaml (revision 12) only adds owners to revision 11, and a connection does not
+// read owners, so a connection on revision 10 or 11 stays current. Defect caught: every slack
+// connection shown as outdated.
+func (s *StoreSuite) TestSlackRevisionTwelveLeavesConnectionsOnRevisionsTenAndElevenCurrent() {
+	s.seedSlackRevisions(8, 10, 11)
+	pinned := []ConnectorConnection{pinnedTo("slack 8", "slack", 8), pinnedTo("slack 10", "slack", 10), pinnedTo("slack 11", "slack", 11)}
+	want := map[string]DefinitionStatus{
+		"slack 8":  {Status: DefinitionOutdated},
+		"slack 10": {Status: DefinitionCurrent},
+		"slack 11": {Status: DefinitionCurrent},
+	}
+	statuses, err := s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Require().Equal(want, statuses)
+	twelve, err := fs.ReadFile(providers.FS, "slack.yaml")
+	s.Require().NoError(err)
+
+	s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: twelve}}))
+
+	latest, err := s.store.ConnectorDefinitions.LatestBuiltin(s.ctx, "slack")
+	s.Require().NoError(err)
+	s.Equal(12, latest.Revision)
+	s.Equal([]string{"user"}, latest.Manifest.Owners)
+	s.Equal("Slack App ID", latest.Manifest.ProviderApp.IDLabel)
+	statuses, err = s.store.ConnectorDefinitions.Statuses(s.ctx, "acme-app", pinned)
+	s.Require().NoError(err)
+	s.Equal(want, statuses)
+}
+
+// seedSlackRevisions seeds slack.yaml at each revision from its stored copy in testdata.
+func (s *StoreSuite) seedSlackRevisions(revisions ...int) {
+	for _, revision := range revisions {
+		file := fmt.Sprintf("testdata/slack-revision-%d.json", revision)
+		raw, err := os.ReadFile(file)
+		s.Require().NoError(err)
+		s.Require().NoError(s.store.ConnectorDefinitions.Seed(s.ctx, fstest.MapFS{"slack.yaml": {Data: raw}}), file)
+	}
 }
 
 func (s *StoreSuite) TestSeedingAnEmptyTableStoresEachShippedBuiltInAtTheRevisionItNames() {

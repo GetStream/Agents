@@ -2,6 +2,7 @@ package providers_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -39,34 +40,69 @@ func (s *SlackSuite) TestARevision7ConnectionReadsAsRevision8() {
 	seven, err := core.ParseManifest(raw)
 	s.Require().NoError(err)
 	s.Require().Equal(7, seven.Revision)
-	eight := s.revision8()
+	eight := s.stored(8)
 
 	s.True(seven.ReadsAsConnection(eight))
 	s.Equal([]core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}, eight.Client.Registration)
 }
 
-// Revision 10 only drops the operator from client.registration of revision 9, and revision 11
-// only adds owners.
-func (s *SlackSuite) TestRevision11OnlyDropsTheOperatorAndAddsOwnersToRevision9() {
-	s.Require().Equal(11, s.manifest.Revision)
-	s.Equal([]string{core.OwnerUser}, s.manifest.Owners)
-	s.Equal([]core.ClientRegistrationMethod{core.ClientCustomer}, s.manifest.Client.Registration)
-	s.True(s.manifest.Scopes.Narrowable)
-	s.NotEmpty(s.manifest.ToolSources[0].Tools)
+// Revision 9 added scopes.narrowable and the tools' needs_scopes to revision 8, whose stored
+// copy is internal/store/testdata/slack-revision-8.json. Revision 10 only drops the operator
+// from client.registration.
+func (s *SlackSuite) TestRevision10OnlyDropsTheOperatorFromRevision9() {
+	ten := s.stored(10)
+	s.Equal([]core.ClientRegistrationMethod{core.ClientCustomer}, ten.Client.Registration)
+	s.True(ten.Scopes.Narrowable)
+	s.NotEmpty(ten.ToolSources[0].Tools)
 
-	without := s.manifest
-	without.Revision, without.Scopes.Narrowable, without.Owners = 8, false, nil
+	without := ten
+	without.Revision, without.Scopes.Narrowable = 8, false
 	without.Client.Registration = []core.ClientRegistrationMethod{core.ClientOperator, core.ClientCustomer}
 	without.ToolSources = slices.Clone(without.ToolSources)
 	without.ToolSources[0].Tools = nil
 
-	s.Equal(s.revision8(), without)
+	s.Equal(s.stored(8), without)
+}
+
+// Revision 11 only adds the text a dashboard shows for the app's own Slack app, so a connection
+// on revision 10 stays current. Defects caught: a change a connection reads slipped into 11, or
+// a label or a step the dashboard needs left out.
+func (s *SlackSuite) TestRevision11OnlyAddsTheProviderAppTextToRevision10() {
+	ten, eleven := s.stored(10), s.stored(11)
+	s.Equal("Slack App ID", eleven.ProviderApp.IDLabel)
+	s.Equal("Slack Signing Secret", eleven.ProviderApp.SecretLabel)
+	for _, step := range []string{"Basic Information", "App ID", "Event Subscriptions", "Request URL", "app_uninstalled", "tokens_revoked"} {
+		s.Contains(eleven.ProviderApp.IDDescription, step)
+	}
+	s.Contains(eleven.ProviderApp.SecretDescription, "Basic Information")
+	s.Contains(eleven.ProviderApp.SecretDescription, "Signing Secret")
+	s.True(eleven.ReadsProviderAppEvents())
+	s.True(ten.ReadsAsConnection(eleven))
+
+	without := eleven
+	without.Revision, without.ProviderApp = 10, core.ProviderAppText{}
+	s.Equal(ten, without)
+}
+
+// Revision 12 only adds owners to revision 11, so a connection on revision 10 or 11 stays
+// current and the dashboard keeps the provider app's text. Defect caught: a change a connection
+// reads slipped into 12, or the provider app's text dropped.
+func (s *SlackSuite) TestRevision12OnlyAddsOwnersToRevision11() {
+	ten, eleven := s.stored(10), s.stored(11)
+	s.Require().Equal(12, s.manifest.Revision)
+	s.Equal([]string{core.OwnerUser}, s.manifest.Owners)
+	s.True(ten.ReadsAsConnection(s.manifest))
+	s.True(eleven.ReadsAsConnection(s.manifest))
+
+	without := s.manifest
+	without.Revision, without.Owners = 11, nil
+	s.Equal(eleven, without)
 }
 
 // A connection on revision 8 reads its tools without needs_scopes, so it keeps every tool.
 // The latest revision's tools differ, so the connection shows as outdated.
 func (s *SlackSuite) TestARevision8ConnectionIsOutdatedOnTheLatestRevision() {
-	eight := s.revision8()
+	eight := s.stored(8)
 
 	s.False(eight.ReadsAsConnection(s.manifest))
 	s.False(eight.Scopes.Narrowable)
@@ -114,12 +150,12 @@ func (s *SlackSuite) offered(subset, granted []string) []string {
 	return kept
 }
 
-// revision8 is slack.yaml at revision 8, read from its stored copy.
-func (s *SlackSuite) revision8() core.Manifest {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "slack-revision-8.json"))
+// stored is slack.yaml at revision, read from its stored copy in internal/store/testdata.
+func (s *SlackSuite) stored(revision int) core.Manifest {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", fmt.Sprintf("slack-revision-%d.json", revision)))
 	s.Require().NoError(err)
-	var eight core.Manifest
-	s.Require().NoError(json.Unmarshal(raw, &eight))
-	s.Require().Equal(8, eight.Revision)
-	return eight
+	var manifest core.Manifest
+	s.Require().NoError(json.Unmarshal(raw, &manifest))
+	s.Require().Equal(revision, manifest.Revision)
+	return manifest
 }
