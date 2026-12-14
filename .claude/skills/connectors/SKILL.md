@@ -60,7 +60,8 @@ In the Volt dashboard: **Library › Connectors**. It has two tabs.
    in. **Validate** checks the credential at the provider.
    The connector's `owners` in the catalog lists the owners it takes: `slack` takes only a
    user, and `slack_bot`, `telnyx`, `whatsapp` and `linq` only the app. Another owner is a 400.
-   A consent, new credentials or a token export for an older connection with another owner is a 409.
+   A consent, new credentials, a token export, a direct call or a validate for an older connection
+   with another owner is a 409.
    A config save and a session open follow `owners` too: a `fixed` binding needs a connector that
    takes the app, and a `session` binding one that takes a user.
 
