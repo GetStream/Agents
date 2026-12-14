@@ -1,0 +1,390 @@
+//go:build integration
+
+package ledger_test
+
+import (
+	"context"
+	"net/url"
+	"time"
+
+	"github.com/uptrace/bun"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
+)
+
+// dayIndexes are the indexes the day reads use.
+var dayIndexes = []string{"usage_events_occurred_idx", "credit_entries_created_idx"}
+
+// validIndexes are those of names that exist and are valid in the database of opened.
+func (s *LedgerSuite) validIndexes(opened *ledger.Ledger, names []string) []string {
+	var valid []string
+	s.Require().NoError(opened.DB().NewSelect().TableExpr("pg_index").ColumnExpr("indexrelid::regclass::text").
+		Where("indexrelid::regclass::text IN (?)", bun.In(names)).Where("indisvalid").OrderExpr("1").Scan(s.ctx, &valid))
+	return valid
+}
+
+// TestTwoReplicasStartingAtOnceBothMigrate: an index built concurrently waits for every older
+// snapshot to end, so a replica that waits for the migrate lock must not hold one.
+func (s *LedgerSuite) TestTwoReplicasStartingAtOnceBothMigrate() {
+	fresh := usagetest.EmptyDatabase(s.T(), "usage_ledger_replicas")
+	ctx, cancel := context.WithTimeout(s.ctx, 30*time.Second)
+	defer cancel()
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			opened, err := ledger.Open(ledger.Options{DSN: fresh})
+			if err != nil {
+				done <- err
+				return
+			}
+			defer opened.Close() //nolint:errcheck // a pool the test is done with
+			done <- opened.Migrate(ctx)
+		}()
+	}
+
+	s.NoError(<-done)
+	s.NoError(<-done)
+	opened, err := ledger.Open(ledger.Options{DSN: fresh})
+	s.Require().NoError(err)
+	defer opened.Close() //nolint:errcheck // a pool the test is done with
+	s.Equal([]string{"credit_entries_created_idx", "usage_events_occurred_idx"}, s.validIndexes(opened, dayIndexes))
+}
+
+// TestAnIndexAFailedBuildLeftIsBuiltAgain: a concurrent build that fails leaves an invalid
+// index behind, and the migration runs again on the next start.
+func (s *LedgerSuite) TestAnIndexAFailedBuildLeftIsBuiltAgain() {
+	fresh := usagetest.Database(s.T(), "usage_ledger_rebuild")
+	opened, err := ledger.Open(ledger.Options{DSN: fresh})
+	s.Require().NoError(err)
+	defer opened.Close() //nolint:errcheck // a pool the test is done with
+	at := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	_, err = opened.Ingest(s.ctx, []usage.Event{
+		usagetest.Event("o1", func(e *usage.Event) { e.OccurredAt = at }),
+		usagetest.Event("o1", func(e *usage.Event) { e.OccurredAt = at }),
+	})
+	s.Require().NoError(err)
+	for _, statement := range []string{
+		"DROP INDEX usage_events_occurred_idx",
+		"DELETE FROM goose_db_version WHERE version_id = 8",
+	} {
+		_, err = opened.DB().ExecContext(s.ctx, statement)
+		s.Require().NoError(err)
+	}
+	// Two events at one instant make a unique build fail, which leaves the index invalid.
+	_, err = opened.DB().ExecContext(s.ctx, "CREATE UNIQUE INDEX CONCURRENTLY usage_events_occurred_idx ON usage_events (occurred_at)")
+	s.Require().Error(err)
+	s.Equal([]string{"credit_entries_created_idx"}, s.validIndexes(opened, dayIndexes))
+
+	s.Require().NoError(opened.Migrate(s.ctx))
+
+	s.Equal([]string{"credit_entries_created_idx", "usage_events_occurred_idx"}, s.validIndexes(opened, dayIndexes))
+}
+
+func (s *LedgerSuite) TestAReplicaThatStopsWaitingForTheMigrateLockGivesUp() {
+	held, err := s.ledger.DB().Conn(s.ctx)
+	s.Require().NoError(err)
+	defer held.Close() //nolint:errcheck // a connection the test is done with
+	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
+	s.Require().NoError(err)
+	defer held.ExecContext(s.ctx, "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))") //nolint:errcheck // the session ends with the test
+	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
+	defer cancel()
+
+	err = s.ledger.Migrate(ctx)
+
+	s.ErrorIs(err, context.DeadlineExceeded)
+	s.ErrorContains(err, "wait for lock")
+}
+
+// day is midnight UTC of the date in text, such as 2026-11-02.
+func day(text string) time.Time {
+	parsed, err := time.Parse(time.DateOnly, text)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}
+
+// inZone is a ledger on the suite's database whose sessions run in the time zone, closed when
+// the test ends.
+func (s *LedgerSuite) inZone(zone string) *ledger.Ledger {
+	dsn, err := url.Parse(s.dsn)
+	s.Require().NoError(err)
+	query := dsn.Query()
+	query.Set("timezone", zone)
+	dsn.RawQuery = query.Encode()
+	opened, err := ledger.Open(ledger.Options{DSN: dsn.String()})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = opened.Close() })
+	var set string
+	s.Require().NoError(opened.DB().QueryRowContext(s.ctx, "SHOW timezone").Scan(&set))
+	s.Require().Equal(zone, set)
+	return opened
+}
+
+// maxPages bounds a read of every page, so a cursor that does not move fails the test.
+const maxPages = 50
+
+// usageDays is every usage day the filter picks, read one page of limit at a time.
+func (s *LedgerSuite) usageDays(filter ledger.UsageDayFilter, limit int) []ledger.UsageDay {
+	var all []ledger.UsageDay
+	filter.Limit = limit
+	for range maxPages {
+		page, more, err := s.ledger.UsageDays(s.ctx, filter)
+		s.Require().NoError(err)
+		s.Require().LessOrEqual(len(page), limit)
+		all = append(all, page...)
+		if !more {
+			return all
+		}
+		s.Require().Len(page, limit)
+		filter.After = &page[len(page)-1].UsageDayKey
+	}
+	s.FailNow("the pages did not end")
+	return nil
+}
+
+// usageEvent is a billable event of o1 on 2026-11-02 at noon UTC, with change applied.
+func usageEvent(change func(*usage.Event)) usage.Event {
+	return usagetest.Event("o1", func(e *usage.Event) {
+		e.OccurredAt = day("2026-11-02").Add(12 * time.Hour)
+		e.AppID, e.Provider, e.Model, e.OrganizationTier = "a1", "openai", "m1", "verified"
+		e.Quantities = map[string]int64{"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 7}
+		e.CostMicros, e.BaseCostMicros = 1000, 800
+		change(e)
+	})
+}
+
+// usageDay is the usage day of one usageEvent with change applied, its events counted requests times.
+func usageDay(requests int64, change func(*ledger.UsageDay)) ledger.UsageDay {
+	row := ledger.UsageDay{
+		UsageDayKey: ledger.UsageDayKey{
+			Day: day("2026-11-02"), OrganizationID: "o1", AppID: "a1", Provider: "openai", Model: "m1", OrganizationTier: "verified",
+		},
+		ChargedMicros: 1000 * requests, VendorCostMicros: 800 * requests,
+		InputTokens: 100 * requests, OutputTokens: 20 * requests, Requests: requests,
+	}
+	change(&row)
+	return row
+}
+
+func keep[T any](*T) {}
+
+// ingestKeyed records one event, or two for the first, of each key a usage day splits by: every
+// row differs from the one before it in one column only, the last ones first.
+func (s *LedgerSuite) ingestKeyed() []ledger.UsageDay {
+	s.ingest(
+		usageEvent(keep),
+		usageEvent(func(e *usage.Event) { e.OccurredAt = e.OccurredAt.Add(time.Hour) }),
+		usageEvent(func(e *usage.Event) { e.OrganizationTier = "verified-x" }),
+		usageEvent(func(e *usage.Event) { e.BYOK = true }),
+		usageEvent(func(e *usage.Event) { e.Model = "m2" }),
+		usageEvent(func(e *usage.Event) { e.Provider = "xai" }),
+		usageEvent(func(e *usage.Event) { e.AppID = "a2" }),
+		usageEvent(func(e *usage.Event) { e.OrganizationID = "o2" }),
+		usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-03") }),
+	)
+	return []ledger.UsageDay{
+		usageDay(2, keep),
+		usageDay(1, func(r *ledger.UsageDay) { r.OrganizationTier = "verified-x" }),
+		usageDay(1, func(r *ledger.UsageDay) { r.BYOK = true }),
+		usageDay(1, func(r *ledger.UsageDay) { r.Model = "m2" }),
+		usageDay(1, func(r *ledger.UsageDay) { r.Provider = "xai" }),
+		usageDay(1, func(r *ledger.UsageDay) { r.AppID = "a2" }),
+		usageDay(1, func(r *ledger.UsageDay) { r.OrganizationID = "o2" }),
+		usageDay(1, func(r *ledger.UsageDay) { r.Day = day("2026-11-03") }),
+	}
+}
+
+func (s *LedgerSuite) TestUsageDaysSumTheEventsOfEachKey() {
+	want := s.ingestKeyed()
+
+	s.Equal(want, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-01"), To: day("2026-11-04")}, 100))
+}
+
+func (s *LedgerSuite) TestUsageDaysPageInKeyOrder() {
+	want := s.ingestKeyed()
+
+	page, more, err := s.ledger.UsageDays(s.ctx, ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-03"), Limit: 3})
+	s.Require().NoError(err)
+	s.True(more)
+	s.Equal(want[:3], page)
+	for _, limit := range []int{1, 3, len(want)} {
+		s.Equal(want, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-03")}, limit), "limit %d", limit)
+	}
+}
+
+func (s *LedgerSuite) TestUsageDaysReadBothEndsOfTheRangeAndNothingOutside() {
+	for _, date := range []string{"2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"} {
+		s.ingest(usageEvent(func(e *usage.Event) { e.OccurredAt = day(date) }))
+	}
+
+	read := s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02").Add(20 * time.Hour), To: day("2026-11-03")}, 10)
+
+	s.Equal([]ledger.UsageDay{
+		usageDay(1, keep),
+		usageDay(1, func(r *ledger.UsageDay) { r.Day = day("2026-11-03") }),
+	}, read)
+}
+
+func (s *LedgerSuite) TestADayWithNoUsageHasNoRows() {
+	s.ingest(usageEvent(keep), usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-04") }))
+
+	page, more, err := s.ledger.UsageDays(s.ctx, ledger.UsageDayFilter{From: day("2026-11-03"), To: day("2026-11-03"), Limit: 10})
+
+	s.Require().NoError(err)
+	s.Empty(page)
+	s.False(more)
+}
+
+func (s *LedgerSuite) TestAnEventCountsForItsUTCDayWhateverTheSessionsTimeZone() {
+	s.ingest(
+		usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-03").Add(-time.Microsecond) }),
+		usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-03") }),
+	)
+	// UTC+14, where both events are on 2026-11-03.
+	kiritimati := s.inZone("Pacific/Kiritimati")
+
+	first, _, err := kiritimati.UsageDays(s.ctx, ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-03"), Limit: 1})
+	s.Require().NoError(err)
+	rest, more, err := kiritimati.UsageDays(s.ctx, ledger.UsageDayFilter{
+		From: day("2026-11-02"), To: day("2026-11-03"), Limit: 1, After: &first[0].UsageDayKey,
+	})
+
+	s.Require().NoError(err)
+	s.False(more)
+	s.Equal([]ledger.UsageDay{
+		usageDay(1, keep),
+		usageDay(1, func(r *ledger.UsageDay) { r.Day = day("2026-11-03") }),
+	}, append(first, rest...))
+}
+
+func (s *LedgerSuite) TestANonBillableEventIsARequestThatChargesNothing() {
+	s.ingest(
+		usageEvent(keep),
+		usageEvent(func(e *usage.Event) { e.Billable, e.CostMicros, e.BaseCostMicros = false, 500, 300 }),
+		usageEvent(func(e *usage.Event) { e.Model, e.Billable, e.CostMicros, e.BaseCostMicros = "m2", false, 500, 300 }),
+	)
+
+	s.Equal([]ledger.UsageDay{
+		usageDay(2, func(r *ledger.UsageDay) { r.ChargedMicros, r.VendorCostMicros = 1000, 1100 }),
+		usageDay(1, func(r *ledger.UsageDay) { r.Model, r.ChargedMicros, r.VendorCostMicros = "m2", 0, 300 }),
+	}, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}, 10))
+}
+
+func (s *LedgerSuite) TestTokensAnEventDoesNotNameCountAsZero() {
+	s.ingest(
+		usageEvent(func(e *usage.Event) { e.Quantities = map[string]int64{"input_tokens": 5} }),
+		usageEvent(func(e *usage.Event) { e.Quantities = map[string]int64{"output_tokens": 3} }),
+		usageEvent(func(e *usage.Event) { e.Model, e.Quantities = "tts", map[string]int64{"characters": 40} }),
+	)
+
+	s.Equal([]ledger.UsageDay{
+		usageDay(2, func(r *ledger.UsageDay) { r.InputTokens, r.OutputTokens = 5, 3 }),
+		usageDay(1, func(r *ledger.UsageDay) { r.Model, r.InputTokens, r.OutputTokens = "tts", 0, 0 }),
+	}, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}, 10))
+}
+
+func (s *LedgerSuite) TestTheTierFilterKeepsOneTiersUsage() {
+	s.ingest(usageEvent(keep), usageEvent(func(e *usage.Event) { e.OrganizationTier = "not-verified" }))
+	verified := usageDay(1, keep)
+	unverified := usageDay(1, func(r *ledger.UsageDay) { r.OrganizationTier = "not-verified" })
+	every := ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}
+	one := every
+	one.OrganizationTier = "not-verified"
+
+	s.Equal([]ledger.UsageDay{unverified, verified}, s.usageDays(every, 10))
+	s.Equal([]ledger.UsageDay{unverified}, s.usageDays(one, 10))
+}
+
+// addCredit adds a credit entry of organization, made at the instant.
+func (s *LedgerSuite) addCredit(organization string, kind usage.CreditKind, amount int64, at time.Time) {
+	entry, _, err := s.credit(organization, kind, amount, newKey())
+	s.Require().NoError(err)
+	_, err = s.ledger.DB().NewUpdate().Model((*ledger.CreditEntry)(nil)).Set("created_at = ?", at).Where("id = ?", entry.ID).Exec(s.ctx)
+	s.Require().NoError(err)
+}
+
+// creditDays is every credit day the filter picks, read one page of limit at a time.
+func (s *LedgerSuite) creditDays(reader *ledger.Ledger, filter ledger.CreditDayFilter, limit int) []ledger.CreditDay {
+	var all []ledger.CreditDay
+	filter.Limit = limit
+	for range maxPages {
+		page, more, err := reader.CreditDays(s.ctx, filter)
+		s.Require().NoError(err)
+		s.Require().LessOrEqual(len(page), limit)
+		all = append(all, page...)
+		if !more {
+			return all
+		}
+		s.Require().Len(page, limit)
+		filter.After = &page[len(page)-1].CreditDayKey
+	}
+	s.FailNow("the pages did not end")
+	return nil
+}
+
+func creditDay(date, organization string, kind usage.CreditKind, amount, entries int64) ledger.CreditDay {
+	return ledger.CreditDay{
+		CreditDayKey: ledger.CreditDayKey{Day: day(date), OrganizationID: organization, Kind: kind},
+		AmountMicros: amount, Entries: entries,
+	}
+}
+
+func (s *LedgerSuite) TestCreditDaysSumEveryKindOfEachOrganizationAndDay() {
+	noon := day("2026-11-02").Add(12 * time.Hour)
+	s.addCredit("o1", usage.CreditTopUp, 5000, noon)
+	s.addCredit("o1", usage.CreditTopUp, 2000, noon.Add(time.Hour))
+	s.addCredit("o1", usage.CreditGrant, 300, noon)
+	s.addCredit("o1", usage.CreditTrial, 100, noon)
+	s.addCredit("o1", usage.CreditRefund, -2000, noon)
+	s.addCredit("o1", usage.CreditDispute, -500, noon)
+	s.addCredit("o1", usage.CreditDisputeReversal, 500, noon)
+	s.addCredit("o1", usage.CreditAdjustment, -40, noon)
+	s.addCredit("o2", usage.CreditGrant, 700, noon)
+	s.addCredit("o1", usage.CreditGrant, 900, day("2026-11-03"))
+	s.addCredit("o1", usage.CreditGrant, 1, day("2026-11-01"))
+	s.addCredit("o1", usage.CreditGrant, 1, day("2026-11-04"))
+	want := []ledger.CreditDay{
+		creditDay("2026-11-02", "o1", usage.CreditAdjustment, -40, 1),
+		creditDay("2026-11-02", "o1", usage.CreditDispute, -500, 1),
+		creditDay("2026-11-02", "o1", usage.CreditDisputeReversal, 500, 1),
+		creditDay("2026-11-02", "o1", usage.CreditGrant, 300, 1),
+		creditDay("2026-11-02", "o1", usage.CreditRefund, -2000, 1),
+		creditDay("2026-11-02", "o1", usage.CreditTopUp, 7000, 2),
+		creditDay("2026-11-02", "o1", usage.CreditTrial, 100, 1),
+		creditDay("2026-11-02", "o2", usage.CreditGrant, 700, 1),
+		creditDay("2026-11-03", "o1", usage.CreditGrant, 900, 1),
+	}
+
+	for _, limit := range []int{1, 4, 100} {
+		s.Equal(want, s.creditDays(s.ledger, ledger.CreditDayFilter{From: day("2026-11-02"), To: day("2026-11-03").Add(23 * time.Hour)}, limit), "limit %d", limit)
+	}
+	page, more, err := s.ledger.CreditDays(s.ctx, ledger.CreditDayFilter{From: day("2026-11-02"), To: day("2026-11-03"), Limit: 4})
+	s.Require().NoError(err)
+	s.True(more)
+	s.Equal(want[:4], page)
+	all, more, err := s.ledger.CreditDays(s.ctx, ledger.CreditDayFilter{From: day("2026-11-02"), To: day("2026-11-03"), Limit: len(want)})
+	s.Require().NoError(err)
+	s.False(more)
+	s.Equal(want, all)
+	empty, more, err := s.ledger.CreditDays(s.ctx, ledger.CreditDayFilter{From: day("2026-11-05"), To: day("2026-11-05"), Limit: 4})
+	s.Require().NoError(err)
+	s.False(more)
+	s.Empty(empty)
+}
+
+func (s *LedgerSuite) TestACreditCountsForItsUTCDayWhateverTheSessionsTimeZone() {
+	s.addCredit("o1", usage.CreditGrant, 10, day("2026-11-03").Add(-time.Microsecond))
+	s.addCredit("o1", usage.CreditGrant, 20, day("2026-11-03"))
+	kiritimati := s.inZone("Pacific/Kiritimati")
+
+	s.Equal([]ledger.CreditDay{
+		creditDay("2026-11-02", "o1", usage.CreditGrant, 10, 1),
+		creditDay("2026-11-03", "o1", usage.CreditGrant, 20, 1),
+	}, s.creditDays(kiritimati, ledger.CreditDayFilter{From: day("2026-11-02"), To: day("2026-11-03")}, 1))
+	s.Equal([]ledger.CreditDay{creditDay("2026-11-03", "o1", usage.CreditGrant, 20, 1)},
+		s.creditDays(kiritimati, ledger.CreditDayFilter{From: day("2026-11-03"), To: day("2026-11-03")}, 1))
+}

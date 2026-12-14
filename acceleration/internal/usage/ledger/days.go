@@ -1,0 +1,135 @@
+package ledger
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
+)
+
+// UsageDayKey is what a usage day groups events by. Days are UTC dates, at midnight UTC.
+type UsageDayKey struct {
+	Day              time.Time `bun:"day" json:"d"`
+	OrganizationID   string    `bun:"organization_id" json:"o"`
+	AppID            string    `bun:"app_id" json:"a"`
+	Provider         string    `bun:"provider" json:"p"`
+	Model            string    `bun:"model" json:"m"`
+	BYOK             bool      `bun:"byok" json:"b"`
+	OrganizationTier string    `bun:"organization_tier" json:"t"`
+}
+
+// UsageDay is the total of one key's events. Amounts are in micros of a US dollar.
+type UsageDay struct {
+	UsageDayKey
+	// ChargedMicros counts billable events only, as the account's spend does.
+	ChargedMicros int64 `bun:"charged_micros"`
+	// VendorCostMicros counts every event, since a free event still cost what the vendor charged.
+	VendorCostMicros int64 `bun:"vendor_cost_micros"`
+	InputTokens      int64 `bun:"input_tokens"`
+	OutputTokens     int64 `bun:"output_tokens"`
+	Requests         int64 `bun:"requests"`
+}
+
+// UsageDayFilter picks the usage days of every organization. From and To are UTC days, both
+// included; only their date counts.
+type UsageDayFilter struct {
+	From, To time.Time
+	// OrganizationTier keeps the events of one tier; empty keeps every tier.
+	OrganizationTier string
+	After            *UsageDayKey
+	Limit            int
+}
+
+const (
+	// usageDay is the UTC date of an event, whatever the session's time zone.
+	usageDay = "(occurred_at AT TIME ZONE 'UTC')::date"
+	// usageDayColumns are the rest of UsageDayKey's columns, in the order the days are sorted.
+	usageDayColumns = "organization_id, app_id, provider, model, byok, organization_tier"
+	usageDayKey     = usageDay + ", " + usageDayColumns
+)
+
+// UsageDays are the usage days the filter picks, in key order, at most its limit; and whether
+// there are more.
+func (l *Ledger) UsageDays(ctx context.Context, filter UsageDayFilter) ([]UsageDay, bool, error) {
+	start, end := dayRange(filter.From, filter.To)
+	var rows []UsageDay
+	// A SUM over no values, such as the charge of free events only, is NULL, and bun reads it as 0.
+	query := l.db.NewSelect().Model((*UsageEvent)(nil)).
+		ColumnExpr(usageDay+" AS day, "+usageDayColumns).
+		ColumnExpr("(SUM(cost_micros) FILTER (WHERE billable))::bigint AS charged_micros").
+		ColumnExpr("SUM(base_cost_micros)::bigint AS vendor_cost_micros").
+		ColumnExpr("SUM((quantities->>'input_tokens')::bigint)::bigint AS input_tokens").
+		ColumnExpr("SUM((quantities->>'output_tokens')::bigint)::bigint AS output_tokens").
+		ColumnExpr("count(*) AS requests").
+		Where("occurred_at >= ? AND occurred_at < ?", start, end)
+	if filter.OrganizationTier != "" {
+		query = query.Where("organization_tier = ?", filter.OrganizationTier)
+	}
+	if after := filter.After; after != nil {
+		query = query.Where("("+usageDayKey+") > (?::date, ?, ?, ?, ?, ?, ?)", after.Day.UTC().Format(time.DateOnly),
+			after.OrganizationID, after.AppID, after.Provider, after.Model, after.BYOK, after.OrganizationTier)
+	}
+	if err := query.GroupExpr(usageDayKey).OrderExpr(usageDayKey).Limit(filter.Limit+1).Scan(ctx, &rows); err != nil {
+		return nil, false, fmt.Errorf("ledger: usage days: %w", err)
+	}
+	more := len(rows) > filter.Limit
+	return rows[:min(len(rows), filter.Limit)], more, nil
+}
+
+// CreditDayKey is what a credit day groups credit entries by. Days are UTC dates, at midnight UTC.
+type CreditDayKey struct {
+	Day            time.Time        `bun:"day" json:"d"`
+	OrganizationID string           `bun:"organization_id" json:"o"`
+	Kind           usage.CreditKind `bun:"kind" json:"k"`
+}
+
+// CreditDay is the total of one key's credit entries, in micros of a US dollar.
+type CreditDay struct {
+	CreditDayKey
+	AmountMicros int64 `bun:"amount_micros"`
+	Entries      int64 `bun:"entries"`
+}
+
+// CreditDayFilter picks the credit days of every organization. From and To are UTC days, both
+// included; only their date counts.
+type CreditDayFilter struct {
+	From, To time.Time
+	After    *CreditDayKey
+	Limit    int
+}
+
+const (
+	// creditDay is the UTC date of a credit entry, whatever the session's time zone.
+	creditDay = "(created_at AT TIME ZONE 'UTC')::date"
+	// creditDayColumns are the rest of CreditDayKey's columns, in the order the days are sorted.
+	creditDayColumns = "organization_id, kind"
+	creditDayKey     = creditDay + ", " + creditDayColumns
+)
+
+// CreditDays are the credit days the filter picks, every kind, in key order, at most its limit;
+// and whether there are more.
+func (l *Ledger) CreditDays(ctx context.Context, filter CreditDayFilter) ([]CreditDay, bool, error) {
+	start, end := dayRange(filter.From, filter.To)
+	var rows []CreditDay
+	query := l.db.NewSelect().Model((*CreditEntry)(nil)).
+		ColumnExpr(creditDay+" AS day, "+creditDayColumns).
+		ColumnExpr("SUM(amount_micros)::bigint AS amount_micros").
+		ColumnExpr("count(*) AS entries").
+		Where("created_at >= ? AND created_at < ?", start, end)
+	if after := filter.After; after != nil {
+		query = query.Where("("+creditDayKey+") > (?::date, ?, ?)", after.Day.UTC().Format(time.DateOnly), after.OrganizationID, after.Kind)
+	}
+	if err := query.GroupExpr(creditDayKey).OrderExpr(creditDayKey).Limit(filter.Limit+1).Scan(ctx, &rows); err != nil {
+		return nil, false, fmt.Errorf("ledger: credit days: %w", err)
+	}
+	more := len(rows) > filter.Limit
+	return rows[:min(len(rows), filter.Limit)], more, nil
+}
+
+// dayRange is the instants from the start of the UTC day of from to the end of the UTC day of to.
+func dayRange(from, to time.Time) (start, end time.Time) {
+	start, _ = usage.Window(usage.Daily, from)
+	_, end = usage.Window(usage.Daily, to)
+	return start, end
+}
