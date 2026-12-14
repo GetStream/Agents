@@ -160,6 +160,38 @@ func (s *OutcomeSuite) TestACallTransferOrPressAskedWronglyIsTheCallersToChange(
 	s.ErrorIs(s.service.SendDigits(s.ctx, s.customer, "telnyx", "", "1"), ErrInvalid, "no call to press on")
 }
 
+// The SDK helpers name the call they placed by its vendor_call_id alone.
+func (s *OutcomeSuite) TestALineNamingOnlyTheVendorCallIDPressesOnTheLegItsCustomerPlaced() {
+	placed := s.place()
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.True(line.Placed())
+	s.Require().NoError(line.SendDigits(s.ctx, "12"))
+	s.Equal([]string{placed.VendorCallID + ":12"}, s.vendor.pressed)
+}
+
+func (s *OutcomeSuite) TestALineOnALegNobodyPlacedHasNothingToPressOn() {
+	line := s.service.Line(s.ctx, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, Vendor: "telnyx", VendorCallID: "call-" + uuid.NewString(),
+	})
+
+	s.False(line.Placed())
+}
+
+// A failed read of the legs costs the session its press tool, not the session.
+func (s *OutcomeSuite) TestALineWhoseLegCannotBeReadHasNothingToPressOn() {
+	placed := s.place()
+	ended, cancel := context.WithCancel(s.ctx)
+	cancel()
+	line := s.service.Line(ended, LineOptions{
+		Owner: routing.Owner{CustomerID: s.customer}, From: s.e164, VendorCallID: placed.VendorCallID,
+	})
+
+	s.False(line.Placed())
+}
+
 // place places a call from the suite's number.
 func (s *OutcomeSuite) place() Placed {
 	placed, err := s.service.Call(s.ctx, CallRequest{

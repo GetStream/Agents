@@ -296,7 +296,7 @@ func (s *PhoneSuite) TestALineThatWasNotPlacedFromHereCannotPressAnything() {
 	service, err := NewService(ServiceOptions{Registry: NewRegistry(s.config())})
 	s.Require().NoError(err)
 
-	line := service.Line(LineOptions{From: "+15125551234", CallID: "support-line"})
+	line := service.Line(s.ctx, LineOptions{From: "+15125551234", CallID: "support-line"})
 
 	s.ErrorContains(line.SendDigits(s.ctx, "1"), "not placed from here")
 }

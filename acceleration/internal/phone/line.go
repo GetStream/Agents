@@ -19,7 +19,7 @@ type LineOptions struct {
 	CallType string
 	// StreamApp is the app the call is in, the session's pin.
 	StreamApp int64
-	// Vendor is who is carrying the leg digits would be pressed on.
+	// Vendor is who is carrying the leg digits would be pressed on. Empty is read from the leg.
 	Vendor string
 	// VendorCallID is that leg. It is set for a call the agent placed and empty for one
 	// that came to it, which is why an agent that was rung cannot press anything.
@@ -35,11 +35,26 @@ type LineOptions struct {
 type Line struct {
 	service *Service
 	options LineOptions
+	// placed says the customer's leg VendorCallID names was found when the line was made.
+	placed bool
 }
 
-// Line returns the call operations for one conversation.
-func (s *Service) Line(options LineOptions) *Line {
-	return &Line{service: s, options: options}
+// Line returns the call operations for one conversation. It looks up the leg VendorCallID
+// names once, so an agent is offered press only on a call it can press on.
+func (s *Service) Line(ctx context.Context, options LineOptions) *Line {
+	line := &Line{service: s, options: options}
+	if options.VendorCallID == "" || s.store == nil {
+		return line
+	}
+	vendor, err := s.store.CallLegs.Placed(ctx, options.Owner.CustomerID, options.Vendor, options.VendorCallID)
+	if err != nil {
+		// Press is one optional tool: a short database failure must not stop the session.
+		s.logger.WarnContext(ctx, "could not find the leg of a placed call, so the agent cannot press digits",
+			"app_id", options.Owner.CustomerID, "vendor_call_id", options.VendorCallID, "error", err)
+		return line
+	}
+	line.options.Vendor, line.placed = vendor, vendor != ""
+	return line
 }
 
 // Transfer brings a human onto the call.
@@ -55,13 +70,13 @@ func (l *Line) Transfer(ctx context.Context, to string) error {
 	return err
 }
 
-// Placed reports whether the call was placed from here, which is what gives it a leg to
-// press digits on.
-func (l *Line) Placed() bool { return l.options.VendorCallID != "" }
+// Placed reports whether the call was placed from here and its leg was found, which is what
+// gives it a leg to press digits on.
+func (l *Line) Placed() bool { return l.placed }
 
 // SendDigits presses digits on the leg this call was placed over.
 func (l *Line) SendDigits(ctx context.Context, digits string) error {
-	if l.options.VendorCallID == "" {
+	if !l.placed {
 		return errors.New("phone: this call was not placed from here, so there is no " +
 			"leg to press digits on")
 	}
