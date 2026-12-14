@@ -816,6 +816,11 @@ func ownerStillTaken(ctx context.Context, db *store.Store, connection store.Conn
 	if err != nil {
 		return err
 	}
+	return ownerTakenBy(latest, connection)
+}
+
+// ownerTakenBy is ownerStillTaken for a caller that has read the latest definition already.
+func ownerTakenBy(latest store.ConnectorDefinition, connection store.ConnectorConnection) error {
 	if !latest.Manifest.AllowsOwner(connection.OwnerType) {
 		return ownerNoLongerTaken(latest)
 	}

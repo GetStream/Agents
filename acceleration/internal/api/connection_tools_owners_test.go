@@ -11,7 +11,16 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/core"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/fakeprovider"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/bearer"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
+)
+
+// latestDefinitionQuery is in each read of a connector's latest definition and in no read of a
+// revision. latestReadsBeforePut is how many of those reads a token put's request makes before
+// the put's own.
+const (
+	latestDefinitionQuery = "ORDER BY \"revision\" DESC"
+	latestReadsBeforePut  = 1
 )
 
 // A validate follows the connector's owners, as a token export and a consent do.
@@ -99,12 +108,87 @@ func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorTheAppNoLo
 	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
 	s.dropInternalConnectors()
 
+	stored := s.stored(id)
+
 	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(2, s.token))
 
 	s.Equal(http.StatusInternalServerError, status, string(payload))
 	var answered ErrorResponse
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	s.Equal(internalFailure, answered.Error)
+	after := s.stored(id)
+	s.Equal(stored.Revision, after.Revision)
+	s.Equal(stored.DefinitionRevision, after.DefinitionRevision)
+	s.Equal(stored.Status, after.Status)
+}
+
+// A token saved again reads the connector's latest definition once, for the owner rule and for
+// the revision it moves to, so a revision stored between two reads cannot split them.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatTakesItsOwnerReadsTheConnectorOnce() {
+	connector := s.builtin(bearer.Name, 1, "")
+	id := s.connectionTo(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.builtin(bearer.Name, 2, "owners: [app]\n")
+	revision := s.get(id).Revision
+	s.failQueriesAfter(latestDefinitionQuery, latestReadsBeforePut, 1)
+
+	status, payload := s.serverClient.call(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(revision, s.token))
+
+	s.Equal(http.StatusOK, status, string(payload))
+	s.Equal(2, s.stored(id).DefinitionRevision)
+}
+
+// A token put whose stale revision and whose unreadable connector both apply answers the stale
+// revision: it is checked before the store is read.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatCannotBeReadAnswersAStaleRevisionFirst() {
+	connector := s.builtin(bearer.Name, 1, "")
+	id := s.connectionTo(connector)
+	revision := s.get(id).Revision
+	s.failFirstQueries(latestDefinitionQuery, 1)
+
+	status, message := s.serverClient.failure(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(revision+1, s.token))
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal("the revision of the connection is different from expected_revision: read the connection again", message)
+}
+
+// A token put whose owner the connector does not take is refused for its owner, even when the
+// connection's scheme is not available on the deployment.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorThatDoesNotTakeItsOwnerIsRefusedWhateverItsScheme() {
+	connector := s.builtin(bearer.Name, 1, "")
+	id := s.connectionTo(connector)
+	s.builtin(bearer.Name, 2, "owners: [user]\n")
+	scheme := s.connectors.Schemes[bearer.Name]
+	delete(s.connectors.Schemes, bearer.Name)
+	s.T().Cleanup(func() { s.connectors.Schemes[bearer.Name] = scheme })
+
+	status, message := s.serverClient.failure(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+		s.bearerToken(s.get(id).Revision, s.token))
+
+	s.Equal(http.StatusConflict, status)
+	s.Contains(message, `takes only connections with owner.type "user"`)
+}
+
+// stored is the connection's row as the store holds it.
+func (s *ConnectionToolsSuite) stored(id string) store.ConnectorConnection {
+	connection, err := s.store.ConnectorConnections.Get(context.Background(), s.customerID(), id)
+	s.Require().NoError(err)
+	return connection
+}
+
+// A new token for a connection on a broken revision whose latest revision takes only another
+// owner is refused for its owner, not for the broken revision.
+func (s *ConnectionToolsSuite) TestANewTokenForAConnectionToAConnectorOnABrokenRevisionWhoseOwnerTheLatestDoesNotTakeIsRefusedForItsOwner() {
+	connector := s.builtin(bearer.Name, 1, "")
+	id := s.connectionTo(connector)
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/connections/"+id+"/credentials", s.bearerToken(1, s.token), nil))
+	s.builtin(oauth2code.Name, 2, brokenFirst+"owners: [user]\n")
+
+	status, message := s.serverClient.failure(http.MethodPut, "/v1/agents/connections/"+id+"/credentials",
+		s.bearerToken(s.get(id).Revision, s.token))
+
+	s.Equal(http.StatusConflict, status)
+	s.Equal(`the connector with ID "`+connector+`" takes only connections with owner.type "user": delete the connection and create one with owner.type "user"`, message)
 }
 
 // internalConnector stores a bearer connector of the app's own that only an internal app sees. It

@@ -284,8 +284,13 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	if sent.ExpectedRevision != connection.Revision {
 		return nil, errStaleRevision
 	}
-	// New credentials would make the connection work again, as a consent would (begin).
-	if err := ownerStillTaken(ctx, s.store, connection); err != nil {
+	// New credentials would make the connection work again, as a consent would (begin). The
+	// one read of the latest definition serves this check and the revision below.
+	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ownerTakenBy(latest, connection); err != nil {
 		return nil, err
 	}
 	scheme, found := s.connectors.Schemes[connection.AuthScheme]
@@ -303,10 +308,6 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	var manifest core.ResolvedManifest
 	moved := false
 	if savedAgain {
-		latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-		if err != nil {
-			return nil, err
-		}
 		// The latest revision may no longer take the connection's scheme or inputs, which no
 		// write changes after create. A connection on a revision that still works keeps it, as
 		// before AI-1002; one on a broken revision has none it can read.
