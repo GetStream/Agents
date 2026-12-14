@@ -327,13 +327,8 @@ func (s *ConnectorsSuite) TestACustomConnectorsEndpointIsNeverShown() {
 	}
 }
 
-// TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL is the control for AI-1046 and AI-1047:
-// the keys a built-in is answered with are the ones accelerate at 26051062 answered with,
-// probed there with this suite (pr-w7/author-1.md), plus channel (AI-1053), sources
-// (AI-3871), tool_sources (AI-4574), telnyx's provider_app (AI-2915) and owners (KA-232). Without
-// ROUTER_PUBLIC_URL there is no redirect URI. An input whose manifest names no label or
-// description is answered with the keys the base, d3a1dbeb1, answered it with
-// (AI-2915/author-1.md, «Base probe»).
+// A built-in is answered with the same keys as before, plus the keys added since (channel, sources,
+// tool_sources, provider_app, owners). Without ROUTER_PUBLIC_URL there is no redirect URI.
 func (s *ConnectorsSuite) TestABuiltInReadsAsBeforeOnARouterWithoutAPublicURL() {
 	keys := []string{"category", "channel", "client", "created_at", "custom", "description", "duration", "id", "inputs",
 		"name", "owners", "revision", "schemes", "scopes", "sources", "tool_sources"}
@@ -1226,10 +1221,8 @@ WHERE datname = current_database() AND wait_event_type = 'Lock'
 	return count
 }
 
-// TestAnMCPConnectorIsAnsweredAsBefore is the control for AI-3676: a custom MCP connector's
-// create, and the refusals of its endpoint, answer as on 5a798ad5d, probed there with this
-// request (AI-3676/base-probe.txt): the same keys and values, and the same messages. The
-// changes are AI-3871's sources, AI-4574's tool_sources, which holds the same, and KA-232's owners.
+// A custom MCP connector's create and endpoint refusals answer as before, except for sources,
+// tool_sources and owners.
 func (s *ConnectorsSuite) TestAnMCPConnectorIsAnsweredAsBefore() {
 	id := s.customID()
 	status, raw := s.serverClient.call(http.MethodPost, "/v1/agents/connectors", s.customConnector(id))

@@ -37,7 +37,8 @@ func ownerConflict(connection, connector, allowed string) ErrorDetail {
 		allowed + `"`}
 }
 
-// refused posts body as as and returns the status and the failure.
+// refused posts body to POST /v1/agents/connections as the client as, and returns the status and
+// the error.
 func (s *ConnectionsSuite) refused(as *testClient, body map[string]any) (int, ErrorDetail) {
 	status, payload := as.call(http.MethodPost, "/v1/agents/connections", body)
 	var answered ErrorResponse
@@ -62,7 +63,7 @@ func (s *ConnectionsSuite) TestAnAppConnectionToSlackIsRefusedAndNothingIsStored
 	s.Zero(s.storedConnections())
 }
 
-// The control: a user connection to slack is made as on the base.
+// The control: a user connection to slack is made.
 func (s *ConnectionsSuite) TestAUserConnectionToSlackIsMade() {
 	as := s.serverClient.actingFor(s.client)
 
@@ -86,7 +87,7 @@ func (s *ConnectionsSuite) TestAUserConnectionToTelnyxIsRefusedAndNothingIsStore
 	s.Zero(s.storedConnections())
 }
 
-// The control: an app connection to telnyx is made as on the base.
+// The control: an app connection to telnyx is made.
 func (s *ConnectionsSuite) TestAnAppConnectionToTelnyxIsMade() {
 	created := s.create(s.serverClient, appOwned("telnyx", "phone_number", "+12025550100"))
 
@@ -180,9 +181,8 @@ func (s *ConnectionsSuite) unchanged(connection store.ConnectorConnection) {
 	s.Equal(connection.DefinitionRevision, kept.DefinitionRevision)
 }
 
-// A consent from the chat makes a user connection, so for slack_bot, which takes only app
-// connections, it is refused before any consent is started. Defect caught: a user slack_bot
-// connection and an authorize URL made for a bot that never answers it.
+// A consent from the chat makes a user connection, which slack_bot does not take, so it is refused
+// before any consent starts. Defect caught: an authorize URL for a bot that never answers.
 func (s *AuthorizationsSuite) TestAChatConsentForAConnectorThatTakesOnlyAppConnectionsIsRefused() {
 	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
 	s.putClient("slack_bot", s.provider.ClientSecret)

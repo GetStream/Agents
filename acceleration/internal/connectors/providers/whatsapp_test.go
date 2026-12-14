@@ -277,11 +277,8 @@ func (s *WhatsAppSuite) TestAWABAIDThatIsNotDigitsIsRefused() {
 	}
 }
 
-// Revision 7 is revision 6 as main shipped it (internal/store/testdata/whatsapp-revision-6.yaml)
-// with only the text a form shows added: a label and a description for each input, the provider
-// app's labels and descriptions, and the setup steps. Revision 8 only adds owners. Defects caught:
-// a revision-6 field lost in the merge (waba_id's optional, the button kind, its requires, the
-// credential check), or a change a connection reads.
+// Revision 8 is revision 6 with only the text a form shows and owners added. Defects caught: a lost
+// revision-6 field, such as waba_id's optional, or a change a connection reads.
 func (s *WhatsAppSuite) TestRevision8IsRevision6WithTheFormTextAndOwners() {
 	raw, err := os.ReadFile(filepath.Join("..", "..", "store", "testdata", "whatsapp-revision-6.yaml"))
 	s.Require().NoError(err)

@@ -27,8 +27,8 @@ id: slack
 # client.registration, so a consent needs the app's own Slack app. 11 lets only a user own a
 # connection (owners).
 revision: 11
-# Only a user may own a connection: its token is one person's Slack user token ([user]), so an
-# app connection would share that person's messages with every user of the app.
+# Only a user may own a connection, since its token is one person's Slack user token and an app
+# connection would share that person's messages with every user of the app.
 owners: [user]
 # Revisions 1 to 4 captured user_id at $.authed_user.id. The live oauth.v2.user.access
 # response (token rotation on) has user_id at the top and no authed_user: router log

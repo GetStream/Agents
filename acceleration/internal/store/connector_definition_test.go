@@ -340,13 +340,8 @@ func (s *StoreSuite) TestShopifyRevisionTwoSeedsOverTheRevisionOneTheBuildBefore
 	s.False(broken)
 }
 
-// TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheDatabaseHolds: the shared staging
-// database holds a branch's whatsapp.yaml as revision 4 (testdata/whatsapp-revision-4.yaml) and
-// main's revisions 5 and 6 (testdata/whatsapp-revision-5.yaml, whatsapp-revision-6.yaml), and
-// the seeder refuses a revision that is stored with other content. The shipped file is revision
-// 8 (7 and the owners line), which is stored beside them and becomes the latest; 4 to 6 stay as they were for the
-// connections pinned to them, and every other built-in stays too. The shipped file named
-// revision 4 would have stopped the router.
+// The shipped whatsapp.yaml is stored beside the revisions 4 to 6 a shared database holds and becomes
+// the latest, and the stored revisions and every other built-in stay as they were.
 func (s *StoreSuite) TestWhatsAppRevisionSevenSeedsOverTheRevisionsFourToSixTheDatabaseHolds() {
 	before := fstest.MapFS{}
 	files, err := fs.ReadDir(providers.FS, ".")
@@ -652,13 +647,8 @@ func (s *StoreSuite) TestBigQueryRevisionThreeLeavesAConnectionOnRevisionTwoCurr
 	s.Equal(map[string]DefinitionStatus{"bigquery 2": {Status: DefinitionCurrent}}, statuses)
 }
 
-// whatsapp.yaml revision 7 is revision 6 (testdata/whatsapp-revision-6.yaml) with the inputs'
-// labels and descriptions, the provider app's text and the setup steps, which only the catalog
-// shows, and the shipped revision 8 adds only owners. A router that ships it, on a database the
-// build before it seeded with revision 6, stores 8 as the latest and leaves a connection pinned
-// to 6 current. A connection pinned to 3,
-// which has no waba_id input, is outdated before and after: the statuses still see a change a
-// connection reads.
+// The whatsapp revisions after 6 add only catalog text and owners, so a connection pinned to 6 stays
+// current. One pinned to 3, which has no waba_id input, is outdated before and after.
 func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurrent() {
 	for _, revision := range []int{3, 6} {
 		raw, err := os.ReadFile(fmt.Sprintf("testdata/whatsapp-revision-%d.yaml", revision))
@@ -684,10 +674,8 @@ func (s *StoreSuite) TestWhatsAppRevisionSevenLeavesAConnectionOnRevisionSixCurr
 	s.Equal(want, statuses)
 }
 
-// Slack revision 11 only adds owners, which a new connection and a consent read from the latest
-// revision, so a connection on revision 10 stays current. Revision 10 is the shipped file without
-// its owners line. Defect caught: owners counted as what a connection reads, which would show every
-// slack connection as outdated.
+// Slack revision 11 only adds owners, which a connection does not read, so a connection on revision
+// 10 stays current. Defect caught: every slack connection shown as outdated.
 func (s *StoreSuite) TestSlackRevisionElevenLeavesAConnectionOnRevisionTenCurrent() {
 	eleven, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)

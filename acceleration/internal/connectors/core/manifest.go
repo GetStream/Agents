@@ -55,9 +55,8 @@ type Manifest struct {
 	// sending out what it read (AI-1545). Left out of the JSON when false, so the JSON of every
 	// manifest stored before it stays as it was.
 	Sensitive bool `yaml:"sensitive,omitempty" json:"sensitive,omitempty"`
-	// Owners are the owners a connection to the connector may have (OwnerApp, OwnerUser). Left out, a
-	// connection may have either. It is left out of the JSON when empty, so the JSON of every manifest
-	// stored before it stays as it was.
+	// Owners are the owners a connection to the connector may have (OwnerApp, OwnerUser). When the
+	// manifest leaves it out, a connection may have either, and the stored JSON stays as it was.
 	Owners []string `yaml:"owners,omitempty" json:"owners,omitempty"`
 	// Setup is what a person does at the provider before the first consent, as the removed plugin
 	// catalog's setup_url and setup_steps said it, so a
@@ -139,8 +138,8 @@ type Manifest struct {
 //     sensitive-connector check and a connection's tools read them from the latest revision
 //     (ConfigComplaint, internal/connectors/sensitive; listConnectionTools,
 //     internal/api/connection_tools.go);
-//   - owners: a new connection and a consent read it from the latest revision (createConnection
-//     and consents, internal/api);
+//   - owners: a new connection, a consent and a credentials put read it from the latest revision
+//     (createConnection, consents and putConnectionCredentials, internal/api);
 //   - sandbox.reads: a session reads it from the latest revision (sandboxGrant,
 //     internal/session/sandbox_grants.go);
 //   - channel.reply.flags: a reply reads it from the latest revision (Bridge.send,

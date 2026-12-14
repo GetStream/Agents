@@ -1697,11 +1697,8 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesNoProviderAppWhereT
 	s.Contains(failure.Message, "oauth-client")
 }
 
-// TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS (AI-1357): ConnectorConsents, the
-// consent a session's tool call begins, decides the same as the API's own: PUT provider-app
-// answers not_configured without an https ROUTER_PUBLIC_URL (setConnectorProviderApp), so an
-// http one is not told to use it. A chat consent makes a user connection, which slack_bot does
-// not take, so the test runs on the app's own copy of slack_bot without its owners line.
+// A chat consent without a client names PUT provider-app only on an https ROUTER_PUBLIC_URL, since
+// that operation needs one. A chat consent makes a user connection, so this uses slack_bot without owners.
 func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS() {
 	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
 	s.Require().NoError(err)
@@ -2316,9 +2313,8 @@ func seedSlackAs(t testing.TB, st *store.Store, file, id string, revision int, r
 	require.NoError(t, st.ConnectorDefinitions.Seed(t.Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
 }
 
-// slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake
-// and client.env set to FAKE. It has no owners line, as the revisions before 11 and a custom
-// connector have none, so these tests can make app connections to it.
+// slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake and
+// client.env set to FAKE. It has no owners line, so these tests can make app connections to it.
 func (s *AuthorizationsSuite) slackFileAtFake(id string) string {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)

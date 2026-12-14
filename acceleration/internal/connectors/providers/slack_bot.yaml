@@ -33,7 +33,7 @@ id: slack_bot
 # 7 lets only the app own a connection (owners).
 revision: 7
 # Only the app may own a connection: the channel bridge delivers a message only to an app
-# connection (store.AppConnectionByAccount), so a user connection would never get one.
+# connection, so a user connection would never get one.
 owners: [app]
 name: Slack bot
 category: Communication

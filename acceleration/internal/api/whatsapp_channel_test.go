@@ -1429,10 +1429,8 @@ func (s *WhatsAppChannelSuite) pinToRevision1() {
 	s.pinTo(1)
 }
 
-// pinTo stores the manifest as revision 1, 2 or 3 was and pins the test's connection to it:
-// revision 3 is revision 8 without owners, the waba_id input, the button kind and the credential check,
-// revision 2 is revision 3 without the photo's file (also[0].media, media_lookup), and revision 1
-// is revision 2 without its caption entries.
+// pinTo stores whatsapp.yaml as revision 1, 2 or 3 was and pins the test's connection to it.
+// Revision 2 has no photo file, and revision 1 has no caption entries either.
 func (s *WhatsAppChannelSuite) pinTo(revision int) {
 	ctx := context.Background()
 	older := string(s.revision3())
@@ -1468,9 +1466,8 @@ func (s *WhatsAppChannelSuite) pinTo(revision int) {
 		}))
 }
 
-// revision3 is whatsapp.yaml as revision 3 was: revision 8 without owners, the waba_id input, the
-// button kind and the credential check. The labels and setup steps it keeps are read by no
-// delivery.
+// revision3 is whatsapp.yaml as revision 3 was: the shipped file without owners, the waba_id input,
+// the button kind and the credential check.
 func (s *WhatsAppChannelSuite) revision3() []byte {
 	raw, err := fs.ReadFile(providers.FS, "whatsapp.yaml")
 	s.Require().NoError(err)

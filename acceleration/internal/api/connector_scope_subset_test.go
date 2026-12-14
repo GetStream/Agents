@@ -372,9 +372,8 @@ func (s *ConnectorScopeSubsetSuite) seedSlackCopy(id string, revision int, narro
 	})
 }
 
-// stepUpURL begins a step-up on a new user-owned slack connection for the scopes the provider
-// asked for, and returns the Slack authorize URL it leads to, with state and code_challenge
-// removed.
+// stepUpURL starts a step-up on a new user-owned slack connection for the scopes the provider asked
+// for. It returns the Slack authorize URL without state and code_challenge.
 func (s *ConnectorScopeSubsetSuite) stepUpURL(asked ...string) (string, error) {
 	id, _ := s.userConnection("slack")
 	connection, err := s.store.ConnectorConnections.Get(s.T().Context(), s.customerID(), id)

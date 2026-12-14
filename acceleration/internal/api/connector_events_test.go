@@ -454,8 +454,8 @@ func (s *ConnectorEventsSuite) team() string {
 	return "T" + strings.ToUpper(strings.ReplaceAll(s.utils.uuid(), "-", ""))
 }
 
-// connected is a connection of the test's end user to connector, for the Slack user in team, made
-// through the API and then given credentials and the account as a consent leaves them.
+// connected makes a connection of the test's end user to connector through the API, for the Slack
+// user in team. It then sets the credentials and the account the way a consent does.
 func (s *ConnectorEventsSuite) connected(connector, team, user string) core.ConnectionRef {
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.actingFor(s.client).do(http.MethodPost, "/v1/agents/connections",
