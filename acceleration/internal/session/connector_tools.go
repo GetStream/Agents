@@ -251,6 +251,10 @@ type latestDefinitions map[string]store.ConnectorDefinition
 func (m *Manager) readLatest(ctx context.Context, spec Spec) (latestDefinitions, error) {
 	latest := latestDefinitions{}
 	for _, binding := range spec.ConnectorBindings {
+		// A config may bind one connector under two aliases.
+		if _, seen := latest[binding.ConnectorID]; seen {
+			continue
+		}
 		definition, err := m.options.Store.ConnectorDefinitions.Latest(ctx, spec.CustomerID, binding.ConnectorID)
 		if errors.Is(err, store.ErrNoConnectorDefinition) {
 			continue
