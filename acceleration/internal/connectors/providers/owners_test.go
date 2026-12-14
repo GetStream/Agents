@@ -2,7 +2,9 @@ package providers_test
 
 import (
 	"io/fs"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,31 +22,50 @@ func TestOwnersSuite(t *testing.T) {
 	suite.Run(t, new(OwnersSuite))
 }
 
-// A slack token is one person's, and a channel delivers messages only to an app connection, so
-// these five take one owner each and every other built-in takes both. Defects caught: an owners
-// line lost from one of the five, or added to a built-in that should take both.
-func (s *OwnersSuite) TestEachBuiltInTakesTheOwnersItsConnectionsWorkWith() {
-	only := map[string][]string{
-		"slack":     {"user"},
-		"slack_bot": {"app"},
-		"telnyx":    {"app"},
-		"whatsapp":  {"app"},
-		"linq":      {"app"},
-	}
+// builtInIDs are the ids of every manifest file in providers.
+func (s *OwnersSuite) builtInIDs() []string {
 	files, err := fs.Glob(providers.FS, "*.yaml")
 	s.Require().NoError(err)
-	s.Require().Greater(len(files), len(only))
-	read := 0
+	ids := make([]string, 0, len(files))
 	for _, file := range files {
-		id := strings.TrimSuffix(path.Base(file), ".yaml")
-		want, listed := only[id]
-		if !listed {
-			want = []string{"app", "user"}
-		} else {
-			read++
-		}
-
-		s.Equal(want, builtInManifest(s.T(), id).AllowedOwners(), id)
+		ids = append(ids, strings.TrimSuffix(path.Base(file), ".yaml"))
 	}
-	s.Equal(len(only), read, "every connector named above is a built-in")
+	return ids
+}
+
+// Each built-in names the owners it takes here, so a new one gets them by a choice someone wrote
+// down. A slack token is one person's, and a channel delivers messages only to an app connection.
+func (s *OwnersSuite) TestEachBuiltInTakesTheOwnersItsConnectionsWorkWith() {
+	both := []string{"app", "user"}
+	owners := map[string][]string{
+		"bigquery":        both,
+		"calcom":          both,
+		"calendly":        both,
+		"github":          both,
+		"gmail":           both,
+		"gong":            both,
+		"google_calendar": both,
+		"google_docs":     both,
+		"google_drive":    both,
+		"hubspot":         both,
+		"instacart":       both,
+		"linear":          both,
+		"linear_app":      both,
+		"linq":            {"app"},
+		"metabase":        both,
+		"notion":          both,
+		"salesforce":      both,
+		"sentry":          both,
+		"shopify":         both,
+		"slack":           {"user"},
+		"slack_bot":       {"app"},
+		"telnyx":          {"app"},
+		"whatsapp":        {"app"},
+	}
+	ids := s.builtInIDs()
+
+	s.ElementsMatch(ids, slices.Collect(maps.Keys(owners)), "a built-in file without a row here, or a row without a file")
+	for _, id := range ids {
+		s.Equal(owners[id], builtInManifest(s.T(), id).AllowedOwners(), id)
+	}
 }
