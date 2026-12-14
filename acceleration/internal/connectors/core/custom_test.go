@@ -138,7 +138,7 @@ func (s *CustomSuite) TestAnImportedHTTPToolKeepsOnlyTheFieldsTheAPITakes() {
 	s.Require().NoError(err)
 	for name, change := range map[string]func(tool *HTTPTool){
 		"accepted": func(tool *HTTPTool) { tool.Accepted = map[string]string{"$.ok": "true"} },
-		"flags":    func(tool *HTTPTool) { tool.Flags = BodyFlags{"unfurl_links": false} },
+		"flags":    func(tool *HTTPTool) { tool.Flags = noPreview() },
 	} {
 		imported, err := CustomManifest(httpCustom())
 		s.Require().NoError(err)
