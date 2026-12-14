@@ -60,7 +60,7 @@ A manifest has `tool_sources`, a `channel` block, or both: Linear has only `tool
 
 `owners` lists the owners a connection may have: `app` (`OwnerApp`), `user` (`OwnerUser`) or both. When a manifest leaves it out, a connection may have either (`Manifest.AllowedOwners`, `Manifest.AllowsOwner`). `Validate` refuses an empty list, a value that is not one of the two and a value listed twice.
 
-These read `owners` from the connector's latest revision: a new connection, a consent, a credentials put, a token export, a direct call, a validate, a config save and a session open. `ReadsAsConnection` ignores it.
+These read `owners` from the connector's latest revision: creating a connection, starting or completing a consent, putting credentials, exporting a token, making a direct call, validating, saving a config and opening a session. Since they all read the latest revision, `ReadsAsConnection` ignores `owners`, so a revision that changes only `owners` leaves existing connections `current`.
 
 The `connection.type` of a binding decides the owner of its connection: `fixed` the app, `session` a user. `Manifest.OwnerComplaint` refuses the binding when `owners` leaves that owner out.
 
