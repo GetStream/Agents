@@ -88,3 +88,21 @@ func (s *ConnectionProxySuite) refusedCall(as *testClient, id string) (int, Erro
 	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
 	return status, answered.Error
 }
+
+// A call refused for its owner is not sent, so it spends none of the connector's cap.
+func (s *ConnectionProxySuite) TestADirectCallRefusedForItsOwnerIsNotCounted() {
+	owner := s.data.createUser()
+	connector := s.connector("")
+	refused := s.connected(connector, bearer.Name)
+	allowed := s.connectedFor(owner, connector)
+	s.reviseOwners(connector, store.OwnerUser)
+	awayFromAMinuteBoundary()
+	for range s.proxyCallsPerMinute {
+		status, _ := s.refusedCall(s.serverClient, refused)
+		s.Require().Equal(http.StatusConflict, status)
+	}
+
+	status, _ := s.send(s.serverClient.actingFor(owner), http.MethodGet, proxy(allowed, "ping"), "", nil)
+
+	s.Equal(http.StatusOK, status)
+}
