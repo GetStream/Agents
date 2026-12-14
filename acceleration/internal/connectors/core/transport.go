@@ -253,6 +253,12 @@ func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) 
 				}
 			}
 		}
+		if err == nil && response.StatusCode/100 == 2 && judgedAnswer(request.Context()) {
+			if outcome := c.classify(response); outcome.Kind == OutcomeInvalidGrant {
+				return c.invalidate(request, response, credential, outcome)
+			}
+			return response, nil
+		}
 		if err != nil || response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden ||
 			unjudged(request.Context()) {
 			return response, err
@@ -304,6 +310,23 @@ func Unjudged(ctx context.Context) context.Context {
 // unjudged is whether ctx is Unjudged's.
 func unjudged(ctx context.Context) bool {
 	marked, _ := ctx.Value(unjudgedKey{}).(bool)
+	return marked
+}
+
+// judgedKey marks the context of a request whose 2xx answer may refuse the credential (JudgeAnswer).
+type judgedKey struct{}
+
+// JudgeAnswer is ctx for a request to an API that refuses a credential in a 2xx answer, as Slack
+// does with 200 and "ok": false, "error": "invalid_auth". The scheme reads the answer as it reads
+// a 401, and the Resolver is told when it is InvalidGrant. Only for a request that asks, since
+// the answer is read before the caller gets it.
+func JudgeAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, judgedKey{}, true)
+}
+
+// judgedAnswer is whether ctx is JudgeAnswer's.
+func judgedAnswer(ctx context.Context) bool {
+	marked, _ := ctx.Value(judgedKey{}).(bool)
 	return marked
 }
 

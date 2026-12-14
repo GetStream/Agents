@@ -4,8 +4,10 @@ package api
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/sources/mcp"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
 )
 
 // botPostTool is slack_bot's post tool under the binding the suite's agent calls slack.
@@ -39,6 +41,23 @@ func (s *SlackChannelSuite) TestAPostSlackRefusesReachesTheModelAsAnError() {
 	ran := s.postRan()
 
 	s.Equal(`The API answered 200 OK: {"error":"not_in_channel","ok":false}`+"\n", ran["error"])
+	s.Empty(s.slack.Posts())
+	s.Equal(store.ConnectionConnected, s.status(s.bot), "a refusal that is not the token's leaves the connection")
+}
+
+// Slack refuses a revoked bot token with 200 and invalid_auth. The model reads it as an error and
+// the connection needs a new consent, as when a reply is refused for its token.
+func (s *SlackChannelSuite) TestAPostSlackRefusesForItsTokenMovesTheConnection() {
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
+		s.posting(s.postBinding()), nil))
+	s.slack.RevokeBot(s.botToken)
+
+	ran := s.postRan()
+
+	s.Contains(ran["error"], "invalid_auth")
+	s.Require().Eventually(func() bool {
+		return s.status(s.bot) == store.ConnectionNeedsReauthorization
+	}, settleFor, 10*time.Millisecond)
 	s.Empty(s.slack.Posts())
 }
 

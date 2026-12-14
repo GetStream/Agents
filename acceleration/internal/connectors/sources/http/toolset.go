@@ -126,6 +126,10 @@ func (t *Toolset) Call(ctx context.Context, call llm.ToolCall) (core.Result, err
 		ctx, cancel = context.WithTimeout(ctx, t.timeout)
 		defer cancel()
 	}
+	// A tool with accepted values is one whose API may refuse the credential in a 2xx answer.
+	if len(offered.tool.Accepted) > 0 {
+		ctx = core.JudgeAnswer(ctx)
+	}
 	// The schema takes only an object, so arguments is one.
 	request, err := t.request(ctx, offered.tool, arguments.(map[string]any))
 	if errors.Is(err, errOtherResource) {

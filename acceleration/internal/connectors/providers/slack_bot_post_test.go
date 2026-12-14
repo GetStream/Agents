@@ -3,6 +3,7 @@ package providers_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
@@ -35,6 +36,7 @@ type SlackBotPostSuite struct {
 	suite.Suite
 	manifest core.Manifest
 	slack    *recordingSlack
+	resolver *botResolver
 }
 
 func TestSlackBotPostSuite(t *testing.T) {
@@ -46,6 +48,7 @@ func (s *SlackBotPostSuite) SetupTest() {
 	s.Require().NoError(err)
 	s.manifest, err = core.ParseManifest(raw)
 	s.Require().NoError(err)
+	s.resolver = &botResolver{}
 	s.slack = &recordingSlack{answer: `{"ok":true,"channel":"C0000CHAN","ts":"1759740000.000200"}`}
 	server := httptest.NewTLSServer(s.slack)
 	s.T().Cleanup(server.Close)
@@ -83,6 +86,31 @@ func (s *SlackBotPostSuite) TestAPostSlackRefusesIsAToolErrorWithSlacksReason() 
 	var refused *core.ToolError
 	s.Require().ErrorAs(err, &refused)
 	s.Equal(`The API answered 200 OK: {"ok":false,"error":"not_in_channel"}`, refused.Message)
+}
+
+// Slack refuses a token that no longer works with HTTP 200, "ok": false and one of three error
+// names. The scheme reads it as the provider ending the grant, and the connection is told, as it
+// is when a reply is refused. Any other refusal leaves the connection as it is.
+func (s *SlackBotPostSuite) TestAPostSlackRefusesForItsTokenEndsTheGrant() {
+	for _, code := range []string{"invalid_auth", "token_revoked", "account_inactive"} {
+		s.resolver.invalidated = nil
+		s.slack.answer = `{"ok":false,"error":"` + code + `"}`
+
+		_, err := s.call(`{"channel":"C0000CHAN","text":"Weekly report"}`)
+
+		var refused *core.ToolError
+		s.Require().ErrorAs(err, &refused, code)
+		s.Contains(refused.Message, code)
+		s.Equal([]core.Outcome{{Kind: core.OutcomeInvalidGrant}}, s.resolver.invalidated, code)
+	}
+	for _, answer := range []string{`{"ok":false,"error":"not_in_channel"}`, `{"ok":true,"ts":"1759740000.000200"}`} {
+		s.resolver.invalidated = nil
+		s.slack.answer = answer
+
+		_, _ = s.call(`{"channel":"C0000CHAN","text":"Weekly report"}`)
+
+		s.Empty(s.resolver.invalidated, answer)
+	}
 }
 
 // A binding gets a tool only when it names it, so an inbound line that binds slack_bot with no
@@ -147,7 +175,7 @@ func (s *SlackBotPostSuite) binding() core.ResolvedBinding {
 	scheme, err := oauth2code.New(oauth2code.Config{HTTP: http.DefaultClient})
 	s.Require().NoError(err)
 	server := s.slack.server.Client()
-	transports, err := core.NewTransports(core.TransportsConfig{Resolver: botResolver{}, Timeout: 5 * time.Second,
+	transports, err := core.NewTransports(core.TransportsConfig{Resolver: s.resolver, Timeout: 5 * time.Second,
 		NewClient: func(timeout time.Duration, wrap func(http.RoundTripper) http.RoundTripper) *http.Client {
 			return &http.Client{Transport: wrap(server.Transport), Timeout: timeout}
 		}})
@@ -178,10 +206,14 @@ func (r *recordingSlack) ServeHTTP(w http.ResponseWriter, request *http.Request)
 	_, _ = io.WriteString(w, r.answer)
 }
 
-// botResolver hands out botToken as an oauth2_code access token for every connection.
-type botResolver struct{}
+// botResolver hands out botToken as an oauth2_code access token for every connection, and keeps
+// the outcome of each Invalidate.
+type botResolver struct {
+	mu          sync.Mutex
+	invalidated []core.Outcome
+}
 
-func (botResolver) Resolve(_ context.Context, _ core.ConnectionRef, _ core.CredentialRequest) (core.AccessCredential, error) {
+func (*botResolver) Resolve(_ context.Context, _ core.ConnectionRef, _ core.CredentialRequest) (core.AccessCredential, error) {
 	secret, err := json.Marshal(map[string]string{"access_token": botToken})
 	if err != nil {
 		return core.AccessCredential{}, err
@@ -191,12 +223,17 @@ func (botResolver) Resolve(_ context.Context, _ core.ConnectionRef, _ core.Crede
 	return credential, nil
 }
 
-// Invalidate does nothing: Slack never refuses the token here.
-func (botResolver) Invalidate(context.Context, core.ConnectionRef, core.AccessCredential, core.Outcome) error {
+func (r *botResolver) Invalidate(_ context.Context, _ core.ConnectionRef, rejected core.AccessCredential, why core.Outcome) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if rejected.Revision != 1 {
+		return errors.New("invalidated a credential this test did not hand out")
+	}
+	r.invalidated = append(r.invalidated, why)
 	return nil
 }
 
-// Revoke does nothing: no signal reaches a tool call.
-func (botResolver) Revoke(context.Context, core.ConnectionRef, core.SignalKind, time.Time) error {
+// Revoke does nothing: a tool call never receives a revoke signal.
+func (*botResolver) Revoke(context.Context, core.ConnectionRef, core.SignalKind, time.Time) error {
 	return nil
 }

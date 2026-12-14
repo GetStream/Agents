@@ -804,6 +804,42 @@ func (s *TransportsSuite) TestA401TheSchemeFindsNothingInLeavesTheConnectionAlon
 	s.Len(s.provider.received(), 1)
 }
 
+// TestA2xxTheSchemeReadsAsRefusedEndsTheGrantForARequestThatAsks: an API that refuses a credential
+// with a 2xx, as Slack does, is read only for a request that asks (JudgeAnswer). The caller still
+// reads the whole answer, and nothing is sent again.
+func (s *TransportsSuite) TestA2xxTheSchemeReadsAsRefusedEndsTheGrantForARequestThatAsks() {
+	const refusal = `{"ok":false,"error":"invalid_auth"}`
+	s.provider.answer(http.StatusOK, nil, refusal)
+
+	asking, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.Equal(refusal, s.read(asking), "the caller reads the whole answer")
+	s.False(s.resolver.isConnected(), "the resolver was told which credential the provider refused")
+	s.Len(s.provider.received(), 1)
+}
+
+func (s *TransportsSuite) TestA2xxIsNotReadForARequestThatDoesNotAsk() {
+	const refusal = `{"ok":false,"error":"invalid_auth"}`
+	s.provider.answer(http.StatusOK, nil, refusal)
+
+	response, err := s.post(s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.Equal(refusal, s.read(response))
+	s.True(s.resolver.isConnected())
+}
+
+func (s *TransportsSuite) TestA2xxTheSchemeFindsNothingInLeavesTheConnectionAlone() {
+	s.provider.answer(http.StatusOK, nil, `{"ok":false,"error":"not_in_channel"}`)
+
+	response, err := s.postWith(core.JudgeAnswer(context.Background()), s.client(), s.provider.URL+"/mcp")
+
+	s.Require().NoError(err)
+	s.Equal(`{"ok":false,"error":"not_in_channel"}`, s.read(response))
+	s.True(s.resolver.isConnected())
+}
+
 // TestAScopeChallengeIsRecordedAndLeavesTheGrantAlone: a 403 insufficient_scope (RFC 6750
 // section 3.1) is the provider asking for more access, which a renewed token of the same grant
 // does not have. Nothing is sent again, the grant stays connected for what it covers, and the
@@ -1210,8 +1246,9 @@ func (s *signingScheme) Wrap(base http.RoundTripper, c core.AccessCredential) ht
 // with error="invalid_token". A 429 is RateLimited (RFC 6585 section 4) with its Retry-After in
 // delay-seconds (RFC 9110 section 10.2.3), the only form the provider sends. It reads an ask for
 // more access as oauth2code does, from the test's own fixed challenges: insufficient_scope with
-// files:read and files:write, and insufficient_claims with the claims request {}.
-func (*signingScheme) Classify(resp *http.Response, _ []byte, _ error) core.Outcome {
+// files:read and files:write, and insufficient_claims with the claims request {}. A body with
+// "error":"invalid_auth" is a refused credential, as Slack answers one.
+func (*signingScheme) Classify(resp *http.Response, body []byte, _ error) core.Outcome {
 	if resp == nil {
 		return core.Outcome{Kind: core.OutcomeOK}
 	}
@@ -1221,6 +1258,8 @@ func (*signingScheme) Classify(resp *http.Response, _ []byte, _ error) core.Outc
 	}
 	challenge := resp.Header.Get("WWW-Authenticate")
 	switch {
+	case strings.Contains(string(body), `"error":"invalid_auth"`):
+		return core.Outcome{Kind: core.OutcomeInvalidGrant}
 	case strings.Contains(challenge, `error="invalid_token"`):
 		return core.Outcome{Kind: core.OutcomeInvalidGrant}
 	case strings.Contains(challenge, `error="insufficient_scope"`):
