@@ -293,9 +293,9 @@ func (v *audioFloor) keep(participant string, ruled audiofloor.Ruled) {
 // pause, and its ruling stands once the agent has gone quiet, as asking again with the floor
 // free would wait for the turn's end a second time; a check with the floor free heard nothing
 // of the agent's speech, so with the agent talking since there is none.
-func (v *audioFloor) findRuled(said, participant string, utterance int64, speaking bool, turnID string) {
+func (v *audioFloor) findRuled(said, participant string, utterance int64, ended, speaking bool, turnID string) {
 	v.mu.Lock()
-	claimed, record := v.findRuledLocked(said, participant, utterance, speaking, turnID), v.record
+	claimed, record := v.findRuledLocked(said, participant, utterance, ended, speaking, turnID), v.record
 	v.mu.Unlock()
 	if record != nil {
 		for _, check := range claimed {
@@ -304,11 +304,11 @@ func (v *audioFloor) findRuled(said, participant string, utterance int64, speaki
 	}
 }
 
-// claimWords has the checks chorus-asr's own transcriber held for the utterance whose words
-// turn is join it, whether or not a check's ruling is the turn's: an utterance that ran to its
-// limit ends with no ruling to reuse. A floor that rules beside another transcriber numbers its
-// utterances apart from that transcriber's words, which are claimed by their ruling alone
-// (findRuled). Words still coming over the agent are no turn.
+// claimWords has the checks the floor held for the utterance whose words turn is join it,
+// whether or not a check's ruling is the turn's: an utterance that ran to its limit or fell
+// back ends with no ruling to reuse. Turns from an external transcriber while the floor is
+// stepped aside (turn.Ended == false) use that transcriber's numbering and claim none.
+// Words still coming over the agent are no turn.
 func (v *audioFloor) claimWords(participant string, utterance int64, turn *harness.FlowTurn) {
 	if utterance == 0 || turn.Unfinished {
 		return
@@ -318,7 +318,7 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 	utterance = max(utterance, -utterance)
 	v.mu.Lock()
 	var claimed []store.FloorCheck
-	if v.floors[participant] == nil {
+	if v.floors[participant] == nil || turn.Ended {
 		claimed = v.claimLocked(participant, utterance, turn.ID)
 	}
 	record := v.record
@@ -332,18 +332,20 @@ func (v *audioFloor) claimWords(participant string, utterance int64, turn *harne
 
 // findRuledLocked finds the ruling for findRuled, and returns the checks of the utterance it
 // ruled on, which have joined the turn.
-func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, speaking bool, turnID string) []store.FloorCheck {
+func (v *audioFloor) findRuledLocked(said, participant string, utterance int64, ended, speaking bool, turnID string) []store.FloorCheck {
+	// When a floor is registered for participant, only turns ended by that floor (ended == true)
+	// carry its utterance numbers and rulings; external-STT turns arriving while the floor is
+	// stepped aside must not inherit a stale floor ruling.
+	if v.floors[participant] != nil && !ended {
+		return nil
+	}
 	normUtterance := max(utterance, -utterance)
-	// A floor ruling beside another transcriber (v.floors[participant] != nil) numbers its
-	// utterances apart from that transcriber's words (claimWords), so compare utterance IDs
-	// only when chorus-asr itself numbered both.
-	sameNumbering := v.floors[participant] == nil
 	for i := len(v.checked) - 1; i >= 0; i-- {
 		r := v.checked[i]
 		if r.participant != participant || (speaking && !r.ruled.Speaking) || time.Since(r.at) > ruledFor {
 			continue
 		}
-		if sameNumbering && normUtterance != 0 && r.ruled.Utterance != 0 && normUtterance != r.ruled.Utterance {
+		if normUtterance != 0 && r.ruled.Utterance != 0 && normUtterance != r.ruled.Utterance {
 			continue
 		}
 		if words(r.ruled.Words) == "" || !endsWith(said, r.ruled.Words) {
@@ -461,7 +463,7 @@ func (v *audioFloor) listen(turn *harness.FlowTurn, participant, said string, ut
 	}
 	turn.ParticipantID = participant
 	turn.Tools = customerTools(tools)
-	v.findRuled(said, participant, utterance, turn.Speaking, turn.ID)
+	v.findRuled(said, participant, utterance, turn.Ended, turn.Speaking, turn.ID)
 	v.claimWords(participant, utterance, turn)
 	v.mu.Lock()
 	floor := v.floors[participant]
