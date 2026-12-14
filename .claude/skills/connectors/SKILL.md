@@ -274,6 +274,7 @@ the call, and an answer after that is a 404 (`answerHosted`, `api/threadhooks.go
 no round to say why, so the reply ends with a line that the approval expired, that the step
 waiting did not run (an earlier call of the reply may have), and that the person can ask again, and the step says "Not allowed in time" (`ExpireApprovals`, `conversation/parts.go`, AI-3302). An entry must match a tool the
 binding grants, and `sandbox: true` is refused beside it (`session/connector_approval.go`).
+Gmail and Slack are sensitive connectors, since each reads one person's private messages.
 Beside a sensitive connector, a binding's write tool needs `require_approval`: the
 config is refused unless each tool it grants only reads (`read_only_tools`, or an http tool's
 `read_only` at the digest the grant pins: one granted by name or at another revision's digest
