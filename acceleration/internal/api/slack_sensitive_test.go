@@ -13,7 +13,7 @@ import (
 // slackReads are the tools slack.yaml lists in read_only_tools. slackWrites are the tools it
 // names that send, create, update or upload, in the order its tools list gives them.
 var (
-	slackReads = []string{"slack_search_public", "slack_search_public_and_private", "slack_search_channels",
+	slackReads = []string{slackReadTool, "slack_search_public_and_private", "slack_search_channels",
 		"slack_search_users", "slack_read_channel", "slack_read_thread", "slack_read_canvas", "slack_read_user_profile",
 		"slack_read_list", "slack_read_file", "slack_list_channel_members", "slack_list_user_channels", "slack_search_emojis"}
 	slackWrites = []string{"slack_create_canvas", "slack_update_canvas", "slack_send_message",
@@ -72,7 +72,7 @@ func (s *SyncSuite) TestASyncedSlackBesideANetworkedSandboxIsRefusedAndStoresNot
 // A slack binding that grants a tool that writes needs it in require_approval, and the message
 // names each such tool and none of the read tools beside it.
 func (s *ConfigsSuite) TestSlackGrantingAWriteToolWithoutApprovalIsRefusedAndHeldIsAccepted() {
-	chat := sessionGranting("slack", "chat", append([]string{"slack_search_public"}, slackWrites...)...)
+	chat := sessionGranting("slack", "chat", append([]string{slackReadTool}, slackWrites...)...)
 
 	status, failure := s.serverClient.failure(http.MethodPost, "/v1/agents/configs",
 		map[string]any{"name": "assistant", "connectors": []map[string]any{chat}})

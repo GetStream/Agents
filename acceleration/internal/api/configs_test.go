@@ -2698,10 +2698,7 @@ func (s *ConfigsSuite) TestASensitiveConnectorBesideOnlyTheReadOnlyToolsOfGmailC
 			"get_user", "get_workspace", "get_diff", "list_diffs", "get_diff_threads",
 			"whoami", "list_customers", "list_customer_needs", "list_initiatives", "get_initiative",
 			"list_initiative_labels", "get_status_updates"),
-		sessionGranting("slack", "chat", "slack_search_public", "slack_search_public_and_private",
-			"slack_search_channels", "slack_search_users", "slack_read_channel", "slack_read_thread",
-			"slack_read_canvas", "slack_read_user_profile", "slack_read_list", "slack_read_file",
-			"slack_list_channel_members", "slack_list_user_channels", "slack_search_emojis"),
+		sessionGranting("slack", "chat", slackReads...),
 	}})
 
 	s.Len(value(created.Connectors), 5)
