@@ -38,7 +38,7 @@ func (s *Server) registerReports(api huma.API) {
 		Summary: "List the credit of every organization per UTC day",
 		Description: "Sums the credit entries of every kind of each UTC day in the range between from and to. Each row is one " +
 			"organization and kind, sorted by day, then by those fields in the order listed. A day with no credit entries has no rows. " +
-			"Each entry counts on the UTC day the service wrote it, so a past day does not change." + reportNote,
+			"Each entry counts on the UTC day its write started, so an entry written around midnight can still appear on the past day a moment later." + reportNote,
 		Tags: []string{tag}, Security: security, Errors: failures,
 	}, s.listCreditDays)
 }
