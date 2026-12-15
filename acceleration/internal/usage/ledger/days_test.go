@@ -96,32 +96,22 @@ func (s *LedgerSuite) TestAnIndexAFailedBuildLeftIsBuiltAgain() {
 }
 
 func (s *LedgerSuite) TestAReplicaThatStopsWaitingForTheMigrateLockGivesUp() {
-	held, err := s.ledger.DB().Conn(s.ctx)
-	s.Require().NoError(err)
-	defer held.Close() //nolint:errcheck // a connection the test is done with
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
-	s.Require().NoError(err)
-	defer held.ExecContext(s.ctx, "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))") //nolint:errcheck // the session ends with the test
+	usagetest.HoldMigrateLock(s.T(), s.ledger.DB())
 	ctx, cancel := context.WithTimeout(s.ctx, time.Second)
 	defer cancel()
 
-	err = s.ledger.Migrate(ctx)
+	err := s.ledger.Migrate(ctx)
 
 	s.ErrorIs(err, context.DeadlineExceeded)
 	s.ErrorContains(err, "wait for lock")
 }
 
 func (s *LedgerSuite) TestAReplicaTakesTheMigrateLockSoonAfterItIsFree() {
-	held, err := s.ledger.DB().Conn(s.ctx)
-	s.Require().NoError(err)
-	defer held.Close() //nolint:errcheck // a connection the test is done with
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
-	s.Require().NoError(err)
+	release := usagetest.HoldMigrateLock(s.T(), s.ledger.DB())
 	done := make(chan error, 1)
 	go func() { done <- s.ledger.Migrate(s.ctx) }()
 	time.Sleep(300 * time.Millisecond)
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))")
-	s.Require().NoError(err)
+	release()
 
 	select {
 	case err := <-done:

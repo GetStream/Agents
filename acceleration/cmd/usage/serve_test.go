@@ -121,12 +121,7 @@ func (s *ServeSuite) TestASignalWhileTheServiceWaitsToMigrateStopsItCleanly() {
 	opened, err := ledger.Open(ledger.Options{DSN: s.dsn})
 	s.Require().NoError(err)
 	defer opened.Close() //nolint:errcheck // a pool the test is done with
-	held, err := opened.DB().Conn(context.Background())
-	s.Require().NoError(err)
-	defer held.Close() //nolint:errcheck // a connection the test is done with
-	_, err = held.ExecContext(context.Background(), "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
-	s.Require().NoError(err)
-	defer held.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))") //nolint:errcheck // the session ends with the test
+	usagetest.HoldMigrateLock(s.T(), opened.DB())
 	ctx, signal := context.WithCancel(context.Background())
 	time.AfterFunc(500*time.Millisecond, signal)
 	var logged bytes.Buffer
@@ -141,12 +136,7 @@ func (s *ServeSuite) TestAMigrationFailureIsNotHiddenBehindASignal() {
 	opened, err := ledger.Open(ledger.Options{DSN: s.dsn})
 	s.Require().NoError(err)
 	defer opened.Close() //nolint:errcheck // a pool the test is done with
-	held, err := opened.DB().Conn(context.Background())
-	s.Require().NoError(err)
-	defer held.Close() //nolint:errcheck // a connection the test is done with
-	_, err = held.ExecContext(context.Background(), "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
-	s.Require().NoError(err)
-	defer held.ExecContext(context.Background(), "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))") //nolint:errcheck // the session ends with the test
+	usagetest.HoldMigrateLock(s.T(), opened.DB())
 	ctx, stop := context.WithCancelCause(context.Background())
 	time.AfterFunc(500*time.Millisecond, func() { stop(errors.New("migration broke")) })
 	var logged bytes.Buffer

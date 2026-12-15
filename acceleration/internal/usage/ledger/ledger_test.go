@@ -377,20 +377,9 @@ func (s *LedgerSuite) TestMigratingAgainChangesNothing() {
 // A migration that waits longer than the serving pool's read timeout, behind another
 // replica's or a long query, still finishes rather than failing while the server runs on.
 func (s *LedgerSuite) TestAMigrationThatWaitsPastTheReadTimeoutFinishes() {
-	held, err := s.ledger.DB().Conn(s.ctx)
-	s.Require().NoError(err)
-	defer held.Close() //nolint:errcheck // a connection the test is done with
-	_, err = held.ExecContext(s.ctx, "SELECT pg_advisory_lock(hashtextextended('usage.migrate', 0))")
-	s.Require().NoError(err)
-	unlock := func() {
-		_, _ = held.ExecContext(s.ctx, "SELECT pg_advisory_unlock(hashtextextended('usage.migrate', 0))")
-	}
+	unlock := usagetest.HoldMigrateLock(s.T(), s.ledger.DB())
 	released := time.AfterFunc(11*time.Second, unlock)
-	defer func() {
-		if released.Stop() {
-			unlock()
-		}
-	}()
+	defer released.Stop()
 
 	s.NoError(s.ledger.Migrate(s.ctx))
 }

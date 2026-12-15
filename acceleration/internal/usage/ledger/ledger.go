@@ -105,7 +105,7 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 		return err
 	}
 	// Unlock by hand: closing the connection only returns it to the pool, with the lock still held.
-	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock("+migrateLockKey+")") //nolint:errcheck // the lock is freed when the session ends
+	defer conn.ExecContext(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock("+MigrateLockKey+")") //nolint:errcheck // the lock is freed when the session ends
 
 	files, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
@@ -123,8 +123,9 @@ func (l *Ledger) Migrate(ctx context.Context) error {
 	return nil
 }
 
-// migrateLockKey is the advisory lock one migrating replica holds.
-const migrateLockKey = "hashtextextended('usage.migrate', 0)"
+// MigrateLockKey is the advisory lock one migrating replica holds, as an SQL expression. A test
+// holds the same lock to be a replica that migrates.
+const MigrateLockKey = "hashtextextended('usage.migrate', 0)"
 
 // migrateLockPause is how long a replica waits before it tries the migrate lock again.
 const migrateLockPause = 100 * time.Millisecond
@@ -134,7 +135,7 @@ const migrateLockPause = 100 * time.Millisecond
 func lockMigrations(ctx context.Context, conn *sql.Conn) error {
 	for {
 		var locked bool
-		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock("+migrateLockKey+")").Scan(&locked); err != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock("+MigrateLockKey+")").Scan(&locked); err != nil {
 			return fmt.Errorf("ledger: migrate: lock: %w", err)
 		}
 		if locked {
