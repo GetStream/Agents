@@ -169,8 +169,9 @@ func (r *Router) Detect(ctx context.Context, request Request) (Found, error) {
 		if ctx.Err() != nil || routing.ReservationRefused(err) {
 			return found, err
 		}
-		moves.Failed(ctx, config, refusal(err))
-		failures = append(failures, core.Attribute(config, err))
+		refused := refusal(err)
+		moves.Failed(ctx, config, refused)
+		failures = append(failures, core.Attribute(config, refused))
 	}
 
 	// A request every candidate refused for what it asked is the caller's to change, not a
