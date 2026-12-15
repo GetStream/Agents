@@ -116,7 +116,8 @@ func (s *Server) register(router chi.Router) huma.API {
 					"tools.\n\nA request whose shape the schema refuses is a 422. The management API's own failures carry a " +
 					"`code` beside the problem's fields: `invalid_request` (400), `unauthenticated` (401), `not_configured` " +
 					"(404: the service has no manage key), `default_tier` and `idempotency_key_reused` (409). A report " +
-					"answers a query parameter it cannot read with `validation_failed` (400).",
+					"answers a date, range, limit or tier it refuses with `validation_failed` (400), and a cursor it refuses " +
+					"with `invalid_request` (400). A missing from or to, and a limit that is not a number, are a 422.",
 			},
 			Servers: []*huma.Server{{URL: "http://localhost:8070"}},
 			Components: &huma.Components{

@@ -33,7 +33,7 @@ const (
 	// batchOpen and batchClose wrap a batch's events in its body.
 	batchOpen  = `{"events":[`
 	batchClose = "]}"
-	// tierParam names the tier a read is on, or narrowed to.
+	// tierParam is the query parameter that carries a tier.
 	tierParam = "organization_tier"
 )
 
@@ -230,8 +230,8 @@ func (c *Client) Teams(ctx context.Context, organization string) (Teams, error) 
 	return answer, err
 }
 
-// UsageDays reads one page of every organization's usage per UTC day that query picks, of the
-// tier only when tier is not empty.
+// UsageDays reads one page of every organization's usage per UTC day.
+// It sends tier to keep only that tier's rows, and sends nothing when tier is empty.
 func (c *Client) UsageDays(ctx context.Context, query DayQuery, tier string) (UsageDayPage, error) {
 	values := query.Values()
 	if tier != "" {
@@ -242,7 +242,7 @@ func (c *Client) UsageDays(ctx context.Context, query DayQuery, tier string) (Us
 	return answer, err
 }
 
-// CreditDays reads one page of every organization's credit per UTC day that query picks.
+// CreditDays reads one page of every organization's credit per UTC day.
 func (c *Client) CreditDays(ctx context.Context, query DayQuery) (CreditDayPage, error) {
 	var answer CreditDayPage
 	err := c.get(ctx, PathCreditDays, query.Values(), &answer)

@@ -33,7 +33,7 @@ type UsageDay struct {
 	Requests         int64 `bun:"requests"`
 }
 
-// Contract is the usage day as the contract has it.
+// Contract returns the day as the usage.UsageDay that the service sends.
 func (d UsageDay) Contract() usage.UsageDay {
 	return usage.UsageDay{
 		Day: d.Day.UTC().Format(time.DateOnly), OrganizationID: d.OrganizationID, AppID: d.AppID, Provider: d.Provider,
@@ -109,7 +109,7 @@ type CreditDay struct {
 	Entries      int64 `bun:"entries"`
 }
 
-// Contract is the credit day as the contract has it.
+// Contract returns the day as the usage.CreditDay that the service sends.
 func (d CreditDay) Contract() usage.CreditDay {
 	return usage.CreditDay{
 		Day: d.Day.UTC().Format(time.DateOnly), OrganizationID: d.OrganizationID, Kind: d.Kind,

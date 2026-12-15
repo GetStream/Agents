@@ -55,7 +55,7 @@ func (s *ServerSuite) refusedReport(path, query string) failure {
 	return answered
 }
 
-// spendAt records an event of organization at at, with change applied.
+// spendAt records an event of organization with its time set to at, then applies change.
 func (s *ServerSuite) spendAt(organization string, at time.Time, change ...func(*usage.Event)) {
 	ack := s.ship(usagetest.Event(organization, append([]func(*usage.Event){func(e *usage.Event) { e.OccurredAt = at }}, change...)...))
 	s.Require().Equal(1, ack.Accepted, ack.Rejected)
@@ -169,14 +169,17 @@ func (s *ServerSuite) TestTheUsageReportPagesWithItsCursor() {
 	s.Empty(second.NextCursor)
 }
 
+// errReportCursorAnswer is the 400 for a cursor that does not belong to the read.
+var errReportCursorAnswer = failure{Status: http.StatusBadRequest, Code: "invalid_request",
+	Detail: "the cursor comes from another report or from other from, to or organization_tier values: repeat the request that returned it, or leave cursor out to start again"}
+
 func (s *ServerSuite) TestACursorOfAnotherReadIsRefused() {
 	for _, app := range []string{"a1", "a2"} {
 		s.spendAt(s.organization, reportDay, func(e *usage.Event) { e.AppID = app })
 	}
 	first, _ := s.usageDays("from=2026-11-02&to=2026-11-02&limit=1")
 	s.Require().NotEmpty(first.NextCursor)
-	other := failure{Status: http.StatusBadRequest, Code: "invalid_request",
-		Detail: "the cursor is for another report, from, to or organization_tier: set the values of the page before"}
+	other := errReportCursorAnswer
 
 	for _, query := range []string{
 		"from=2026-11-01&to=2026-11-02",
@@ -186,6 +189,54 @@ func (s *ServerSuite) TestACursorOfAnotherReadIsRefused() {
 		s.Equal(other, s.refusedReport(usage.PathUsageDays, query+"&cursor="+first.NextCursor), query)
 	}
 	s.Equal(other, s.refusedReport(usage.PathCreditDays, "from=2026-11-02&to=2026-11-02&cursor="+first.NextCursor))
+}
+
+func (s *ServerSuite) TestACreditCursorOfAnotherReadIsRefused() {
+	s.creditAt(s.organization, usage.CreditTopUp, 5_000_000, reportDay)
+	s.creditAt(s.organization, usage.CreditGrant, 300_000, reportDay)
+	first := s.creditDays("from=2026-11-02&to=2026-11-02&limit=1")
+	s.Require().NotEmpty(first.NextCursor)
+
+	for _, query := range []string{"from=2026-11-01&to=2026-11-02", "from=2026-11-02&to=2026-11-03"} {
+		s.Equal(errReportCursorAnswer, s.refusedReport(usage.PathCreditDays, query+"&cursor="+first.NextCursor), query)
+	}
+	s.Equal(errReportCursorAnswer, s.refusedReport(usage.PathUsageDays, "from=2026-11-02&to=2026-11-02&cursor="+first.NextCursor))
+	s.Equal(1, len(s.creditDays("from=2026-11-02&to=2026-11-02&limit=1&cursor="+first.NextCursor).Items), "the same read continues")
+}
+
+// dayCursor is a cursor of path, read with from and to, whose position is day.
+func (s *ServerSuite) dayCursor(path, from, to, day string) string {
+	query := map[string]any{"r": path, "f": from, "t": to}
+	encoded, err := json.Marshal(map[string]any{"p": map[string]any{"d": day + "T00:00:00Z"}, "q": query})
+	s.Require().NoError(err)
+	return base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+// A page can end on no day outside from..to, so such a cursor is refused. A day before year 1
+// is one of them: Postgres has no such day, and the read would fail with a 503.
+func (s *ServerSuite) TestACursorWithADayOutsideTheRangeIsRefused() {
+	for _, path := range []string{usage.PathUsageDays, usage.PathCreditDays} {
+		for _, day := range []string{"0000-01-01", "0001-01-01", "2026-11-01", "2026-11-05", "9999-12-31"} {
+			query := "from=2026-11-02&to=2026-11-04&cursor=" + s.dayCursor(path, "2026-11-02", "2026-11-04", day)
+			s.Equal(errReportCursorAnswer, s.refusedReport(path, query), "%s %s", path, day)
+		}
+		for _, day := range []string{"2026-11-02", "2026-11-03", "2026-11-04"} {
+			query := "from=2026-11-02&to=2026-11-04&cursor=" + s.dayCursor(path, "2026-11-02", "2026-11-04", day)
+			status, answer := s.report(path, query)
+			s.Equal(http.StatusOK, status, "%s %s: %s", path, day, answer)
+		}
+	}
+}
+
+// The first and the last day Postgres has are days a range can start and end on.
+func (s *ServerSuite) TestARangeAtTheEndsOfTheCalendarIsRead() {
+	for _, path := range []string{usage.PathUsageDays, usage.PathCreditDays} {
+		for _, days := range [][2]string{{"0001-01-01", "0001-01-02"}, {"9999-12-01", "9999-12-31"}} {
+			query := "from=" + days[0] + "&to=" + days[1] + "&cursor=" + s.dayCursor(path, days[0], days[1], days[0])
+			status, answer := s.report(path, query)
+			s.Equal(http.StatusOK, status, "%s %v: %s", path, days, answer)
+		}
+	}
 }
 
 func (s *ServerSuite) TestACursorThatDoesNotDecodeIsRefusedWithoutTheDecodersText() {
@@ -213,9 +264,23 @@ func (s *ServerSuite) TestAReportRefusesADayThatIsNotADate() {
 		"from=11/02/2026&to=2026-11-03":           "from must be a date as YYYY-MM-DD, such as 2026-12-01",
 		"from=2026-11-02&to=2026-11-03T00:00:00Z": "to must be a date as YYYY-MM-DD, such as 2026-12-31",
 		"from=2026-11-02&to=2026-13-01":           "to must be a date as YYYY-MM-DD, such as 2026-12-31",
+		"from=0000-01-01&to=0000-01-02":           "from must be a date as YYYY-MM-DD, such as 2026-12-01",
+		"from=0000-12-31&to=0001-01-01":           "from must be a date as YYYY-MM-DD, such as 2026-12-01",
+		"from=0001-01-01&to=0000-12-31":           "to must be a date as YYYY-MM-DD, such as 2026-12-31",
 	} {
 		s.Equal(validationFailed(detail), s.refusedReport(usage.PathUsageDays, query), query)
 		s.Equal(validationFailed(detail), s.refusedReport(usage.PathCreditDays, query), query)
+	}
+}
+
+// A parameter that is missing or has the wrong type is refused by Huma, as the service's
+// description says, not by the report.
+func (s *ServerSuite) TestAReportAnswers422ForAMissingDayOrALimitThatIsNotANumber() {
+	for _, path := range []string{usage.PathUsageDays, usage.PathCreditDays} {
+		for _, query := range []string{"to=2026-11-02", "from=2026-11-02", "from=2026-11-02&to=2026-11-02&limit=abc"} {
+			status, answer := s.report(path, query)
+			s.Equal(http.StatusUnprocessableEntity, status, "%s?%s: %s", path, query, answer)
+		}
 	}
 }
 

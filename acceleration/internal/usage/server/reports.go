@@ -19,7 +19,7 @@ const codeValidationFailed = errcode.ValidationFailed
 // reportNote ends the description of every report.
 const reportNote = " Only the router reads it, with the ingest token."
 
-var errReportCursor = invalidRequest("the cursor is for another report, from, to or organization_tier: set the values of the page before")
+var errReportCursor = invalidRequest("the cursor comes from another report or from other from, to or organization_tier values: repeat the request that returned it, or leave cursor out to start again")
 
 // registerReports declares the reports of every organization's totals per UTC day.
 func (s *Server) registerReports(api huma.API) {
@@ -29,21 +29,21 @@ func (s *Server) registerReports(api huma.API) {
 		OperationID: "listUsageDays", Method: http.MethodGet, Path: usage.PathUsageDays,
 		Summary: "List the usage of every organization per UTC day",
 		Description: "Sums the usage events of each UTC day in the range between from and to. Each row is one organization, app, " +
-			"provider, model, byok and organization_tier, sorted by day and then in that order. A day with no usage has " +
-			"no rows." + reportNote,
+			"provider, model, byok and organization_tier, sorted by day, then by those fields in the order listed. A day with " +
+			"no usage has no rows." + reportNote,
 		Tags: []string{tag}, Security: security, Errors: failures,
 	}, s.listUsageDays)
 	huma.Register(api, huma.Operation{
 		OperationID: "listCreditDays", Method: http.MethodGet, Path: usage.PathCreditDays,
 		Summary: "List the credit of every organization per UTC day",
 		Description: "Sums the credit entries of every kind of each UTC day in the range between from and to. Each row is one " +
-			"organization and kind, sorted by day and then in that order. A day with no credit entries has no rows." + reportNote,
+			"organization and kind, sorted by day, then by those fields in the order listed. A day with no credit entries has no rows." + reportNote,
 		Tags: []string{tag}, Security: security, Errors: failures,
 	}, s.listCreditDays)
 }
 
-// DayRange is the UTC days a report reads, and its page. Its bounds have no tags, because Huma
-// answers a 422 for a tag and a report answers a 400 for a wrong parameter.
+// DayRange holds the query parameters of a report. Its bounds have no Huma tags: a tag fails
+// with 422, and a report must answer 400.
 type DayRange struct {
 	From   string `query:"from" required:"true" doc:"The first UTC day, as YYYY-MM-DD."`
 	To     string `query:"to" required:"true" doc:"The last UTC day, as YYYY-MM-DD. It must not be before from. The range must have 31 days or fewer."`
@@ -51,8 +51,8 @@ type DayRange struct {
 	Cursor string `query:"cursor" doc:"The next_cursor of the page before. Set the other parameters as for that page."`
 }
 
-// reportQuery is what a page of a report was read with, kept in its cursor so that the next
-// page is read with the same.
+// reportQuery is what a page was read with. The cursor keeps it, so the next page can be
+// checked against the same values.
 type reportQuery struct {
 	Report string `json:"r"`
 	From   string `json:"f"`
@@ -68,10 +68,11 @@ type reportCursor[P any] struct {
 
 // parse is the days the request names, or the 400 that says which parameter is wrong.
 func (r DayRange) parse() (from, to time.Time, err error) {
-	if from, err = time.Parse(time.DateOnly, r.From); err != nil {
+	var ok bool
+	if from, ok = parseDay(r.From); !ok {
 		return from, to, badQuery("from must be a date as YYYY-MM-DD, such as 2026-12-01")
 	}
-	if to, err = time.Parse(time.DateOnly, r.To); err != nil {
+	if to, ok = parseDay(r.To); !ok {
 		return from, to, badQuery("to must be a date as YYYY-MM-DD, such as 2026-12-31")
 	}
 	switch {
@@ -85,14 +86,21 @@ func (r DayRange) parse() (from, to time.Time, err error) {
 	return from, to, nil
 }
 
+// parseDay reads a YYYY-MM-DD date. A day before year 1 is no date: Postgres has no such day.
+func parseDay(value string) (time.Time, bool) {
+	day, err := time.Parse(time.DateOnly, value)
+	return day, err == nil && day.Year() >= 1
+}
+
 // badQuery is the 400 that says which query parameter is wrong.
 func badQuery(message string) *apiError {
 	return problem(http.StatusBadRequest, codeValidationFailed, message)
 }
 
-// positionAfter is the position of cursor, nil for the first page. A cursor of another list or
-// of other parameters is refused, so that a page never continues another read.
-func positionAfter[P any](cursor string, query reportQuery) (*P, error) {
+// positionAfter returns where the page after cursor starts, or nil for the first page.
+// It refuses a cursor that came from another report or from other parameters, or whose day is
+// outside from..to.
+func positionAfter[P any](cursor string, query reportQuery, from, to time.Time, dayOf func(P) time.Time) (*P, error) {
 	if cursor == "" {
 		return nil, nil
 	}
@@ -100,7 +108,7 @@ func positionAfter[P any](cursor string, query reportQuery) (*P, error) {
 	if err := decodeCursor(cursor, &read); err != nil {
 		return nil, err
 	}
-	if read.Query != query {
+	if day := dayOf(read.Position); read.Query != query || day.Before(from) || day.After(to) {
 		return nil, errReportCursor
 	}
 	return &read.Position, nil
@@ -126,7 +134,7 @@ func (s *Server) listUsageDays(ctx context.Context, input *listUsageDaysInput) (
 		return nil, badQuery(fmt.Sprintf("organization_tier must be %q or %q", usage.TierVerified, usage.TierNotVerified))
 	}
 	query := reportQuery{Report: usage.PathUsageDays, From: input.From, To: input.To, Tier: input.OrganizationTier}
-	after, err := positionAfter[ledger.UsageDayKey](input.Cursor, query)
+	after, err := positionAfter(input.Cursor, query, from, to, func(k ledger.UsageDayKey) time.Time { return k.Day })
 	if err != nil {
 		return nil, err
 	}
@@ -156,7 +164,7 @@ func (s *Server) listCreditDays(ctx context.Context, input *DayRange) (*listCred
 		return nil, err
 	}
 	query := reportQuery{Report: usage.PathCreditDays, From: input.From, To: input.To}
-	after, err := positionAfter[ledger.CreditDayKey](input.Cursor, query)
+	after, err := positionAfter(input.Cursor, query, from, to, func(k ledger.CreditDayKey) time.Time { return k.Day })
 	if err != nil {
 		return nil, err
 	}

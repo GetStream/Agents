@@ -242,8 +242,8 @@ func (s *ClientSuite) TestTheClientReadsTheReportsPageByPage() {
 	s.False(moreCredits.HasMore)
 }
 
-// A usage service of the release before has no reports: the router must tell its 404 from an
-// empty report.
+// A usage service from before the reports existed answers 404. The router must see that as an
+// error, not as an empty report.
 func (s *ClientSuite) TestAServiceWithoutTheReportsIsAStatusError() {
 	target, err := url.Parse(s.service.URL)
 	s.Require().NoError(err)
@@ -274,7 +274,7 @@ func (s *ClientSuite) TestAServiceWithoutTheReportsIsAStatusError() {
 
 func (s *ClientSuite) TestADayQueryIsSentAsUTCDates() {
 	east := time.FixedZone("UTC+3", 3*60*60)
-	query := usage.DayQuery{From: time.Date(2026, 11, 2, 1, 0, 0, 0, east), To: time.Date(2026, 11, 3, 23, 0, 0, 0, time.UTC)}
+	query := usage.DayQuery{From: time.Date(2026, 11, 2, 1, 0, 0, 0, east), To: time.Date(2026, 11, 4, 1, 0, 0, 0, east)}
 
 	s.Equal(url.Values{"from": {"2026-11-01"}, "to": {"2026-11-03"}}, query.Values())
 	query.Limit, query.Cursor = 10, "c"

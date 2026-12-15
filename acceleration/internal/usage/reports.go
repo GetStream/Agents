@@ -27,15 +27,15 @@ const (
 	MaxReportPage = 500
 )
 
-// DayQuery picks the UTC days of a report from From to To, both included: at most Limit rows
-// after Cursor, the next_cursor of the page before.
+// DayQuery picks one page of a report: the UTC days from From to To, both included, and at most
+// Limit rows after Cursor. Cursor is the next_cursor of the page before.
 type DayQuery struct {
 	From, To time.Time
 	Limit    int
 	Cursor   string
 }
 
-// Values is the query as the usage service reads it.
+// Values returns the query parameters that the usage service reads.
 func (q DayQuery) Values() url.Values {
 	values := url.Values{"from": {q.From.UTC().Format(time.DateOnly)}, "to": {q.To.UTC().Format(time.DateOnly)}}
 	if q.Limit > 0 {
