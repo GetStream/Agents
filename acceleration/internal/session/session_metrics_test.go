@@ -355,8 +355,8 @@ func (s *SessionSuite) TestRestartingVoiceAfterTheAgentLeftKeepsTheSession() {
 }
 
 func (s *SessionSuite) TestASessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAlone() {
-	// Catches a session whose caller never came counted as a failure of the router, and an
-	// end sooner than the hangup timeout that leaves no time to start voice again.
+	// Catches two defects. The router counts a session whose caller never came as a router failure.
+	// The session ends sooner than the hangup timeout, so there is no time to start voice again.
 	speech := s.dropsOut()
 	s.manages()
 	before := s.allEnds()
@@ -368,14 +368,14 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelClosedBeforeAnybodyJoinedEnds
 	s.eventually(func() bool { return s.call().gone() }, "the agent did not leave the call")
 
 	never(s.T(), func() bool { return created.State() == Ended }, hangupTimeout/2, 5*time.Millisecond,
-		"the session ended with its agent, leaving no time to start voice again")
+		"the session ended with its agent, so there was no time to start voice again")
 	s.timedOut(created)
 	s.endsAs(created, before, TimeoutAlone)
 }
 
 func (s *SessionSuite) TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAsAFailedAgent() {
-	// Catches a session judged by who is in the call when its agent leaves, rather than by
-	// whether anybody ever came.
+	// Catches a session that the router judges by who is in the call when its agent leaves. The
+	// router must judge it by whether anybody ever came.
 	speech := s.dropsOut()
 	s.manages()
 	before := s.allEnds()
@@ -393,8 +393,8 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAs
 }
 
 func (s *SessionSuite) TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAFailedAgent() {
-	// Catches a phone session, whose caller may still be ringing, put down to a caller who
-	// never came.
+	// Catches a phone session that the router counts as a session whose caller never came. The
+	// caller of a phone session can still ring.
 	speech := s.dropsOut()
 	s.manages()
 	inbound, outbound := inboundStartTimeout, outboundStartTimeout
@@ -411,8 +411,9 @@ func (s *SessionSuite) TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoine
 	s.endsAs(created, before, EndAgentFailed)
 }
 
-func (s *SessionSuite) TestASessionOnACallThatSaysNobodyWhoComesEndsAsAFailedAgentWhenItsSpeechModelCloses() {
-	// Catches a call that cannot say who came taken for one nobody came to.
+func (s *SessionSuite) TestASessionOnACallWithNoReportOfWhoCameEndsAsAFailedAgentWhenItsSpeechModelCloses() {
+	// Catches a call with no report of who came. The router must not count it as a call that nobody
+	// came to.
 	speech := s.dropsOut()
 	s.unattended = true
 	s.manages()
@@ -427,7 +428,7 @@ func (s *SessionSuite) TestASessionOnACallThatSaysNobodyWhoComesEndsAsAFailedAge
 }
 
 func (s *SessionSuite) TestRestartingVoiceAfterAnAgentNobodyJoinedStoppedKeepsTheSession() {
-	// Catches the alone timeout of an agent that left a call nobody came to still ending the
+	// Catches a defect: the alone timeout of an agent that left a call nobody came to ends the
 	// session after voice was stopped and started again on it.
 	speech := s.dropsOut()
 	s.manages()
@@ -1077,8 +1078,8 @@ func (d *droppingSpeech) fail() {
 	d.current.Send(sts.Error{Provider: "stub", Model: "stub-sts", Err: errors.New("the model went away"), Fatal: true})
 }
 
-// finish closes the model's session cleanly, with no error, as a vendor that ends a session
-// does, after which it cannot be opened again.
+// finish closes the session of the model with no error. A vendor does the same when it ends a
+// session. The session cannot be opened again.
 func (d *droppingSpeech) finish() {
 	d.gone.Store(true)
 	d.mu.Lock()
