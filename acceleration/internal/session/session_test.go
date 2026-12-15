@@ -527,9 +527,9 @@ type SessionSuite struct {
 	// opens is the edge the manager opens for the next voice session, when a test hands one
 	// in: unlike Spec.Edge, it is a call the manager opened.
 	opens agent.Edge
-	// participants is the Stream call state that the alone check reads. A test sets it when it needs a
-	// call state. aloneAfter is the timeout and the retry interval of the alone check. If it is zero,
-	// the manager uses its default values.
+	// participants is the Stream call state that the alone check uses. A test sets it to give the
+	// alone check a call state. aloneAfter is the timeout and the retry interval of the alone
+	// check. If it is zero, the manager uses its default values.
 	participants CallParticipants
 	aloneAfter   time.Duration
 }

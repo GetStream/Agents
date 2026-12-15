@@ -374,8 +374,8 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelClosedBeforeAnybodyJoinedEnds
 }
 
 func (s *SessionSuite) TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAsAFailedAgent() {
-	// Catches a session that the router judges by who is in the call when its agent leaves. The
-	// router must judge it by whether anybody ever came.
+	// Catches a defect: the router judges a session by who is in the call when its agent leaves.
+	// The router must judge it by whether anybody ever came.
 	speech := s.dropsOut()
 	s.manages()
 	before := s.allEnds()
@@ -393,8 +393,8 @@ func (s *SessionSuite) TestASessionWhoseSpeechModelClosedAfterAVisitorLeftEndsAs
 }
 
 func (s *SessionSuite) TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoinedEndsAsAFailedAgent() {
-	// Catches a phone session that the router counts as a session whose caller never came. The
-	// caller of a phone session can still ring.
+	// Catches a defect: the router counts a phone session as a session whose caller never came.
+	// The caller of a phone session can still ring.
 	speech := s.dropsOut()
 	s.manages()
 	inbound, outbound := inboundStartTimeout, outboundStartTimeout
@@ -412,8 +412,8 @@ func (s *SessionSuite) TestAPhoneSessionWhoseSpeechModelClosedBeforeAnybodyJoine
 }
 
 func (s *SessionSuite) TestASessionOnACallWithNoReportOfWhoCameEndsAsAFailedAgentWhenItsSpeechModelCloses() {
-	// Catches a call with no report of who came. The router must not count it as a call that nobody
-	// came to.
+	// Catches a defect: the router counts a call with no report of who came as a call that nobody
+	// came to. The router must end the session as a failed agent.
 	speech := s.dropsOut()
 	s.unattended = true
 	s.manages()
@@ -429,7 +429,7 @@ func (s *SessionSuite) TestASessionOnACallWithNoReportOfWhoCameEndsAsAFailedAgen
 
 func (s *SessionSuite) TestRestartingVoiceAfterAnAgentNobodyJoinedStoppedKeepsTheSession() {
 	// Catches a defect: the alone timeout of an agent that left a call nobody came to ends the
-	// session after voice was stopped and started again on it.
+	// session. This happens after voice was stopped and started again on the session.
 	speech := s.dropsOut()
 	s.manages()
 	before := s.allEnds()
@@ -1078,8 +1078,8 @@ func (d *droppingSpeech) fail() {
 	d.current.Send(sts.Error{Provider: "stub", Model: "stub-sts", Err: errors.New("the model went away"), Fatal: true})
 }
 
-// finish closes the session of the model with no error. A vendor does the same when it ends a
-// session. The session cannot be opened again.
+// finish closes the session of the model with no error. A vendor closes a session in this way
+// when it ends the session. The session cannot be opened again.
 func (d *droppingSpeech) finish() {
 	d.gone.Store(true)
 	d.mu.Lock()

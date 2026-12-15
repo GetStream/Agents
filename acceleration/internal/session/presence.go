@@ -145,7 +145,8 @@ func (s *Session) track(held *agent.Agent) *presence {
 }
 
 // untrack removes held's run from the session and retires it. This stops the alone check of the
-// run, because the close of the session does not find the run after this.
+// run. After this, the session close cannot stop the run, because the run is no longer in the
+// session.
 func (s *Session) untrack(held *agent.Agent) {
 	s.presenceMu.Lock()
 	run := s.runs[held]
@@ -192,9 +193,9 @@ func (s *Session) stopAllAlone() {
 }
 
 // aloneAtLeave returns true when held left with no hang-up, transfer or timeout, and nobody but
-// the agent was ever in its call. The run must be settled: then it has a report of each person
-// who was in the call before the agent. It returns false when a model failed, and for a phone
-// session, because the caller of a phone session can still ring.
+// the agent was ever in its call. The run must be settled. A settled run has a report of each
+// person who was in the call before the agent. It returns false when a model failed. It also
+// returns false for a phone session, because the caller of a phone session can still ring.
 func (s *Session) aloneAtLeave(held *agent.Agent, run *presence) bool {
 	if run == nil {
 		return false
