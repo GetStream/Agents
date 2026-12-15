@@ -166,6 +166,10 @@ client.Do(request)             the egress client of one connection
   Scheme.Wrap                  header or signature over the final request
   URL check again              egress: on what Wrap produced
   dial                         egress: only a checked public IP
+  a 2xx, if the request's ctx  Scheme.Classify(response, first 1 MiB, err)
+  is JudgeAnswer's
+    invalid_grant              Invalidate(ref, sent, why); the 2xx, not sent again
+    anything else              the 2xx
   a 401                        Scheme.Classify(response, first 1 MiB, err)
     invalid_grant,             Resolve(ref, Refused: sent credential)
     scope_required               renewed past it (a refresh, or what another

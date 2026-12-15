@@ -357,8 +357,10 @@ func (c *credentialed) invalidate(request *http.Request, response *http.Response
 	return response, nil
 }
 
-// classify is the scheme's outcome for a 401 or a 403. It reads at most MaxAnswerBytes of the
-// body and puts what it read back in front of the rest, so the caller reads the whole body.
+// classify is the scheme's outcome for an answer: a 401 or a 403, a 429 of a request with an
+// Exchange, or a 2xx of a request whose context is JudgeAnswer's. It reads at most
+// MaxAnswerBytes of the body and puts what it read back in front of the rest, so the caller
+// reads the whole body.
 func (c *credentialed) classify(response *http.Response) Outcome {
 	read, err := io.ReadAll(io.LimitReader(response.Body, MaxAnswerBytes))
 	response.Body = struct {
