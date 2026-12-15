@@ -20,6 +20,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/errcode"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
 )
@@ -247,14 +248,18 @@ func (s *OpsUsageSuite) TestADayIsWrittenAsYYYYMMDD() {
 	}
 }
 
-// errorOf returns the error object of payload without its doc_url, which the error codes' own
-// tests pin. The only other key in the answer is duration.
+// errorOf returns the error object of payload without its doc_url, after it checks that the doc_url
+// is the one of the error's code. The only other key in the answer is duration.
 func errorOf(t *testing.T, payload []byte) string {
 	var answer map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(payload, &answer), string(payload))
 	require.Equal(t, []string{"duration", "error"}, slices.Sorted(maps.Keys(answer)), string(payload))
 	var failure map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(answer["error"], &failure), string(payload))
+	var code, docURL string
+	require.NoError(t, json.Unmarshal(failure["code"], &code), string(payload))
+	require.NoError(t, json.Unmarshal(failure["doc_url"], &docURL), string(payload))
+	require.Equal(t, errcode.DocURL(code), docURL, string(payload))
 	delete(failure, "doc_url")
 	stripped, err := json.Marshal(failure)
 	require.NoError(t, err)
