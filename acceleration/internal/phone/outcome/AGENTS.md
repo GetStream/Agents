@@ -21,8 +21,24 @@ once, when its leg first ends. `phone.Service.tell` (`internal/phone/legs.go`) t
 | `direction` | `outbound`: a call the router placed. `inbound`: a call that arrived on a number. `transfer`: a transfer's leg, the call the router placed to a person, into a call already up (an outbound leg with no row) |
 | `outcome` | the stored outcome, `dropped`, `refused`: a dial the vendor refused, or `failed`: a dial that failed with no refusal from the vendor. An inbound call is `completed`, `failed` (the router refused it) or `dropped`. A transfer's leg is `completed`, or `unknown` when nobody answered it |
 
-Series: at most (vendors + 2) × 13 (8 outbound outcomes, 3 inbound, 2 transfer). `NewKeeper` sets each to 0
-(`seed`), so a pod's first call moves its series from 0 to 1 and `increase()` reads it.
+Series: at most (vendors + 2) × 13 (8 outbound outcomes, 3 inbound, 2 transfer). A process makes a vendor's series
+only when it first hears of a call of that vendor. `Keeper.Seed` then sets every series of that vendor to 0, in all
+four metrics, once per keeper. A process that has no call has no phone series, and one that has calls of one
+vendor has that vendor's 80: 13 outcomes, 50 SIP codes, 3 short-call series and the 14 of the post-dial histogram.
+
+`increase()` and `rate()` read a series' first change only from a 0 sample, so the seed must come before the count,
+with a scrape in between. The keeper is told of a call as early as the router knows it:
+
+| Where | What it is |
+| --- | --- |
+| `Keeper.PlacedWithin` | an outbound call placed (`phone.Service.call`) |
+| `phone.Service.OpenLeg` | a leg opened: an inbound call (`internal/api/callhooks.go`), a transfer's leg, a placed call's leg |
+| `phone.Service.tell` | a leg's join or end, which can be the first this node hears of a call another node placed or opened |
+| `Keeper.Reported` | a vendor's report, which can reach a node that did not place the call |
+| `Keeper.Refused`, `Keeper.DialFailed`, `Keeper.Ended` | each count seeds its vendor first, in case nothing above did |
+
+A call that this process sees for the first time when it is counted (a report or an end on a node that saw nothing of
+it before) is seeded and counted in one step. Its series can then start at 1, and `increase()` misses that one call.
 
 Count once, whatever the order of events:
 
@@ -113,8 +129,8 @@ value has none counted for it; nothing is guessed.
 
 `direction` is `outbound` for the first two: the router sees no carrier response for an
 inbound call. Series: (vendors + 2) × 50 codes, (vendors + 2) × 14 for the histogram (11 buckets, +Inf, sum,
-count), (vendors + 2) × 3 short. `seed` sets all of them to 0 too, for the vendors the keeper names and
-`other`, under the directions each is counted with.
+count), (vendors + 2) × 3 short. `seed` sets them to 0 with the outcome series, under the directions each is
+counted with.
 
 | Vendor | SIP code | Post-dial delay | Source |
 | --- | --- | --- | --- |

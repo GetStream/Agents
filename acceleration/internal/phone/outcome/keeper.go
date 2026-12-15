@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/store"
@@ -23,14 +24,21 @@ type Keeper struct {
 	// the metric's labels stay a fixed set.
 	vendors []string
 	logger  *slog.Logger
+	// seeds holds a *sync.Once for each vendor label, so the keeper sets a vendor's series to 0
+	// once, when it first hears of a call of that vendor.
+	seeds sync.Map
 }
 
 // NewKeeper keeps calls in st, times what it is told without a time by now, and counts calls by
-// the vendors named, whose series it sets to 0 (seed).
+// the vendors named. It makes no series: a vendor's series appear with its first call (Seed).
 func NewKeeper(st *store.Store, now func() time.Time, vendors []string, logger *slog.Logger) *Keeper {
-	seed(vendors)
 	return &Keeper{store: st, now: now, vendors: vendors, logger: logger}
 }
+
+// Seed sets every series a call of vendor can be counted under to 0, unless the keeper already
+// did. Call it as soon as a call of vendor is known, so a scrape can read the 0 before the call
+// is counted.
+func (k *Keeper) Seed(vendor string) { k.seeded(vendor) }
 
 // Placed keeps a call about to be dialled, as its leg, and returns its token, for the vendor's
 // status URL. The leg is dialled when it opens with the token.
@@ -73,6 +81,7 @@ func (k *Keeper) PlacedWithin(ctx context.Context, call Call, organization strin
 	if err := place(ctx, &row); err != nil {
 		return "", err
 	}
+	k.Seed(call.Vendor)
 	return row.Token, nil
 }
 
@@ -94,7 +103,7 @@ func (k *Keeper) Failed(ctx context.Context, token string) error {
 // Refused forgets a call the vendor was asked to dial and refused, as Failed does, and counts
 // it as refused. It has no row, so nothing else counts it.
 func (k *Keeper) Refused(ctx context.Context, token, vendor string) error {
-	callOutcomes.WithLabelValues(k.vendorLabel(vendor), outbound, refused).Inc()
+	callOutcomes.WithLabelValues(k.seeded(vendor), outbound, refused).Inc()
 	return k.Failed(ctx, token)
 }
 
@@ -102,7 +111,7 @@ func (k *Keeper) Refused(ctx context.Context, token, vendor string) error {
 // and counts it as failed: the router's own failure, as failed is for an arriving call the
 // router refused. It has no row, so nothing else counts it.
 func (k *Keeper) DialFailed(ctx context.Context, token, vendor string) error {
-	callOutcomes.WithLabelValues(k.vendorLabel(vendor), outbound, string(Failed)).Inc()
+	callOutcomes.WithLabelValues(k.seeded(vendor), outbound, string(Failed)).Inc()
 	return k.Failed(ctx, token)
 }
 
@@ -224,7 +233,7 @@ func (k *Keeper) decide(ctx context.Context, where store.PlacedWhere, e event) (
 func (k *Keeper) count(ctx context.Context, key Key, vendor, direction string, outcome Outcome, answered *time.Time,
 	ended time.Time) {
 	label := string(outcome)
-	vendor = k.vendorLabel(vendor)
+	vendor = k.seeded(vendor)
 	if answered != nil {
 		session, err := k.store.Sessions.Get(ctx, key.CustomerID, key.CallID)
 		switch {
@@ -250,7 +259,7 @@ func (k *Keeper) countTransfer(leg Leg, ended time.Time) {
 	if leg.AnsweredAt != nil {
 		label = Completed
 	}
-	vendor := k.vendorLabel(leg.Vendor)
+	vendor := k.seeded(leg.Vendor)
 	callOutcomes.WithLabelValues(vendor, transfer, string(label)).Inc()
 	if leg.AnsweredAt != nil && isShort(ended.Sub(*leg.AnsweredAt)) {
 		shortCalls.WithLabelValues(vendor, transfer).Inc()
@@ -263,6 +272,15 @@ func (k *Keeper) vendorLabel(vendor string) string {
 		return otherVendor
 	}
 	return vendor
+}
+
+// seeded is vendorLabel, with the label's series set to 0 the first time. A call counted while
+// another goroutine seeds the same vendor waits for it, so the count never makes a series first.
+func (k *Keeper) seeded(vendor string) string {
+	label := k.vendorLabel(vendor)
+	once, _ := k.seeds.LoadOrStore(label, new(sync.Once))
+	once.(*sync.Once).Do(func() { seed(label) })
+	return label
 }
 
 func where(key Key) store.PlacedWhere {
