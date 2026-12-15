@@ -28,7 +28,7 @@ func TestStartSuite(t *testing.T) { suite.Run(t, new(StartSuite)) }
 func (s *StartSuite) SetupTest() { s.Require().NoError(outcome.DropPhoneSeries()) }
 
 // TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther catches a phone service that seeds
-// a whole vendor at start, sip_trunk or `other` included, or misses one.
+// the SIP response or post-dial series at start, sip_trunk or `other` included, or misses a vendor.
 func (s *StartSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther() {
 	defaults, err := phone.DefaultConfig()
 	s.Require().NoError(err)
@@ -41,7 +41,13 @@ func (s *StartSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOthe
 	_, err = phone.NewService(phone.ServiceOptions{Registry: phone.NewRegistry(defaults), Store: &store.Store{}})
 
 	s.Require().NoError(err)
-	s.Equal(want, outcome.PhoneSeries(s.T()))
+	got := outcome.PhoneSeries(s.T())
+	s.Equal(want, got)
+	total := 0
+	for _, series := range got {
+		total += len(series)
+	}
+	s.Equal(208, total, "(13 outcomes + 3 short calls) for each of the 11 registry vendors, sip_trunk and other")
 }
 
 // TestANewSessionManagerMakesNoPhoneSeries catches the session manager's keeper, which only reads

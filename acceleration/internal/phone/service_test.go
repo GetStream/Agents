@@ -67,14 +67,14 @@ func (s *ServiceSuite) TestAnUnknownResultIsRefused() {
 
 // TestANewServiceMakesOnlyTheStartSeriesOfItsVendor catches a service that seeds every vendor of
 // its registry when it starts, so a process that never has a call holds 80 series for each vendor.
-// The start series are a refused and a failed dial and a refused arriving call (outcome/AGENTS.md).
+// The start series are the 13 outcome and 3 short-call series (outcome/AGENTS.md).
 func (s *ServiceSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendor() {
 	vendor := "vendor-" + rand.Text()
 
 	_, err := NewService(ServiceOptions{Registry: NewRegistry(Config{Vendors: []Vendor{{Vendor: vendor}}}), Store: &store.Store{}})
 
 	s.Require().NoError(err)
-	s.Equal(phoneSeries{exposed: 3}, phoneSeriesOf(s.T(), vendor))
+	s.Equal(phoneSeries{exposed: 16}, phoneSeriesOf(s.T(), vendor))
 }
 
 // TestTheServiceCountsCallsUnderItsRegistrysVendorsAndSIPTrunk catches a registry vendor or

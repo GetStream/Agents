@@ -206,23 +206,10 @@ func phoneMetricsOf(t *testing.T, vendor string) []phoneMetric {
 }
 
 // zeroSet is every series a vendor has once the keeper heard of its first call, at 0, as the
-// package's AGENTS.md lists them.
+// package's AGENTS.md lists them: the start series, and the SIP response and post-dial delay series.
 func zeroSet() map[string]float64 {
-	want := map[string]float64{
-		"router_phone_post_dial_delay_seconds outbound ": 0,
-		"router_phone_short_calls_total inbound ":        0,
-		"router_phone_short_calls_total outbound ":       0,
-		"router_phone_short_calls_total transfer ":       0,
-	}
-	for _, outcome := range []string{"completed", "busy", "no_answer", "failed", "canceled", "unknown", "dropped", "refused"} {
-		want["router_phone_call_outcomes_total outbound "+outcome] = 0
-	}
-	for _, outcome := range []string{"completed", "failed", "dropped"} {
-		want["router_phone_call_outcomes_total inbound "+outcome] = 0
-	}
-	for _, outcome := range []string{"completed", "unknown"} {
-		want["router_phone_call_outcomes_total transfer "+outcome] = 0
-	}
+	want := startSet()
+	want["router_phone_post_dial_delay_seconds outbound "] = 0
 	for _, code := range sipCodes {
 		want["router_phone_call_sip_responses_total outbound "+strconv.Itoa(code)] = 0
 	}
@@ -233,13 +220,24 @@ func zeroSet() map[string]float64 {
 }
 
 // startSet is the series a keeper makes at start for each vendor it names, at 0, as the package's
-// AGENTS.md lists them.
+// AGENTS.md lists them: every outcome and every short-call series, which the alerts read. It has 16
+// series: 13 outcomes and 3 short calls.
 func startSet() map[string]float64 {
-	return map[string]float64{
-		"router_phone_call_outcomes_total outbound refused": 0,
-		"router_phone_call_outcomes_total outbound failed":  0,
-		"router_phone_call_outcomes_total inbound failed":   0,
+	want := map[string]float64{
+		"router_phone_short_calls_total inbound ":  0,
+		"router_phone_short_calls_total outbound ": 0,
+		"router_phone_short_calls_total transfer ": 0,
 	}
+	for _, outcome := range []string{"completed", "busy", "no_answer", "failed", "canceled", "unknown", "dropped", "refused"} {
+		want["router_phone_call_outcomes_total outbound "+outcome] = 0
+	}
+	for _, outcome := range []string{"completed", "failed", "dropped"} {
+		want["router_phone_call_outcomes_total inbound "+outcome] = 0
+	}
+	for _, outcome := range []string{"completed", "unknown"} {
+		want["router_phone_call_outcomes_total transfer "+outcome] = 0
+	}
+	return want
 }
 
 // zeroSetAnd is zeroSet with the outcome series of direction at 1.
@@ -250,10 +248,12 @@ func zeroSetAnd(direction, outcome string) map[string]float64 {
 }
 
 // TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors catches a keeper that seeds
-// every series of the vendors it names when it is made, as every router and worker process did.
+// every series of the vendors it names when it is made, as every router and worker process did,
+// or one that leaves an outcome or a short-call series for the first call.
 func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors() {
 	s.Equal(startSet(), s.series(s.vendor))
 	s.Equal(startSet(), s.series(s.second))
+	s.Equal(16, exposedOf(s.T(), s.vendor), "13 outcomes and 3 short-call series")
 }
 
 // TestAnArrivingCallTheRouterRefusedIsCountedFromZero catches a refused arriving call whose series
@@ -267,7 +267,8 @@ func (s *SeriesSuite) TestAnArrivingCallTheRouterRefusedIsCountedFromZero() {
 }
 
 // TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors catches a seed that
-// misses a series or seeds a vendor with no call. One vendor has 80 series (see AGENTS.md).
+// misses a series or seeds a vendor with no call. One vendor has 80 series (see AGENTS.md): 16
+// at start and 64 at its first call.
 func (s *SeriesSuite) TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors() {
 	s.keeper.Seed(s.vendor)
 

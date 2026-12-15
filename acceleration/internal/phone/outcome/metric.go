@@ -63,10 +63,11 @@ var shortCalls = promauto.NewCounterVec(prometheus.CounterOpts{
 		"counts them (internal/phone/outcome/AGENTS.md)",
 }, []string{"vendor", "direction"})
 
-// seed sets every series that a call of vendor can be counted under to 0. The first call then
-// moves a series from 0 to 1, and increase() and rate() see it. The label lists follow where each
-// series is counted (see AGENTS.md).
-func seed(vendor string) {
+// seedAtStart sets to 0 every outcome and short-call series that a call of vendor can be counted
+// under: what the alerts read. A call can be counted in the request that first hears of it, as a
+// refused dial is, so a 0 seeded with the call could come too late for a scrape. The label lists
+// follow where each series is counted (see AGENTS.md).
+func seedAtStart(vendor string) {
 	outcomes := map[string][]string{
 		inbound:  {string(Completed), string(Failed), dropped},
 		outbound: {dropped, refused},
@@ -75,30 +76,27 @@ func seed(vendor string) {
 	for _, o := range stored {
 		outcomes[outbound] = append(outcomes[outbound], string(o))
 	}
-	var codes []string
-	for code := 200; code <= 699; code++ {
-		if label, _ := sipCodeLabel(code); !slices.Contains(codes, label) {
-			codes = append(codes, label)
-		}
-	}
 	for direction, labels := range outcomes {
 		for _, label := range labels {
 			callOutcomes.WithLabelValues(vendor, direction, label)
 		}
 		shortCalls.WithLabelValues(vendor, direction)
 	}
+}
+
+// seed sets to 0 the series of a vendor that no alert reads: its SIP responses and its post-dial
+// delay. The keeper makes them when it first hears of a call of the vendor.
+func seed(vendor string) {
+	var codes []string
+	for code := 200; code <= 699; code++ {
+		if label, _ := sipCodeLabel(code); !slices.Contains(codes, label) {
+			codes = append(codes, label)
+		}
+	}
 	for _, code := range codes {
 		sipResponses.WithLabelValues(vendor, outbound, code)
 	}
 	postDialDelay.WithLabelValues(vendor, outbound)
-}
-
-// seedAtStart sets to 0 the outcomes counted as soon as a call starts, before a scrape could read
-// a 0 seeded with the call: a refused or failed dial, and an arriving call the router refused.
-func seedAtStart(vendor string) {
-	callOutcomes.WithLabelValues(vendor, outbound, refused)
-	callOutcomes.WithLabelValues(vendor, outbound, string(Failed))
-	callOutcomes.WithLabelValues(vendor, inbound, string(Failed))
 }
 
 // shortCall is the shortest an answered call lasts and is not short: Twilio's
