@@ -2647,7 +2647,7 @@ paths:
         - Staff
   /v1/reports/credit-days:
     get:
-      description: Sums the credit entries of every kind of each UTC day in the range between from and to. Each row is one organization and kind, sorted by day, then by those fields in the order listed. A day with no credit entries has no rows. Each entry counts on the UTC day its write started, so an entry written around midnight can still appear on the past day a moment later. The router reads it with the ingest token.
+      description: Sums the credit entries of every kind of each UTC day in the range between from and to. Each row is one organization and kind, sorted by day, then by those fields in the order listed. A day with no credit entries has no rows. Each entry counts on the UTC day its write started, so an entry written around midnight can still appear on the past day after it commits. The router reads it with the ingest token.
       operationId: listCreditDays
       parameters:
         - description: The first UTC day, as YYYY-MM-DD.
