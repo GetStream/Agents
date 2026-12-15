@@ -2576,15 +2576,15 @@ curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/activity?f
 curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
 ```
 
-Every organization's usage is a list by cursor that the router reads from the usage service. It
-has one item for each UTC day, organization, app, provider, model, `byok` and `organization_tier`,
-from `from` to `to`, both included, at most 31 days apart (500 a page, `limit` up to 500). Each
-item has what the organization was charged (`charged_micros`, billable events only), what the
-provider charged (`vendor_cost_micros`, every event), the input and output tokens and the number
-of usage events. A past day can still grow, since events can arrive after the day ends.
-`organization_tier=verified` or `not-verified` keeps one tier. A deployment with no usage service
-answers 400 `not_configured`, and a usage service that fails or does not have the report answers
-503:
+To read what every organization used and cost, call `GET /v1/manage/usage` with `from` and `to`:
+UTC days, both included, with at most 31 days in the range. It returns pages by cursor, 500 items
+a page by default (`limit` up to 500). Each item is one UTC day, organization, app, provider,
+model, `byok` and `organization_tier`. It holds what the organization was charged
+(`charged_micros`, billable events only), what the provider charged (`vendor_cost_micros`, every
+event), the input and output tokens and the number of usage events. A past day can still grow,
+because events can arrive after the day ends. Set `organization_tier` to `verified` or
+`not-verified` to keep one tier. A deployment with no usage service answers 400 `not_configured`.
+A usage service that fails, or that does not have the report, gives 503:
 
 ```bash
 curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/usage?from=2026-11-01&to=2026-11-30&organization_tier=verified"

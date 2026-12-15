@@ -27,8 +27,8 @@ func (ListUsageByDay) Spec() endpoint.Spec {
 	return endpoint.Spec{
 		Name:    "listUsageByDay",
 		Summary: "List the usage of all organizations per day",
-		Description: "Lists the usage of the apps of all organizations on each UTC day in the range between from and to: " +
-			"one item for each day, organization, app, provider, model, byok and organization_tier, " +
+		Description: "Lists the usage of all organizations for each UTC day from `from` to `to`. " +
+			"Each item is one day, organization, app, provider, model, byok and organization_tier, " +
 			"with what the organization was charged and what the provider charged. A day with no usage has no items. " +
 			"The totals of a past day can still grow, because usage events can arrive after the day ends.\n\n" +
 			"If the deployment has no usage service, the response is a 400 with the code not_configured. " +

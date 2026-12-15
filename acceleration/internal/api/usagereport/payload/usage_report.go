@@ -26,7 +26,7 @@ type UsageDay struct {
 // UsageDayPage is a page of every organization's usage per UTC day.
 type UsageDayPage struct {
 	Items      []UsageDay `json:"items" nullable:"false" doc:"One item for each day, organization, app, provider, model, byok and organization_tier, sorted in this order."`
-	HasMore    bool       `json:"has_more"`
+	HasMore    bool       `json:"has_more" doc:"True if another page follows. Then next_cursor is set."`
 	NextCursor *string    `json:"next_cursor,omitempty" doc:"The cursor of the next page. Set it as cursor, with the same from, to and organization_tier. It is absent on the last page."`
 }
 
