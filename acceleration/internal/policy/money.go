@@ -134,11 +134,9 @@ const (
 	// firstBatches how many batches are read at once.
 	firstWindow  = 15 * time.Millisecond
 	firstBatches = 4
-	// recheckTimeout bounds one live standing read before refusing with no credit,
-	// recheckCooldown spaces repeated rechecks for an organization still at zero, and
-	// recheckConcurrency bounds how many run at once.
+	// recheckTimeout bounds the wait for live standing reads before refusing with no credit,
+	// and recheckConcurrency bounds how many run at once.
 	recheckTimeout     = time.Second
-	recheckCooldown    = time.Second
 	recheckConcurrency = 8
 	// passTimeout bounds one pass of any loop.
 	passTimeout = time.Minute
@@ -296,11 +294,11 @@ type account struct {
 	readingLate bool
 	firstFailed time.Time
 	// rechecking is a live standing read triggered before refusing with no credit, nil when
-	// none is under way; recheckLate says a waiter timed out on it, and recheckedAt is when the
-	// last one finished.
+	// none is under way; recheckFrom is when it was asked, and recheckLate says a waiter timed
+	// out on it.
 	rechecking  chan struct{}
+	recheckFrom time.Time
 	recheckLate bool
-	recheckedAt time.Time
 	// read is when the standing last landed, zero until the first. standingFrom is when the
 	// last standing that landed was asked for, spentFrom when the last read of every limited
 	// subject's spend that landed was, and throughFrom when the last of those that read the
@@ -680,10 +678,9 @@ func (e *Enforcer) spendable(ctx context.Context, owner routing.Owner, decided d
 	}
 	acct.used = now
 	refusal, spend, reason, named := m.refusal(acct, organization, owner, decided, now, spent, &grants)
-	standingFrom := acct.standingFrom
 	seen := seenOf(acct)
 	m.mu.Unlock()
-	if reason == reasonNoCredit && m.recheckBalance(ctx, organization, standingFrom) {
+	if reason == reasonNoCredit && m.recheckBalance(ctx, organization, now) {
 		grants = nil
 		now = time.Now()
 		m.mu.Lock()
@@ -714,72 +711,56 @@ func (m *money) keepStanding(key string, standing usage.Standing, readFrom, land
 	m.appendNotices(due)
 }
 
-// clearRecheckIfFunded drops the recheck cooldown when a live account read saw credit while
-// the cached standing still showed none, so the admission that follows checks live at once.
-func (m *money) clearRecheckIfFunded(key string, balanceMicros int64) {
-	if key == "" || balanceMicros <= 0 || m.off() {
-		return
-	}
-	m.mu.Lock()
-	if acct := m.accounts[key]; acct != nil && acct.standing.BalanceMicros <= 0 {
-		acct.recheckedAt = time.Time{}
-	}
-	m.mu.Unlock()
-}
-
 // recheckBalance reads one organization's standing from the usage service before refusing its
 // work for lack of credit, so a grant or top-up that landed since the last pass admits at once.
-// Concurrent admissions share one read, repeated zeros wait recheckCooldown, and a stalled usage
-// service costs at most one wait of recheckTimeout.
-func (m *money) recheckBalance(ctx context.Context, key string, standingFrom time.Time) bool {
+// Only a read asked at or after since, when the admission began, can have seen credit that
+// landed before it: a read asked earlier is waited out and the next one asked. Concurrent
+// admissions share a read, and a stalled usage service costs at most one wait of recheckTimeout.
+func (m *money) recheckBalance(ctx context.Context, key string, since time.Time) bool {
 	if m.settings.Usage == nil || !billed(key) || m.ctx == nil {
 		return false
 	}
-	cooldown := recheckCooldown
-	if m.settings.Fresh > 0 && m.settings.Fresh < cooldown {
-		cooldown = m.settings.Fresh
-	}
-	m.mu.Lock()
-	acct := m.accounts[key]
-	if acct == nil || m.stopping {
-		m.mu.Unlock()
-		return false
-	}
-	if acct.standingFrom.After(standingFrom) {
-		m.mu.Unlock()
-		return true
-	}
-	rechecking := acct.rechecking
-	switch {
-	case rechecking != nil && acct.recheckLate:
-		m.mu.Unlock()
-		return false
-	case rechecking == nil && !acct.recheckedAt.IsZero() && time.Since(acct.recheckedAt) < cooldown:
-		m.mu.Unlock()
-		return false
-	case rechecking == nil:
-		rechecking = make(chan struct{})
-		acct.rechecking = rechecking
-		acct.recheckLate = false
-		m.reads.Add(1)
-		go m.runRecheck(key, rechecking)
-	}
-	m.mu.Unlock()
 	timer := time.NewTimer(recheckTimeout)
-	select {
-	case <-rechecking:
-		timer.Stop()
-		return true
-	case <-timer.C:
+	defer timer.Stop()
+	for {
 		m.mu.Lock()
-		if acct.rechecking == rechecking {
-			acct.recheckLate = true
+		acct := m.accounts[key]
+		if acct == nil || m.stopping {
+			m.mu.Unlock()
+			return false
 		}
+		if !acct.standingFrom.Before(since) {
+			m.mu.Unlock()
+			return true
+		}
+		rechecking := acct.rechecking
+		switch {
+		case rechecking != nil && acct.recheckLate:
+			m.mu.Unlock()
+			return false
+		case rechecking == nil:
+			rechecking = make(chan struct{})
+			acct.rechecking, acct.recheckFrom, acct.recheckLate = rechecking, time.Now(), false
+			m.reads.Add(1)
+			go m.runRecheck(key, rechecking)
+		}
+		fresh := !acct.recheckFrom.Before(since)
 		m.mu.Unlock()
-		return false
-	case <-ctx.Done():
-		timer.Stop()
-		return false
+		select {
+		case <-rechecking:
+			if fresh {
+				return true
+			}
+		case <-timer.C:
+			m.mu.Lock()
+			if acct.rechecking == rechecking {
+				acct.recheckLate = true
+			}
+			m.mu.Unlock()
+			return false
+		case <-ctx.Done():
+			return false
+		}
 	}
 }
 
@@ -800,7 +781,6 @@ func (m *money) runRecheck(key string, done chan struct{}) {
 	if acct := m.accounts[key]; acct != nil && acct.rechecking == done {
 		acct.rechecking = nil
 		acct.recheckLate = false
-		acct.recheckedAt = time.Now()
 	}
 	m.mu.Unlock()
 	close(done)

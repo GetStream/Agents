@@ -1644,7 +1644,7 @@ func (s *PolicySuite) TestCreditGrantedAfterZeroIsAdmittedAtOnce() {
 	s.Empty(hits.all(), "no false no_credit hit is published")
 }
 
-func (s *PolicySuite) TestZeroBalanceRecheckIsCoalescedAndRateLimited() {
+func (s *PolicySuite) TestZeroBalanceRecheckIsCoalesced() {
 	enforcer := s.billed(func(settings *Settings) {
 		settings.Fresh = time.Hour
 		settings.MaxStale = 2 * time.Hour
@@ -1671,18 +1671,28 @@ func (s *PolicySuite) TestZeroBalanceRecheckIsCoalescedAndRateLimited() {
 	for _, err := range errs {
 		s.ErrorIs(err, ErrNoCredits)
 	}
-	s.EqualValues(1, enforcer.front.standings.Load()-before, "concurrent admissions share one live check")
+	// An admission that began after a read was asked waits for the next, which every admission
+	// that began meanwhile shares.
+	s.Less(enforcer.front.standings.Load()-before, int64(len(errs)), "concurrent admissions share the live checks")
+}
 
-	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits)
-	s.EqualValues(1, enforcer.front.standings.Load()-before, "within the cooldown, repeated zeros do not re-ask")
+func (s *PolicySuite) TestCreditGrantedRightAfterARecheckOfZeroIsAdmitted() {
+	enforcer := s.billed(func(settings *Settings) {
+		settings.Fresh = time.Hour
+		settings.MaxStale = 2 * time.Hour
+	})
+	s.joinTier(enforcer, s.app, s.org, openTier)
+	s.eventually(func() bool {
+		enforcer.money.mu.Lock()
+		defer enforcer.money.mu.Unlock()
+		acct := enforcer.money.accounts[s.org]
+		return acct != nil && !acct.read.IsZero()
+	}, 5*time.Second, 5*time.Millisecond, "the initial pass reads zero")
+	s.ErrorIs(s.admit(enforcer.Enforcer, s.app).Spend, ErrNoCredits, "the live check reads zero too")
 
 	s.usage().Credit(s.T(), s.org, 5_000_000)
-	account, ok, err := enforcer.Account(s.ctx, s.org)
-	s.Require().NoError(err)
-	s.Require().True(ok)
-	s.EqualValues(5_000_000, account.BalanceMicros)
 
-	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "a funded account read clears the cooldown so admission checks live at once")
+	s.NoError(s.admit(enforcer.Enforcer, s.app).Spend, "a check of zero made before the credit landed does not refuse an admission after it")
 }
 
 func (s *PolicySuite) TestAnOlderStandingReadDoesNotOverwriteANewerOne() {

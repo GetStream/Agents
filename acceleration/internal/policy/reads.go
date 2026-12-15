@@ -76,9 +76,6 @@ func (e *Enforcer) Account(ctx context.Context, organizationID string) (usage.Ac
 		return usage.Account{}, false, nil
 	}
 	account, err := e.settings.Usage.Account(ctx, organizationID, e.tier(ctx, organizationID))
-	if err == nil {
-		e.money.clearRecheckIfFunded(organizationID, account.BalanceMicros)
-	}
 	return account, err == nil, err
 }
 
