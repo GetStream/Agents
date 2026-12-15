@@ -211,7 +211,7 @@ type CommandReceipt struct {
 	AssistantMessageId string `json:"assistant_message_id"`
 	RequestId          string `json:"request_id"`
 	Duplicate          bool   `json:"duplicate" doc:"If true, a command with this request_id already exists, and the router started no new turn."`
-	State              string `json:"state" doc:"The state of the response when the router answered the request: thinking, provider_reasoning, tools, writing, completed, failed or interrupted. The router does not run an interrupted command again."`
+	State              string `json:"state" doc:"The state of the command when the router answered the request: queued, thinking, writing, tools, completed, failed, cancelled or interrupted. The router does not run an interrupted command again."`
 	UserMessageId      string `json:"user_message_id"`
 }
 
