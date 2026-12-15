@@ -519,7 +519,8 @@ func (s *AgentTeamsSuite) TestASocketSessionWithAConfigOfAnotherTeamIsRefused() 
 // team since it was opened, so its config is no longer theirs.
 func (s *AgentTeamsSuite) TestAChatCarriedOnFromItsRowIsCheckedAgainstTheUsersTeamsNow() {
 	anya := s.inTeams("red")
-	opened := anya.createSession(s.recorded(s.configOf("red")))
+	red := s.configOf("red")
+	opened := anya.createSession(s.recorded(red))
 	anya.stopSession(opened.Id)
 	_, other := s.otherRouter(nil)
 	ctx := reqctx.WithIdentity(context.Background(), reqctx.Identity{
@@ -534,7 +535,7 @@ func (s *AgentTeamsSuite) TestAChatCarriedOnFromItsRowIsCheckedAgainstTheUsersTe
 	s.teamsChat.PutUser(map[string]any{"id": anya.userID, "teams": []any{"blue"}})
 	s.teamsLapse(other)
 	_, failure = other.reopenedFromRow(ctx, opened.Id)
-	s.Equal(errUnknownConfig, failure)
+	s.Equal(notFound(fmt.Sprintf("the agent config with ID %q does not exist", red.Id)), failure)
 }
 
 // A fork that names no config goes on with its parent's, which is checked as if it had been
