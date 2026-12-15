@@ -342,7 +342,7 @@ func unregistered(ctx context.Context, response *http.Response, err error) error
 }
 
 // cutRegistration is a registration whose answer was cut. It reads as the error of a cut
-// request, and its log line adds answer, what was wrong with the answer itself.
+// request. Its log line also says what was wrong with the answer itself.
 type cutRegistration struct {
 	error
 	answer error

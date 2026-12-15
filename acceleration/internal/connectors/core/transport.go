@@ -399,9 +399,9 @@ func CutByDeadline(request *http.Request, err error) error {
 	return err
 }
 
-// PastDeadline is whether the request's own deadline has passed. net/http puts the client's
-// Timeout on the request it sends, and its context reads as cancelled once a whole answer is
-// read, so only the deadline's time tells a cut answer from a complete one.
+// PastDeadline reports whether the request's own deadline has passed. net/http puts the client's
+// Timeout there too. The request's context reads as cancelled once the answer's body is closed,
+// so only the deadline's time tells a cut answer from a complete one.
 func PastDeadline(request *http.Request) bool {
 	deadline, ok := request.Context().Deadline()
 	return ok && !time.Now().Before(deadline)

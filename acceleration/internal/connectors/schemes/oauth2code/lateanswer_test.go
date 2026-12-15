@@ -33,18 +33,17 @@ const (
 	requestCut
 )
 
-// unreadableAsTheDeadlineFires is the log line of an unreadableOK answer that comes late, with a
+// unreadableAsTheDeadlineFires is the log line of an unreadableOK answer that comes after the
 // deadline.
 const unreadableAsTheDeadlineFires = "context deadline exceeded: the router cannot read the answer of the provider: unexpected EOF"
 
 func (a answer) String() string { return [...]string{"empty", "unreadable", "cut"}[a] }
 
-// endsAfter is how long after the request starts a caller's context or a client's Timeout ends
-// it in these tests.
+// endsAfter is when a caller's context or a client's Timeout ends a request in these tests.
 const endsAfter = 100 * time.Millisecond
 
-// clientTimeouts are a client without a Timeout and one with the router's (connectorHTTPTimeout
-// in cmd/router), which an answer that comes at once never reaches.
+// clientTimeouts are no Timeout and the router's (connectorHTTPTimeout in cmd/router). An answer
+// that comes at once ends long before the router's.
 var clientTimeouts = []time.Duration{0, 10 * time.Second}
 
 // endings are the two ways a caller's context ends, endsAfter after the request starts.
@@ -63,9 +62,8 @@ var endings = []struct {
 	}},
 }
 
-// answersAt is base with each request for path answered as what says, once armed is set. With
-// late, the answer comes after the request's context has ended, as net/http hands over an answer
-// that races the caller's deadline.
+// answersAt wraps base so that a request for path gets the answer named by what, once armed is
+// set. With late, the answer comes after the request's context has ended.
 func answersAt(base *http.Client, path string, what answer, late bool) (*http.Client, *atomic.Bool) {
 	var armed atomic.Bool
 	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -103,9 +101,9 @@ func (s *OAuth2CodeSuite) eachEnding(answers []answer, check func(what answer, c
 	}
 }
 
-// A registration answer that fails as the caller's context ends is the same failure as a
-// registration the context cuts before any answer: ErrRegistration for a request that did not
-// get through, which the API answers as a network failure and not as the provider's refusal.
+// A registration answer that fails as the context ends gives the same error as a request the
+// context cuts: ErrRegistration, which the API reports as a network failure and not as a refusal
+// by the provider.
 func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheContextEndsIsTheFailureOfACutRequest() {
 	s.eachEnding([]answer{emptyOK, unreadableOK, requestCut}, func(what answer, ctx context.Context, want error, label string) {
 		srv, _ := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
@@ -226,10 +224,9 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheClientsTimeoutFir
 	}
 }
 
-// A code exchange or a refresh whose answer fails as the client's own Timeout fires reports the
-// deadline, as one the caller's deadline cuts does. The refresh is still Uncertain. net/http may
-// mark an unreadable body itself, and a readError does not show its cause, so only an empty
-// answer is checked by its text.
+// An exchange or a refresh whose answer fails as the client's own Timeout fires returns the
+// deadline, like one the caller's deadline cuts. The refresh is still Uncertain. Only the empty
+// answer is checked by its text, since net/http may mark an unreadable body itself.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheClientsTimeoutFiresNamesTheDeadline() {
 	for _, what := range []answer{emptyOK, unreadableOK} {
 		srv := fakeprovider.New(s.T())
@@ -257,9 +254,9 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheClientsTimeoutFiresNames
 	}
 }
 
-// An unreadable token answer whose request's deadline has passed names the deadline, also when
-// net/http has not marked the read error yet. The transport hands over the request with that
-// deadline, as the client's Timeout leaves it, and the caller's context stays live.
+// An unreadable token answer whose request's deadline has passed names the deadline, even when
+// net/http has not marked the read error yet. The caller's context stays live here, as it does
+// when the client's Timeout fires.
 func (s *OAuth2CodeSuite) TestAnUnreadableTokenAnswerPastItsRequestsDeadlineNamesTheDeadline() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.preregistered(srv)
@@ -283,8 +280,8 @@ func (s *OAuth2CodeSuite) TestAnUnreadableTokenAnswerPastItsRequestsDeadlineName
 	s.Equal("oauth2code: token: context deadline exceeded: the router cannot read the answer of the provider", err.Error())
 }
 
-// A code exchange whose answer fails as the caller's context ends reports the context's error, as
-// an exchange the context cuts does.
+// An exchange whose answer fails as the context ends returns the context's error, like an
+// exchange the context cuts.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheContextAtTheCodeExchange() {
 	s.eachEnding([]answer{emptyOK, unreadableOK, requestCut}, func(what answer, ctx context.Context, want error, label string) {
 		srv := fakeprovider.New(s.T())
@@ -300,8 +297,8 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheConte
 	})
 }
 
-// A refresh whose answer fails as the caller's context ends reports the context's error, and is
-// still Uncertain: the provider may have rotated the refresh token.
+// A refresh whose answer fails as the context ends returns the context's error. It is still
+// Uncertain, since the provider may have rotated the refresh token.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheContextAtTheRefresh() {
 	s.eachEnding([]answer{emptyOK, unreadableOK}, func(what answer, ctx context.Context, want error, label string) {
 		srv := fakeprovider.New(s.T())
@@ -320,8 +317,8 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheConte
 	})
 }
 
-// With its context live, an answer that fails at a token endpoint says what the provider did, and
-// names no context.
+// While the context is live, a failed answer from a token endpoint reports what the provider did
+// and does not mention a context.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsInTimeNamesNoContext() {
 	for what, text := range map[answer]string{emptyOK: "oauth2code: token: HTTP 200: not a JSON object: EOF", unreadableOK: "oauth2code: token: the router cannot read the answer of the provider"} {
 		for _, timeout := range clientTimeouts {
@@ -373,9 +370,8 @@ func (s *OAuth2CodeSuite) TestARefreshAnswerThatFailsInTimeNamesNoContext() {
 	}
 }
 
-// A revocation whose answer is unreadable as the context ends reports the context's error. A
-// 200 with no body is the provider's answer, and RFC 7009 section 2.2 has no body in it, so it
-// still revokes.
+// A revocation whose answer is unreadable as the context ends returns the context's error. An
+// empty 200 still counts as revoked, since RFC 7009 section 2.2 has the client ignore the body.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheContextAtTheRevocation() {
 	s.eachEnding([]answer{unreadableOK}, func(what answer, ctx context.Context, want error, label string) {
 		srv := fakeprovider.New(s.T())

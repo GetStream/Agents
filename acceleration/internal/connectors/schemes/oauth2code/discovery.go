@@ -317,8 +317,8 @@ func (e *hostsLogged) Unwrap() error { return e.error }
 
 func (*hostsLogged) LoggedWithHostsOnly() {}
 
-// LoggedText keeps the URLs of what err logs to their hosts, since core.LoggedError reads a
-// LoggedText inside err before it looks for HostsLogged.
+// LoggedText keeps every URL in the log line to its host. core.LoggedError reads a LoggedText
+// inside the error before it looks for HostsLogged, so the cut happens here too.
 func (e *hostsLogged) LoggedText() string { return core.KeepHosts(core.LoggedError(e.error)) }
 
 // ended is a discovery that the caller's context ended: err with the context's error added.
@@ -326,8 +326,9 @@ func ended(ctx context.Context, err error) error {
 	return &hostsLogged{withCause(ctx.Err(), err)}
 }
 
-// cutBy is why the answer to response was cut, or nil: the caller's context error, or the
-// deadline once the request's own deadline has passed, which the client's Timeout sets too.
+// cutBy returns why the answer to response was cut: the caller's context error, or
+// context.DeadlineExceeded once the request's own deadline has passed. The client's Timeout sets
+// that deadline too. It returns nil when neither happened.
 func cutBy(ctx context.Context, response *http.Response) error {
 	if ctx.Err() != nil {
 		return ctx.Err()

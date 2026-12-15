@@ -826,8 +826,8 @@ func (s *OAuth2CodeSuite) TestADiscoveryTheCallersDeadlineEndsLogsTheHostsAndNot
 	s.NotContains(core.LoggedError(err), segment)
 }
 
-// The well-known URLs that discovery tries, in order, for an MCP endpoint whose path holds
-// deadlineSegment. The endpoint's protected resource metadata names the issuer <server>/tenant.
+// These are the well-known URLs that discovery tries, in order, for an MCP endpoint whose path
+// contains deadlineSegment. The endpoint's resource metadata names the issuer <server>/tenant.
 const (
 	deadlineSegment        = "path-segment-only-the-endpoint-holds"
 	resourceAtThePath      = "/.well-known/oauth-protected-resource/mcp/s/" + deadlineSegment + "/mcp"
@@ -859,7 +859,8 @@ func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersAppende
 	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtOpenIDAppended, emptyOK, true))
 }
 
-// A request that the deadline cuts already holds the deadline, so the discovery names it once.
+// A request that the deadline cuts already carries the deadline error, so discovery adds it only
+// once.
 func (s *OAuth2CodeSuite) TestARequestTheDeadlineCutsNamesTheDeadlineOnce() {
 	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
 		err := s.beginWithADeadline(path, requestCut, true)
@@ -1005,8 +1006,8 @@ func (s *OAuth2CodeSuite) beginAt(ctx context.Context, path string, what answer,
 	return err
 }
 
-// requireTheDeadlineAndTheEmptyAnswer checks that err is the caller's deadline and no
-// DiscoveryError, and that its log line keeps what the server's answer did wrong.
+// requireTheDeadlineAndTheEmptyAnswer checks that err holds the caller's deadline, is not a
+// DiscoveryError, and that its log line still shows the empty answer.
 func (s *OAuth2CodeSuite) requireTheDeadlineAndTheEmptyAnswer(err error) {
 	s.Require().ErrorIs(err, context.DeadlineExceeded)
 	_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
