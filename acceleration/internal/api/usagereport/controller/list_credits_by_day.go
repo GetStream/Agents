@@ -24,7 +24,7 @@ func (ListCreditsByDay) Spec() endpoint.Spec {
 		Description: "Lists the credit entries of all organizations for each UTC day from `from` to `to`, summed by kind. " +
 			"Each item is one day, organization and kind, with the sum in micros of a US dollar and the number of entries. " +
 			"A day with no credit entries has no items. " +
-			"An entry counts on the UTC day its write started, so an entry written around midnight can appear on the past day after it is saved.\n\n" +
+			"An entry counts on the UTC day its write started. A write that starts just before midnight and ends after it counts on the earlier day, so the total of a past day can still change.\n\n" +
 			"If the deployment has no usage service, the response is a 400 with the code not_configured. " +
 			"If the usage service does not answer, the response is a 503.\n\n" +
 			"Only Stream staff can call it, with a management JWT that has the scope `manage` or `activity:read`.",

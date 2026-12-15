@@ -2649,10 +2649,12 @@ curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/usa
 To read the credit every organization got, call `GET /v1/manage/credits` with the same `from`,
 `to`, `limit` and `cursor`. Each item is one UTC day, organization and credit kind (`top_up`,
 `grant`, `trial`, `refund`, `dispute`, `dispute_reversal` or `adjustment`). It holds the sum of
-the entries (`amount_micros`, below 0 for a refund or a dispute) and the number of entries. An
-entry counts on the UTC day its write started, so an entry written around midnight can appear
-on the past day after it is saved. It answers like the usage report when there is no usage
-service or it fails:
+the entries (`amount_micros`, below 0 for a refund or a dispute, and for an adjustment that
+takes credit away) and the number of entries. An entry counts on the UTC day its write started.
+A write that starts just before midnight and ends after it counts on the earlier day, so the
+total of a past day can still change. With no usage service the route answers 400
+`not_configured`. When the usage service fails or does not have the report, it answers 503, as
+the usage report does. Example:
 
 ```bash
 curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/credits?from=2026-11-01&to=2026-11-30"
