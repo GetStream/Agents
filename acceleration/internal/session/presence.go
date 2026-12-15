@@ -185,6 +185,19 @@ func (s *Session) stopAllAlone() {
 	}
 }
 
+// aloneAtLeave reports whether held, which left by itself, was on a call nobody but the agent
+// was ever in, with no model failure to blame: the run settled, so everyone already in the call
+// had been reported. A phone session is left out, since its caller may still be ringing.
+func (s *Session) aloneAtLeave(held *agent.Agent, run *presence) bool {
+	if run == nil {
+		return false
+	}
+	run.mu.Lock()
+	settled := run.settled
+	run.mu.Unlock()
+	return settled && !held.CallAudio().Judged() && s.fault() == "" && !s.phoneSession(s.Spec())
+}
+
 // phoneSession is whether the router keeps the session's timeout: it was created with a
 // phone, or a phone caller has been in its call.
 func (s *Session) phoneSession(spec Spec) bool {
