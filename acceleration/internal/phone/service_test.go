@@ -66,7 +66,7 @@ func (s *ServiceSuite) TestAnUnknownResultIsRefused() {
 }
 
 // TestANewServiceMakesNoPhoneSeries catches a service that seeds every vendor of its registry when
-// it starts, which made about 1,040 series in every router and worker process that never had a call.
+// it starts, so a process that never has a call still holds 80 series for each vendor.
 func (s *ServiceSuite) TestANewServiceMakesNoPhoneSeries() {
 	vendor := "vendor-" + rand.Text()
 
