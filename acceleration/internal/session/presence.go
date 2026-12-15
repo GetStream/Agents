@@ -144,10 +144,16 @@ func (s *Session) track(held *agent.Agent) *presence {
 	return run
 }
 
+// untrack forgets held's run and retires it, which stops its alone check: the session's close
+// no longer finds the run to stop it.
 func (s *Session) untrack(held *agent.Agent) {
 	s.presenceMu.Lock()
-	defer s.presenceMu.Unlock()
+	run := s.runs[held]
 	delete(s.runs, held)
+	s.presenceMu.Unlock()
+	if run != nil {
+		run.retire()
+	}
 }
 
 func (run *presence) retire() {

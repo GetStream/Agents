@@ -2,6 +2,8 @@ package session
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/agent"
@@ -84,6 +86,29 @@ func (s *SessionSuite) outlivesPhoneTimeouts(created *Session) {
 	time.Sleep(outboundStartTimeout + testTimeout)
 	s.Equal(Live, created.State(), "the session ended")
 	s.True(s.manager.Running(created.Spec().CustomerID, created.ID()), "the session was taken off")
+}
+
+func (s *SessionSuite) TestTheAloneCheckOfAnAgentThatStoppedByItselfEndsWithTheSession() {
+	// Catches the alone check of a run whose agent left first still asking Stream about the
+	// call after the session ended, for as long as the router runs.
+	var queries atomic.Int32
+	s.aloneAfter = testTimeout
+	s.participants = func(context.Context, string, string) (CallSnapshot, error) {
+		queries.Add(1)
+		return CallSnapshot{}, errors.New("at least one filter must be provided")
+	}
+	speech := s.dropsOut()
+	s.manages()
+	created := s.joins(Spec{Origin: OriginBackend, STSTarget: "en-low-latency"})
+	s.eventually(func() bool { return queries.Load() > 0 }, "the alone check never asked Stream")
+
+	speech.finish()
+	s.timedOut(created)
+
+	// A check that started before the end can still ask once.
+	asked := queries.Load()
+	never(s.T(), func() bool { return queries.Load() > asked+1 }, 6*testTimeout, 5*time.Millisecond,
+		"the alone check still asks Stream after the session ended")
 }
 
 func (s *SessionSuite) TestAPhoneSessionEndsAfterTheLastPersonLeaves() {
