@@ -89,8 +89,8 @@ func (s *MeteringSuite) SetupTest() {
 // recorder written out before the test reads.
 func (s *MeteringSuite) withSandbox(sandbox dlc.Sandbox) { s.withVendor("telnyx", sandbox) }
 
-// withVendor is withSandbox with a stub vendor named name, copied from telnyx's declaration.
-// A test can then read series of a vendor that no other test counted under.
+// withVendor is withSandbox with a stub vendor called name, declared like telnyx.
+// A test that gives it a name of its own reads only series that no other test counted under.
 func (s *MeteringSuite) withVendor(name string, sandbox dlc.Sandbox) {
 	list, err := pricing.NewList("vendor", pricing.AllAtCost(prices.Vendor().Entries), slog.New(slog.DiscardHandler))
 	s.Require().NoError(err)
@@ -199,9 +199,9 @@ func (s *MeteringSuite) startSeries() map[string]float64 {
 	return got
 }
 
-// TestACallWhoseJoinAndLeaveComeBeforeItsArrivalIsCountedFromZero catches an outcome or short-call series
-// that is not made at start. Stream's join and leave can reach the router first, and one request then opens,
-// ends and counts the leg. A vendor that no other test counted under has 16 series at 0 before the call.
+// TestACallWhoseJoinAndLeaveComeBeforeItsArrivalIsCountedFromZero fails when an outcome or short-call series
+// is not made at start. Stream's join and leave can reach the router before the arrival, and one request then
+// opens, ends and counts the leg.
 func (s *MeteringSuite) TestACallWhoseJoinAndLeaveComeBeforeItsArrivalIsCountedFromZero() {
 	s.withVendor("seeded-"+uuid.NewString(), dlc.Sandbox{})
 	callID := "call-" + uuid.NewString()
@@ -223,7 +223,7 @@ func (s *MeteringSuite) TestACallWhoseJoinAndLeaveComeBeforeItsArrivalIsCountedF
 	s.Equal(want, s.startSeries())
 }
 
-// TestATransfersJoinAndLeaveComeBeforeItsCallIsCountedFromZero is the same test for a transfer's leg.
+// TestATransfersJoinAndLeaveComeBeforeItsCallIsCountedFromZero is the same check for a transfer's leg:
 // Stream's events can end that leg before the router's Transfer call opens it.
 func (s *MeteringSuite) TestATransfersJoinAndLeaveComeBeforeItsCallIsCountedFromZero() {
 	s.withVendor("seeded-"+uuid.NewString(), dlc.Sandbox{})

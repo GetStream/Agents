@@ -27,8 +27,8 @@ func TestStartSuite(t *testing.T) { suite.Run(t, new(StartSuite)) }
 
 func (s *StartSuite) SetupTest() { s.Require().NoError(outcome.DropPhoneSeries()) }
 
-// TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther catches a phone service that makes the SIP
-// response or post-dial delay series at start, or leaves out a vendor, sip_trunk or `other`.
+// TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther fails if the phone service makes a SIP response
+// or post-dial delay series at start. It also fails if a vendor, sip_trunk or `other` has no start series.
 func (s *StartSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOther() {
 	defaults, err := phone.DefaultConfig()
 	s.Require().NoError(err)

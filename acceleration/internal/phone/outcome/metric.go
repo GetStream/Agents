@@ -63,9 +63,9 @@ var shortCalls = promauto.NewCounterVec(prometheus.CounterOpts{
 		"counts them (internal/phone/outcome/AGENTS.md)",
 }, []string{"vendor", "direction"})
 
-// seedAtStart sets every outcome and short-call series of vendor to 0. An alert reads the outcomes and dashboards
-// read both. A request can count a call as soon as it hears of it, as for a refused dial, before a scrape reads a 0
-// made with the call. The label lists follow where each series is counted (see AGENTS.md).
+// seedAtStart sets every outcome and short-call series of vendor to 0. A request can count a call as soon as it
+// hears of it (a refused dial, for example), before a scrape reads a 0 made with the call. An alert reads the
+// outcomes and dashboards read both. The label lists follow where each series is counted (see AGENTS.md).
 func seedAtStart(vendor string) {
 	outcomes := map[string][]string{
 		inbound:  {string(Completed), string(Failed), dropped},

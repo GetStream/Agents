@@ -29,9 +29,10 @@ type Keeper struct {
 	seeds sync.Map
 }
 
-// NewKeeper makes a keeper that counts calls for the named vendors. When it names vendors, it makes their
-// outcome and short-call series and those of other (seedAtStart). The other series wait for Seed.
-// now times the events that come without a time.
+// NewKeeper makes a keeper that counts calls for the named vendors. When it names vendors, it sets their
+// outcome and short-call series, and those of other, to 0 (seedAtStart). The other series appear at a
+// vendor's first call, from Seed or from the first count.
+// now is the clock for a call placed and for events that come without a time.
 func NewKeeper(st *store.Store, now func() time.Time, vendors []string, logger *slog.Logger) *Keeper {
 	for _, vendor := range vendors {
 		seedAtStart(vendor)
@@ -281,8 +282,8 @@ func (k *Keeper) vendorLabel(vendor string) string {
 	return vendor
 }
 
-// seeded returns the vendor label and sets that label's SIP response and post-dial delay series to 0 the
-// first time. A concurrent count for the same label waits for the seed to finish.
+// seeded returns the vendor label. The first time it sees a label, it sets that label's SIP response and
+// post-dial delay series to 0. A concurrent count for the same label waits until the seed is done.
 func (k *Keeper) seeded(vendor string) string {
 	label := k.vendorLabel(vendor)
 	once, _ := k.seeds.LoadOrStore(label, new(sync.Once))

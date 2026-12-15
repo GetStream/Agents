@@ -24,16 +24,19 @@ once, when its leg first ends. `phone.Service.tell` (`internal/phone/legs.go`) t
 A vendor has 13 outcome series: 8 outbound, 3 inbound and 2 transfer. The vendors are the registry's vendors,
 `sip_trunk`, and `other`, which counts every vendor the keeper does not name.
 
-A keeper that names vendors (the phone service's) makes every outcome and short-call series at 0 when it starts, for
-each vendor it names and for `other`. That is 13 outcome series and 3 short-call series for each of 13 labels: 208
-series. An alert reads the outcomes, and the dashboards read both metrics. A short call is counted next to its
-outcome, so both need a 0 before the call.
+When a process starts, a keeper that names vendors (the phone service's) sets every outcome and short-call series
+to 0, for each vendor it names and for `other`. That is 16 series per label (13 outcome, 3 short-call) and 13 labels:
+208 series. Only the outcome series have an alert. Dashboards read both, and a short call is counted together with
+its outcome, so both need the 0 before the first call.
 
-One request can learn of a call and count it, so a 0 made with the call could come too late for a scrape. Two cases:
+A call can be learned of and counted in one request. A 0 made together with the call may then come too late for a
+scrape. This happens in three places:
 
 - A refused or failed dial is placed and counted in one request (`phone.Service.call`).
-- Stream's join and leave events can reach the router before it opens the leg. `phone.Service.OpenLeg` then opens and
-  counts the leg in one request. It does this for an arriving call and for `Transfer`.
+- Stream's join and leave events can reach the router before the leg is open. `phone.Service.OpenLeg` then opens and
+  counts the leg in one request, for an arriving call and for `Transfer`.
+- A leg's end is the first this node hears of a call another node placed or opened (`phone.Service.tell`). The node
+  counts that call in the same request.
 
 A keeper that names no vendor (the session manager's, which only reads calls) makes no series.
 
@@ -56,10 +59,10 @@ before the count, with a scrape in between. The keeper is told of a call as earl
 | `Keeper.Reported` | a vendor's report, which can reach a node that did not place the call |
 | `Keeper.Refused`, `Keeper.DialFailed`, `Keeper.Ended` | each count seeds its vendor first, in case nothing above did |
 
-`increase()` can miss the first count of a lazy series when no scrape lands between the seed and the count. That can
-only be the first SIP code or the first post-dial delay of a vendor in a process. It happens when a vendor's report
-comes soon after the dial (a fast busy, an early ringing). It also happens when a report or an end is the first this
-node hears of a call another node placed. In both cases the keeper seeds the vendor and counts in one step.
+`increase()` can miss the first count of a lazy series when no scrape comes between the seed and the count. Only the
+first SIP code or first post-dial delay of a vendor in a process can be hit. There are two causes. A vendor report
+comes soon after the dial (a fast busy or early ringing). Or the first thing this node hears of a call another node
+placed is a report or an end. In both cases the keeper seeds the vendor and counts in one step.
 
 No outcome and no short call has this gap. They are at 0 from the process's start, so `increase()` reads every one,
 unless it comes before the process's first scrape.

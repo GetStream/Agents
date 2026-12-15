@@ -133,7 +133,8 @@ func (s *CarrierSuite) TestAnOutcomeDecidedAtTheEndCameFromTheEnd() {
 type SeriesSuite struct {
 	suite.Suite
 	vendor string
-	// second is a vendor the keeper names but no test calls, to check that its lazy series stay unmade.
+	// second is another vendor the keeper names. Most tests never call it, to check that one vendor's call
+	// leaves the other's lazy series unmade.
 	second string
 	keeper *Keeper
 }
@@ -205,8 +206,8 @@ func phoneMetricsOf(t *testing.T, vendor string) []phoneMetric {
 	return metrics
 }
 
-// zeroSet returns the 80 series a vendor has at 0 after its first call, as AGENTS.md lists them.
-// They are the start series plus the SIP response and post-dial delay series.
+// zeroSet returns every series a vendor has at 0 after its first call, as AGENTS.md lists them.
+// The post-dial histogram is one key here, so it has 67 keys where /metrics shows 80.
 func zeroSet() map[string]float64 {
 	want := startSet()
 	want["router_phone_post_dial_delay_seconds outbound "] = 0
@@ -246,16 +247,17 @@ func zeroSetAnd(direction, outcome string) map[string]float64 {
 	return want
 }
 
-// TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors catches a keeper that makes every series of
-// its vendors at start. It also catches a keeper that leaves an outcome or short-call series for the first call.
+// TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors fails if the keeper makes every series of
+// its vendors at start. It also fails if an outcome or short-call series is left for the first call.
 func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors() {
 	s.Equal(startSet(), s.series(s.vendor))
 	s.Equal(startSet(), s.series(s.second))
 	s.Equal(16, exposedOf(s.T(), s.vendor), "13 outcomes and 3 short-call series")
 }
 
-// TestAnArrivingCallTheRouterRefusedIsCountedFromZero catches a refused arriving call whose series is made by
-// its own count. increase() reads that first count as no change.
+// TestAnArrivingCallTheRouterRefusedIsCountedFromZero fails if a refused arriving call creates its own series
+// when it is counted. increase() reads a series that first appears with a value as no change, so it would miss
+// that count.
 func (s *SeriesSuite) TestAnArrivingCallTheRouterRefusedIsCountedFromZero() {
 	s.Require().Equal(startSet(), s.series(s.vendor))
 
@@ -264,8 +266,9 @@ func (s *SeriesSuite) TestAnArrivingCallTheRouterRefusedIsCountedFromZero() {
 	s.Equal(zeroSetAnd(inbound, string(Failed)), s.series(s.vendor))
 }
 
-// TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors catches a seed that misses a series
-// or seeds a vendor with no call. A vendor has 80 series (see AGENTS.md): 16 at start and 64 at its first call.
+// TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors fails if the seed misses a series,
+// or seeds a vendor that has no call. /metrics shows 80 series for a vendor (see AGENTS.md): 16 at start and 64
+// at its first call.
 func (s *SeriesSuite) TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors() {
 	s.keeper.Seed(s.vendor)
 
@@ -350,8 +353,9 @@ func (s *SeriesSuite) TestAVendorTheKeeperDoesNotNameIsCountedAsOtherAndMakesNoS
 	s.Equal(before+1, s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"])
 }
 
-// TestACallOfAVendorTheKeeperDoesNotNameSeedsOther catches a seed that leaves out `other`.
-// It only checks that each series exists, because an earlier test may already have counted under `other`.
+// TestACallOfAVendorTheKeeperDoesNotNameSeedsOther fails if a call of a vendor the keeper does not name does not
+// seed `other`, which holds the counts of all unnamed vendors. It only checks that each series exists, because
+// an earlier test may already have counted under `other`.
 func (s *SeriesSuite) TestACallOfAVendorTheKeeperDoesNotNameSeedsOther() {
 	s.keeper.Seed("raw-" + rand.Text())
 
@@ -361,8 +365,8 @@ func (s *SeriesSuite) TestACallOfAVendorTheKeeperDoesNotNameSeedsOther() {
 	}
 }
 
-// TestCallsOfManyUnnamedVendorsKeepOneSeedEntry catches a seed keyed by the raw vendor name.
-// Each new name would then add an entry to the keeper's seeds, although all their series are under `other`.
+// TestCallsOfManyUnnamedVendorsKeepOneSeedEntry fails if the seed is keyed by the raw vendor name. Every new
+// name would then add an entry to the keeper's seeds, but all those calls count under `other`.
 func (s *SeriesSuite) TestCallsOfManyUnnamedVendorsKeepOneSeedEntry() {
 	for range 20 {
 		raw := "raw-" + rand.Text()
@@ -380,8 +384,8 @@ func (s *SeriesSuite) TestCallsOfManyUnnamedVendorsKeepOneSeedEntry() {
 	s.Equal([]any{otherVendor}, keys)
 }
 
-// TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSeries catches a seed that is unsafe for calls
-// arriving at the same time, either a race on the keeper's seeds or a lost count. Run it with -race.
+// TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSeries fails if first calls of one vendor at the same
+// time race on the keeper's seeds or lose a count. Run it with -race.
 func (s *SeriesSuite) TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSeries() {
 	const calls = 16
 	want := zeroSet()
@@ -405,7 +409,7 @@ func (s *SeriesSuite) TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSe
 	s.Equal(startSet(), s.series(s.second))
 }
 
-// TestANewKeeperMakesTheStartSeriesOfEachVendorItNamesAndOfOther catches a keeper that makes more than the start
+// TestANewKeeperMakesTheStartSeriesOfEachVendorItNamesAndOfOther fails if the keeper makes more than the start
 // series, or leaves out a vendor or `other`. It drops every phone series first, since other tests made some.
 func (s *SeriesSuite) TestANewKeeperMakesTheStartSeriesOfEachVendorItNamesAndOfOther() {
 	s.Require().NoError(DropPhoneSeries())
