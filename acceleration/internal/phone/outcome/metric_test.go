@@ -381,3 +381,37 @@ func (s *SeriesSuite) TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSe
 	s.Equal(want, s.series(s.vendor))
 	s.Empty(s.series(s.second))
 }
+
+// TestAKeeperThatHeardOfNoCallMakesNoSeriesOfAnyVendor catches a keeper that seeds a vendor when
+// it is made, `other` or any vendor by name. It drops every phone series first, since other tests
+// made some; the tests of this package run one at a time.
+func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesNoSeriesOfAnyVendor() {
+	families, err := prometheus.DefaultGatherer.Gather()
+	s.Require().NoError(err)
+	for _, family := range families {
+		if !strings.HasPrefix(family.GetName(), "router_phone_") {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			for _, pair := range metric.GetLabel() {
+				if pair.GetName() == "vendor" {
+					only := prometheus.Labels{"vendor": pair.GetValue()}
+					callOutcomes.DeletePartialMatch(only)
+					sipResponses.DeletePartialMatch(only)
+					postDialDelay.DeletePartialMatch(only)
+					shortCalls.DeletePartialMatch(only)
+				}
+			}
+		}
+	}
+
+	NewKeeper(nil, time.Now, []string{s.vendor, otherVendor, "sip_trunk"}, slog.New(slog.DiscardHandler))
+
+	families, err = prometheus.DefaultGatherer.Gather()
+	s.Require().NoError(err)
+	for _, family := range families {
+		if strings.HasPrefix(family.GetName(), "router_phone_") {
+			s.Empty(family.GetMetric(), family.GetName())
+		}
+	}
+}
