@@ -221,7 +221,6 @@ func (e *Edge) Join(ctx context.Context) error {
 	e.call = call
 	signalingMs := float64(time.Since(signalingStarted).Microseconds()) / 1000
 
-	e.watchForNewTracks()
 	// Registered before the people already here are reported, so somebody arriving during
 	// this is reported once rather than not at all.
 	e.watchAttendance()
@@ -696,23 +695,9 @@ func (e *Edge) echoLine(participant stt.Participant) *echocancel.Line {
 	return line
 }
 
-// watchForNewTracks reports participants whose arrival is only announced by a published track.
-func (e *Edge) watchForNewTracks() {
-	unregister := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_TrackPublished) {
-		e.trackPublished(event.TrackPublished)
-	})
-
-	e.mu.Lock()
-	e.unregisters = append(e.unregisters, unregister)
-	e.mu.Unlock()
-}
-
 // trackPublished reports who published a track as arriving. Audio tracks are auto-subscribed
 // by the SFU, so no subscription RPC is needed here.
 func (e *Edge) trackPublished(published *sfu_events.TrackPublished) {
-	if published.GetUserId() == e.options.User.ID {
-		return
-	}
 	e.publishedBy(published)
 }
 
@@ -720,7 +705,8 @@ func (e *Edge) trackPublished(published *sfu_events.TrackPublished) {
 //
 // The SFU says who is there whether or not they have published anything, which is the point:
 // a caller who has not spoken yet is still somebody to say hello to, and a track is the only
-// other evidence there would be.
+// other evidence there would be. TrackPublished is also watched because the SFU may leave a
+// join unannounced and name the participant on their track instead.
 func (e *Edge) watchAttendance() {
 	joined := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_ParticipantJoined) {
 		e.report(event.ParticipantJoined.GetParticipant(), true)
@@ -728,9 +714,12 @@ func (e *Edge) watchAttendance() {
 	left := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_ParticipantLeft) {
 		e.report(event.ParticipantLeft.GetParticipant(), false)
 	})
+	published := rtc.HandleCallEvent(e.call, func(event *sfu_events.SfuEvent_TrackPublished) {
+		e.trackPublished(event.TrackPublished)
+	})
 
 	e.mu.Lock()
-	e.unregisters = append(e.unregisters, joined, left)
+	e.unregisters = append(e.unregisters, joined, left, published)
 	e.mu.Unlock()
 }
 
