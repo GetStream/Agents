@@ -48,9 +48,10 @@ const endsAfter = 100 * time.Millisecond
 // timeoutLabel names a row of an answer and a client Timeout.
 const timeoutLabel = "%s, Timeout %s"
 
-// clientTimeouts are no Timeout and the router's (connectorHTTPTimeout in cmd/router). An answer
-// that comes at once ends long before the router's.
-var clientTimeouts = []time.Duration{0, 10 * time.Second}
+// clientTimeouts are no Timeout, the router's (connectorHTTPTimeout in cmd/router) and one second.
+// An answer that comes at once ends before each of them, and a check of the deadline that allows
+// a second of slack reads it as cut by the one-second Timeout.
+var clientTimeouts = []time.Duration{0, 10 * time.Second, time.Second}
 
 // endings are the two ways a caller's context ends, endsAfter after the request starts.
 var endings = []struct {
