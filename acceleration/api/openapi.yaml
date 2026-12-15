@@ -12432,11 +12432,6 @@ components:
     TtsOptions:
       description: Options for a text-to-speech voice. If you set an option that only some models support, the router selects only a model that supports it.
       properties:
-        chunk_schedule:
-          description: A chunk schedule for a live voice, as character counts. If you set it, the router selects only a model that supports a chunk schedule.
-          items:
-            type: integer
-          type: array
         data_policy:
           $ref: '#/components/schemas/DataPolicy'
         emotion:
