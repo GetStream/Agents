@@ -224,6 +224,13 @@ func (s *OpsUsageSuite) TestTheRangeHasAtMost31DaysFromYear1() {
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, "/v1/manage/usage?from=0001-01-01&to=0001-01-01", nil, nil), "the first day Postgres has")
 }
 
+// Defect: a day with no usage answered with "items":null, which the spec does not allow.
+func (s *OpsUsageSuite) TestADayWithNoUsageHasAnEmptyItemsArray() {
+	status, payload := s.staff.call(http.MethodGet, "/v1/manage/usage?from=0001-01-02&to=0001-01-02", nil)
+	s.Equal(http.StatusOK, status, string(payload))
+	s.Contains(string(payload), `"items":[]`)
+}
+
 // Defect: a day written without its leading zeros accepted as a day, so the cursor and the usage
 // service read another text than the caller sent.
 func (s *OpsUsageSuite) TestADayIsWrittenAsYYYYMMDD() {
