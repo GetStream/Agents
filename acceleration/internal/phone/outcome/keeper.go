@@ -29,10 +29,17 @@ type Keeper struct {
 	seeds sync.Map
 }
 
-// NewKeeper makes a keeper that counts calls for the named vendors. It makes no series: a
-// vendor's series appear at the first call of that vendor (see Seed). now times the events that
-// come without a time.
+// NewKeeper makes a keeper that counts calls for the named vendors. A keeper that names vendors
+// makes only their start series and other's (seedAtStart); the rest of a vendor's series appear at
+// its first call (see Seed). now times the events that come without a time.
 func NewKeeper(st *store.Store, now func() time.Time, vendors []string, logger *slog.Logger) *Keeper {
+	for _, vendor := range vendors {
+		seedAtStart(vendor)
+	}
+	// The session manager's keeper names no vendor: it only reads calls, so it counts none.
+	if len(vendors) > 0 {
+		seedAtStart(otherVendor)
+	}
 	return &Keeper{store: st, now: now, vendors: vendors, logger: logger}
 }
 

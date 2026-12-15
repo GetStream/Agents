@@ -232,11 +232,31 @@ func zeroSet() map[string]float64 {
 	return want
 }
 
-// TestAKeeperThatHeardOfNoCallMakesNoSeries catches a keeper that seeds the vendors it names when
-// it is made, as every router and worker process did for all 13 vendor labels.
-func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesNoSeries() {
-	s.Empty(s.series(s.vendor))
-	s.Empty(s.series(s.second))
+// startSet is the series a keeper makes at start for each vendor it names, at 0, as the package's
+// AGENTS.md lists them.
+func startSet() map[string]float64 {
+	return map[string]float64{
+		"router_phone_call_outcomes_total outbound refused": 0,
+		"router_phone_call_outcomes_total outbound failed":  0,
+		"router_phone_call_outcomes_total inbound failed":   0,
+	}
+}
+
+// TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors catches a keeper that seeds
+// every series of the vendors it names when it is made, as every router and worker process did.
+func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors() {
+	s.Equal(startSet(), s.series(s.vendor))
+	s.Equal(startSet(), s.series(s.second))
+}
+
+// TestAnArrivingCallTheRouterRefusedIsCountedFromZero catches a refused arriving call whose series
+// is made by its own count, which increase() reads as no change.
+func (s *SeriesSuite) TestAnArrivingCallTheRouterRefusedIsCountedFromZero() {
+	s.Require().Equal(startSet(), s.series(s.vendor))
+
+	s.keeper.count(context.Background(), Key{}, s.vendor, inbound, Failed, nil, time.Now())
+
+	s.Equal(1.0, s.series(s.vendor)["router_phone_call_outcomes_total inbound failed"])
 }
 
 // TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors catches a seed that
@@ -246,7 +266,7 @@ func (s *SeriesSuite) TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAnd
 
 	s.Equal(zeroSet(), s.series(s.vendor))
 	s.Equal(80, exposedOf(s.T(), s.vendor))
-	s.Empty(s.series(s.second))
+	s.Equal(startSet(), s.series(s.second))
 }
 
 // TestEachVendorIsSeededOnItsOwnFirstCall catches a keeper that seeds only the first vendor it
@@ -272,7 +292,7 @@ func (s *SeriesSuite) TestACountWithNoEarlierCallOfItsVendorSeedsTheVendorToo() 
 	s.keeper.countReport(Call{Vendor: s.vendor}, Report{Outcome: Busy, SIPCode: 486, PostDialDelay: 2 * time.Second}, time.Now())
 
 	s.Equal(want, s.series(s.vendor))
-	s.Empty(s.series(s.second))
+	s.Equal(startSet(), s.series(s.second))
 }
 
 func (s *SeriesSuite) TestAnInboundCallMovesItsOwnSeries() {
@@ -379,39 +399,27 @@ func (s *SeriesSuite) TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSe
 	counting.Wait()
 
 	s.Equal(want, s.series(s.vendor))
-	s.Empty(s.series(s.second))
+	s.Equal(startSet(), s.series(s.second))
 }
 
-// TestAKeeperThatHeardOfNoCallMakesNoSeriesOfAnyVendor catches a keeper that seeds a vendor when
-// it is made, `other` or any vendor by name. It drops every phone series first, since other tests
-// made some; the tests of this package run one at a time.
-func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesNoSeriesOfAnyVendor() {
-	families, err := prometheus.DefaultGatherer.Gather()
-	s.Require().NoError(err)
-	for _, family := range families {
-		if !strings.HasPrefix(family.GetName(), "router_phone_") {
-			continue
-		}
-		for _, metric := range family.GetMetric() {
-			for _, pair := range metric.GetLabel() {
-				if pair.GetName() == "vendor" {
-					only := prometheus.Labels{"vendor": pair.GetValue()}
-					callOutcomes.DeletePartialMatch(only)
-					sipResponses.DeletePartialMatch(only)
-					postDialDelay.DeletePartialMatch(only)
-					shortCalls.DeletePartialMatch(only)
-				}
-			}
-		}
-	}
+// TestANewKeeperMakesTheStartSeriesOfEachVendorItNamesAndOfOther catches a keeper that makes
+// more than the start series when it is made, or leaves out a vendor or `other`. It drops every
+// phone series first, since other tests made some; the tests of this package run one at a time.
+func (s *SeriesSuite) TestANewKeeperMakesTheStartSeriesOfEachVendorItNamesAndOfOther() {
+	s.Require().NoError(DropPhoneSeries())
 
-	NewKeeper(nil, time.Now, []string{s.vendor, otherVendor, "sip_trunk"}, slog.New(slog.DiscardHandler))
+	NewKeeper(nil, time.Now, []string{s.vendor, "sip_trunk"}, slog.New(slog.DiscardHandler))
 
-	families, err = prometheus.DefaultGatherer.Gather()
-	s.Require().NoError(err)
-	for _, family := range families {
-		if strings.HasPrefix(family.GetName(), "router_phone_") {
-			s.Empty(family.GetMetric(), family.GetName())
-		}
-	}
+	s.Equal(map[string]map[string]float64{s.vendor: startSet(), "sip_trunk": startSet(), "other": startSet()},
+		PhoneSeries(s.T()))
+}
+
+// TestAKeeperThatNamesNoVendorMakesNoSeries catches the session manager's keeper, which counts no
+// call, making `other`'s start series in every process.
+func (s *SeriesSuite) TestAKeeperThatNamesNoVendorMakesNoSeries() {
+	s.Require().NoError(DropPhoneSeries())
+
+	NewKeeper(nil, time.Now, nil, slog.New(slog.DiscardHandler))
+
+	s.Empty(PhoneSeries(s.T()))
 }

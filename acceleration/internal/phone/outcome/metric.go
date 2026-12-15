@@ -93,6 +93,14 @@ func seed(vendor string) {
 	postDialDelay.WithLabelValues(vendor, outbound)
 }
 
+// seedAtStart sets to 0 the outcomes counted as soon as a call starts, before a scrape could read
+// a 0 seeded with the call: a refused or failed dial, and an arriving call the router refused.
+func seedAtStart(vendor string) {
+	callOutcomes.WithLabelValues(vendor, outbound, refused)
+	callOutcomes.WithLabelValues(vendor, outbound, string(Failed))
+	callOutcomes.WithLabelValues(vendor, inbound, string(Failed))
+}
+
 // shortCall is the shortest an answered call lasts and is not short: Twilio's
 // pstn_short_duration, https://www.twilio.com/docs/voice/voice-insights/api/call/details-call-tags.
 const shortCall = 6 * time.Second

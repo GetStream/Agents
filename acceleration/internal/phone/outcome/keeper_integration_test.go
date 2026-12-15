@@ -705,12 +705,13 @@ func (s *KeeperSuite) TestARefusedInboundCallIsNotShort() {
 	s.Empty(s.carrier())
 }
 
-// newVendor is a vendor no test uses. Its keeper names it, but placedElsewhere does not, so a call placed
-// through placedElsewhere makes no newVendor series, like a call placed on another node.
+// newVendor is a vendor no test uses. Its keeper names it, so it has its start series at 0, but
+// placedElsewhere does not, so a call placed through placedElsewhere seeds nothing more of it, like a
+// call placed on another node.
 func (s *KeeperSuite) newVendor() (string, *Keeper) {
 	vendor := "seeded-" + rand.Text()
 	keeper := NewKeeper(s.store, func() time.Time { return s.now }, []string{vendor}, slog.New(slog.DiscardHandler))
-	s.Require().Empty(seriesOf(s.T(), vendor))
+	s.Require().Equal(startSet(), seriesOf(s.T(), vendor))
 	s.call.Vendor = vendor
 	return vendor, keeper
 }
@@ -753,7 +754,7 @@ func (s *KeeperSuite) TestACallThatCouldNotBeKeptSeedsNothing() {
 	_, err = keeper.Placed(s.ctx, s.call)
 
 	s.Require().Error(err)
-	s.Empty(seriesOf(s.T(), vendor))
+	s.Equal(startSet(), seriesOf(s.T(), vendor))
 }
 
 func (s *KeeperSuite) TestADialTheVendorRefusedSeedsItsVendorBeforeItIsCounted() {
