@@ -28960,7 +28960,7 @@ x-error-codes:
     description: The organization has only trial credit, and the work needs paid credit. Add credit to the organization.
     status: 402
   - code: account_suspended
-    description: The organization is suspended. The router refuses each request until Stream restores the organization. Contact Stream support. A scheduled task run can have this error code. The router did not deliver such a run because the organization is suspended.
+    description: The organization is suspended. The router refuses each request until the organization is restored. A scheduled task run can have this error code. The router did not deliver such a run because the organization is suspended.
     status: 403
   - code: call_refused
     description: The router refused a call or a transfer to the phone number. For example, the person opted out, or the number is a premium-rate number. The message gives the reason. The error continues after a retry to the same phone number.
@@ -28978,7 +28978,7 @@ x-error-codes:
     description: A client device called an operation that only a backend can call, or set a field that only a backend can set. For example, only a backend can set the `instructions` of a scheduled task. To use the operation, call it from your backend with a server token. For a field, remove the field from the request of the device.
     status: 403
   - code: telephony_suspended
-    description: The telephony of the app is suspended. Contact Stream support.
+    description: The telephony of the app is suspended.
     status: 403
   - code: verification_required
     description: The organization is not verified. Verify it in the Stream dashboard.
@@ -29086,7 +29086,7 @@ x-error-codes:
     description: The end user of the request used all of a spend limit. The limit blocks only that user. Wait for the number of seconds in the `Retry-After` header. A scheduled task run can have this error code. The router did not deliver such a run because the end user used all of a spend limit.
     status: 429
   - code: internal_error
-    description: The router failed. The request is not the cause. The message is only "something went wrong". To find the cause, give the value of the `X-Request-Id` header of the response to Stream support.
+    description: The router failed. The request is not the cause. The message is only "something went wrong". The router log has the cause under the value of the `X-Request-Id` header of the response.
     status: 500
   - code: call_not_confirmed
     description: The phone vendor did not confirm the call or the transfer, so the call can ring. Do not place the call again now.
@@ -29098,7 +29098,7 @@ x-error-codes:
     description: The model failed or returned no answer. Start the run again.
     status: 503
   - code: phone_vendor_failed
-    description: The phone vendor did not complete the request. Send the request again later. If the error continues, contact Stream support.
+    description: The phone vendor did not complete the request. Send the request again later.
     status: 503
   - code: prompt_injection_unchecked
     description: The prompt injection screen could not check the input within its time limit. The policy does not allow unchecked input. Send the request again later.

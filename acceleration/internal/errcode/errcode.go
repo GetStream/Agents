@@ -1,7 +1,7 @@
 // Package errcode contains every error code that a client can get. A client can get a code in an
 // API failure, in a socket error frame and in the error_code of a stored resource. Declare a new
 // code in this package. Add an entry for the code to Entries (entries.go). If no user of the API
-// gets the code, add the code and the reason to ExcludedCodes (entries.go).
+// gets the code, add the code to ExcludedCodes (entries.go).
 package errcode
 
 // The code of each type of failure (apierr.ErrorType). A failure has the code of its type when

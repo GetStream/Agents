@@ -36,26 +36,25 @@ func (s *ErrcodeSuite) SetupSuite() {
 	})
 }
 
-// A code that has no entry and no reason to be excluded is not on the error codes page.
+// A code that has no entry and is not excluded is not on the error codes page.
 func (s *ErrcodeSuite) TestEveryCodeHasAnEntryOrIsExcluded() {
 	listedCodes := map[string]bool{}
 	for _, entry := range Entries {
 		listedCodes[entry.Code] = true
 		s.True(s.declaredCodes[entry.Code], "%s has an entry but is not a constant of errcode.go", entry.Code)
 	}
-	for code := range ExcludedCodes {
+	for _, code := range ExcludedCodes {
 		listedCodes[code] = true
 		s.True(s.declaredCodes[code], "%s is excluded but is not a constant of errcode.go", code)
 	}
 	for code := range s.declaredCodes {
-		s.True(listedCodes[code], "%s has no entry in Entries and no reason in ExcludedCodes", code)
+		s.True(listedCodes[code], "%s has no entry in Entries and is not in ExcludedCodes", code)
 	}
 }
 
 func (s *ErrcodeSuite) TestNoCodeIsBothListedAndExcluded() {
 	for _, entry := range Entries {
-		_, excluded := ExcludedCodes[entry.Code]
-		s.False(excluded, "%s has an entry and is excluded", entry.Code)
+		s.NotContains(ExcludedCodes, entry.Code, "%s has an entry and is excluded", entry.Code)
 	}
 }
 

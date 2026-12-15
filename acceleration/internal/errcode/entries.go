@@ -20,31 +20,14 @@ type Entry struct {
 	Description string
 }
 
-// ExcludedCodes maps each code that no user of the API gets to the reason for the exclusion. Every code
-// constant of this package is in Entries or in ExcludedCodes.
-var ExcludedCodes = map[string]string{
-	DefaultTier:     "only the management API of the usage service returns this code",
-	CreditNotFound:  "only the management API of the usage service returns this code",
-	NotReversible:   "only the management API of the usage service returns this code",
-	AlreadyReversed: "only the management API of the usage service returns this code",
-
-	Panic:       "the router records this code only for the diagnostics of a routed request",
-	BuildFailed: "the router records this code only for the diagnostics of a routed request",
-	StartFailed: "the router records this code only for the diagnostics of a routed request",
-
-	InvalidPrice:         "only Stream staff call the price list operations that return this code",
-	PriceMetersMismatch:  "only Stream staff call the price list operations that return this code",
-	PriceTiersMismatch:   "only Stream staff call the price list operations that return this code",
-	SKUInUse:             "only Stream staff call the price list operations that return this code",
-	SKUChanged:           "only Stream staff call the price list operations that return this code",
-	ConfirmationRequired: "only Stream staff call the price list operations that return this code",
-	IdempotencyKeyReused: "only Stream staff and the usage service call the operations that return this code",
-	PriceChangeInForce:   "only Stream staff call the price list operations that return this code",
-	PriceChangeExists:    "only Stream staff call the price list operations that return this code",
-	PriceListNotSeeded:   "only Stream staff call the price list operations that return this code",
-	PriceListBusy:        "only Stream staff call the price list operations that return this code",
-
-	SandboxLimit: "only logs and metrics contain this code. A sandbox that is over a limit gets the code tier_limit_reached.",
+// ExcludedCodes lists each code that no user of the API gets. Every code constant of this package is
+// in Entries or in ExcludedCodes.
+var ExcludedCodes = []string{
+	DefaultTier, CreditNotFound, NotReversible, AlreadyReversed,
+	Panic, BuildFailed, StartFailed,
+	InvalidPrice, PriceMetersMismatch, PriceTiersMismatch, SKUInUse, SKUChanged, ConfirmationRequired,
+	IdempotencyKeyReused, PriceChangeInForce, PriceChangeExists, PriceListNotSeeded, PriceListBusy,
+	SandboxLimit,
 }
 
 // Entries are the codes that a user of the API can get.
@@ -72,7 +55,7 @@ var Entries = []Entry{
 		"Send the request again after a wait. " +
 		"If the response has a `Retry-After` header, wait for that number of seconds."},
 	{InternalError, 500, "The router failed. The request is not the cause. The message is only \"something went wrong\". " +
-		"To find the cause, give the value of the `X-Request-Id` header of the response to Stream support."},
+		"The router log has the cause under the value of the `X-Request-Id` header of the response."},
 	{Unavailable, 503, "A service that the request needs is not available now. Send the request again later. " +
 		"A knowledge document or page can have this `error_code`. In this case, the router could not read the document or page. " +
 		"The router reads the document or page again later."},
@@ -111,8 +94,7 @@ var Entries = []Entry{
 		"Get the changes with `GET /v1/agents/configs/{id}/changes`, then sync again with `base_change`."},
 	{PhoneNumberNeedsAddress, 400, "The phone number needs a verified address. The router cannot give a verified address for it. " +
 		"Select a different number."},
-	{PhoneVendorFailed, 503, "The phone vendor did not complete the request. Send the request again later. " +
-		"If the error continues, contact Stream support."},
+	{PhoneVendorFailed, 503, "The phone vendor did not complete the request. Send the request again later."},
 	{CallNotConfirmed, 503, "The phone vendor did not confirm the call or the transfer, so the call can ring. " +
 		"Do not place the call again now."},
 	{CallRefused, 403, "The router refused a call or a transfer to the phone number. " +
@@ -121,7 +103,7 @@ var Entries = []Entry{
 	{SandboxMinutesReached, 403, "The sandboxed app used all its call minutes for the day. " +
 		"The minutes are available again on the next day."},
 	{PhoneNumberSettling, 409, "The phone vendor sets up the new phone number now. Release the phone number again after one minute."},
-	{TelephonySuspended, 403, "The telephony of the app is suspended. Contact Stream support."},
+	{TelephonySuspended, 403, "The telephony of the app is suspended."},
 	{VerificationRequired, 403, "The organization is not verified. Verify it in the Stream dashboard."},
 	{NameTaken, 409, "Another resource of the same kind has this name. " +
 		"For a skill, another skill of the same agent config has this name. Use a different name."},
@@ -182,8 +164,8 @@ var Entries = []Entry{
 	{ToolNotConfigured, 400, "The request calls a function that is not in a tool group of the agent config. " +
 		"The message gives the function. Add the function to a tool group under `tools` in the agent config."},
 
-	{AccountSuspended, 403, "The organization is suspended. The router refuses each request until Stream restores the organization. " +
-		"Contact Stream support. A scheduled task run can have this error code. " +
+	{AccountSuspended, 403, "The organization is suspended. The router refuses each request until the organization is restored. " +
+		"A scheduled task run can have this error code. " +
 		"The router did not deliver such a run because the organization is suspended."},
 	{InsufficientCredits, 402, "The organization has no credit. The router refuses work that costs money until the organization adds credit. " +
 		"A scheduled task run can have this error code. The router did not deliver such a run because the organization has no credit."},
