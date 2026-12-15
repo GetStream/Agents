@@ -16,6 +16,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/connectors/schemes/oauth2code"
 )
 
+// registerPath is the registration endpoint of the metadata servers of these tests.
+const registerPath = "/register"
+
 // answer is what a request for one path gets from answersAt.
 type answer int
 
@@ -93,7 +96,7 @@ func (s *OAuth2CodeSuite) eachEnding(answers []answer, check func(what answer, c
 func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheContextEndsIsTheFailureOfACutRequest() {
 	s.eachEnding([]answer{emptyOK, unreadableOK, requestCut}, func(what answer, ctx context.Context, want error, label string) {
 		srv, _ := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
-		client, armed := answersAt(srv.Client(), "/register", what, true)
+		client, armed := answersAt(srv.Client(), registerPath, what, true)
 		scheme := s.scheme(client, oauth2code.Config{})
 		armed.Store(true)
 
@@ -113,7 +116,7 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsInTimeKeepsItsRefusal(
 		unreadableOK: "the provider did not register an OAuth client: the router cannot read the answer of the provider",
 	} {
 		srv, _ := s.registrar(http.StatusCreated, `{}`)
-		client, armed := answersAt(srv.Client(), "/register", what, false)
+		client, armed := answersAt(srv.Client(), registerPath, what, false)
 		scheme := s.scheme(client, oauth2code.Config{})
 		armed.Store(true)
 

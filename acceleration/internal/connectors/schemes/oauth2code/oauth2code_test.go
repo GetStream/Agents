@@ -1149,10 +1149,10 @@ func (s *OAuth2CodeSuite) registrar(status int, body string) (*httptest.Server, 
 func (s *OAuth2CodeSuite) registrarHandling(handle http.HandlerFunc) *httptest.Server {
 	return s.metadataServer(func(base string) map[string]any {
 		metadata := asMetadata(base, base+"/authorize")
-		metadata["registration_endpoint"] = base + "/register"
+		metadata["registration_endpoint"] = base + registerPath
 		return map[string]any{
 			"/.well-known/oauth-authorization-server": metadata,
-			"/register": handle,
+			registerPath: handle,
 		}
 	})
 }
@@ -1188,7 +1188,7 @@ func (s *OAuth2CodeSuite) mcpServer(resource map[string]any, registered chan<- m
 		resource["resource"] = base + "/mcp"
 		resource["authorization_servers"] = []string{base}
 		metadata := asMetadata(base, base+"/authorize")
-		metadata["registration_endpoint"] = base + "/register"
+		metadata["registration_endpoint"] = base + registerPath
 		return map[string]any{
 			"/.well-known/oauth-protected-resource/mcp": resource,
 			"/.well-known/oauth-authorization-server":   metadata,
@@ -1196,7 +1196,7 @@ func (s *OAuth2CodeSuite) mcpServer(resource map[string]any, registered chan<- m
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, `{"access_token":"access-1","token_type":"Bearer"}`)
 			}),
-			"/register": http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			registerPath: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var sent map[string]any
 				s.NoError(json.NewDecoder(r.Body).Decode(&sent))
 				registered <- sent
