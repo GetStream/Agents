@@ -247,19 +247,25 @@ func (s *OpsUsageSuite) TestADayIsWrittenAsYYYYMMDD() {
 	}
 }
 
-// errorOf returns the error object of payload. The only other key in the answer is duration.
+// errorOf returns the error object of payload without its doc_url, which the error codes' own
+// tests pin. The only other key in the answer is duration.
 func errorOf(t *testing.T, payload []byte) string {
 	var answer map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(payload, &answer), string(payload))
 	require.Equal(t, []string{"duration", "error"}, slices.Sorted(maps.Keys(answer)), string(payload))
-	return string(answer["error"])
+	var failure map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(answer["error"], &failure), string(payload))
+	delete(failure, "doc_url")
+	stripped, err := json.Marshal(failure)
+	require.NoError(t, err)
+	return string(stripped)
 }
 
 // refused asserts path is a 400 invalid_request with exactly message.
 func (s *OpsUsageSuite) refused(path, message string) {
 	status, payload := s.staff.call(http.MethodGet, path, nil)
 	s.Equal(http.StatusBadRequest, status, path)
-	s.JSONEq(`{"message":"`+message+`","type":"invalid_request","code":"invalid_request","doc_url":""}`, errorOf(s.T(), payload), path)
+	s.JSONEq(`{"message":"`+message+`","type":"invalid_request","code":"invalid_request"}`, errorOf(s.T(), payload), path)
 }
 
 // refusedRange asserts path is a 400 validation_failed that names field in exception_fields with
@@ -267,7 +273,7 @@ func (s *OpsUsageSuite) refused(path, message string) {
 func (s *OpsUsageSuite) refusedRange(path, field, message string) {
 	status, payload := s.staff.call(http.MethodGet, path, nil)
 	s.Equal(http.StatusBadRequest, status, path)
-	s.JSONEq(`{"message":"validation failed: `+message+` (`+field+`)","type":"invalid_request","code":"validation_failed","doc_url":"","exception_fields":{"`+field+`":"`+message+`"}}`, errorOf(s.T(), payload), path)
+	s.JSONEq(`{"message":"validation failed: `+message+` (`+field+`)","type":"invalid_request","code":"validation_failed","exception_fields":{"`+field+`":"`+message+`"}}`, errorOf(s.T(), payload), path)
 }
 
 // Defect: a cursor for other values, or one the usage service never handed out, answered with
@@ -337,7 +343,7 @@ func (s *OpsUsageSuite) unavailable(name, path, unread string) {
 	status, payload := s.getUsage(path, id)
 
 	s.Equal(http.StatusServiceUnavailable, status, name)
-	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable","doc_url":""}`,
+	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable"}`,
 		errorOf(s.T(), payload), name)
 	var line string
 	for l := range strings.Lines(s.logged.String()[logged:]) {
@@ -432,7 +438,7 @@ func (s *OpsActivitySuite) TestTheUsageOfADeploymentWithNoUsageServiceIsNotConfi
 	status, payload := s.staff.call(http.MethodGet, usagePath(day, day, ""), nil)
 
 	s.Equal(http.StatusBadRequest, status)
-	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot read the usage or the credit reports: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
+	s.JSONEq(`{"message":"this deployment has no usage service, so it cannot read the usage or the credit reports: send the request to a deployment that has one","type":"invalid_request","code":"not_configured","context":{"feature":"usage"}}`,
 		errorOf(s.T(), payload))
 }
 
@@ -482,7 +488,7 @@ func (s *OpsUsageStalledSuite) stalls(path, unread string) {
 	payload, err := readAll(response)
 	s.Require().NoError(err)
 	s.Equal(http.StatusServiceUnavailable, response.StatusCode, string(payload))
-	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable","doc_url":""}`,
+	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable"}`,
 		errorOf(s.T(), payload))
 	s.Contains(s.logged.String(), unread)
 }
