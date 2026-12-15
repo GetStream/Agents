@@ -307,9 +307,9 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		Err: errors.Join(append([]error{fmt.Errorf("oauth2code: no usable authorization server metadata for %s", origin(issuer))}, failures...)...)}
 }
 
-// hostsLogged is a discovery that ended with the caller's context. It is no DiscoveryError,
-// which the API refuses as the app's mistake, while the caller's deadline is not; its text
-// still names the well-known URL built from the endpoint's path, so a log line keeps it to its
+// hostsLogged is an error whose text names a URL with a path or query that can hold a token: a
+// discovery the caller's context ended, or a registration that failed or was cut. It is no
+// DiscoveryError, which the API refuses as the app's mistake. Its log line keeps each URL to its
 // host (core.HostsLogged).
 type hostsLogged struct{ error }
 
