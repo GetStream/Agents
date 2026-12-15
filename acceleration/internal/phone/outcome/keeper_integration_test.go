@@ -724,13 +724,6 @@ func (s *KeeperSuite) placedElsewhere() string {
 	return token
 }
 
-// zeroSetAnd is zeroSet with the outcome series of direction at 1.
-func zeroSetAnd(direction, outcome string) map[string]float64 {
-	want := zeroSet()
-	want["router_phone_call_outcomes_total "+direction+" "+outcome] = 1
-	return want
-}
-
 // TestAPlacedCallSeedsItsVendor catches a placed call that seeds its vendor only when it ends.
 // Those series would then start at 1.
 func (s *KeeperSuite) TestAPlacedCallSeedsItsVendor() {
@@ -746,7 +739,7 @@ func (s *KeeperSuite) TestAPlacedCallSeedsItsVendor() {
 func (s *KeeperSuite) TestACallPlacedUnderACapSeedsItsVendor() {
 	vendor, keeper := s.newVendor()
 
-	_, err := keeper.PlacedWithin(s.ctx, s.call, "org-"+uuid.NewString(), &store.CallsAtOnce{Limit: 5, Ringing: time.Minute}, nil)
+	_, err := keeper.PlacedWithin(s.ctx, s.call, s.call.CustomerID, callsAtOnce, nil)
 
 	s.Require().NoError(err)
 	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
@@ -766,12 +759,14 @@ func (s *KeeperSuite) TestACallPlacedOnANamedCallSeedsItsVendor() {
 func (s *KeeperSuite) TestACallPlacedOnANamedCallUnderACapSeedsItsVendor() {
 	vendor, keeper := s.newVendor()
 
-	_, err := keeper.PlacedWithin(s.ctx, s.call, "org-"+uuid.NewString(), &store.CallsAtOnce{Limit: 5, Ringing: time.Minute},
-		s.namedCall())
+	_, err := keeper.PlacedWithin(s.ctx, s.call, s.call.CustomerID, callsAtOnce, s.namedCall())
 
 	s.Require().NoError(err)
 	s.Equal(zeroSet(), seriesOf(s.T(), vendor))
 }
+
+// callsAtOnce is a cap with room for the suite's call.
+var callsAtOnce = &store.CallsAtOnce{Limit: 5, Ringing: time.Minute}
 
 // namedCall is the suite's call, as a call whose id somebody chose in its app.
 func (s *KeeperSuite) namedCall() *store.NamedCall {

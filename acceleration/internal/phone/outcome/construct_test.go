@@ -33,7 +33,7 @@ func (s *StartSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOthe
 	defaults, err := phone.DefaultConfig()
 	s.Require().NoError(err)
 	s.Require().NotEmpty(defaults.Vendors)
-	want := map[string]map[string]float64{"sip_trunk": outcome.StartSet(), "other": outcome.StartSet()}
+	want := map[string]map[string]float64{phone.SIPTrunkVendor: outcome.StartSet(), "other": outcome.StartSet()}
 	for _, vendor := range defaults.Vendors {
 		want[vendor.Vendor] = outcome.StartSet()
 	}
@@ -49,9 +49,10 @@ func (s *StartSuite) TestANewServiceMakesOnlyTheStartSeriesOfItsVendorsAndOfOthe
 func (s *StartSuite) TestANewSessionManagerMakesNoPhoneSeries() {
 	logger := slog.New(slog.DiscardHandler)
 	registry := llmrouter.NewRegistry()
-	registry.Register("stub", func(routing.Spec) (llmrouter.Provider, error) { return nil, context.Canceled })
+	const provider = "stub"
+	registry.Register(provider, func(routing.Spec) (llmrouter.Provider, error) { return nil, context.Canceled })
 	reasoner, err := llmrouter.New(llmrouter.Options{Config: routing.ModalityConfig{Providers: []routing.ProviderConfig{
-		{Provider: "stub", Model: "m", Languages: []string{"en"}}}}, Registry: registry, Logger: logger})
+		{Provider: provider, Model: "m", Languages: []string{"en"}}}}, Registry: registry, Logger: logger})
 	s.Require().NoError(err)
 	defer reasoner.Close()
 

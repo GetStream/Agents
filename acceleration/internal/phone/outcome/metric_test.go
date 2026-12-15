@@ -242,6 +242,13 @@ func startSet() map[string]float64 {
 	}
 }
 
+// zeroSetAnd is zeroSet with the outcome series of direction at 1.
+func zeroSetAnd(direction, outcome string) map[string]float64 {
+	want := zeroSet()
+	want["router_phone_call_outcomes_total "+direction+" "+outcome] = 1
+	return want
+}
+
 // TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors catches a keeper that seeds
 // every series of the vendors it names when it is made, as every router and worker process did.
 func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesOnlyTheStartSeriesOfItsVendors() {
@@ -256,7 +263,7 @@ func (s *SeriesSuite) TestAnArrivingCallTheRouterRefusedIsCountedFromZero() {
 
 	s.keeper.count(context.Background(), Key{}, s.vendor, inbound, Failed, nil, time.Now())
 
-	s.Equal(1.0, s.series(s.vendor)["router_phone_call_outcomes_total inbound failed"])
+	s.Equal(zeroSetAnd(inbound, string(Failed)), s.series(s.vendor))
 }
 
 // TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors catches a seed that
