@@ -280,7 +280,8 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 	request.Header.Set("Accept", "application/json")
 	response, err := s.cfg.HTTP.Do(request)
 	if err != nil {
-		return client{}, fmt.Errorf("%w: %w", ErrRegistration, err)
+		// The error names the registration URL, whose path and query can hold a token.
+		return client{}, &hostsLogged{fmt.Errorf("%w: %w", ErrRegistration, err)}
 	}
 	defer response.Body.Close()
 	// RFC 7591 section 3.2.1 answers 201 Created. Any 2xx is taken, as the prototype did
@@ -327,15 +328,27 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 	return client{RegistrationMethod: core.ClientDCR, ID: registered.ClientID, Secret: registered.ClientSecret, AuthMethod: method}, nil
 }
 
-// unregistered is ErrRegistration for an answer that could not be read. When the caller's context
-// has ended, the answer was cut by it, so the error is what Do returns for a request the context
-// cuts: a network failure that names the context's error.
+// unregistered returns ErrRegistration for an answer that could not be read. If the caller's
+// context has ended, it returns the error Do gives for a request the context cuts: a *url.Error
+// that holds the context's error. The log line still says what was wrong with the answer.
 func unregistered(ctx context.Context, request *http.Request, err error) error {
 	if ctx.Err() != nil {
-		err = &url.Error{Op: "Post", URL: request.URL.String(), Err: ctx.Err()}
+		cut := &url.Error{Op: "Post", URL: request.URL.String(), Err: ctx.Err()}
+		return &hostsLogged{&cutRegistration{error: fmt.Errorf("%w: %w", ErrRegistration, cut), answer: err}}
 	}
 	return fmt.Errorf("%w: %w", ErrRegistration, err)
 }
+
+// cutRegistration is a registration whose answer was cut. It reads as the error of a cut
+// request, and its log line adds answer, what was wrong with the answer itself.
+type cutRegistration struct {
+	error
+	answer error
+}
+
+func (e *cutRegistration) Unwrap() error { return e.error }
+
+func (e *cutRegistration) LoggedText() string { return e.Error() + ": " + core.LoggedError(e.answer) }
 
 // registrationError is ": <error>: <error_description>" from a refused registration's body, the
 // error response of RFC 7591 section 3.2.2, or "" when the body is not one. Only those two

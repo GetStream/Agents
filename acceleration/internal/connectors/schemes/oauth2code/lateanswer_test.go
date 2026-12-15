@@ -32,6 +32,10 @@ const (
 	requestCut
 )
 
+// unreadableAsTheDeadlineFires is the log line of an unreadableOK answer that comes late, with a
+// deadline.
+const unreadableAsTheDeadlineFires = "context deadline exceeded: the router cannot read the answer of the provider: unexpected EOF"
+
 func (a answer) String() string { return [...]string{"empty", "unreadable", "cut"}[a] }
 
 // endings are the two ways a caller's context ends, 100 ms after the request starts.
@@ -108,6 +112,62 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheContextEndsIsTheF
 		_, network := errors.AsType[net.Error](err)
 		s.True(network, "%s: the API answers a request that did not get through as a network failure: %v", label, err)
 	})
+}
+
+// The log line of a registration the deadline cuts keeps the registration URL to its host, and
+// names the deadline and what was wrong with the answer.
+func (s *OAuth2CodeSuite) TestARegistrationTheDeadlineCutsLogsItsHostAndWhatWasWrongWithTheAnswer() {
+	const query = "query-only-the-endpoint-holds"
+	path := "/r/" + deadlineSegment + registerPath
+	srv := s.metadataServer(func(base string) map[string]any {
+		metadata := asMetadata(base, base+"/authorize")
+		metadata["registration_endpoint"] = base + path + "?tok=" + query
+		return map[string]any{"/.well-known/oauth-authorization-server": metadata}
+	})
+	cut := `the provider did not register an OAuth client: Post "` + srv.URL + `": context deadline exceeded`
+	for what, logged := range map[answer]string{
+		emptyOK:      cut + ": the answer of the provider is not valid JSON",
+		unreadableOK: cut + ": the router cannot read the answer of the provider: unexpected EOF",
+		requestCut:   cut,
+	} {
+		client, armed := answersAt(srv.Client(), path, what, true)
+		scheme := s.scheme(client, oauth2code.Config{})
+		armed.Store(true)
+		ctx, cancel := endings[0].make(s.ctx)
+
+		_, err := scheme.Begin(ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
+		cancel()
+
+		s.Require().ErrorIs(err, oauth2code.ErrRegistration, what.String())
+		s.Contains(err.Error(), path+"?tok="+query, what.String())
+		s.Equal(logged, core.LoggedError(err), what.String())
+	}
+}
+
+// The log line of a discovery whose answer is unreadable as the deadline fires names the
+// deadline and the read error.
+func (s *OAuth2CodeSuite) TestAnUnreadableAnswerAsTheDeadlineFiresAtDiscoveryLogsTheDeadlineAndTheReadError() {
+	err := s.beginWithADeadline(resourceAtThePath, unreadableOK, true)
+
+	s.Equal(unreadableAsTheDeadlineFires, core.LoggedError(err))
+}
+
+// The log line of a code exchange whose answer is unreadable as the deadline fires names the
+// deadline and the read error.
+func (s *OAuth2CodeSuite) TestAnUnreadableTokenAnswerAsTheDeadlineFiresLogsTheDeadlineAndTheReadError() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	client, armed := answersAt(srv.Client(), fakeprovider.PathToken, unreadableOK, true)
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, scheme, resolved)
+	armed.Store(true)
+	ctx, cancel := endings[0].make(s.ctx)
+	defer cancel()
+
+	_, _, err := scheme.Complete(ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+
+	s.Equal(unreadableAsTheDeadlineFires, core.LoggedError(err))
+	s.ErrorIs(err, io.ErrUnexpectedEOF, "the error still holds the read error")
 }
 
 // A registration answer that fails with its context live is the provider's fault, as before.

@@ -997,7 +997,10 @@ func (s *OAuth2CodeSuite) beginAt(ctx context.Context, path string, what answer,
 	_, err := s.scheme(client, oauth2code.Config{Clients: operatorClient}).Begin(ctx,
 		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+deadlineSegment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().Error(err)
-	s.Contains(err.Error(), srv.URL+path+":", "the request for path failed")
+	if what != unreadableOK {
+		// A body that fails to read gives an error without the URL.
+		s.Contains(err.Error(), srv.URL+path+":", "the request for path failed")
+	}
 	s.NotContains(core.LoggedError(err), deadlineSegment)
 	return err
 }

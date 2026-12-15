@@ -317,20 +317,33 @@ func (e *hostsLogged) Unwrap() error { return e.error }
 
 func (*hostsLogged) LoggedWithHostsOnly() {}
 
+// LoggedText keeps the URLs of what err logs to their hosts, since core.LoggedError reads a
+// LoggedText inside err before it looks for HostsLogged.
+func (e *hostsLogged) LoggedText() string { return core.KeepHosts(core.LoggedError(e.error)) }
+
 // ended is a discovery that the caller's context ended: err with the context's error added.
 func ended(ctx context.Context, err error) error {
 	return &hostsLogged{withCause(ctx, err)}
 }
 
-// withCause is err with the context's error added, when the context has ended and err does not
-// hold it. An answer that comes as the deadline fires (an empty 200) fails on its own, and the
-// deadline is the cause.
+// withCause adds the context's error to err when the context has ended and err does not hold
+// it. An empty 200 that arrives as the deadline fires gives an error without the deadline.
 func withCause(ctx context.Context, err error) error {
 	if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
-		return fmt.Errorf("%w: %w", ctx.Err(), err)
+		return &cutAnswer{cause: ctx.Err(), err: err}
 	}
 	return err
 }
+
+// cutAnswer is an answer that failed because cause cut its request. The log line names cause
+// too, since a readError alone would log only its read error.
+type cutAnswer struct{ cause, err error }
+
+func (e *cutAnswer) Error() string { return e.cause.Error() + ": " + e.err.Error() }
+
+func (e *cutAnswer) LoggedText() string { return e.cause.Error() + ": " + core.LoggedError(e.err) }
+
+func (e *cutAnswer) Unwrap() []error { return []error{e.cause, e.err} }
 
 // sentValue is a resource or issuer a server's metadata named, as a discovery error repeats
 // it: its scheme and host cut to quote.Limit, or "<not an absolute URL>". The server writes
