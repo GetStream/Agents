@@ -128,10 +128,8 @@ func (s *CarrierSuite) TestAnOutcomeDecidedAtTheEndCameFromTheEnd() {
 		"a join after the end")
 }
 
-// SeriesSuite is the series a router holds for a vendor: none before it hears of a call of that
-// vendor, then every series of the vendor at 0, so the first count moves a series from 0 to 1 and
-// increase() and rate() read it. Each test names a vendor of its own, so it reads only the series
-// it made.
+// SeriesSuite checks the series of one vendor: none before its first call, all at 0 after it.
+// Each test uses its own vendor, so it reads only series it made.
 type SeriesSuite struct {
 	suite.Suite
 	vendor string
@@ -242,9 +240,7 @@ func (s *SeriesSuite) TestAKeeperThatHeardOfNoCallMakesNoSeries() {
 }
 
 // TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors catches a seed that
-// leaves out a series, or that seeds every vendor the keeper names. The 80 series are what
-// AGENTS.md counts for one vendor: 13 outcomes, 50 SIP codes, 3 short-call series and 14 for the
-// post-dial histogram (11 buckets, +Inf, _sum and _count).
+// misses a series or seeds a vendor with no call. One vendor has 80 series (see AGENTS.md).
 func (s *SeriesSuite) TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAndNoOtherVendors() {
 	s.keeper.Seed(s.vendor)
 
@@ -329,9 +325,8 @@ func (s *SeriesSuite) TestAVendorTheKeeperDoesNotNameIsCountedAsOtherAndMakesNoS
 	s.Equal(before+1, s.series(otherVendor)["router_phone_call_outcomes_total outbound failed"])
 }
 
-// TestACallOfAVendorTheKeeperDoesNotNameSeedsOther catches the other vendor left out of the seed.
-// Other tests in the process may have made other's series already, so this one can only check
-// that each is there.
+// TestACallOfAVendorTheKeeperDoesNotNameSeedsOther catches a seed that leaves out `other`. An
+// earlier test may have made other's series, so this test only checks that each one exists.
 func (s *SeriesSuite) TestACallOfAVendorTheKeeperDoesNotNameSeedsOther() {
 	s.keeper.Seed("raw-" + rand.Text())
 
@@ -339,6 +334,26 @@ func (s *SeriesSuite) TestACallOfAVendorTheKeeperDoesNotNameSeedsOther() {
 	for series := range zeroSet() {
 		s.Contains(got, series)
 	}
+}
+
+// TestCallsOfManyUnnamedVendorsKeepOneSeedEntry catches a seed keyed by the raw vendor string:
+// a caller with many vendor names would grow the keeper's seeds with each one, though the series
+// stay under `other`.
+func (s *SeriesSuite) TestCallsOfManyUnnamedVendorsKeepOneSeedEntry() {
+	for range 20 {
+		raw := "raw-" + rand.Text()
+		s.keeper.Seed(raw)
+		s.keeper.count(context.Background(), Key{}, raw, inbound, Failed, nil, time.Now())
+		s.keeper.countTransfer(Leg{Vendor: raw}, time.Now())
+		s.keeper.countReport(Call{Vendor: raw}, Report{Ringing: true, Word: "ringing"}, time.Now())
+	}
+
+	var keys []any
+	s.keeper.seeds.Range(func(key, _ any) bool {
+		keys = append(keys, key)
+		return true
+	})
+	s.Equal([]any{otherVendor}, keys)
 }
 
 // TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSeries catches a seed that is not safe
