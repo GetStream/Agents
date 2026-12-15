@@ -26,7 +26,8 @@ A vendor has 13 outcome series: 8 outbound, 3 inbound and 2 transfer. The vendor
 
 A keeper that names vendors (the phone service's) makes every outcome and short-call series at start, at 0, for each
 vendor it names and for `other`. That is 13 outcome series and 3 short-call series for each of 13 labels: 208 series.
-The alerts read these two metrics, and a call can be counted in the request that first hears of it. A refused or failed
+An alert reads the outcomes, and the dashboards read both metrics. A call can be counted in the request that first
+hears of it. A refused or failed
 dial is placed and counted in one request (`phone.Service.call`). A leg that Stream's join and leave events reach before
 the router's own `arrived` or `Transfer` call is opened and counted in one request (`phone.Service.OpenLeg`). So a seed
 made with the call could come too late for a scrape. A keeper that names no vendor (the session manager's, which only
@@ -150,7 +151,8 @@ value has none counted for it; nothing is guessed.
 `direction` is `outbound` for `router_phone_call_sip_responses_total` and `router_phone_post_dial_delay_seconds`:
 the router sees no carrier response for an inbound call. A vendor has 50 SIP code series. It has 14 post-dial delay
 series: 11 buckets, +Inf, sum and count. It has 3 short-call series, one for each direction (outbound, inbound,
-transfer). `seedAtStart` sets the short-call series to 0 at start. `seed` sets the SIP code and post-dial delay series to 0 at a vendor's first call.
+transfer). `seedAtStart` sets the short-call series to 0 at start. `seed` sets the SIP code and post-dial delay series
+to 0 at a vendor's first call.
 
 | Vendor | SIP code | Post-dial delay | Source |
 | --- | --- | --- | --- |
