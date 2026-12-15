@@ -322,7 +322,7 @@ func (s *Server) RouteDeps() *routes.Deps {
 		NameOperation: nameHumaOperation,
 		Sessions:      s.sessionDeps(),
 		Simulations:   s.simulationDeps(),
-		UsageReport:   usagereport.NewDeps(s.deps(), s.policies),
+		UsageReport:   usagereport.NewDeps(s.deps(), s.policies, s.usageReportTimeout),
 		Health:        s.healthController(),
 		CreateGuest:   s.createGuestController(),
 

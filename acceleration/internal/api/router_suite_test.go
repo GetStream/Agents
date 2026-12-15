@@ -304,6 +304,9 @@ type RouterSuite struct {
 	// usage, as cmd/router's writer does.
 	shipping bool
 	usage    *usagetest.Service
+	// usageReportTimeout is how long the usage report waits for the usage service. A suite sets
+	// it before SetupSuite runs; zero keeps the router's own.
+	usageReportTimeout time.Duration
 	// limited reads every organization's money from that usage service, started with its
 	// management API before the policies, through usageFront, which a test can take down; and
 	// lets the rows the service acks go from what the policies hold. It ships, too.
@@ -1005,6 +1008,9 @@ func (s *RouterSuite) SetupSuite() {
 		OperatorProviderApps:  s.operatorApps,
 		PrivateModelEndpoints: s.privateModels,
 	})
+	if s.usageReportTimeout > 0 {
+		server.usageReportTimeout = s.usageReportTimeout
+	}
 	listener.Config.Handler = server.Handler()
 	listener.Start()
 	s.server = listener

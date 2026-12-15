@@ -3,6 +3,7 @@ package controller
 
 import (
 	"log/slog"
+	"time"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 )
@@ -13,5 +14,6 @@ import (
 // before a controller runs.
 type Deps interface {
 	Policies() *policy.Enforcer
+	ReportTimeout() time.Duration
 	Logger() *slog.Logger
 }

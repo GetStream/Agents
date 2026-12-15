@@ -99,10 +99,6 @@ func (e *Enforcer) Usage(ctx context.Context, organizationID string, query usage
 	return page, err == nil, err
 }
 
-// reportTimeout bounds one page of a report. It is longer than readTimeout because one page
-// sums up to 31 days of the events of every organization.
-const reportTimeout = 30 * time.Second
-
 // ReadsUsage says whether the enforcer reads a usage service. It is false with no enforcer.
 func (e *Enforcer) ReadsUsage() bool {
 	return e != nil && e.settings.Usage != nil
@@ -111,9 +107,7 @@ func (e *Enforcer) ReadsUsage() bool {
 // UsageDays reads one page of every organization's usage per UTC day from the usage service.
 // Call it only when ReadsUsage is true.
 func (e *Enforcer) UsageDays(ctx context.Context, query usage.DayQuery, tier string) (usage.UsageDayPage, error) {
-	read, cancel := context.WithTimeout(ctx, reportTimeout)
-	defer cancel()
-	return e.settings.Usage.UsageDays(read, query, tier)
+	return e.settings.Usage.UsageDays(ctx, query, tier)
 }
 
 // Teams is what the organization's teams spent in their current windows as the usage service

@@ -11,11 +11,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
@@ -200,6 +202,7 @@ func (s *OpsUsageSuite) TestAPageHoldsFiveHundredItemsUnlessALimitIsSet() {
 	s.True(page.HasMore)
 	status, payload := s.staff.call(http.MethodGet, usagePath(day, day, "&limit=501"), nil)
 	s.Equal(http.StatusBadRequest, status, string(payload))
+	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, "&limit=500"), nil, nil), "the largest limit")
 }
 
 func (s *OpsUsageSuite) usageEvent(organization string, day time.Time, app string) usage.Event {
@@ -217,6 +220,21 @@ func (s *OpsUsageSuite) TestTheRangeHasAtMost31DaysFromYear1() {
 	s.refused(usagePath(from, from.AddDate(0, 0, 31), ""), "the range between from and to must have 31 days or fewer")
 	s.refused(usagePath(from, from.AddDate(0, 0, -1), ""), "to must not be before from")
 	s.refused("/v1/manage/usage?from=0000-01-01&to=0000-01-02", "from must be 0001-01-01 or later")
+	s.refused("/v1/manage/usage?from=0000-12-31&to=0001-01-01", "from must be 0001-01-01 or later")
+	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, "/v1/manage/usage?from=0001-01-01&to=0001-01-01", nil, nil), "the first day Postgres has")
+}
+
+// Defect: a day written without its leading zeros accepted as a day, so the cursor and the usage
+// service read another text than the caller sent.
+func (s *OpsUsageSuite) TestADayIsWrittenAsYYYYMMDD() {
+	for _, path := range []string{
+		"/v1/manage/usage?from=2026-1-5&to=2026-01-05",
+		"/v1/manage/usage?from=2026-01-05&to=2026-1-5",
+	} {
+		status, payload := s.staff.call(http.MethodGet, path, nil)
+		s.Equal(http.StatusBadRequest, status, path)
+		s.Contains(string(payload), `"code":"validation_failed"`, path)
+	}
 }
 
 // errorOf is the error object of payload. The answer holds nothing else but its duration.
@@ -287,17 +305,46 @@ func (s *OpsUsageSuite) TestAUsageServiceThatDoesNotGiveTheReportIsA503WithAFixe
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, ""), nil, nil), "once the service answers again")
 }
 
-// unavailable asserts that a read with query now is the fixed 503, and that the router logged why.
+// unavailable asserts that a read with query now is the fixed 503, and that the router logged why
+// at error level, under the request id the caller can report.
 func (s *OpsUsageSuite) unavailable(name, query string) {
 	day := daysAgo(30, 0)
 	logged := len(s.logged.String())
+	id := s.utils.uuid()
 
-	status, payload := s.staff.call(http.MethodGet, usagePath(day, day, query), nil)
+	status, payload := s.getUsage(usagePath(day, day, query), id)
 
 	s.Equal(http.StatusServiceUnavailable, status, name)
 	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable","doc_url":""}`,
 		errorOf(s.T(), payload), name)
-	s.Contains(s.logged.String()[logged:], `msg="could not read the usage of every organization from the usage service"`, name)
+	var line string
+	for l := range strings.Lines(s.logged.String()[logged:]) {
+		if strings.Contains(l, `msg="could not read the usage of every organization from the usage service"`) {
+			line = l
+		}
+	}
+	s.Contains(line, "level=ERROR", name)
+	s.Contains(line, "request_id="+id, name)
+}
+
+// getUsage is a staff read of path sent under requestID.
+func (s *OpsUsageSuite) getUsage(path, requestID string) (int, []byte) {
+	request, err := http.NewRequestWithContext(s.T().Context(), http.MethodGet, s.server.URL+path, nil)
+	s.Require().NoError(err)
+	request.Header = s.staff.header.Clone()
+	request.Header.Set(RequestIDHeader, requestID)
+	response, err := s.server.Client().Do(request)
+	s.Require().NoError(err)
+	defer response.Body.Close()
+	payload, err := readAll(response)
+	s.Require().NoError(err)
+	return response.StatusCode, payload
+}
+
+// Defect: the report waiting longer or shorter than the 30 seconds the router allows one page.
+func (s *OpsUsageSuite) TestARouterWaitsThirtySecondsForAPage() {
+	s.Equal(30*time.Second, usagereport.DefaultReportTimeout)
+	s.Equal(usagereport.DefaultReportTimeout, s.router.usageReportTimeout)
 }
 
 // Defect: a caller that hangs up logged as a failure of the usage service, at error level.
@@ -358,4 +405,50 @@ func (s *OpsActivitySuite) TestTheUsageOfADeploymentWithNoUsageServiceIsNotConfi
 	s.Equal(http.StatusBadRequest, status)
 	s.JSONEq(`{"message":"this deployment cannot read usage","type":"invalid_request","code":"not_configured","doc_url":"","context":{"feature":"usage"}}`,
 		errorOf(s.T(), payload))
+}
+
+// OpsUsageStalledSuite is OpsUsageSuite with a report that waits 200 ms for the usage service.
+type OpsUsageStalledSuite struct {
+	opsActivityReader
+	logged *lockedLog
+}
+
+func TestOpsUsageStalledSuite(t *testing.T) {
+	runSuite(t, new(OpsUsageStalledSuite))
+}
+
+func (s *OpsUsageStalledSuite) SetupSuite() {
+	s.limited = true
+	s.usageReportTimeout = 200 * time.Millisecond
+	s.logged = &lockedLog{}
+	s.logs = s.logged
+	s.opsActivityReader.SetupSuite()
+}
+
+// Defect: a usage service that never answers holding the report open for good, or answered with
+// anything but the fixed 503 and an error line.
+func (s *OpsUsageStalledSuite) TestAUsageServiceThatNeverAnswersIsA503AfterTheTimeout() {
+	stall := make(chan struct{})
+	s.usageFront.stalled.Store(&stall)
+	defer func() {
+		s.usageFront.stalled.Store(nil)
+		close(stall)
+	}()
+	day := daysAgo(30, 0)
+	ctx, cancel := context.WithTimeout(s.T().Context(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.server.URL+usagePath(day, day, ""), nil)
+	s.Require().NoError(err)
+	request.Header = s.staff.header.Clone()
+
+	response, err := s.server.Client().Do(request)
+
+	s.Require().NoError(err, "the report did not give up on the usage service")
+	defer response.Body.Close()
+	payload, err := readAll(response)
+	s.Require().NoError(err)
+	s.Equal(http.StatusServiceUnavailable, response.StatusCode, string(payload))
+	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable","doc_url":""}`,
+		errorOf(s.T(), payload))
+	s.Contains(s.logged.String(), "could not read the usage of every organization")
 }

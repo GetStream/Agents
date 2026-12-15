@@ -10,6 +10,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/apierr"
 	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/endpoint"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/reqctx"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
@@ -56,7 +57,10 @@ func (c ListUsageByDay) Handle(ctx context.Context, in *payload.ListUsageByDayIn
 		return nil, errUsageFirstYear
 	}
 	query := usage.DayQuery{From: in.From, To: in.To, Limit: cmp.Or(in.Limit, usage.MaxReportPage), Cursor: in.Cursor}
-	read, err := c.Deps.Policies().UsageDays(ctx, query, in.OrganizationTier.Value)
+	// failure reads ctx, not the page's deadline: only a caller that left is not a failure.
+	page, cancel := context.WithTimeout(ctx, c.Deps.ReportTimeout())
+	defer cancel()
+	read, err := c.Deps.Policies().UsageDays(page, query, in.OrganizationTier.Value)
 	if err != nil {
 		return nil, c.failure(ctx, err, in.Cursor != "")
 	}
@@ -85,6 +89,7 @@ func (c ListUsageByDay) failure(ctx context.Context, err error, cursor bool) err
 	if refused, ok := errors.AsType[*usage.StatusError](err); ok && refused.Status == http.StatusBadRequest && cursor {
 		return errUsageCursor
 	}
-	c.Deps.Logger().Error("could not read the usage of every organization from the usage service", "error", err)
+	c.Deps.Logger().ErrorContext(ctx, "could not read the usage of every organization from the usage service",
+		"request_id", reqctx.RequestIDFrom(ctx), "error", err)
 	return apierr.ErrUsageUnavailable
 }
