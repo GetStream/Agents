@@ -182,16 +182,16 @@ func TestAnyOtherStoreFailureIsTheRoutersOwnAndSaysNothingOfIt(t *testing.T) {
 // A scheduling refusal is answered with the scheduling package's own code (scheduleFailure),
 // so ErrorDetail's code list has to name each one a client may branch on.
 func TestEveryScheduleCodeIsNamedInTheErrorCodeList(t *testing.T) {
-	var listed []string
+	var listedCodes []string
 	for _, entry := range errcode.Entries {
-		listed = append(listed, entry.Code)
+		listedCodes = append(listedCodes, entry.Code)
 	}
 	for _, code := range []string{
 		scheduling.CodeScheduleInPast, scheduling.CodeScheduleTooFar, scheduling.CodeInvalidTimezone,
 		scheduling.CodeTimezoneUnknown, scheduling.CodeInvalidRepeat, scheduling.CodeIntervalTooShort,
 		scheduling.CodeInvalidSchedule, codeTooManyTasks,
 	} {
-		require.Contains(t, listed, code)
+		require.Contains(t, listedCodes, code)
 	}
 }
 

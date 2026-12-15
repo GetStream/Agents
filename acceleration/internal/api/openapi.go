@@ -607,26 +607,26 @@ func Spec() ([]byte, error) {
 	tidy(document)
 
 	// The docs page of the error codes uses these two lists.
-	entries := slices.Clone(errcode.Entries)
-	slices.SortFunc(entries, func(a, b errcode.Entry) int {
+	sortedEntries := slices.Clone(errcode.Entries)
+	slices.SortFunc(sortedEntries, func(a, b errcode.Entry) int {
 		// A code that no error response contains has status 0 and goes last.
 		if (a.Status == 0) != (b.Status == 0) {
 			return cmp.Compare(b.Status, a.Status)
 		}
 		return cmp.Or(cmp.Compare(a.Status, b.Status), strings.Compare(a.Code, b.Code))
 	})
-	codes := make([]any, 0, len(entries))
-	for _, entry := range entries {
-		item := map[string]any{"code": entry.Code, "description": entry.Description}
+	codes := make([]any, 0, len(sortedEntries))
+	for _, entry := range sortedEntries {
+		codeItem := map[string]any{"code": entry.Code, "description": entry.Description}
 		if entry.Status != 0 {
-			item["status"] = entry.Status
+			codeItem["status"] = entry.Status
 		}
-		codes = append(codes, item)
+		codes = append(codes, codeItem)
 	}
 	document["x-error-codes"] = codes
-	types := make([]any, 0, len(apierr.Types()))
-	for _, known := range apierr.Types() {
-		types = append(types, map[string]any{"type": string(known.Type), "status": known.Status, "code": known.Code})
+	types := make([]any, 0, len(apierr.ErrorTypeEntries()))
+	for _, entry := range apierr.ErrorTypeEntries() {
+		types = append(types, map[string]any{"type": string(entry.Type), "status": entry.Status, "code": entry.Code})
 	}
 	document["x-error-types"] = types
 

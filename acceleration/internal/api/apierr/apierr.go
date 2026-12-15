@@ -62,18 +62,18 @@ var errorTypes = []struct {
 	{ErrorTypeTimeout, http.StatusGatewayTimeout, errcode.Timeout},
 }
 
-// TypeStatus is one type of failure, with its HTTP status and its default code.
-type TypeStatus struct {
+// ErrorTypeEntry is one type of failure, with its HTTP status and its default code.
+type ErrorTypeEntry struct {
 	Type   ErrorType
 	Status int
 	Code   string
 }
 
-// Types are the types of failure in the order the spec lists them.
-func Types() []TypeStatus {
-	types := make([]TypeStatus, 0, len(errorTypes))
-	for _, known := range errorTypes {
-		types = append(types, TypeStatus{Type: known.errorType, Status: known.status, Code: known.code})
+// ErrorTypeEntries are the types of failure in the order the spec lists them.
+func ErrorTypeEntries() []ErrorTypeEntry {
+	types := make([]ErrorTypeEntry, 0, len(errorTypes))
+	for _, entry := range errorTypes {
+		types = append(types, ErrorTypeEntry{Type: entry.errorType, Status: entry.status, Code: entry.code})
 	}
 	return types
 }
@@ -190,7 +190,7 @@ func (e APIError) MarshalJSON() ([]byte, error) {
 		Code:            e.Code,
 		DocURL:          e.DocURL(),
 		ExceptionFields: e.ExceptionFields(),
-		Context:         e.context(),
+		Context:         e.errorContext(),
 	}})
 	return bytes.TrimSuffix(encoded.Bytes(), []byte("\n")), err
 }
@@ -200,8 +200,8 @@ func (e APIError) DocURL() string {
 	return errcode.DocURL(e.Code)
 }
 
-// context is what the failure's code adds to it, nil when it adds nothing.
-func (e APIError) context() *ErrorContext {
+// errorContext is what the failure's code adds to it, nil when it adds nothing.
+func (e APIError) errorContext() *ErrorContext {
 	if e.Limit == "" && e.Feature == "" && e.Uses == nil {
 		return nil
 	}

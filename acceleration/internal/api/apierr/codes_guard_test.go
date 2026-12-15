@@ -124,28 +124,28 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 // code. An answer with another status makes the page wrong.
 func (s *APIErrSuite) TestACodeHasTheStatusOfItsEntry() {
 	// The guard takes a type from the name of its constant after ErrorType, such as InvalidRequest.
-	statusOf := map[string]int{}
+	statusByTypeName := map[string]int{}
 	for _, known := range errorTypes {
-		name := ""
+		typeName := ""
 		for part := range strings.SplitSeq(string(known.errorType), "_") {
-			name += strings.ToUpper(part[:1]) + part[1:]
+			typeName += strings.ToUpper(part[:1]) + part[1:]
 		}
-		statusOf[name] = known.status
+		statusByTypeName[typeName] = known.status
 	}
-	entries := map[string]errcode.Entry{}
+	entryByCode := map[string]errcode.Entry{}
 	for _, entry := range errcode.Entries {
-		entries[entry.Code] = entry
+		entryByCode[entry.Code] = entry
 	}
 	var found []string
 	for _, use := range s.codeUses() {
-		entry, listed := entries[use.code]
-		if !use.resolved || use.errorType == "" || !listed {
+		entry, hasEntry := entryByCode[use.code]
+		if !use.resolved || use.errorType == "" || !hasEntry {
 			continue
 		}
-		s.Require().Contains(statusOf, use.errorType)
-		if statusOf[use.errorType] != entry.Status {
+		s.Require().Contains(statusByTypeName, use.errorType)
+		if statusByTypeName[use.errorType] != entry.Status {
 			found = append(found, fmt.Sprintf("%s %s: %s has the status %d. The entry has the status %d",
-				use.position, use.code, use.errorType, statusOf[use.errorType], entry.Status))
+				use.position, use.code, use.errorType, statusByTypeName[use.errorType], entry.Status))
 		}
 	}
 	slices.Sort(found)

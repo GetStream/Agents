@@ -1,12 +1,12 @@
 package errcode
 
-// Page is the docs page that explains each code in Entries, under an anchor that has the name of the code.
-const Page = "https://getstream.io/agents/docs/api/errors/"
+// ErrorsPageURL is the docs page that explains each code in Entries, under an anchor that has the name of the code.
+const ErrorsPageURL = "https://getstream.io/agents/docs/api/errors/"
 
-// DocURL is the section of Page that explains code.
-func DocURL(code string) string { return Page + "#" + code }
+// DocURL is the section of ErrorsPageURL that explains code.
+func DocURL(code string) string { return ErrorsPageURL + "#" + code }
 
-// Entry is one code that a user of the API can get. Page explains the code. The spec lists the
+// Entry is one code that a user of the API can get. ErrorsPageURL explains the code. The spec lists the
 // entries as x-error-codes, and the docs page is made from that list.
 type Entry struct {
 	Code string
@@ -17,9 +17,9 @@ type Entry struct {
 	Description string
 }
 
-// Excluded are the codes that no user of the API gets, each with the reason. Every constant of
-// this package is in Entries or in Excluded.
-var Excluded = map[string]string{
+// ExcludedCodes are the codes that no user of the API gets, each with the reason. Every constant of
+// this package is in Entries or in ExcludedCodes.
+var ExcludedCodes = map[string]string{
 	DefaultTier:     "only the management API of the usage service answers with it",
 	CreditNotFound:  "only the management API of the usage service answers with it",
 	NotReversible:   "only the management API of the usage service answers with it",

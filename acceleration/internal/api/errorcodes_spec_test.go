@@ -8,8 +8,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// renderedList is the list under key at the root of the rendered spec.
-func renderedList(t *testing.T, key string) []map[string]any {
+// readSpecList is the list under key at the root of the rendered spec.
+func readSpecList(t *testing.T, key string) []map[string]any {
 	rendered, err := Spec()
 	require.NoError(t, err)
 	var document map[string]any
@@ -22,7 +22,7 @@ func renderedList(t *testing.T, key string) []map[string]any {
 	return list
 }
 
-func byKey(list []map[string]any, key, value string) map[string]any {
+func findByKey(list []map[string]any, key, value string) map[string]any {
 	for _, item := range list {
 		if item[key] == value {
 			return item
@@ -33,47 +33,47 @@ func byKey(list []map[string]any, key, value string) map[string]any {
 
 // The docs page gets each code and its status from the spec.
 func TestTheSpecListsTheErrorCodesWithTheirStatus(t *testing.T) {
-	codes := renderedList(t, "x-error-codes")
+	codes := readSpecList(t, "x-error-codes")
 
-	require.Equal(t, 409, byKey(codes, "code", "no_limit")["status"])
-	require.NotEmpty(t, byKey(codes, "code", "no_limit")["description"])
-	require.NotNil(t, byKey(codes, "code", "content_filtered"))
-	require.NotContains(t, byKey(codes, "code", "content_filtered"), "status", "no error response contains it")
+	require.Equal(t, 409, findByKey(codes, "code", "no_limit")["status"])
+	require.NotEmpty(t, findByKey(codes, "code", "no_limit")["description"])
+	require.NotNil(t, findByKey(codes, "code", "content_filtered"))
+	require.NotContains(t, findByKey(codes, "code", "content_filtered"), "status", "no error response contains it")
 	for _, code := range []string{"credit_not_found", "key_refused", "sku_in_use"} {
-		require.Nil(t, byKey(codes, "code", code), "%s is not an error code that a user of the API gets", code)
+		require.Nil(t, findByKey(codes, "code", code), "%s is not an error code that a user of the API gets", code)
 	}
 }
 
 func TestTheSpecListsTheErrorCodesByStatusThenStoredCodesLast(t *testing.T) {
-	codes := renderedList(t, "x-error-codes")
+	codes := readSpecList(t, "x-error-codes")
 
 	require.NotEmpty(t, codes)
-	last, stored := 0, false
+	lastStatus, seenStoredCode := 0, false
 	for _, item := range codes {
-		status, has := item["status"].(int)
-		if !has {
-			stored = true
+		status, hasStatus := item["status"].(int)
+		if !hasStatus {
+			seenStoredCode = true
 			continue
 		}
-		require.False(t, stored, "%s has a status and follows a code with status 0", item["code"])
-		require.GreaterOrEqual(t, status, last, item["code"])
-		last = status
+		require.False(t, seenStoredCode, "%s has a status and follows a code with status 0", item["code"])
+		require.GreaterOrEqual(t, status, lastStatus, item["code"])
+		lastStatus = status
 	}
-	require.True(t, stored)
+	require.True(t, seenStoredCode)
 }
 
 // The docs page gets the table of the types from the spec.
 func TestTheSpecListsEachErrorTypeWithItsStatusAndDefaultCode(t *testing.T) {
-	types := renderedList(t, "x-error-types")
+	types := readSpecList(t, "x-error-types")
 
 	require.Len(t, types, 15)
 	require.Equal(t, map[string]any{"type": "payment_required", "status": 402, "code": "payment_required"},
-		byKey(types, "type", "payment_required"))
+		findByKey(types, "type", "payment_required"))
 	require.Equal(t, map[string]any{"type": "internal", "status": 500, "code": "internal_error"},
-		byKey(types, "type", "internal"))
+		findByKey(types, "type", "internal"))
 }
 
-func TestTheCodeFieldIsOneSentenceThatLinksToTheErrorCodesPage(t *testing.T) {
+func TestTheCodeFieldIsOneSentenceWithTheErrorCodesPageLink(t *testing.T) {
 	rendered, err := Spec()
 	require.NoError(t, err)
 	var document struct {

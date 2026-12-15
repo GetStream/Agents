@@ -13,8 +13,8 @@ import (
 
 type ErrcodeSuite struct {
 	suite.Suite
-	// declared contains the value of each string constant of errcode.go.
-	declared map[string]bool
+	// declaredCodes contains the value of each string constant of errcode.go.
+	declaredCodes map[string]bool
 }
 
 func TestErrcodeSuite(t *testing.T) {
@@ -24,13 +24,13 @@ func TestErrcodeSuite(t *testing.T) {
 func (s *ErrcodeSuite) SetupSuite() {
 	file, err := parser.ParseFile(token.NewFileSet(), "errcode.go", nil, 0)
 	s.Require().NoError(err)
-	s.declared = map[string]bool{}
+	s.declaredCodes = map[string]bool{}
 	ast.Inspect(file, func(node ast.Node) bool {
 		literal, ok := node.(*ast.BasicLit)
 		if ok && literal.Kind == token.STRING {
 			value, err := strconv.Unquote(literal.Value)
 			s.Require().NoError(err)
-			s.declared[value] = true
+			s.declaredCodes[value] = true
 		}
 		return true
 	})
@@ -38,33 +38,33 @@ func (s *ErrcodeSuite) SetupSuite() {
 
 // A code that has no entry and no reason to be excluded is not on the error codes page.
 func (s *ErrcodeSuite) TestEveryCodeHasAnEntryOrIsExcluded() {
-	known := map[string]bool{}
+	listedCodes := map[string]bool{}
 	for _, entry := range Entries {
-		known[entry.Code] = true
-		s.True(s.declared[entry.Code], "%s has an entry but is not a constant of errcode.go", entry.Code)
+		listedCodes[entry.Code] = true
+		s.True(s.declaredCodes[entry.Code], "%s has an entry but is not a constant of errcode.go", entry.Code)
 	}
-	for code := range Excluded {
-		known[code] = true
-		s.True(s.declared[code], "%s is excluded but is not a constant of errcode.go", code)
+	for code := range ExcludedCodes {
+		listedCodes[code] = true
+		s.True(s.declaredCodes[code], "%s is excluded but is not a constant of errcode.go", code)
 	}
-	for code := range s.declared {
-		s.True(known[code], "%s has no entry in Entries and no reason in Excluded", code)
+	for code := range s.declaredCodes {
+		s.True(listedCodes[code], "%s has no entry in Entries and no reason in ExcludedCodes", code)
 	}
 }
 
 func (s *ErrcodeSuite) TestNoCodeIsBothListedAndExcluded() {
 	for _, entry := range Entries {
-		_, excluded := Excluded[entry.Code]
+		_, excluded := ExcludedCodes[entry.Code]
 		s.False(excluded, "%s has an entry and is excluded", entry.Code)
 	}
 }
 
 // With two entries for one code, the page has two sections with the same anchor.
 func (s *ErrcodeSuite) TestEachCodeHasOneEntry() {
-	seen := map[string]bool{}
+	seenCodes := map[string]bool{}
 	for _, entry := range Entries {
-		s.False(seen[entry.Code], "%s has more than one entry", entry.Code)
-		seen[entry.Code] = true
+		s.False(seenCodes[entry.Code], "%s has more than one entry", entry.Code)
+		seenCodes[entry.Code] = true
 	}
 }
 
