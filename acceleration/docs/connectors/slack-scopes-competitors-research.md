@@ -235,6 +235,6 @@ Code (this repo at `cfb800084`, except [C1] at `4b419b4e2`; paths under `acceler
 | [C1] | `internal/connectors/providers/slack.yaml:39`, `:59`, `:68-97` | `authorize: https://slack.com/oauth/v2_user/authorize`; `registration: [operator, customer]`; 29 user scopes in `scopes.list` |
 | [C2] | `internal/connectors/schemes/oauth2code/scheme.go:295-297` | `query.Set("scope", strings.Join(scopes, separator(m)))` over the whole `m.Scopes.List` |
 | [C3] | `internal/connectors/providers/github.yaml:110` | `registration: [operator, customer]` |
-| [C4] | `internal/connectors/providers/slack_bot.yaml:31`, `:43`, `:49`, `:60` | `api_base`, `registration: [operator, customer, managed]`, `list: [chat:write, channels:history, im:history]`; no `tool_sources` block in revision 7, and one with `post_message_as_bot` in revision 8 (`tool_sources`, line 80) |
+| [C4] | `internal/connectors/providers/slack_bot.yaml:31`, `:43`, `:49`, `:60` | `api_base`, `registration: [operator, customer, managed]`, `list: [chat:write, channels:history, im:history]`; no `tool_sources` block. Revision 7 (at `91d234f6e`) has none either; revision 8 adds one with `post_message_as_bot` |
 | [C5] | `internal/connectors/core/manifest.go:373-379`, `:404-414`; `internal/connectors/providers/metabase.yaml:92` | `NeedsScopes`; `UnaskedScopes` leaves out a tool whose scopes `scopes.list` lacks; a manifest that uses `needs_scopes` |
 | [C6] | `internal/connectors/schemes/oauth2code/exchange.go:209-220` | `scopes()` keeps the scopes in the token response, else the requested ones |

@@ -75,8 +75,8 @@ capture:
   - name: bot_user_id
     from: token_response
     path: $.bot_user_id
-# A binding gets a tool only when it names it, so a line that binds slack_bot with no tools
-# still gets none.
+# A binding gets a tool only when its tools name it or one of its tool_patterns matches it, so
+# a line that binds slack_bot with neither still gets none.
 tool_sources:
   - kind: http
     endpoint: api_base

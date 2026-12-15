@@ -139,8 +139,8 @@ func (s *SlackBotPostSuite) TestAToolWithoutAcceptedValuesLeavesA2xxUnread() {
 	s.Empty(s.resolver.invalidated)
 }
 
-// A binding gets a tool only when it names it, so a slack_bot binding with no tools gets none, as
-// before revision 8.
+// The source opens a tool only when a grant names it, so a slack_bot binding with no grants gets
+// none, as before revision 8.
 func (s *SlackBotPostSuite) TestABindingThatNamesNoToolGetsNone() {
 	source, binding := httpsource.New(), s.binding()
 
