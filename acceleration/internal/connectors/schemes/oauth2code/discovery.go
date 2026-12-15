@@ -233,7 +233,7 @@ func (s *Scheme) protectedResource(ctx context.Context, endpoint string) (protec
 		found, err := s.getJSON(ctx, c.url, &metadata)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return protectedResourceMetadata{}, &hostsLogged{err}
+			return protectedResourceMetadata{}, ended(ctx, err)
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -290,7 +290,7 @@ func (s *Scheme) authorizationServer(ctx context.Context, issuer string) (author
 		found, err := s.getJSON(ctx, candidate, &metadata)
 		switch {
 		case err != nil && ctx.Err() != nil:
-			return authorizationServerMetadata{}, &hostsLogged{err}
+			return authorizationServerMetadata{}, ended(ctx, err)
 		case err != nil:
 			failures = append(failures, err)
 		case !found:
@@ -316,6 +316,16 @@ type hostsLogged struct{ error }
 func (e *hostsLogged) Unwrap() error { return e.error }
 
 func (*hostsLogged) LoggedWithHostsOnly() {}
+
+// ended is the error of a discovery that the caller's context ended. The context's error is
+// added when err does not hold it, because net/http can still hand over an answer that came
+// while the deadline fired, and that answer, such as an empty 200, fails on its own.
+func ended(ctx context.Context, err error) error {
+	if !errors.Is(err, ctx.Err()) {
+		err = fmt.Errorf("%w: %w", ctx.Err(), err)
+	}
+	return &hostsLogged{err}
+}
 
 // sentValue is a resource or issuer a server's metadata named, as a discovery error repeats
 // it: its scheme and host cut to quote.Limit, or "<not an absolute URL>". The server writes
