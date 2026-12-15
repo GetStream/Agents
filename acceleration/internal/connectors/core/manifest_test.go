@@ -1197,6 +1197,16 @@ func (s *ManifestSuite) TestASchemeEndpointIsCheckedAsAnEndpointIs() {
 	}
 }
 
+// A scheme's endpoints may name a captured value as endpoints may, under the same rule.
+func (s *ManifestSuite) TestASchemeEndpointMayNameACapturedValueUnderTheRuleOfEndpoints() {
+	set := "scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n    api_base: \"{metadata.instance_url}\"\n" +
+		"capture:\n  - name: instance_url\n    from: token_response\n    path: $.instance_url\n"
+	_, err := ParseManifest(schemeEndpoints(set + "    host_suffixes: [.example.com]\n"))
+	s.NoError(err)
+	_, err = ParseManifest(schemeEndpoints(set))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_client_credentials.api_base: {metadata.instance_url} is the whole origin, so capture "instance_url" needs host_suffixes`)
+}
+
 // A connection of the scheme reads its tools at the source's endpoint, so the scheme's set must
 // have that role too.
 func (s *ManifestSuite) TestASourceEndpointMissingFromASchemesEndpointsIsRefused() {

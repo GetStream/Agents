@@ -984,15 +984,7 @@ func (m Manifest) problems() error {
 		}
 	}
 
-	for _, role := range slices.Sorted(maps.Keys(m.Endpoints)) {
-		field := "endpoints." + role
-		if !identifier.MatchString(role) {
-			fail(field, "%q is not a lowercase identifier", role)
-		}
-		if err := m.checkTemplate(m.Endpoints[role], inputs, captures, nil); err != nil {
-			fail(field, "%v", err)
-		}
-	}
+	m.checkEndpointSet(fail, "endpoints", m.Endpoints, inputs, captures)
 	// Resolve refuses a connection of the scheme without an optional input its endpoints name, so
 	// here every input counts as given.
 	given := maps.Clone(inputs)
@@ -1005,15 +997,7 @@ func (m Manifest) problems() error {
 		if !slices.Contains(m.Schemes, scheme) {
 			fail(field, "%q is not in schemes", scheme)
 		}
-		for _, role := range slices.Sorted(maps.Keys(m.SchemeEndpoints[scheme])) {
-			field := field + "." + role
-			if !identifier.MatchString(role) {
-				fail(field, "%q is not a lowercase identifier", role)
-			}
-			if err := m.checkTemplate(m.SchemeEndpoints[scheme][role], given, captures, nil); err != nil {
-				fail(field, "%v", err)
-			}
-		}
+		m.checkEndpointSet(fail, field, m.SchemeEndpoints[scheme], given, captures)
 	}
 
 	if len(m.Schemes) == 0 {
@@ -1174,6 +1158,20 @@ func (m Manifest) problems() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// checkEndpointSet is the rules for a set of endpoints: each role is a lowercase identifier and
+// each template follows checkTemplate. field is the set's name in a problem.
+func (m Manifest) checkEndpointSet(fail func(field, format string, args ...any), field string, templates map[string]string, inputs map[string]Input, captures map[string]CaptureRule) {
+	for _, role := range slices.Sorted(maps.Keys(templates)) {
+		field := field + "." + role
+		if !identifier.MatchString(role) {
+			fail(field, "%q is not a lowercase identifier", role)
+		}
+		if err := m.checkTemplate(templates[role], inputs, captures, nil); err != nil {
+			fail(field, "%v", err)
+		}
+	}
 }
 
 // Resolve is the manifest for one connection: the scheme it uses, its inputs with defaults
