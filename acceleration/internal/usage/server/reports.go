@@ -19,7 +19,7 @@ const codeValidationFailed = errcode.ValidationFailed
 // reportNote ends the description of every report.
 const reportNote = " Only the router reads it, with the ingest token."
 
-var errReportCursor = invalidRequest("the cursor comes from another report or from other from, to or organization_tier values: repeat the request that returned it, or leave cursor out to start again")
+var errReportCursor = invalidRequest("the cursor was made for another report or for other query values: send the same values as the request that returned the cursor, or leave cursor out to start again")
 
 // registerReports declares the reports of every organization's totals per UTC day.
 func (s *Server) registerReports(api huma.API) {

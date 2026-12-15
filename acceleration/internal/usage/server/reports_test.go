@@ -171,7 +171,7 @@ func (s *ServerSuite) TestTheUsageReportPagesWithItsCursor() {
 
 // errReportCursorAnswer is the 400 for a cursor that does not belong to the read.
 var errReportCursorAnswer = failure{Status: http.StatusBadRequest, Code: "invalid_request",
-	Detail: "the cursor comes from another report or from other from, to or organization_tier values: repeat the request that returned it, or leave cursor out to start again"}
+	Detail: "the cursor was made for another report or for other query values: send the same values as the request that returned the cursor, or leave cursor out to start again"}
 
 func (s *ServerSuite) TestACursorOfAnotherReadIsRefused() {
 	for _, app := range []string{"a1", "a2"} {
