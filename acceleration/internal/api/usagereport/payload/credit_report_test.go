@@ -40,6 +40,7 @@ func (s *CreditKindSuite) TestTheKindEnumIsTheKindsOfTheUsageService() {
 
 	s.ElementsMatch(want, enumOf(s.T(), CreditDay{}), "the report's enum")
 	s.ElementsMatch(want, enumOf(s.T(), usage.CreditDay{}), "the usage service's own report")
+	s.ElementsMatch(want, enumOf(s.T(), usage.CreditEntry{}), "the usage service's entry")
 	for _, kind := range kinds {
 		s.True(kind.AmountProblem(1) == "" || kind.AmountProblem(-1) == "", string(kind)+" is a kind the usage service takes")
 	}
