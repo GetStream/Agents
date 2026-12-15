@@ -90,7 +90,12 @@ func (s *ServerSuite) TestTheUsageReportSumsEachDayWithoutUsersOrCalls() {
 	verified := func(e *usage.Event) {
 		e.OrganizationTier, e.AppID, e.Model, e.UserID, e.CallID = usage.TierVerified, "a1", "m1", user, call
 	}
-	s.spendAt(s.organization, reportDay, verified)
+	s.spendAt(s.organization, reportDay, verified, func(e *usage.Event) {
+		e.Quantities = map[string]int64{
+			"input_tokens": 100, "cached_input_tokens": 40, "cache_write_input_tokens": 15, "cache_write_1h_input_tokens": 5,
+			"output_tokens": 20, "audio_ms": 250, "characters": 18,
+		}
+	})
 	s.spendAt(s.organization, reportDay.Add(11*time.Hour+59*time.Minute), verified, func(e *usage.Event) {
 		e.Billable, e.CostMicros, e.BaseCostMicros = false, 500, 300
 	})
@@ -102,13 +107,16 @@ func (s *ServerSuite) TestTheUsageReportSumsEachDayWithoutUsersOrCalls() {
 	page, answer := s.usageDays("from=2026-11-02&to=2026-11-03")
 
 	row := usage.UsageDay{
-		Day: "2026-11-02", OrganizationID: s.organization, AppID: "a1", Provider: "openai", Model: "m1",
-		OrganizationTier: usage.TierVerified, ChargedMicros: 1000, VendorCostMicros: 1100, InputTokens: 200, OutputTokens: 40, Requests: 2,
+		Day: "2026-11-02", OrganizationID: s.organization, AppID: "a1", Meter: "llm", Provider: "openai", Model: "m1",
+		OrganizationTier: usage.TierVerified, ChargedMicros: 1000, VendorCostMicros: 1100,
+		InputTokens: 200, CachedInputTokens: 40, CacheWriteInputTokens: 20, OutputTokens: 40, AudioMs: 250, Characters: 18, Requests: 2,
 	}
-	next := row
-	next.Day, next.ChargedMicros, next.VendorCostMicros, next.InputTokens, next.OutputTokens, next.Requests = "2026-11-03", 1000, 800, 100, 20, 1
+	next := usage.UsageDay{
+		Day: "2026-11-03", OrganizationID: s.organization, AppID: "a1", Meter: "llm", Provider: "openai", Model: "m1",
+		OrganizationTier: usage.TierVerified, ChargedMicros: 1000, VendorCostMicros: 800, InputTokens: 100, OutputTokens: 20, Requests: 1,
+	}
 	s.Equal(usage.UsageDayPage{Items: []usage.UsageDay{row, {
-		Day: "2026-11-02", OrganizationID: other, AppID: "app", Provider: "openai", Model: "gpt-test", BYOK: true,
+		Day: "2026-11-02", OrganizationID: other, AppID: "app", Meter: "llm", Provider: "openai", Model: "gpt-test", BYOK: true,
 		OrganizationTier: usage.TierNotVerified, ChargedMicros: 1000, VendorCostMicros: 800, InputTokens: 100, OutputTokens: 20, Requests: 1,
 	}, next}}, page)
 	var raw struct {
@@ -122,8 +130,8 @@ func (s *ServerSuite) TestTheUsageReportSumsEachDayWithoutUsersOrCalls() {
 		}
 		slices.Sort(keys)
 		s.Equal([]string{
-			"app_id", "byok", "charged_micros", "day", "input_tokens", "model", "organization_id", "organization_tier",
-			"output_tokens", "provider", "requests", "vendor_cost_micros",
+			"app_id", "audio_ms", "byok", "cache_write_input_tokens", "cached_input_tokens", "characters", "charged_micros", "day",
+			"input_tokens", "meter", "model", "organization_id", "organization_tier", "output_tokens", "provider", "requests", "vendor_cost_micros",
 		}, keys)
 	}
 	s.NotContains(string(answer), user)

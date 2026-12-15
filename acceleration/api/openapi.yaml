@@ -12816,9 +12816,25 @@ components:
         app_id:
           description: The ID of the app.
           type: string
+        audio_ms:
+          description: The audio processed or produced, in milliseconds.
+          format: int64
+          type: integer
         byok:
           description: If true, the work ran on the organization's own provider key.
           type: boolean
+        cache_write_input_tokens:
+          description: The input tokens written to the provider's cache.
+          format: int64
+          type: integer
+        cached_input_tokens:
+          description: The input tokens read from the provider's cache.
+          format: int64
+          type: integer
+        characters:
+          description: The characters processed, such as text sent to a voice model.
+          format: int64
+          type: integer
         charged_micros:
           description: What the organization was charged for the billable work, in micros of a US dollar.
           format: int64
@@ -12831,6 +12847,9 @@ components:
           description: The input tokens, without cached input tokens and tokens written to the cache.
           format: int64
           type: integer
+        meter:
+          description: The kind of work, such as llm, stt, tts, sts or phone.
+          type: string
         model:
           description: The model that did the work. It is empty for work that has no model.
           type: string
@@ -12859,6 +12878,7 @@ components:
         - organization_id
         - app_id
         - day
+        - meter
         - provider
         - model
         - byok
@@ -12866,7 +12886,11 @@ components:
         - charged_micros
         - vendor_cost_micros
         - input_tokens
+        - cached_input_tokens
+        - cache_write_input_tokens
         - output_tokens
+        - audio_ms
+        - characters
         - requests
       type: object
     UsageDayPage:
@@ -12875,7 +12899,7 @@ components:
           description: If true, another page follows and next_cursor is set.
           type: boolean
         items:
-          description: One item for each day, organization, app, provider, model, byok and organization tier, sorted by day, then organization, then app, then provider, then model, then byok, then organization tier.
+          description: One item for each day, organization, app, meter, provider, model, byok and organization tier, sorted by day, then organization, then app, then meter, then provider, then model, then byok, then organization tier.
           items:
             $ref: '#/components/schemas/UsageDay'
           type: array
@@ -25186,7 +25210,7 @@ paths:
   /v1/manage/usage:
     get:
       description: |-
-        Lists the usage of all organizations for each UTC day from `from` to `to`. Each item is one day, organization, app, provider, model, byok and organization_tier, with what the organization was charged and what the provider charged. A day with no usage has no items. The totals of a past day can still grow, because usage events can arrive after the day ends.
+        Lists the usage of all organizations for each UTC day from `from` to `to`. Each item is one day, organization, app, meter, provider, model, byok and organization_tier, with what the organization was charged and what the provider charged. A day with no usage has no items. The totals of a past day can still grow, because usage events can arrive after the day ends.
 
         If the deployment has no usage service, the response is a 400 with the code not_configured. If the usage service does not answer, the response is a 503.
 

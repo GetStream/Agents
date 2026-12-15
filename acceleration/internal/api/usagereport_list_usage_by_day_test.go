@@ -101,7 +101,10 @@ func (s *OpsUsageSuite) TestEachItemSumsTheEventsOfItsDayAppModelByokAndTier() {
 	s.spend(organization, day, func(e *usage.Event) { e.AppID, e.CostMicros, e.BaseCostMicros = "a1", 1000, 800 })
 	s.spend(organization, day, func(e *usage.Event) {
 		e.AppID, e.CostMicros, e.BaseCostMicros = "a1", 3000, 2000
-		e.Quantities = map[string]int64{"input_tokens": 50, "output_tokens": 10}
+		e.Quantities = map[string]int64{
+			"input_tokens": 50, "cached_input_tokens": 30, "cache_write_input_tokens": 12, "cache_write_1h_input_tokens": 8,
+			"output_tokens": 10,
+		}
 	})
 	s.spend(organization, day, func(e *usage.Event) {
 		e.AppID, e.CostMicros, e.BaseCostMicros, e.Billable = "a1", 500, 400, false
@@ -110,25 +113,32 @@ func (s *OpsUsageSuite) TestEachItemSumsTheEventsOfItsDayAppModelByokAndTier() {
 	s.spend(organization, day, func(e *usage.Event) { e.AppID, e.CostMicros, e.BaseCostMicros, e.BYOK = "a1", 0, 700, true })
 	s.spend(organization, day, func(e *usage.Event) { e.AppID, e.OrganizationTier = "a1", usage.TierNotVerified })
 	s.spend(organization, day, func(e *usage.Event) { e.AppID, e.Model = "a1", "gpt-other" })
+	s.spend(organization, day, func(e *usage.Event) {
+		e.AppID, e.Meter, e.Provider, e.Model = "a1", "tts", "elevenlabs", "flash"
+		e.Quantities = map[string]int64{"audio_ms": 2400, "characters": 85}
+	})
 	s.spend(organization, day, func(e *usage.Event) { e.AppID, e.Provider, e.BaseCostMicros = "a2", "anthropic", 600 })
 	s.spend(organization, next, func(e *usage.Event) { e.AppID, e.BaseCostMicros = "a1", 900 })
 	s.spend(organization, before, func(e *usage.Event) { e.AppID = "a1" })
 
 	pages := s.walkUsage(day, next, "")
 
-	item := func(on time.Time, app, provider, model string, byok bool, tier string, charged, vendor, input, output, requests int64) payload.UsageDay {
+	item := func(on time.Time, app, meter, provider, model string, byok bool, tier string, charged, vendor, input, cached, cacheWrite, output, audioMs, characters, requests int64) payload.UsageDay {
 		return payload.UsageDay{
-			OrganizationId: organization, AppId: app, Day: on.Format(time.DateOnly), Provider: provider, Model: model, Byok: byok,
-			OrganizationTier: tier, ChargedMicros: charged, VendorCostMicros: vendor, InputTokens: input, OutputTokens: output, Requests: requests,
+			OrganizationId: organization, AppId: app, Day: on.Format(time.DateOnly), Meter: meter, Provider: provider, Model: model, Byok: byok,
+			OrganizationTier: tier, ChargedMicros: charged, VendorCostMicros: vendor,
+			InputTokens: input, CachedInputTokens: cached, CacheWriteInputTokens: cacheWrite, OutputTokens: output,
+			AudioMs: audioMs, Characters: characters, Requests: requests,
 		}
 	}
 	s.Equal([]payload.UsageDay{
-		item(day, "a1", "openai", "gpt-other", false, usage.TierVerified, 1000, 1000, 100, 20, 1),
-		item(day, "a1", "openai", "gpt-test", false, usage.TierNotVerified, 1000, 1000, 100, 20, 1),
-		item(day, "a1", "openai", "gpt-test", false, usage.TierVerified, 4000, 3200, 160, 31, 3),
-		item(day, "a1", "openai", "gpt-test", true, usage.TierVerified, 0, 700, 100, 20, 1),
-		item(day, "a2", "anthropic", "gpt-test", false, usage.TierVerified, 1000, 600, 100, 20, 1),
-		item(next, "a1", "openai", "gpt-test", false, usage.TierVerified, 1000, 900, 100, 20, 1),
+		item(day, "a1", "llm", "openai", "gpt-other", false, usage.TierVerified, 1000, 1000, 100, 0, 0, 20, 0, 0, 1),
+		item(day, "a1", "llm", "openai", "gpt-test", false, usage.TierNotVerified, 1000, 1000, 100, 0, 0, 20, 0, 0, 1),
+		item(day, "a1", "llm", "openai", "gpt-test", false, usage.TierVerified, 4000, 3200, 160, 30, 20, 31, 0, 0, 3),
+		item(day, "a1", "llm", "openai", "gpt-test", true, usage.TierVerified, 0, 700, 100, 0, 0, 20, 0, 0, 1),
+		item(day, "a1", "tts", "elevenlabs", "flash", false, usage.TierVerified, 1000, 1000, 0, 0, 0, 0, 2400, 85, 1),
+		item(day, "a2", "llm", "anthropic", "gpt-test", false, usage.TierVerified, 1000, 600, 100, 0, 0, 20, 0, 0, 1),
+		item(next, "a1", "llm", "openai", "gpt-test", false, usage.TierVerified, 1000, 900, 100, 0, 0, 20, 0, 0, 1),
 	}, usageItems(pages))
 }
 
@@ -147,8 +157,8 @@ func (s *OpsUsageSuite) TestAnItemHasOnlyItsTotalsAndNoUserOrCall() {
 	s.Require().NoError(json.Unmarshal(payload, &page))
 	s.Require().Len(page.Items, 1)
 	s.Equal([]string{
-		"app_id", "byok", "charged_micros", "day", "input_tokens", "model", "organization_id", "organization_tier",
-		"output_tokens", "provider", "requests", "vendor_cost_micros",
+		"app_id", "audio_ms", "byok", "cache_write_input_tokens", "cached_input_tokens", "characters", "charged_micros", "day",
+		"input_tokens", "meter", "model", "organization_id", "organization_tier", "output_tokens", "provider", "requests", "vendor_cost_micros",
 	}, slices.Sorted(maps.Keys(page.Items[0])))
 	s.NotContains(string(payload), "user-1")
 	s.NotContains(string(payload), "call-1")

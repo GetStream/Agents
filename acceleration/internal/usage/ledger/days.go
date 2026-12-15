@@ -15,6 +15,7 @@ type UsageDayKey struct {
 	Day              time.Time `bun:"day" json:"d"`
 	OrganizationID   string    `bun:"organization_id" json:"o"`
 	AppID            string    `bun:"app_id" json:"a"`
+	Meter            string    `bun:"meter" json:"mt"`
 	Provider         string    `bun:"provider" json:"p"`
 	Model            string    `bun:"model" json:"m"`
 	BYOK             bool      `bun:"byok" json:"b"`
@@ -27,18 +28,24 @@ type UsageDay struct {
 	// ChargedMicros counts billable events only, as the account's spend does.
 	ChargedMicros int64 `bun:"charged_micros"`
 	// VendorCostMicros counts every event, since a free event still cost what the vendor charged.
-	VendorCostMicros int64 `bun:"vendor_cost_micros"`
-	InputTokens      int64 `bun:"input_tokens"`
-	OutputTokens     int64 `bun:"output_tokens"`
-	Requests         int64 `bun:"requests"`
+	VendorCostMicros      int64 `bun:"vendor_cost_micros"`
+	InputTokens           int64 `bun:"input_tokens"`
+	CachedInputTokens     int64 `bun:"cached_input_tokens"`
+	CacheWriteInputTokens int64 `bun:"cache_write_input_tokens"`
+	OutputTokens          int64 `bun:"output_tokens"`
+	AudioMs               int64 `bun:"audio_ms"`
+	Characters            int64 `bun:"characters"`
+	Requests              int64 `bun:"requests"`
 }
 
 // Contract returns the day as the usage.UsageDay that the service sends.
 func (d UsageDay) Contract() usage.UsageDay {
 	return usage.UsageDay{
-		Day: d.Day.UTC().Format(time.DateOnly), OrganizationID: d.OrganizationID, AppID: d.AppID, Provider: d.Provider,
-		Model: d.Model, BYOK: d.BYOK, OrganizationTier: d.OrganizationTier, ChargedMicros: d.ChargedMicros,
-		VendorCostMicros: d.VendorCostMicros, InputTokens: d.InputTokens, OutputTokens: d.OutputTokens, Requests: d.Requests,
+		Day: d.Day.UTC().Format(time.DateOnly), OrganizationID: d.OrganizationID, AppID: d.AppID, Meter: d.Meter,
+		Provider: d.Provider, Model: d.Model, BYOK: d.BYOK, OrganizationTier: d.OrganizationTier,
+		ChargedMicros: d.ChargedMicros, VendorCostMicros: d.VendorCostMicros,
+		InputTokens: d.InputTokens, CachedInputTokens: d.CachedInputTokens, CacheWriteInputTokens: d.CacheWriteInputTokens,
+		OutputTokens: d.OutputTokens, AudioMs: d.AudioMs, Characters: d.Characters, Requests: d.Requests,
 	}
 }
 
@@ -56,7 +63,7 @@ const (
 	// usageDay is the UTC date of an event, whatever the session's time zone.
 	usageDay = "(occurred_at AT TIME ZONE 'UTC')::date"
 	// usageDayColumns are the rest of UsageDayKey's columns, in the order the days are sorted.
-	usageDayColumns = "organization_id, app_id, provider, model, byok, organization_tier"
+	usageDayColumns = "organization_id, app_id, meter, provider, model, byok, organization_tier"
 	usageDayKey     = usageDay + ", " + usageDayColumns
 )
 
@@ -80,7 +87,11 @@ func (l *Ledger) usageDaysQuery(filter UsageDayFilter) *bun.SelectQuery {
 		ColumnExpr("(SUM(cost_micros) FILTER (WHERE billable))::bigint AS charged_micros").
 		ColumnExpr("SUM(base_cost_micros)::bigint AS vendor_cost_micros").
 		ColumnExpr("SUM((quantities->>'input_tokens')::bigint)::bigint AS input_tokens").
+		ColumnExpr("SUM((quantities->>'cached_input_tokens')::bigint)::bigint AS cached_input_tokens").
+		ColumnExpr("(COALESCE(SUM((quantities->>'cache_write_input_tokens')::bigint), 0) + COALESCE(SUM((quantities->>'cache_write_1h_input_tokens')::bigint), 0))::bigint AS cache_write_input_tokens").
 		ColumnExpr("SUM((quantities->>'output_tokens')::bigint)::bigint AS output_tokens").
+		ColumnExpr("SUM((quantities->>'audio_ms')::bigint)::bigint AS audio_ms").
+		ColumnExpr("SUM((quantities->>'characters')::bigint)::bigint AS characters").
 		ColumnExpr("count(*) AS requests").
 		Where("occurred_at >= ? AND occurred_at < ?", start, end)
 	if filter.OrganizationTier != "" {
@@ -89,8 +100,8 @@ func (l *Ledger) usageDaysQuery(filter UsageDayFilter) *bun.SelectQuery {
 	if after := filter.After; after != nil {
 		// The row comparison cannot narrow the scan, so the days before the cursor's are left out here.
 		query = query.Where("occurred_at >= ?", afterStart(after.Day))
-		query = query.Where("("+usageDayKey+") > (?::date, ?, ?, ?, ?, ?, ?)", after.Day.UTC().Format(time.DateOnly),
-			after.OrganizationID, after.AppID, after.Provider, after.Model, after.BYOK, after.OrganizationTier)
+		query = query.Where("("+usageDayKey+") > (?::date, ?, ?, ?, ?, ?, ?, ?)", after.Day.UTC().Format(time.DateOnly),
+			after.OrganizationID, after.AppID, after.Meter, after.Provider, after.Model, after.BYOK, after.OrganizationTier)
 	}
 	return query.GroupExpr(usageDayKey).OrderExpr(usageDayKey).Limit(filter.Limit + 1)
 }

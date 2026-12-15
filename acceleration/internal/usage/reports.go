@@ -47,20 +47,25 @@ func (q DayQuery) Values() url.Values {
 	return values
 }
 
-// UsageDay is the usage of one app of an organization with one model on one UTC day.
+// UsageDay is the usage of one app of an organization for one meter and model on one UTC day.
 type UsageDay struct {
-	Day              string `json:"day" format:"date" doc:"The UTC day, as YYYY-MM-DD."`
-	OrganizationID   string `json:"organization_id"`
-	AppID            string `json:"app_id"`
-	Provider         string `json:"provider"`
-	Model            string `json:"model"`
-	BYOK             bool   `json:"byok" doc:"If true, the work ran on the organization's own provider key."`
-	OrganizationTier string `json:"organization_tier" doc:"The tier recorded on the events, such as verified or not-verified, or default when none was known. A day with events of more than one tier has one item for each tier."`
-	ChargedMicros    int64  `json:"charged_micros" doc:"What the organization was charged for the billable events, in micros of a US dollar."`
-	VendorCostMicros int64  `json:"vendor_cost_micros" doc:"What the vendor charged for all the events, billable or not, in micros of a US dollar."`
-	InputTokens      int64  `json:"input_tokens" doc:"The input tokens, without cached input tokens and tokens written to the cache."`
-	OutputTokens     int64  `json:"output_tokens"`
-	Requests         int64  `json:"requests" doc:"The number of usage events."`
+	Day                   string `json:"day" format:"date" doc:"The UTC day, as YYYY-MM-DD."`
+	OrganizationID        string `json:"organization_id"`
+	AppID                 string `json:"app_id"`
+	Meter                 string `json:"meter" doc:"The kind of work, such as llm, stt, tts, sts or phone."`
+	Provider              string `json:"provider"`
+	Model                 string `json:"model"`
+	BYOK                  bool   `json:"byok" doc:"If true, the work ran on the organization's own provider key."`
+	OrganizationTier      string `json:"organization_tier" doc:"The tier recorded on the events, such as verified or not-verified, or default when none was known. A day with events of more than one tier has one item for each tier."`
+	ChargedMicros         int64  `json:"charged_micros" doc:"What the organization was charged for the billable events, in micros of a US dollar."`
+	VendorCostMicros      int64  `json:"vendor_cost_micros" doc:"What the vendor charged for all the events, billable or not, in micros of a US dollar."`
+	InputTokens           int64  `json:"input_tokens" doc:"The input tokens, without cached input tokens and tokens written to the cache."`
+	CachedInputTokens     int64  `json:"cached_input_tokens" doc:"The input tokens read from the provider's cache."`
+	CacheWriteInputTokens int64  `json:"cache_write_input_tokens" doc:"The input tokens written to the provider's cache."`
+	OutputTokens          int64  `json:"output_tokens"`
+	AudioMs               int64  `json:"audio_ms" doc:"The audio processed or produced, in milliseconds."`
+	Characters            int64  `json:"characters" doc:"The characters processed, such as text sent to a voice model."`
+	Requests              int64  `json:"requests" doc:"The number of usage events."`
 }
 
 // UsageDayPage is one page of a usage report.

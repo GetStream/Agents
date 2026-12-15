@@ -22,7 +22,7 @@ func (ListUsageByDay) Spec() endpoint.Spec {
 		Name:    "listUsageByDay",
 		Summary: "List the usage of all organizations per day",
 		Description: "Lists the usage of all organizations for each UTC day from `from` to `to`. " +
-			"Each item is one day, organization, app, provider, model, byok and organization_tier, " +
+			"Each item is one day, organization, app, meter, provider, model, byok and organization_tier, " +
 			"with what the organization was charged and what the provider charged. A day with no usage has no items. " +
 			"The totals of a past day can still grow, because usage events can arrive after the day ends.\n\n" +
 			"If the deployment has no usage service, the response is a 400 with the code not_configured. " +
@@ -51,9 +51,11 @@ func (c ListUsageByDay) Handle(ctx context.Context, in *payload.ListUsageByDayIn
 	answer := payload.UsageDayPage{Items: make([]payload.UsageDay, 0, len(read.Items)), HasMore: read.HasMore}
 	for _, item := range read.Items {
 		answer.Items = append(answer.Items, payload.UsageDay{
-			OrganizationId: item.OrganizationID, AppId: item.AppID, Day: item.Day, Provider: item.Provider, Model: item.Model,
-			Byok: item.BYOK, OrganizationTier: item.OrganizationTier, ChargedMicros: item.ChargedMicros,
-			VendorCostMicros: item.VendorCostMicros, InputTokens: item.InputTokens, OutputTokens: item.OutputTokens, Requests: item.Requests,
+			OrganizationId: item.OrganizationID, AppId: item.AppID, Day: item.Day, Meter: item.Meter,
+			Provider: item.Provider, Model: item.Model, Byok: item.BYOK, OrganizationTier: item.OrganizationTier,
+			ChargedMicros: item.ChargedMicros, VendorCostMicros: item.VendorCostMicros,
+			InputTokens: item.InputTokens, CachedInputTokens: item.CachedInputTokens, CacheWriteInputTokens: item.CacheWriteInputTokens,
+			OutputTokens: item.OutputTokens, AudioMs: item.AudioMs, Characters: item.Characters, Requests: item.Requests,
 		})
 	}
 	if read.HasMore {

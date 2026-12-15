@@ -281,8 +281,11 @@ func (s *LedgerSuite) usageDays(filter ledger.UsageDayFilter, limit int) []ledge
 func usageEvent(change func(*usage.Event)) usage.Event {
 	return usagetest.Event("o1", func(e *usage.Event) {
 		e.OccurredAt = day("2026-11-02").Add(12 * time.Hour)
-		e.AppID, e.Provider, e.Model, e.OrganizationTier = "a1", "openai", "m1", "verified"
-		e.Quantities = map[string]int64{"input_tokens": 100, "output_tokens": 20, "cached_input_tokens": 7}
+		e.AppID, e.Meter, e.Provider, e.Model, e.OrganizationTier = "a1", "llm", "openai", "m1", "verified"
+		e.Quantities = map[string]int64{
+			"input_tokens": 100, "cached_input_tokens": 7, "cache_write_input_tokens": 3, "cache_write_1h_input_tokens": 2,
+			"output_tokens": 20, "audio_ms": 500, "characters": 12,
+		}
 		e.CostMicros, e.BaseCostMicros = 1000, 800
 		change(e)
 	})
@@ -292,10 +295,11 @@ func usageEvent(change func(*usage.Event)) usage.Event {
 func usageDay(requests int64, change func(*ledger.UsageDay)) ledger.UsageDay {
 	row := ledger.UsageDay{
 		UsageDayKey: ledger.UsageDayKey{
-			Day: day("2026-11-02"), OrganizationID: "o1", AppID: "a1", Provider: "openai", Model: "m1", OrganizationTier: "verified",
+			Day: day("2026-11-02"), OrganizationID: "o1", AppID: "a1", Meter: "llm", Provider: "openai", Model: "m1", OrganizationTier: "verified",
 		},
 		ChargedMicros: 1000 * requests, VendorCostMicros: 800 * requests,
-		InputTokens: 100 * requests, OutputTokens: 20 * requests, Requests: requests,
+		InputTokens: 100 * requests, CachedInputTokens: 7 * requests, CacheWriteInputTokens: 5 * requests,
+		OutputTokens: 20 * requests, AudioMs: 500 * requests, Characters: 12 * requests, Requests: requests,
 	}
 	change(&row)
 	return row
@@ -313,6 +317,7 @@ func (s *LedgerSuite) ingestKeyed() []ledger.UsageDay {
 		usageEvent(func(e *usage.Event) { e.BYOK = true }),
 		usageEvent(func(e *usage.Event) { e.Model = "m2" }),
 		usageEvent(func(e *usage.Event) { e.Provider = "xai" }),
+		usageEvent(func(e *usage.Event) { e.Meter = "stt" }),
 		usageEvent(func(e *usage.Event) { e.AppID = "a2" }),
 		usageEvent(func(e *usage.Event) { e.OrganizationID = "o2" }),
 		usageEvent(func(e *usage.Event) { e.OccurredAt = day("2026-11-03") }),
@@ -323,6 +328,7 @@ func (s *LedgerSuite) ingestKeyed() []ledger.UsageDay {
 		usageDay(1, func(r *ledger.UsageDay) { r.BYOK = true }),
 		usageDay(1, func(r *ledger.UsageDay) { r.Model = "m2" }),
 		usageDay(1, func(r *ledger.UsageDay) { r.Provider = "xai" }),
+		usageDay(1, func(r *ledger.UsageDay) { r.Meter = "stt" }),
 		usageDay(1, func(r *ledger.UsageDay) { r.AppID = "a2" }),
 		usageDay(1, func(r *ledger.UsageDay) { r.OrganizationID = "o2" }),
 		usageDay(1, func(r *ledger.UsageDay) { r.Day = day("2026-11-03") }),
@@ -407,14 +413,32 @@ func (s *LedgerSuite) TestANonBillableEventIsARequestThatChargesNothing() {
 
 func (s *LedgerSuite) TestTokensAnEventDoesNotNameCountAsZero() {
 	s.ingest(
-		usageEvent(func(e *usage.Event) { e.Quantities = map[string]int64{"input_tokens": 5} }),
-		usageEvent(func(e *usage.Event) { e.Quantities = map[string]int64{"output_tokens": 3} }),
-		usageEvent(func(e *usage.Event) { e.Model, e.Quantities = "tts", map[string]int64{"characters": 40} }),
+		usageEvent(func(e *usage.Event) {
+			e.Quantities = map[string]int64{"input_tokens": 5, "cached_input_tokens": 4, "cache_write_input_tokens": 2}
+		}),
+		usageEvent(func(e *usage.Event) {
+			e.Quantities = map[string]int64{"output_tokens": 3, "cache_write_1h_input_tokens": 6}
+		}),
+		usageEvent(func(e *usage.Event) {
+			e.Meter, e.Model, e.Quantities = "tts", "tts-1", map[string]int64{"audio_ms": 1500, "characters": 40}
+		}),
+		usageEvent(func(e *usage.Event) { e.Model, e.Quantities = "m2", nil }),
 	)
 
 	s.Equal([]ledger.UsageDay{
-		usageDay(2, func(r *ledger.UsageDay) { r.InputTokens, r.OutputTokens = 5, 3 }),
-		usageDay(1, func(r *ledger.UsageDay) { r.Model, r.InputTokens, r.OutputTokens = "tts", 0, 0 }),
+		usageDay(2, func(r *ledger.UsageDay) {
+			r.InputTokens, r.CachedInputTokens, r.CacheWriteInputTokens, r.OutputTokens = 5, 4, 8, 3
+			r.AudioMs, r.Characters = 0, 0
+		}),
+		usageDay(1, func(r *ledger.UsageDay) {
+			r.Model = "m2"
+			r.InputTokens, r.CachedInputTokens, r.CacheWriteInputTokens, r.OutputTokens, r.AudioMs, r.Characters = 0, 0, 0, 0, 0, 0
+		}),
+		usageDay(1, func(r *ledger.UsageDay) {
+			r.Meter, r.Model = "tts", "tts-1"
+			r.InputTokens, r.CachedInputTokens, r.CacheWriteInputTokens, r.OutputTokens = 0, 0, 0, 0
+			r.AudioMs, r.Characters = 1500, 40
+		}),
 	}, s.usageDays(ledger.UsageDayFilter{From: day("2026-11-02"), To: day("2026-11-02")}, 10))
 }
 
@@ -528,7 +552,7 @@ func (s *LedgerSuite) TestUsageDaysAfterACursorLookAtNoEventBeforeItsDay() {
 	first, err := s.ledger.UsageDaysRowsRead(s.ctx, filter)
 	s.Require().NoError(err)
 	s.Equal(int64(6), first, "a read from the start looks at the whole range")
-	filter.After = &ledger.UsageDayKey{Day: day("2026-11-02"), OrganizationID: "o1", AppID: "a1", Provider: "openai", Model: "m2", OrganizationTier: "verified"}
+	filter.After = &ledger.UsageDayKey{Day: day("2026-11-02"), OrganizationID: "o1", AppID: "a1", Meter: "llm", Provider: "openai", Model: "m2", OrganizationTier: "verified"}
 
 	read, err := s.ledger.UsageDaysRowsRead(s.ctx, filter)
 
@@ -589,7 +613,7 @@ func (s *LedgerSuite) TestFilterAndCursorValuesAreBoundNeverPartOfTheSQL() {
 	}
 	filter.OrganizationTier = ""
 	for _, org := range []string{"o1') OR (true", "o1' OR '1'='1", "o1?", `o1\`, "o1$1"} {
-		filter.After = &ledger.UsageDayKey{Day: day("2026-11-02"), OrganizationID: org, AppID: "?", Provider: "'", Model: "?", OrganizationTier: "?"}
+		filter.After = &ledger.UsageDayKey{Day: day("2026-11-02"), OrganizationID: org, AppID: "?", Meter: "?", Provider: "'", Model: "?", OrganizationTier: "?"}
 		rows, _, err := s.ledger.UsageDays(s.ctx, filter)
 		s.NoError(err, org)
 		s.Equal([]ledger.UsageDay{usageDay(1, func(r *ledger.UsageDay) { r.OrganizationID = "o2" })}, rows, org)

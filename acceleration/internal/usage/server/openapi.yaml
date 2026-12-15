@@ -983,9 +983,25 @@ components:
       properties:
         app_id:
           type: string
+        audio_ms:
+          description: The audio processed or produced, in milliseconds.
+          format: int64
+          type: integer
         byok:
           description: If true, the work ran on the organization's own provider key.
           type: boolean
+        cache_write_input_tokens:
+          description: The input tokens written to the provider's cache.
+          format: int64
+          type: integer
+        cached_input_tokens:
+          description: The input tokens read from the provider's cache.
+          format: int64
+          type: integer
+        characters:
+          description: The characters processed, such as text sent to a voice model.
+          format: int64
+          type: integer
         charged_micros:
           description: What the organization was charged for the billable events, in micros of a US dollar.
           format: int64
@@ -998,6 +1014,9 @@ components:
           description: The input tokens, without cached input tokens and tokens written to the cache.
           format: int64
           type: integer
+        meter:
+          description: The kind of work, such as llm, stt, tts, sts or phone.
+          type: string
         model:
           type: string
         organization_id:
@@ -1022,6 +1041,7 @@ components:
         - day
         - organization_id
         - app_id
+        - meter
         - provider
         - model
         - byok
@@ -1029,7 +1049,11 @@ components:
         - charged_micros
         - vendor_cost_micros
         - input_tokens
+        - cached_input_tokens
+        - cache_write_input_tokens
         - output_tokens
+        - audio_ms
+        - characters
         - requests
       type: object
     UsageDayPage:
@@ -2726,7 +2750,7 @@ paths:
         - Staff
   /v1/reports/usage-days:
     get:
-      description: Sums the usage events of each UTC day in the range between from and to. Each row is one organization, app, provider, model, byok and organization_tier, sorted by day, then by those fields in the order listed. A day with no usage has no rows. The totals of a past day can still grow, because events can arrive after the day ends. The router reads it with the ingest token.
+      description: Sums the usage events of each UTC day in the range between from and to. Each row is one organization, app, meter, provider, model, byok and organization_tier, sorted by day, then by those fields in the order listed. A day with no usage has no rows. The totals of a past day can still grow, because events can arrive after the day ends. The router reads it with the ingest token.
       operationId: listUsageDays
       parameters:
         - description: The first UTC day, as YYYY-MM-DD.

@@ -2634,10 +2634,11 @@ gets `[]`.
 
 To read what every organization used and cost, call `GET /v1/manage/usage` with `from` and `to`:
 UTC days, both included, with at most 31 days in the range. It returns pages by cursor, 500 items
-a page by default (`limit` up to 500). Each item is one UTC day, organization, app, provider,
-model, `byok` and `organization_tier`. It holds what the organization was charged
+a page by default (`limit` up to 500). Each item is one UTC day, organization, app, `meter`,
+provider, model, `byok` and `organization_tier`. It holds what the organization was charged
 (`charged_micros`, billable events only), what the provider charged (`vendor_cost_micros`, every
-event), the input and output tokens and the number of usage events. A past day can still grow,
+event), the input, cached input, cache-write input and output tokens, `audio_ms`, `characters`
+and the number of usage events. A past day can still grow,
 because events can arrive after the day ends. Set `organization_tier` to `verified` or
 `not-verified` to keep one tier. A deployment with no usage service answers 400 `not_configured`.
 A usage service that fails, or that does not have the report, gives 503:
@@ -2669,7 +2670,7 @@ What each organization did with Agents lives in six places:
 | `customer_activity` (Postgres) | One row per app, area, client and UTC day: requests, refusals, the last refusal's code | 400 days |
 | `GET /v1/ops/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
 | `GET /v1/ops/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
-| `GET /v1/manage/usage` | Every organization: one item per UTC day, organization, app, provider, model, `byok` and tier, with what it was charged, the vendor cost and the tokens, by cursor | What the usage service keeps |
+| `GET /v1/manage/usage` | Every organization: one item per UTC day, organization, app, `meter`, provider, model, `byok` and tier, with what it was charged, the vendor cost, tokens, `audio_ms` and `characters`, by cursor | What the usage service keeps |
 | `GET /v1/manage/credits` | Every organization: one item per UTC day, organization and credit kind, with the amount and the number of entries, by cursor | What the usage service keeps |
 | The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
 
