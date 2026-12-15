@@ -24,6 +24,7 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/sessions"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/simulations"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/valuerule"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/apispec"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/quote"
@@ -321,6 +322,7 @@ func (s *Server) RouteDeps() *routes.Deps {
 		NameOperation: nameHumaOperation,
 		Sessions:      s.sessionDeps(),
 		Simulations:   s.simulationDeps(),
+		UsageReport:   usagereport.NewDeps(s.deps(), s.policies),
 		Health:        s.healthController(),
 		CreateGuest:   s.createGuestController(),
 
@@ -396,7 +398,6 @@ func (s *Server) RouteDeps() *routes.Deps {
 		RegisterLegacyActivity: func(act *apirouting.Router) {
 			s.registerOrganizationActivity(act)
 			s.registerActivity(act)
-			s.registerUsageByDay(act)
 		},
 
 		RegisterLegacyAdmin: func(admin *apirouting.Router) {

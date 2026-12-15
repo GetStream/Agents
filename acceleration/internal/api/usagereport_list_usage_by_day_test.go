@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport/payload"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/usagetest"
@@ -52,11 +53,11 @@ func (s *OpsUsageSuite) spend(organization string, day time.Time, change func(*u
 }
 
 // walkUsage is every page from from to to, following next_cursor, with query sent on each.
-func (s *OpsUsageSuite) walkUsage(from, to time.Time, query string) []UsageDayPage {
-	var pages []UsageDayPage
+func (s *OpsUsageSuite) walkUsage(from, to time.Time, query string) []payload.UsageDayPage {
+	var pages []payload.UsageDayPage
 	path := usagePath(from, to, query)
 	for {
-		var page UsageDayPage
+		var page payload.UsageDayPage
 		s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, path, nil, &page))
 		pages = append(pages, page)
 		if !page.HasMore {
@@ -69,15 +70,15 @@ func (s *OpsUsageSuite) walkUsage(from, to time.Time, query string) []UsageDayPa
 	}
 }
 
-func usageItems(pages []UsageDayPage) []UsageDay {
-	var items []UsageDay
+func usageItems(pages []payload.UsageDayPage) []payload.UsageDay {
+	var items []payload.UsageDay
 	for _, page := range pages {
 		items = append(items, page.Items...)
 	}
 	return items
 }
 
-func appsOf(items []UsageDay) []string {
+func appsOf(items []payload.UsageDay) []string {
 	var apps []string
 	for _, item := range items {
 		apps = append(apps, item.AppId)
@@ -109,13 +110,13 @@ func (s *OpsUsageSuite) TestEachItemSumsTheEventsOfItsDayAppModelByokAndTier() {
 
 	pages := s.walkUsage(day, next, "")
 
-	item := func(on time.Time, app, provider, model string, byok bool, tier string, charged, vendor, input, output, requests int64) UsageDay {
-		return UsageDay{
+	item := func(on time.Time, app, provider, model string, byok bool, tier string, charged, vendor, input, output, requests int64) payload.UsageDay {
+		return payload.UsageDay{
 			OrganizationId: organization, AppId: app, Day: on.Format(time.DateOnly), Provider: provider, Model: model, Byok: byok,
 			OrganizationTier: tier, ChargedMicros: charged, VendorCostMicros: vendor, InputTokens: input, OutputTokens: output, Requests: requests,
 		}
 	}
-	s.Equal([]UsageDay{
+	s.Equal([]payload.UsageDay{
 		item(day, "a1", "openai", "gpt-other", false, usage.TierVerified, 1000, 1000, 100, 20, 1),
 		item(day, "a1", "openai", "gpt-test", false, usage.TierNotVerified, 1000, 1000, 100, 20, 1),
 		item(day, "a1", "openai", "gpt-test", false, usage.TierVerified, 4000, 3200, 160, 31, 3),
@@ -192,7 +193,7 @@ func (s *OpsUsageSuite) TestAPageHoldsFiveHundredItemsUnlessALimitIsSet() {
 	s.Require().NoError(err)
 	s.Require().Empty(ack.Rejected)
 
-	var page UsageDayPage
+	var page payload.UsageDayPage
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, ""), nil, &page))
 
 	s.Len(page.Items, 500)
@@ -240,7 +241,7 @@ func (s *OpsUsageSuite) TestACursorForOtherValuesIsRefusedWithAFixedText() {
 	organization := "org-" + s.utils.uuid()
 	s.spend(organization, day, func(e *usage.Event) { e.AppID = "x" })
 	s.spend(organization, day, func(e *usage.Event) { e.AppID = "y" })
-	var first UsageDayPage
+	var first payload.UsageDayPage
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, "&limit=1&organization_tier=verified"), nil, &first))
 	s.Require().NotNil(first.NextCursor)
 	cursor := "&cursor=" + url.QueryEscape(*first.NextCursor)
@@ -249,7 +250,7 @@ func (s *OpsUsageSuite) TestACursorForOtherValuesIsRefusedWithAFixedText() {
 	s.refused(usagePath(day, day, "&limit=1&organization_tier=not-verified"+cursor), message)
 	s.refused(usagePath(day, day.AddDate(0, 0, 1), "&limit=1&organization_tier=verified"+cursor), message)
 	s.refused(usagePath(day, day, "&cursor=not-base64!"), message)
-	var second UsageDayPage
+	var second payload.UsageDayPage
 	s.Require().Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, "&limit=1&organization_tier=verified"+cursor), nil, &second))
 	s.Equal([]string{"y"}, appsOf(second.Items))
 }

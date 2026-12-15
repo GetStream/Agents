@@ -25,10 +25,10 @@ var manageSecurity = []map[string][]string{{"ManageAuth": {auth.ScopeManage}}}
 
 // activitySecurity marks an activity read operation accepting a ManageAuth JWT with either
 // "manage" or "activity:read" scope.
-var activitySecurity = []map[string][]string{{"ManageAuth": {auth.ScopeManage}}, {"ManageAuth": {auth.ScopeActivityRead}}}
+var activitySecurity = apiauth.ActivitySecurity
 
 // staffTag keeps an operation out of every generated SDK: it is Stream's, not a customer's.
-const staffTag = "Staff"
+const staffTag = apiauth.StaffTag
 
 // actorIDLimit is the longest actor a management call may name, in characters.
 const actorIDLimit = 256

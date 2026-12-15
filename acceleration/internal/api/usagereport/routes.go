@@ -1,0 +1,17 @@
+// Package usagereport mounts the operations that report the usage of every organization to Stream staff.
+package usagereport
+
+import (
+	"github.com/danielgtaylor/huma/v2"
+
+	apiauth "github.com/GetStream/Vision-Agents/acceleration/internal/api/auth"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/routing"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/api/usagereport/controller"
+)
+
+// Register mounts the usage report operations on route (under /v1/manage).
+func Register(route *routing.Router, d Deps) {
+	route.Get("/usage", controller.ListUsageByDay{Deps: d}, func(operation *huma.Operation) {
+		operation.Security = apiauth.ActivitySecurity
+	})
+}
