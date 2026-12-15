@@ -2662,14 +2662,20 @@ curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/cre
 
 #### Usage tracking for staff
 
-What each organization did with Agents lives in three places:
+What each organization did with Agents lives in six places:
 
 | Where | What | Kept |
 | ----- | ---- | ---- |
 | `customer_activity` (Postgres) | One row per app, area, client and UTC day: requests, refusals, the last refusal's code | 400 days |
 | `GET /v1/ops/orgs/{org_id}/activity` | One organization: areas, `furthest_step`, `steps`, meters, sessions, latency | What the table keeps |
 | `GET /v1/ops/activity` | Every organization: one item per app, area, client and day from `from` to `to`, with each organization's `furthest_step`, `steps` and `funded` (read live from the usage service), by cursor | What the table keeps |
+| `GET /v1/manage/usage` | Every organization: one item per UTC day, organization, app, provider, model, `byok` and tier, with what it was charged, the vendor cost and the tokens, by cursor | What the usage service keeps |
+| `GET /v1/manage/credits` | Every organization: one item per UTC day and credit kind, with the amount and the number of entries, by cursor | What the usage service keeps |
 | The activity digest (Slack, `ROUTER_LIMITS_SLACK_CHANNEL`) | Every organization, the UTC day before; `activity_digests` holds the days posted | 400 days |
+
+The two reports read the usage service and need an `activity:read` or `manage` management JWT. Behind the
+public gateway, the same two reports are `GET /v1/ops/usage` and `GET /v1/ops/credits`: it takes the
+activity key and forwards them to the router's `/v1/manage/usage` and `/v1/manage/credits`.
 
 The router keeps activity for 400 days (`ActivityKeepDays` in `internal/store/activity.go`).
 That is 13 months and a margin, so staff can compare a month with the same month a year before.
@@ -2792,6 +2798,12 @@ category, across the organization and within each app that carried it this month
 events `listUsage` answers, with its filters and cursor, without the organization, its tier,
 `base_cost_micros`, `price_version` or `source`. The manage key opens none of them. The
 router's `getAccount`, `listCredits`, `listTeams` and `listUsageEvents` read them.
+
+**The reports.** `GET /v1/reports/usage-days` and `GET /v1/reports/credit-days` take the ingest
+token and write nothing. They list every organization's usage and credit per UTC day by cursor,
+and the router's `GET /v1/manage/usage` and `GET /v1/manage/credits` read them. The ingest token
+opens every route but the health check and `/v1/manage`: `/v1/events`, `/v1/windows`, `/v1/standings`, the four
+`/v1/accounts/{organization_id}` routes above and these two reports.
 
 **Replaying lost rows.** The `lost` alert means rows were logged as `usage row lost` and not
 written. `router usage replay --from <log>` writes them from the log, once each. Each line
