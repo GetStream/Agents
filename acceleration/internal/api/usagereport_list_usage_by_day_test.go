@@ -42,6 +42,9 @@ func (s *OpsUsageSuite) SetupSuite() {
 	s.opsActivityReader.SetupSuite()
 }
 
+// usageUnread is the log line of a usage report the usage service did not give.
+const usageUnread = "could not read the usage of every organization from the usage service"
+
 func usagePath(from, to time.Time, query string) string {
 	return "/v1/manage/usage?from=" + from.Format(time.DateOnly) + "&to=" + to.Format(time.DateOnly) + query
 }
@@ -283,7 +286,12 @@ func (s *OpsUsageSuite) TestACursorForOtherValuesIsRefusedWithAFixedText() {
 // Defect: a usage service that fails, is gone, is too old to have the report or refuses the
 // request answered with an empty 200, a 500, or a body with the service's text or host.
 func (s *OpsUsageSuite) TestAUsageServiceThatDoesNotGiveTheReportIsA503WithAFixedText() {
-	day := daysAgo(30, 0)
+	s.unavailableReport(func(query string) string { return usagePath(daysAgo(30, 0), daysAgo(30, 0), query) }, usageUnread)
+}
+
+// unavailableReport asserts that each failure of the usage service makes the report at path a
+// fixed 503, with the line unread in the log.
+func (s *OpsUsageSuite) unavailableReport(path func(query string) string, unread string) {
 	// The caller can fix a refused cursor by sending a valid one. No other failure is the caller's fault.
 	cursor := "&cursor=" + url.QueryEscape(base64.RawURLEncoding.EncodeToString([]byte(`{}`)))
 	answers := map[string]http.HandlerFunc{
@@ -298,35 +306,34 @@ func (s *OpsUsageSuite) TestAUsageServiceThatDoesNotGiveTheReportIsA503WithAFixe
 	defer s.usageFront.answer.Store(nil)
 	for name, answer := range answers {
 		s.usageFront.answer.Store(&answer)
-		s.unavailable(name, "")
+		s.unavailable(name, path(""), unread)
 		if name != "refusing" {
-			s.unavailable(name+" with a cursor", cursor)
+			s.unavailable(name+" with a cursor", path(cursor), unread)
 		}
 	}
 	s.usageFront.answer.Store(nil)
 	s.usageFront.down.Store(true)
 	defer s.usageFront.down.Store(false)
-	s.unavailable("down", "")
-	s.unavailable("down with a cursor", cursor)
+	s.unavailable("down", path(""), unread)
+	s.unavailable("down with a cursor", path(cursor), unread)
 	s.usageFront.down.Store(false)
-	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(day, day, ""), nil, nil), "once the service answers again")
+	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, path(""), nil, nil), "once the service answers again")
 }
 
-// unavailable asserts that a read with query now is the fixed 503, and that the router logged why
+// unavailable asserts that a read of path now is the fixed 503, and that the router logged unread
 // at error level, under the request id the caller can report.
-func (s *OpsUsageSuite) unavailable(name, query string) {
-	day := daysAgo(30, 0)
+func (s *OpsUsageSuite) unavailable(name, path, unread string) {
 	logged := len(s.logged.String())
 	id := s.utils.uuid()
 
-	status, payload := s.getUsage(usagePath(day, day, query), id)
+	status, payload := s.getUsage(path, id)
 
 	s.Equal(http.StatusServiceUnavailable, status, name)
 	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable","doc_url":""}`,
 		errorOf(s.T(), payload), name)
 	var line string
 	for l := range strings.Lines(s.logged.String()[logged:]) {
-		if strings.Contains(l, `msg="could not read the usage of every organization from the usage service"`) {
+		if strings.Contains(l, `msg="`+unread+`"`) {
 			line = l
 		}
 	}
@@ -357,6 +364,12 @@ func (s *OpsUsageSuite) TestARouterWaitsThirtySecondsForAPage() {
 // Defect: a caller that hangs up logged as a failure of the usage service, at error level.
 func (s *OpsUsageSuite) TestACallerThatLeavesIsNotLoggedAsAFailure() {
 	day := daysAgo(30, 0)
+	s.leaves(usagePath(day, day, ""), usageUnread)
+}
+
+// leaves asserts that a caller that hangs up while the report at path is read is logged as a
+// request, not as a failure of the usage service.
+func (s *OpsUsageSuite) leaves(path, unread string) {
 	reached := make(chan struct{}, 1)
 	var answer http.HandlerFunc = func(_ http.ResponseWriter, r *http.Request) {
 		reached <- struct{}{}
@@ -368,7 +381,7 @@ func (s *OpsUsageSuite) TestACallerThatLeavesIsNotLoggedAsAFailure() {
 	ctx, cancel := context.WithCancel(s.T().Context())
 	defer cancel()
 	id := s.utils.uuid()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.server.URL+usagePath(day, day, ""), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.server.URL+path, nil)
 	s.Require().NoError(err)
 	request.Header = s.staff.header.Clone()
 	request.Header.Set(RequestIDHeader, id)
@@ -387,7 +400,7 @@ func (s *OpsUsageSuite) TestACallerThatLeavesIsNotLoggedAsAFailure() {
 
 	line := s.logged.accessLine(s.T(), id)
 	s.Contains(line, "level=INFO", line)
-	s.NotContains(s.logged.String()[logged:], "could not read the usage of every organization")
+	s.NotContains(s.logged.String()[logged:], unread)
 }
 
 // Defect: the operation reached with an app's credentials, which would show vendor cost to apps,
@@ -435,16 +448,21 @@ func (s *OpsUsageStalledSuite) SetupSuite() {
 // Defect: a usage service that never answers holding the report open for good, or answered with
 // anything but the fixed 503 and an error line.
 func (s *OpsUsageStalledSuite) TestAUsageServiceThatNeverAnswersIsA503AfterTheTimeout() {
+	day := daysAgo(30, 0)
+	s.stalls(usagePath(day, day, ""), usageUnread)
+}
+
+// stalls asserts that the report at path gives up on a usage service that never answers.
+func (s *OpsUsageStalledSuite) stalls(path, unread string) {
 	stall := make(chan struct{})
 	s.usageFront.stalled.Store(&stall)
 	defer func() {
 		s.usageFront.stalled.Store(nil)
 		close(stall)
 	}()
-	day := daysAgo(30, 0)
 	ctx, cancel := context.WithTimeout(s.T().Context(), 10*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.server.URL+usagePath(day, day, ""), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, s.server.URL+path, nil)
 	s.Require().NoError(err)
 	request.Header = s.staff.header.Clone()
 
@@ -457,5 +475,5 @@ func (s *OpsUsageStalledSuite) TestAUsageServiceThatNeverAnswersIsA503AfterTheTi
 	s.Equal(http.StatusServiceUnavailable, response.StatusCode, string(payload))
 	s.JSONEq(`{"message":"the usage service is not available now: try again later","type":"unavailable","code":"unavailable","doc_url":""}`,
 		errorOf(s.T(), payload))
-	s.Contains(s.logged.String(), "could not read the usage of every organization")
+	s.Contains(s.logged.String(), unread)
 }

@@ -13,7 +13,11 @@ import (
 // Register mounts the usage report operations on route (under /v1/manage).
 func Register(route *routing.Router, d Deps) {
 	reads := route.With(humabind.Require(d.Policies().ReadsUsage(), controller.ErrNoUsageReport))
-	reads.Get("/usage", controller.ListUsageByDay{Deps: d}, func(operation *huma.Operation) {
-		operation.Security = apiauth.ActivitySecurity
-	})
+	reads.Get("/usage", controller.ListUsageByDay{Deps: d}, activityRead)
+	reads.Get("/credits", controller.ListCreditsByDay{Deps: d}, activityRead)
+}
+
+// activityRead lets a management JWT with the scope activity:read call the operation too.
+func activityRead(operation *huma.Operation) {
+	operation.Security = apiauth.ActivitySecurity
 }

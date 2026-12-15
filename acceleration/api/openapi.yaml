@@ -4927,6 +4927,58 @@ components:
           description: The username of the trunk. You must set it.
           type: string
       type: object
+    CreditDay:
+      properties:
+        amount_micros:
+          description: The sum of the entries, in micros of a US dollar. A refund or a dispute is below 0.
+          format: int64
+          type: integer
+        day:
+          description: The UTC day, as YYYY-MM-DD.
+          format: date
+          type: string
+        entries:
+          description: The number of credit entries.
+          format: int64
+          type: integer
+        kind:
+          description: The kind of the credit entries, such as top_up for credit the organization paid for or grant for credit Stream gave.
+          enum:
+            - top_up
+            - grant
+            - trial
+            - refund
+            - dispute
+            - dispute_reversal
+            - adjustment
+          type: string
+        organization_id:
+          description: The ID of the organization.
+          type: string
+      required:
+        - organization_id
+        - day
+        - kind
+        - amount_micros
+        - entries
+      type: object
+    CreditDayPage:
+      properties:
+        has_more:
+          description: True if another page follows. Then next_cursor is set.
+          type: boolean
+        items:
+          description: One item for each day, organization and kind, sorted in this order.
+          items:
+            $ref: '#/components/schemas/CreditDay'
+          type: array
+        next_cursor:
+          description: The cursor of the next page. Set it as cursor, with the same from and to. It is absent on the last page.
+          type: string
+      required:
+        - items
+        - has_more
+      type: object
     CreditEntry:
       properties:
         amount_micros:
@@ -23925,6 +23977,76 @@ paths:
         - ManageAuth:
             - manage
       summary: Suspend the telephony of an app
+      tags:
+        - Staff
+  /v1/manage/credits:
+    get:
+      description: |-
+        Lists the credit entries of all organizations for each UTC day from `from` to `to`, summed by kind. Each item is one day, organization and kind, with the sum in micros of a US dollar and the number of entries. A day with no credit entries has no items. An entry counts on the UTC day its write started, so an entry written around midnight can appear on the past day after it is saved.
+
+        If the deployment has no usage service, the response is a 400 with the code not_configured. If the usage service does not answer, the response is a 503.
+
+        Only Stream staff can call it, with a management JWT that has the scope `manage` or `activity:read`.
+      operationId: listCreditsByDay
+      parameters:
+        - description: The first UTC day, as YYYY-MM-DD.
+          explode: false
+          in: query
+          name: from
+          required: true
+          schema:
+            description: The first UTC day, as YYYY-MM-DD.
+            format: date
+            type: string
+        - description: The last UTC day, as YYYY-MM-DD. It must not be before from. The range between from and to must have 31 days or fewer.
+          explode: false
+          in: query
+          name: to
+          required: true
+          schema:
+            description: The last UTC day, as YYYY-MM-DD. It must not be before from. The range between from and to must have 31 days or fewer.
+            format: date
+            type: string
+        - description: The maximum number of items on the page. Defaults to 500.
+          explode: false
+          in: query
+          name: limit
+          schema:
+            description: The maximum number of items on the page. Defaults to 500.
+            format: int64
+            maximum: 500
+            minimum: 1
+            type: integer
+        - description: The next_cursor of the previous page. Set the same from and to as for the previous page.
+          explode: false
+          in: query
+          name: cursor
+          schema:
+            description: The next_cursor of the previous page. Set the same from and to as for the previous page.
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditDayPage'
+          description: A page of the credit of all organizations per day
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          $ref: '#/components/responses/Unavailable'
+      security:
+        - ManageAuth:
+            - manage
+        - ManageAuth:
+            - activity:read
+      summary: List the credit of all organizations per day
       tags:
         - Staff
   /v1/manage/organizations/{organization_id}:
