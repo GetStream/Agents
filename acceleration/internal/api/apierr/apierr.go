@@ -227,10 +227,10 @@ func (*ErrorResponse) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 
 // ErrorDetail is what went wrong.
 type ErrorDetail struct {
-	Message         string            `json:"message" doc:"The description of the failure, for a person. The text can change. A program must use code."`
+	Message         string            `json:"message" doc:"The text that tells a person what failed. The text can change, so a program must not read it. A program must read code."`
 	Type            ErrorType         `json:"type"`
-	Code            string            `json:"code" doc:"The code of the failure, for a program. The page https://getstream.io/agents/docs/api/errors/ lists each code. A client must handle a code that is not on the page."`
-	DocURL          string            `json:"doc_url" format:"uri" doc:"The URL of the section for the code on the error codes page."`
+	Code            string            `json:"code" doc:"The code that identifies the failure. A program reads this code to select what to do. Each code has a section on https://getstream.io/agents/docs/api/errors/. A program must also accept a code that has no section on that page."`
+	DocURL          string            `json:"doc_url" format:"uri" doc:"The URL of the section of the code on https://getstream.io/agents/docs/api/errors/."`
 	ExceptionFields map[string]string `json:"exception_fields,omitempty" doc:"The fields of the request that caused the failure, with any code. Each key is the path of a field in the request JSON, with dots between the parts. An array index is a part, for example skills.0.name. The path of a query parameter starts with \"query.\", for example query.limit. Each value is a text to show at that field, usually a sentence for a person."`
 	Context         *ErrorContext     `json:"context,omitempty" doc:"More data about the failure. Only some codes have it. The description of each field gives its code."`
 }

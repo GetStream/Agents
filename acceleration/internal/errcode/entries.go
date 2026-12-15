@@ -131,7 +131,7 @@ var Entries = []Entry{
 		"For a socket, the message gives the region in which to open the socket. For other requests, send the request again later."},
 	{InvalidTimezone, 400, "A timezone in the request is not in the IANA timezone database. " +
 		"Use an IANA name, for example `Europe/Amsterdam`."},
-	{TooManyTasks, 409, "The user has the maximum number of active scheduled tasks for this agent config. " +
+	{TooManyTasks, 409, "The maximum number of active scheduled tasks is reached for the user and the agent config. " +
 		"Delete or pause a scheduled task first."},
 	{TaskChanged, 409, "The scheduled task changed during the request, for example because of a pause, an edit or a delivery. " +
 		"The router saved nothing. Get the current task, then send the request again."},
@@ -147,7 +147,7 @@ var Entries = []Entry{
 	{InvalidConfig, 400, "The router cannot start a session with the agent config of the run. " +
 		"This code also applies when the run has images and the agent cannot process images. " +
 		"Correct the agent config, then start the run again."},
-	{ConcurrencyLimited, 429, "The app has the maximum number of runs in progress. " +
+	{ConcurrencyLimited, 429, "The maximum number of runs in progress is reached for the app. " +
 		"Start the run again after the number of seconds in the `Retry-After` header."},
 	{ModelFailed, 503, "The model failed or returned no answer. Start the run again."},
 	{PromptInjection, 400, "The prompt injection screen of the policy refuses the input, " +
@@ -168,7 +168,7 @@ var Entries = []Entry{
 	{MemoryUnavailable, 503, "The memory store did not delete the data that the request selects. The router deleted nothing. " +
 		"Send the same request again later."},
 	{PhoneTaken, 409, "The phone number is linked to another user of the app. Unlink it from that user first."},
-	{BranchLimitReached, 409, "The conversation has 100 edit and regenerate points, the maximum. " +
+	{BranchLimitReached, 409, "The maximum number of edit and regenerate points is reached for the conversation. " +
 		"The router continues to accept questions and reads in this conversation. Start a new chat to continue the conversation."},
 	{BranchUnavailable, 410, "An operation deleted the copies of the hidden branch, for example a memory truncate operation. " +
 		"You cannot read the branch or restore it."},
@@ -220,7 +220,7 @@ var Entries = []Entry{
 	{UseTeam, 400, "A category starts with `team:`. To give a team, use the `team` field."},
 	{InvalidExpiry, 400, "The `expires_at` of the grant is not in the future, or the time is more than 366 days from now. " +
 		"Set a time in the future that is 366 days from now or earlier."},
-	{TooManyGrants, 409, "The organization has 20 live grants, the maximum. Revoke a grant first."},
+	{TooManyGrants, 409, "The maximum number of grants is reached for the organization. Revoke a grant first."},
 
 	{ProviderFailed, 0, "A detection, an OCR read or an image generation can have this error code. The provider failed. " +
 		"Send the request again."},

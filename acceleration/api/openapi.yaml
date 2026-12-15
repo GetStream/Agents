@@ -5660,13 +5660,13 @@ components:
     ErrorDetail:
       properties:
         code:
-          description: The code of the failure, for a program. The page https://getstream.io/agents/docs/api/errors/ lists each code. A client must handle a code that is not on the page.
+          description: The code that identifies the failure. A program reads this code to select what to do. Each code has a section on https://getstream.io/agents/docs/api/errors/. A program must also accept a code that has no section on that page.
           type: string
         context:
           $ref: '#/components/schemas/ErrorContext'
           description: More data about the failure. Only some codes have it. The description of each field gives its code.
         doc_url:
-          description: The URL of the section for the code on the error codes page.
+          description: The URL of the section of the code on https://getstream.io/agents/docs/api/errors/.
           format: uri
           type: string
         exception_fields:
@@ -5675,7 +5675,7 @@ components:
           description: The fields of the request that caused the failure, with any code. Each key is the path of a field in the request JSON, with dots between the parts. An array index is a part, for example skills.0.name. The path of a query parameter starts with "query.", for example query.limit. Each value is a text to show at that field, usually a sentence for a person.
           type: object
         message:
-          description: The description of the failure, for a person. The text can change. A program must use code.
+          description: The text that tells a person what failed. The text can change, so a program must not read it. A program must read code.
           type: string
         type:
           $ref: '#/components/schemas/ErrorType'
@@ -28996,7 +28996,7 @@ x-error-codes:
     description: The route cannot send a response in a format that the `Accept` header of the request lists. Set the `Accept` header to `application/json`.
     status: 406
   - code: branch_limit_reached
-    description: The conversation has 100 edit and regenerate points, the maximum. The router continues to accept questions and reads in this conversation. Start a new chat to continue the conversation.
+    description: The maximum number of edit and regenerate points is reached for the conversation. The router continues to accept questions and reads in this conversation. Start a new chat to continue the conversation.
     status: 409
   - code: branch_too_long
     description: The branch has more than 100 messages to send again. Start a new chat to continue the conversation.
@@ -29053,10 +29053,10 @@ x-error-codes:
     description: The scheduled task changed during the request, for example because of a pause, an edit or a delivery. The router saved nothing. Get the current task, then send the request again.
     status: 409
   - code: too_many_grants
-    description: The organization has 20 live grants, the maximum. Revoke a grant first.
+    description: The maximum number of grants is reached for the organization. Revoke a grant first.
     status: 409
   - code: too_many_tasks
-    description: The user has the maximum number of active scheduled tasks for this agent config. Delete or pause a scheduled task first.
+    description: The maximum number of active scheduled tasks is reached for the user and the agent config. Delete or pause a scheduled task first.
     status: 409
   - code: unsynced_changes
     description: The sync would replace changes that someone made after the last sync. The message lists the changes. Get the changes with `GET /v1/agents/configs/{id}/changes`, then sync again with `base_change`.
@@ -29077,7 +29077,7 @@ x-error-codes:
     description: The route does not accept the content type or the encoding of the request body. Send the body in a content type and an encoding that the route accepts.
     status: 415
   - code: concurrency_limited
-    description: The app has the maximum number of runs in progress. Start the run again after the number of seconds in the `Retry-After` header.
+    description: The maximum number of runs in progress is reached for the app. Start the run again after the number of seconds in the `Retry-After` header.
     status: 429
   - code: rate_limited
     description: The request is over a limit, for example the daily quota of an end user or a limit of a provider. Send the request again after a wait. If the response has a `Retry-After` header, wait for that number of seconds.
