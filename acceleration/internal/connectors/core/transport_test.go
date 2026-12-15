@@ -868,6 +868,22 @@ func (s *TransportsSuite) TestAJudgedRequestThatGetsNoAnswerFails() {
 	s.True(s.resolver.isConnected())
 }
 
+// When the provider refuses the credential in a 2xx and telling the Resolver fails, the
+// request still fails and the Exchange still says the credential was refused, so the log tells
+// the user to connect again.
+func (s *TransportsSuite) TestAJudgedRefusalThatTheResolverCannotRecordIsStillARefusedCredential() {
+	s.resolver.invalidateFault = errors.New("the store is down")
+	s.provider.answer(http.StatusOK, nil, `{"ok":false,"error":"invalid_auth"}`)
+	ctx, exchange := core.WithExchange(core.JudgeAnswer(context.Background()))
+
+	_, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+
+	s.Require().ErrorContains(err, "the store is down")
+	s.True(exchange.CredentialRefused())
+	s.True(s.resolver.isConnected(), "the resolver recorded nothing")
+	s.Len(s.provider.received(), 1)
+}
+
 // refusedUntilRenewed answers a 401 to token-1 and then, to the renewed token, what next writes.
 func (s *TransportsSuite) refusedUntilRenewed(next http.HandlerFunc) {
 	s.resolver.refresh = "token-2"
@@ -1188,6 +1204,8 @@ type memoryResolver struct {
 	refreshRefused bool
 	// fault, when set, is what every Resolve fails with.
 	fault error
+	// invalidateFault, when set, is what every Invalidate fails with.
+	invalidateFault error
 }
 
 func (r *memoryResolver) Resolve(_ context.Context, _ core.ConnectionRef, req core.CredentialRequest) (core.AccessCredential, error) {
@@ -1218,6 +1236,9 @@ func (r *memoryResolver) Resolve(_ context.Context, _ core.ConnectionRef, req co
 }
 
 func (r *memoryResolver) Invalidate(_ context.Context, _ core.ConnectionRef, rejected core.AccessCredential, why core.Outcome) error {
+	if r.invalidateFault != nil {
+		return r.invalidateFault
+	}
 	if why.Kind != core.OutcomeInvalidGrant && why.Kind != core.OutcomeScopeRequired {
 		return errors.New("only invalid_grant and scope_required invalidate")
 	}

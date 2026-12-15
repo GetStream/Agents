@@ -205,9 +205,9 @@ func (e *Exchange) ScopeRequired() (Outcome, bool) {
 	return *e.scopeRequired, true
 }
 
-// CredentialRefused says the provider refused the credential a request was sent with, and the
-// Resolver was told: a 401, or a 2xx such as Slack's invalid_auth that the scheme read as
-// refused (JudgeAnswer).
+// CredentialRefused says the provider refused the credential a request was sent with: a 401,
+// or a 2xx such as Slack's invalid_auth that the scheme read as refused (JudgeAnswer). It is
+// set before the Resolver is told, so it stays true when telling the Resolver fails.
 func (e *Exchange) CredentialRefused() bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
