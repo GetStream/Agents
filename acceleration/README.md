@@ -2576,20 +2576,6 @@ curl -H "Authorization: Bearer $MANAGE_JWT" "localhost:8080/v1/manage/activity?f
 curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/activity?from=2026-11-01&to=2026-11-01"
 ```
 
-To read what every organization used and cost, call `GET /v1/manage/usage` with `from` and `to`:
-UTC days, both included, with at most 31 days in the range. It returns pages by cursor, 500 items
-a page by default (`limit` up to 500). Each item is one UTC day, organization, app, provider,
-model, `byok` and `organization_tier`. It holds what the organization was charged
-(`charged_micros`, billable events only), what the provider charged (`vendor_cost_micros`, every
-event), the input and output tokens and the number of usage events. A past day can still grow,
-because events can arrive after the day ends. Set `organization_tier` to `verified` or
-`not-verified` to keep one tier. A deployment with no usage service answers 400 `not_configured`.
-A usage service that fails, or that does not have the report, gives 503:
-
-```bash
-curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/usage?from=2026-11-01&to=2026-11-30&organization_tier=verified"
-```
-
 `areas` is one item per area and client, `meters` one per modality (requests, tokens, audio,
 characters, time and cost), and `first_seen` and `last_seen` the first and last request of any
 area. A hook counts under the app its signature or token was checked for, from client `api`:
@@ -2644,6 +2630,20 @@ answered request in that step's area. It reads every day recorded, not only from
 step the organization skipped, such as `voice_video` for one that only texts, is not listed, and
 neither is a step whose every request was refused. An organization with no answered request
 gets `[]`.
+
+To read what every organization used and cost, call `GET /v1/manage/usage` with `from` and `to`:
+UTC days, both included, with at most 31 days in the range. It returns pages by cursor, 500 items
+a page by default (`limit` up to 500). Each item is one UTC day, organization, app, provider,
+model, `byok` and `organization_tier`. It holds what the organization was charged
+(`charged_micros`, billable events only), what the provider charged (`vendor_cost_micros`, every
+event), the input and output tokens and the number of usage events. A past day can still grow,
+because events can arrive after the day ends. Set `organization_tier` to `verified` or
+`not-verified` to keep one tier. A deployment with no usage service answers 400 `not_configured`.
+A usage service that fails, or that does not have the report, gives 503:
+
+```bash
+curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/usage?from=2026-11-01&to=2026-11-30&organization_tier=verified"
+```
 
 #### Usage tracking for staff
 
