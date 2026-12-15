@@ -19,7 +19,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	rtc "github.com/GetStream/getstream-go-webrtc"
@@ -109,6 +108,17 @@ type User struct {
 	Name string
 }
 
+// rtcpWriter is the subset of *webrtc.PeerConnection used to send scoped RTCP control packets.
+type rtcpWriter interface {
+	WriteRTCP([]rtcp.Packet) error
+}
+
+type pendingSpeechCancel struct {
+	writer rtcpWriter
+	ssrc   uint32
+	serial uint32
+}
+
 // Edge is an agent's place in a Stream call. It satisfies agent.Edge.
 type Edge struct {
 	options Options
@@ -141,11 +151,14 @@ type Edge struct {
 	present        map[string]string
 	unregisters    []func()
 	publishedVoice *track.Local
-	publisherPC    *webrtc.PeerConnection
+	rtcpOut        rtcpWriter
 	cancelSerial   uint32
+	pendingCancel  *pendingSpeechCancel
+	cancelStarted  bool
 	left           bool
 
-	cancelWriteFailures atomic.Uint64
+	cancelWake chan struct{}
+	cancelDone chan struct{}
 
 	leaveOnce sync.Once
 	leftDone  chan struct{}
@@ -184,16 +197,18 @@ func New(options Options) (*Edge, error) {
 	}
 
 	return &Edge{
-		options:   options,
-		logger:    options.Logger.With("call", options.CallType+":"+options.CallID),
-		inbound:   emit.New[agent.InboundAudio](audioBuffer),
-		attending: emit.New[agent.Attendance](attendanceBuffer),
-		speaker:   newSpeaker(options.Logger, echo),
-		echo:      echo,
-		quality:   newMediaQuality(),
-		listening: map[string]chan struct{}{},
-		present:   map[string]string{},
-		leftDone:  make(chan struct{}),
+		options:    options,
+		logger:     options.Logger.With("call", options.CallType+":"+options.CallID),
+		inbound:    emit.New[agent.InboundAudio](audioBuffer),
+		attending:  emit.New[agent.Attendance](attendanceBuffer),
+		speaker:    newSpeaker(options.Logger, echo),
+		echo:       echo,
+		quality:    newMediaQuality(),
+		listening:  map[string]chan struct{}{},
+		present:    map[string]string{},
+		cancelWake: make(chan struct{}, 1),
+		cancelDone: make(chan struct{}),
+		leftDone:   make(chan struct{}),
 	}, nil
 }
 
@@ -361,37 +376,83 @@ func (e *Edge) DropSpeech() {
 	e.cancelPublishedSpeech()
 }
 
-// cancelPublishedSpeech sends a scoped RTCP APP packet on the publisher connection so the
-// SFU can cut obsolete agent speech for the active track without affecting local drop.
+// cancelPublishedSpeech enqueues a scoped RTCP APP packet on a bounded, coalescing sender so
+// DropSpeech never blocks the caller's playout serialization lock on network I/O.
 func (e *Edge) cancelPublishedSpeech() {
 	e.mu.Lock()
 	if e.left || e.publishedVoice == nil {
 		e.mu.Unlock()
 		return
 	}
-	publisher := e.publisherPC
-	if publisher == nil && e.call != nil {
-		publisher = e.call.PublisherPC()
+	writer := e.rtcpOut
+	if writer == nil && e.call != nil {
+		if pc := e.call.PublisherPC(); pc != nil {
+			writer = pc
+		}
 	}
 	ssrc := uint32(e.publishedVoice.SSRC())
-	if publisher == nil || ssrc == 0 {
+	if writer == nil || ssrc == 0 {
 		e.mu.Unlock()
 		return
 	}
 	e.cancelSerial++
-	serial := e.cancelSerial
+	if e.cancelSerial == 0 {
+		e.cancelSerial = 1
+	}
+	e.pendingCancel = &pendingSpeechCancel{
+		writer: writer,
+		ssrc:   ssrc,
+		serial: e.cancelSerial,
+	}
+	if !e.cancelStarted {
+		e.cancelStarted = true
+		goroutine.Go(e.callContext(), e.runCancelSender)
+	}
+	select {
+	case e.cancelWake <- struct{}{}:
+	default:
+	}
 	e.mu.Unlock()
+}
 
-	app := &rtcp.ApplicationDefined{
-		SubType: agentCancelSubtype,
-		SSRC:    ssrc,
-		Name:    agentCancelName,
-		Data:    binary.BigEndian.AppendUint32(nil, serial),
+func (e *Edge) runCancelSender() {
+	defer close(e.cancelDone)
+	for {
+		select {
+		case <-e.leftDone:
+			return
+		case <-e.cancelWake:
+		}
+		for {
+			e.mu.Lock()
+			if e.left || e.pendingCancel == nil {
+				e.pendingCancel = nil
+				e.mu.Unlock()
+				break
+			}
+			req := *e.pendingCancel
+			e.pendingCancel = nil
+			e.mu.Unlock()
+
+			app := &rtcp.ApplicationDefined{
+				SubType: agentCancelSubtype,
+				SSRC:    req.ssrc,
+				Name:    agentCancelName,
+				Data:    binary.BigEndian.AppendUint32(nil, req.serial),
+			}
+			if err := req.writer.WriteRTCP([]rtcp.Packet{app}); err != nil {
+				speechCancelWriteFailures.Inc()
+				e.logger.Debug("could not send speech cancel signal", "error", err)
+			}
+		}
 	}
-	if err := publisher.WriteRTCP([]rtcp.Packet{app}); err != nil {
-		e.cancelWriteFailures.Add(1)
-		e.logger.Debug("could not send speech cancel signal", "error", err)
+}
+
+func (e *Edge) callContext() context.Context {
+	if e.ctx != nil {
+		return e.ctx
 	}
+	return context.Background()
 }
 
 // PauseSpeech mutes outgoing audio without throwing away queued frames, satisfying
@@ -420,6 +481,8 @@ func (e *Edge) leave() error {
 	close(e.leftDone)
 	e.mu.Lock()
 	e.left = true
+	e.pendingCancel = nil
+	cancelStarted := e.cancelStarted
 	unregisters := e.unregisters
 	e.unregisters = nil
 	for _, stop := range e.listening {
@@ -452,6 +515,9 @@ func (e *Edge) leave() error {
 	}
 	if e.client != nil {
 		e.client.Close()
+	}
+	if cancelStarted {
+		<-e.cancelDone
 	}
 	return errors.Join(failures...)
 }
@@ -649,20 +715,25 @@ func (e *Edge) hearFrames(reader inboundFrameReader, stream *inboundStream, part
 	defer reader.Close()
 	defer e.quality.stopped(stream)
 	line := e.echoLine(participant)
+	done := make(chan struct{})
 	if line != nil {
-		done := make(chan struct{})
 		defer func() {
-			close(done)
 			metrics := line.Close()
 			e.logger.Info("stopped cancelling echo", "participant", participant.UserID,
 				"erl_db", metrics.ERL, "erle_db", metrics.ERLE, "echo_delay", metrics.Delay)
 		}()
-		// The reader is only let go of once its next frame arrives, which a track replaced
-		// by another may never send: the line stops taking the agent's voice at once.
-		goroutine.Go(e.ctx, func() {
+	}
+	defer close(done)
+	if stop != nil {
+		// Interrupt a blocked reader and detach echo cancellation as soon as the track is
+		// replaced or the call is left, without waiting for another packet.
+		goroutine.Go(e.callContext(), func() {
 			select {
 			case <-stop:
-				line.Detach()
+				stream.interrupt()
+				if line != nil {
+					line.Detach()
+				}
 			case <-done:
 			}
 		})

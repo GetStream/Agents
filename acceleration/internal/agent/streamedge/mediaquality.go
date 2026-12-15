@@ -1,8 +1,10 @@
 package streamedge
 
 import (
+	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	audiortc "github.com/GetStream/getstream-go-webrtc/audio/rtc"
@@ -66,6 +68,11 @@ var (
 		Help:      "Share of the participants' decoded audio the agent's Opus decoder made up to cover packets that never arrived, over a voice session",
 		Buckets:   lossBuckets,
 	})
+	speechCancelWriteFailures = promauto.NewCounter(prometheus.CounterOpts{
+		Namespace: "router",
+		Name:      "agent_speech_cancel_write_failures_total",
+		Help:      "Number of failed RTCP QAC1 speech cancellation writes on the agent's publisher connection",
+	})
 )
 
 // rtpMaxDropout is the jump ahead in sequence numbers past which a stream is taken to have
@@ -83,10 +90,12 @@ type inboundTotals struct {
 	// expected is how many packets the sequence numbers say were sent, received how many came,
 	// lost the shortfall of a stream (RFC 3550 A.3). received is one stream's; add sums lost.
 	expected, received, lost uint64
-	// inOrder are the packets that moved the sequence on, recovered are late primary packets
-	// accepted inside the bounded reorder window, and frames are the buffers the decoder
-	// handed out. Each decoded primary packet is one buffer, so the rest are concealed.
-	inOrder, recovered, frames uint64
+	// inOrder are the packets that moved the sequence on, frames are the buffers handed out
+	// (used to infer concealment for RED/audiortc readers).
+	inOrder, frames uint64
+	// explicitDecoded, recovered and concealed are counted directly by opusFrameReader so an
+	// in-order malformed packet that triggers PLC is never miscounted as decoded audio.
+	explicitDecoded, recovered, concealed uint64
 	// jitterSum is the jitter estimate in seconds after each packet, summed over jitterSamples.
 	jitterSum     float64
 	jitterSamples uint64
@@ -96,8 +105,10 @@ func (t *inboundTotals) add(other inboundTotals) {
 	t.expected += other.expected
 	t.lost += other.lost
 	t.inOrder += other.inOrder
-	t.recovered += other.recovered
 	t.frames += other.frames
+	t.explicitDecoded += other.explicitDecoded
+	t.recovered += other.recovered
+	t.concealed += other.concealed
 	t.jitterSum += other.jitterSum
 	t.jitterSamples += other.jitterSamples
 }
@@ -115,10 +126,22 @@ type inboundStream struct {
 	// base and highest are the window's first and newest extended sequence numbers. A restart
 	// opens a new window; the packets the old one expected are already in totals.
 	base, highest uint64
+	// haveBadSeq and badSeq hold a single large-jump candidate (RFC 3550 A.1 probation) until
+	// a second consecutive packet confirms a stream restart.
+	haveBadSeq bool
+	badSeq     uint16
+	// explicitQuality is true when opusFrameReader counts decoded, recovered and concealed
+	// frames explicitly instead of inferring concealment from frames - inOrder.
+	explicitQuality bool
 	// lastArrival and lastTimestamp are the previous packet's, for its transit difference.
 	lastArrival   time.Time
 	lastTimestamp uint32
 	jitter        float64
+
+	// deadlineMu serializes SetReadDeadline between lookahead and interrupt so a cleared
+	// lookahead deadline can never overwrite an interruption deadline.
+	deadlineMu  sync.Mutex
+	interrupted atomic.Bool
 }
 
 // rtpBufferSource is the non-allocating read method on webrtc.TrackRemote.
@@ -128,20 +151,33 @@ type rtpBufferSource interface {
 
 // ReadRTP reads the next packet and counts it, satisfying audiortc.RTPSource.
 func (s *inboundStream) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
-	packet, attributes, err := s.source.ReadRTP()
-	if err == nil {
-		s.arrived(packet.SequenceNumber, packet.Timestamp, s.now())
+	if s.isInterrupted() {
+		return nil, nil, io.EOF
 	}
-	return packet, attributes, err
+	packet, attributes, err := s.source.ReadRTP()
+	if err != nil {
+		if s.isInterrupted() {
+			return nil, nil, io.EOF
+		}
+		return packet, attributes, err
+	}
+	s.arrived(packet.SequenceNumber, packet.Timestamp, s.now())
+	return packet, attributes, nil
 }
 
 // readInto reads the next packet into buf/pkt without allocating a per-packet receive slice
 // when the underlying track supports Read([]byte). It also reports whether the packet moved
 // the sequence forward (inOrder).
 func (s *inboundStream) readInto(buf []byte, pkt *rtp.Packet) (*rtp.Packet, bool, error) {
+	if s.isInterrupted() {
+		return nil, false, io.EOF
+	}
 	if raw, ok := s.source.(rtpBufferSource); ok {
 		n, _, err := raw.Read(buf)
 		if err != nil {
+			if s.isInterrupted() {
+				return nil, false, io.EOF
+			}
 			return nil, false, err
 		}
 		*pkt = rtp.Packet{}
@@ -153,10 +189,45 @@ func (s *inboundStream) readInto(buf []byte, pkt *rtp.Packet) (*rtp.Packet, bool
 	}
 	packet, _, err := s.source.ReadRTP()
 	if err != nil {
+		if s.isInterrupted() {
+			return nil, false, io.EOF
+		}
 		return nil, false, err
 	}
 	inOrder := s.arrived(packet.SequenceNumber, packet.Timestamp, s.now())
 	return packet, inOrder, nil
+}
+
+// setReadDeadline sets the read deadline on source if supported, refusing updates once interrupted.
+func (s *inboundStream) setReadDeadline(t time.Time) error {
+	dl, ok := s.source.(readDeadliner)
+	if !ok {
+		return nil
+	}
+	s.deadlineMu.Lock()
+	defer s.deadlineMu.Unlock()
+	if s.interrupted.Load() {
+		return io.EOF
+	}
+	return dl.SetReadDeadline(t)
+}
+
+// interrupt wakes a blocked read on source and marks the stream stopped so track replacement
+// or Leave exits hearFrames without waiting for another packet.
+func (s *inboundStream) interrupt() {
+	if s == nil {
+		return
+	}
+	s.deadlineMu.Lock()
+	s.interrupted.Store(true)
+	if dl, ok := s.source.(readDeadliner); ok {
+		_ = dl.SetReadDeadline(time.Unix(1, 0))
+	}
+	s.deadlineMu.Unlock()
+}
+
+func (s *inboundStream) isInterrupted() bool {
+	return s != nil && s.interrupted.Load()
 }
 
 func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) bool {
@@ -164,13 +235,29 @@ func (s *inboundStream) arrived(seq uint16, timestamp uint32, at time.Time) bool
 	defer s.mu.Unlock()
 	s.totals.received++
 
+	if s.haveBadSeq {
+		if seq == s.badSeq+1 {
+			// Second consecutive packet confirms the restart (RFC 3550 A.1 probation).
+			s.haveBadSeq = false
+			s.restart(s.badSeq)
+			s.highest++
+			s.totals.inOrder += 2
+			s.sampleJitter(timestamp, at)
+			return true
+		}
+		s.haveBadSeq = false
+	}
+
 	ahead := seq - uint16(s.highest)
 	switch {
-	case !s.started || (ahead >= rtpMaxDropout && ahead < rtpSeqHalf):
-		// RFC 3550 A.1 would wait for a second in-sequence packet (probation) before taking a
-		// far jump as a restart; a stray packet that far ahead restarts the window here. The SDK
-		// decoder drops the same packets, so the count matches what it decodes.
+	case !s.started:
 		s.restart(seq)
+	case ahead >= rtpMaxDropout && ahead < rtpSeqHalf:
+		// Require a second consecutive packet before rebasing the window so a single stray
+		// sequence discontinuity does not discard subsequent ordinary packets.
+		s.haveBadSeq = true
+		s.badSeq = seq
+		return false
 	case ahead == 0 || ahead >= rtpSeqHalf:
 		// A duplicate or a packet older than the newest: counted already as lost or as come,
 		// and counted as recovered only if the decoder accepts it inside its lookahead window.
@@ -219,10 +306,27 @@ func (s *inboundStream) decoded() {
 	s.mu.Unlock()
 }
 
-// recovered counts an accepted late primary packet decoded inside the bounded reorder window.
-func (s *inboundStream) recovered() {
+// decodedPrimary counts a primary Opus packet decoded in order.
+func (s *inboundStream) decodedPrimary() {
 	s.mu.Lock()
+	s.explicitQuality = true
+	s.totals.explicitDecoded++
+	s.mu.Unlock()
+}
+
+// recoveredPrimary counts an accepted late primary packet decoded inside the bounded reorder window.
+func (s *inboundStream) recoveredPrimary() {
+	s.mu.Lock()
+	s.explicitQuality = true
 	s.totals.recovered++
+	s.mu.Unlock()
+}
+
+// concealedFrame counts a synthesized PLC frame (from either a lost packet or a malformed payload).
+func (s *inboundStream) concealedFrame() {
+	s.mu.Lock()
+	s.explicitQuality = true
+	s.totals.concealed++
 	s.mu.Unlock()
 }
 
@@ -237,6 +341,9 @@ func (s *inboundStream) snapshot() inboundTotals {
 	// loss on another stream, so the shortfall is taken here, per stream, not from the sums.
 	if totals.expected > totals.received {
 		totals.lost = totals.expected - totals.received
+	}
+	if !s.explicitQuality && totals.frames > totals.inOrder {
+		totals.concealed = totals.frames - totals.inOrder
 	}
 	return totals
 }
@@ -364,15 +471,9 @@ func (q *mediaQuality) summary(rtt *float64) mediaSummary {
 	if totals.jitterSamples > 0 {
 		summary.inboundJitter = ratio(totals.jitterSum, float64(totals.jitterSamples))
 	}
-	if totals.frames > 0 {
-		// A packet is counted in before its buffer is counted out, so a summary between the two
-		// sees more packets than buffers.
-		decoded := totals.inOrder + totals.recovered
-		var concealed float64
-		if totals.frames > decoded {
-			concealed = float64(totals.frames - decoded)
-		}
-		summary.concealed = ratio(concealed, float64(totals.frames))
+	totalFrames := max(totals.frames, totals.explicitDecoded+totals.recovered+totals.concealed)
+	if totalFrames > 0 {
+		summary.concealed = ratio(float64(totals.concealed), float64(totalFrames))
 	}
 	expected, lost := q.expected, q.lost
 	if q.opened {

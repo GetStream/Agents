@@ -492,6 +492,15 @@ func (s *MediaQualitySuite) TestDuplicateCannotCountAsRecovered() {
 	s.InDelta(0.25, s.value(summary.concealed), 1e-9, "duplicate before gap must not count as recovered")
 }
 
+func (s *MediaQualitySuite) TestMalformedInOrderPacketCountsAsConcealed() {
+	// An in-order malformed packet produces PLC and must count as concealed, not decoded.
+	packets := s.packets(1, 2, 3, 4)
+	packets[1].Payload = []byte{0x03, 0xff}
+	summary := s.heardOpus(packets, onTime(packets))
+	s.InDelta(0, s.value(summary.inboundLoss), 1e-9, "all four RTP packets arrived")
+	s.InDelta(0.25, s.value(summary.concealed), 1e-9, "malformed in-order frame must count as concealed")
+}
+
 // histogramSeries is one series' sample count and sum.
 type histogramSeries struct {
 	count uint64

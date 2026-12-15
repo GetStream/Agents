@@ -450,6 +450,157 @@ func (s *ListenerSuite) TestMalformedFrameUsesItsOwnPTS() {
 	}, pts, "malformed packet PLC must use its own slot PTS")
 }
 
+// scriptedDeadlineSource delivers packets and advances a deterministic clock, recording every
+// non-zero read deadline requested by opusFrameReader.
+type scriptedDeadlineSource struct {
+	now       *time.Time
+	steps     []func() ([]byte, error)
+	index     int
+	deadlines []time.Time
+	deadline  time.Time
+}
+
+func (s *scriptedDeadlineSource) SetReadDeadline(t time.Time) error {
+	s.deadline = t
+	if !t.IsZero() {
+		s.deadlines = append(s.deadlines, t)
+	}
+	return nil
+}
+
+func (s *scriptedDeadlineSource) Read(b []byte) (int, interceptor.Attributes, error) {
+	if s.index >= len(s.steps) {
+		return 0, nil, io.EOF
+	}
+	raw, err := s.steps[s.index]()
+	s.index++
+	if err != nil {
+		return 0, nil, err
+	}
+	return copy(b, raw), nil, nil
+}
+
+func (s *scriptedDeadlineSource) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
+	buf := make([]byte, inboundRTPBufferBytes)
+	n, attr, err := s.Read(buf)
+	if err != nil {
+		return nil, attr, err
+	}
+	var pkt rtp.Packet
+	if err := pkt.Unmarshal(buf[:n]); err != nil {
+		return nil, nil, err
+	}
+	return &pkt, attr, nil
+}
+
+func (s *ListenerSuite) TestGapDeadlineDoesNotRestartOnPartialRecovery() {
+	ordered := s.encodeOpusStream(100, 9600, 4) // 100, 101, 102, 103
+	t0 := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	now := t0
+
+	src := &scriptedDeadlineSource{now: &now}
+	src.steps = []func() ([]byte, error){
+		func() ([]byte, error) { return ordered[0], nil }, // seq 100 at t0
+		func() ([]byte, error) { return ordered[3], nil }, // seq 103 at t0 -> opens gap, deadline = t0+40ms
+		func() ([]byte, error) {
+			now = now.Add(28 * time.Millisecond) // partial fill at t0+28ms: seq 101 arrives, 102 still missing
+			return ordered[1], nil
+		},
+		func() ([]byte, error) {
+			now = t0.Add(reorderMaxWait) // original 40ms deadline expires
+			return nil, os.ErrDeadlineExceeded
+		},
+	}
+
+	quality := newMediaQuality()
+	stream := quality.inbound(src, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	reader.now = func() time.Time { return now }
+	defer reader.Close()
+
+	var pts []time.Duration
+	for range 4 {
+		frame, err := reader.readFrame()
+		s.Require().NoError(err)
+		pts = append(pts, frame.pts)
+	}
+	s.Equal([]time.Duration{
+		0,
+		20 * time.Millisecond,
+		40 * time.Millisecond,
+		60 * time.Millisecond,
+	}, pts)
+	s.Require().Len(src.deadlines, 2, "second wait must reuse the original hole deadline")
+	wantDeadline := t0.Add(reorderMaxWait)
+	s.Equal(wantDeadline, src.deadlines[0])
+	s.Equal(wantDeadline, src.deadlines[1], "partial recovery must not restart the 40 ms gap deadline")
+}
+
+func (s *ListenerSuite) TestSingleStrayJumpDoesNotRebaseStream() {
+	ordinary := s.encodeOpusStream(10, 9600, 8) // seq 10..17
+	want := s.decodeIndependent(ordinary)
+	stray := s.encodeOpusRTP(5000, 0x40000000, 880)
+
+	packets := make([][]byte, 0, 9)
+	packets = append(packets, ordinary[:4]...)
+	packets = append(packets, stray)
+	packets = append(packets, ordinary[4:]...)
+
+	quality := newMediaQuality()
+	stream := quality.inbound(&rawRTPSource{packets: packets}, opusSampleRate)
+	quality.listening(stream)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+	defer reader.Close()
+
+	var got [][]int16
+	var pts []time.Duration
+	for {
+		frame, err := reader.readFrame()
+		if err == io.EOF {
+			break
+		}
+		s.Require().NoError(err)
+		stream.decoded()
+		copied := make([]int16, len(frame.samples))
+		copy(copied, frame.samples)
+		got = append(got, copied)
+		pts = append(pts, frame.pts)
+	}
+	quality.stopped(stream)
+
+	s.Require().Len(got, 8, "a single stray sequence discontinuity must not discard ordinary frames")
+	for i := range 8 {
+		s.Equal(time.Duration(i)*opusFrameDuration, pts[i])
+		s.Equal(want[i], got[i])
+	}
+	summary := quality.summary(nil)
+	s.InDelta(0, *summary.inboundLoss, 1e-9)
+	s.InDelta(0, *summary.concealed, 1e-9)
+}
+
+func (s *ListenerSuite) TestExtendedTimestampTimelineSurvives24hWrap() {
+	// Step 0x40000000 ticks (~6h 12m 49.6s at 48 kHz) four times to cross 2^32 (~24h 51m 18.5s),
+	// then one more 20 ms frame (960 ticks).
+	const quarterWrap = uint32(0x40000000)
+	packets := [][]byte{
+		s.encodeOpusRTP(1, 0, 440),
+		s.encodeOpusRTP(2, quarterWrap, 440),
+		s.encodeOpusRTP(3, 2*quarterWrap, 440),
+		s.encodeOpusRTP(4, 3*quarterWrap, 440),
+		s.encodeOpusRTP(5, 0, 440), // wrapped past 2^32
+		s.encodeOpusRTP(6, 960, 440),
+	}
+
+	_, pts := s.drainOpusReader(&rawRTPSource{packets: packets})
+	s.Require().Len(pts, 6)
+	fullWrap := ticksToDuration(1<<32, opusSampleRate)
+	s.Equal(time.Duration(0), pts[0])
+	s.Equal(fullWrap, pts[4], "PTS after 2^32 ticks must not wrap back to 0")
+	s.Equal(fullWrap+opusFrameDuration, pts[5])
+}
+
 func BenchmarkOpusFrameReader(b *testing.B) {
 	enc, err := gopus.NewEncoder(gopus.EncoderConfig{
 		SampleRate:  stt.SampleRate,

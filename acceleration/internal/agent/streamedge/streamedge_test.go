@@ -3,6 +3,7 @@ package streamedge
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"math"
 	"net/url"
@@ -12,6 +13,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/pion/interceptor"
 	"github.com/pion/rtp"
 	"github.com/stretchr/testify/suite"
 	"github.com/thesyncim/gopus"
@@ -958,5 +960,98 @@ func (s *StreamEdgeSuite) TestTwoParticipantsPreserveOrder() {
 	for i := range perParticipant {
 		s.Equal(wantA[i], gotA[i], "participant A frame %d out of order or aliased", i)
 		s.Equal(wantB[i], gotB[i], "participant B frame %d out of order or aliased", i)
+	}
+}
+
+type wakeableDeadlineSource struct {
+	mu       sync.Mutex
+	ch       chan []byte
+	deadline time.Time
+	wake     chan struct{}
+}
+
+func newWakeableDeadlineSource() *wakeableDeadlineSource {
+	return &wakeableDeadlineSource{
+		ch:   make(chan []byte, 4),
+		wake: make(chan struct{}, 1),
+	}
+}
+
+func (w *wakeableDeadlineSource) SetReadDeadline(t time.Time) error {
+	w.mu.Lock()
+	w.deadline = t
+	w.mu.Unlock()
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (w *wakeableDeadlineSource) Read(b []byte) (int, interceptor.Attributes, error) {
+	for {
+		w.mu.Lock()
+		dl := w.deadline
+		w.mu.Unlock()
+		if !dl.IsZero() && !time.Now().Before(dl) {
+			return 0, nil, context.DeadlineExceeded
+		}
+		select {
+		case raw, ok := <-w.ch:
+			if !ok {
+				return 0, nil, io.EOF
+			}
+			return copy(b, raw), nil, nil
+		case <-w.wake:
+		}
+	}
+}
+
+func (w *wakeableDeadlineSource) ReadRTP() (*rtp.Packet, interceptor.Attributes, error) {
+	buf := make([]byte, inboundRTPBufferBytes)
+	n, attr, err := w.Read(buf)
+	if err != nil {
+		return nil, attr, err
+	}
+	var pkt rtp.Packet
+	if err := pkt.Unmarshal(buf[:n]); err != nil {
+		return nil, nil, err
+	}
+	return &pkt, attr, nil
+}
+
+func (s *StreamEdgeSuite) TestStopInterruptsBlockedReaderOnTrackReplacement() {
+	edge, err := New(Options{CallID: "track-replace", User: User{ID: "agent"}, APIKey: "key", UserToken: "token"})
+	s.Require().NoError(err)
+	s.T().Cleanup(func() { _ = edge.Leave() })
+
+	rawPackets, _ := s.encodeUniqueOpusRTP(2, 440)
+	src := newWakeableDeadlineSource()
+	src.ch <- rawPackets[0]
+
+	stream := edge.quality.inbound(src, opusSampleRate)
+	reader, err := newOpusFrameReader(stream, opusSampleRate)
+	s.Require().NoError(err)
+
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		edge.hearFrames(reader, stream, stt.Participant{ID: "p1", UserID: "u1"}, stop)
+	}()
+
+	// First frame arrives; reader now blocks waiting for a packet that will never come.
+	select {
+	case <-edge.Audio():
+	case <-time.After(2 * time.Second):
+		s.FailNow("did not receive initial frame")
+	}
+
+	// Closing stop (as track replacement does) must wake the blocked read and exit hearFrames.
+	close(stop)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		s.FailNow("hearFrames stayed blocked in readFrame after stop was closed")
 	}
 }
