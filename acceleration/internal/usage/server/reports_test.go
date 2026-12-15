@@ -277,7 +277,7 @@ func (s *ServerSuite) TestAReportRefusesADayThatIsNotADate() {
 // description says, not by the report.
 func (s *ServerSuite) TestAReportAnswers422ForAMissingDayOrALimitThatIsNotANumber() {
 	for _, path := range []string{usage.PathUsageDays, usage.PathCreditDays} {
-		for _, query := range []string{"to=2026-11-02", "from=2026-11-02", "from=2026-11-02&to=2026-11-02&limit=abc"} {
+		for _, query := range []string{"to=2026-11-02", "from=2026-11-02", "from=&to=2026-11-02", "from=2026-11-02&to=", "from=2026-11-02&to=2026-11-02&limit=abc"} {
 			status, answer := s.report(path, query)
 			s.Equal(http.StatusUnprocessableEntity, status, "%s?%s: %s", path, query, answer)
 		}

@@ -1229,7 +1229,7 @@ info:
   description: |-
     Records the usage events producers ship, once per usage id, keeps what every subject spent in every daily, weekly, bi-weekly and monthly window, and mirrors those totals to Redis. It keeps each organization's account (credit, spend, status and its own settings), debited in the transaction that records its events, and what each tier string decides; routers read both in organizations' standings. It does not price (the producer sends what the work cost), authenticate customers, or admit requests. Reachable only inside the cluster, from the producers, the routers and the operator's management tools.
 
-    A request whose shape the schema refuses is a 422. The management API's own failures carry a `code` beside the problem's fields: `invalid_request` (400), `unauthenticated` (401), `not_configured` (404: the service has no manage key), `default_tier` and `idempotency_key_reused` (409). A report answers a date, range, limit or tier it refuses with `validation_failed` (400), and a cursor it refuses with `invalid_request` (400). A missing from or to, and a limit that is not a number, are a 422.
+    A request whose shape the schema refuses is a 422. The management API's own failures carry a `code` beside the problem's fields: `invalid_request` (400), `unauthenticated` (401), `not_configured` (404: the service has no manage key), `default_tier` and `idempotency_key_reused` (409). A report answers a date, range, limit or tier it refuses with `validation_failed` (400), and a cursor it refuses with `invalid_request` (400). A from or to that is missing or empty, and a limit that is not a number, are a 422.
   title: Usage service
   version: 0.1.0
 openapi: 3.0.3

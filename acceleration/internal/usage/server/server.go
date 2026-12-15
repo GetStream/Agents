@@ -117,7 +117,7 @@ func (s *Server) register(router chi.Router) huma.API {
 					"`code` beside the problem's fields: `invalid_request` (400), `unauthenticated` (401), `not_configured` " +
 					"(404: the service has no manage key), `default_tier` and `idempotency_key_reused` (409). A report " +
 					"answers a date, range, limit or tier it refuses with `validation_failed` (400), and a cursor it refuses " +
-					"with `invalid_request` (400). A missing from or to, and a limit that is not a number, are a 422.",
+					"with `invalid_request` (400). A from or to that is missing or empty, and a limit that is not a number, are a 422.",
 			},
 			Servers: []*huma.Server{{URL: "http://localhost:8070"}},
 			Components: &huma.Components{
