@@ -982,8 +982,8 @@ func (s *OAuth2CodeSuite) operator(srv *fakeprovider.Server) oauth2code.ClientLo
 	}
 }
 
-// beginWithADeadline runs Begin with the deadline of endings for the MCP endpoint
-// <server><endpointPath>. The request for path gets what, late or in time (answersAt).
+// beginWithADeadline runs Begin with endings[0]: a context that ends with
+// context.DeadlineExceeded endsAfter after the late request starts.
 func (s *OAuth2CodeSuite) beginWithADeadline(path string, what answer, late bool) error {
 	ctx, cancel := endings[0].make(s.ctx)
 	defer cancel()
