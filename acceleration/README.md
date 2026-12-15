@@ -2536,7 +2536,8 @@ backend's, is answered 401, and a deployment with no manage keys configured answ
 `not_configured`. These routes are tagged `Staff` in the spec.
 
 A JWT with `scope: "activity:read"` reaches only the two activity routes (`GET /v1/manage/activity`
-and `GET /v1/manage/orgs/{org_id}/activity`); on any other management route it is answered 403.
+and `GET /v1/manage/orgs/{org_id}/activity`) and the usage route (`GET /v1/manage/usage`); on any
+other management route it is answered 403.
 To rotate a manage key, add the new `kid:secret` to `ROUTER_AUTH_MANAGE_KEYS`, switch callers to
 sign with the new `kid`, then remove the old entry once its tokens expire.
 
@@ -2544,6 +2545,7 @@ sign with the new `kid`, then remove the old entry once its tokens expire.
 | ----- | -------------- |
 | `GET /v1/manage/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
 | `GET /v1/manage/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
+| `GET /v1/manage/usage` | Every organization's usage and cost by UTC day, by cursor, from the usage service |
 | `PUT /v1/manage/organizations/{organization_id}`, `PUT /v1/manage/apps/{app_id}` | Upsert organization (name, tier) and app records |
 | `GET`, `PUT`, `DELETE /v1/manage/apps/{app_id}/telephony-suspension` | Stop an app using the phone, and lift it |
 | `GET /v1/manage/use-cases`, `GET /v1/manage/use-cases/{id}`, `POST /v1/manage/use-cases/{id}/review` | Review 10DLC use cases |
@@ -2628,6 +2630,20 @@ answered request in that step's area. It reads every day recorded, not only from
 step the organization skipped, such as `voice_video` for one that only texts, is not listed, and
 neither is a step whose every request was refused. An organization with no answered request
 gets `[]`.
+
+To read what every organization used and cost, call `GET /v1/manage/usage` with `from` and `to`:
+UTC days, both included, with at most 31 days in the range. It returns pages by cursor, 500 items
+a page by default (`limit` up to 500). Each item is one UTC day, organization, app, provider,
+model, `byok` and `organization_tier`. It holds what the organization was charged
+(`charged_micros`, billable events only), what the provider charged (`vendor_cost_micros`, every
+event), the input and output tokens and the number of usage events. A past day can still grow,
+because events can arrive after the day ends. Set `organization_tier` to `verified` or
+`not-verified` to keep one tier. A deployment with no usage service answers 400 `not_configured`.
+A usage service that fails, or that does not have the report, gives 503:
+
+```bash
+curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/usage?from=2026-11-01&to=2026-11-30&organization_tier=verified"
+```
 
 #### Usage tracking for staff
 
