@@ -408,10 +408,20 @@ func (s *SeriesSuite) TestFirstCallsOfOneVendorAtOnceAreEachCountedOnItsSeededSe
 func (s *SeriesSuite) TestANewKeeperMakesTheStartSeriesOfEachVendorItNamesAndOfOther() {
 	s.Require().NoError(DropPhoneSeries())
 
-	NewKeeper(nil, time.Now, []string{s.vendor, "sip_trunk"}, slog.New(slog.DiscardHandler))
+	NewKeeper(nil, time.Now, []string{s.vendor, s.second}, slog.New(slog.DiscardHandler))
 
-	s.Equal(map[string]map[string]float64{s.vendor: startSet(), "sip_trunk": startSet(), "other": startSet()},
+	s.Equal(map[string]map[string]float64{s.vendor: startSet(), s.second: startSet(), otherVendor: startSet()},
 		PhoneSeries(s.T()))
+}
+
+// TestAKeeperThatNamesOneVendorMakesOthersStartSeriesToo catches `other` made only when a keeper
+// names several vendors.
+func (s *SeriesSuite) TestAKeeperThatNamesOneVendorMakesOthersStartSeriesToo() {
+	s.Require().NoError(DropPhoneSeries())
+
+	NewKeeper(nil, time.Now, []string{s.vendor}, slog.New(slog.DiscardHandler))
+
+	s.Equal(map[string]map[string]float64{s.vendor: startSet(), otherVendor: startSet()}, PhoneSeries(s.T()))
 }
 
 // TestAKeeperThatNamesNoVendorMakesNoSeries catches the session manager's keeper, which counts no
