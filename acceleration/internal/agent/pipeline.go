@@ -109,6 +109,11 @@ func (p *prepared) close() {
 	}
 }
 
+// notRunning refuses a change to a session that ended or has not started.
+func (a *Agent) notRunning() error {
+	return stack.Wrap(fmt.Errorf("the session with ID %q is not running", a.options.SessionID))
+}
+
 // SetSettings moves the session onto other models, another voice or the other pipeline.
 // The agent config it started from is not touched.
 //
@@ -122,7 +127,7 @@ func (a *Agent) SetSettings(ctx context.Context, next Settings) error {
 	a.mu.Lock()
 	if !a.joined || a.closed || a.pipe == nil {
 		a.mu.Unlock()
-		return stack.Wrap(fmt.Errorf("the session with ID %q is not running", a.options.SessionID))
+		return a.notRunning()
 	}
 	current := a.settingsLocked()
 	wasNative := a.pipe.native
@@ -202,7 +207,7 @@ func (a *Agent) SetTools(ctx context.Context, tools harness.Tools, changed func(
 	closed, joined := a.closed, a.joined
 	a.mu.Unlock()
 	if closed {
-		return stack.Wrap(fmt.Errorf("the session with ID %q is not running", a.options.SessionID))
+		return a.notRunning()
 	}
 	if joined {
 		if err := a.quiesce(ctx, true); err != nil {
@@ -381,7 +386,7 @@ func (a *Agent) quiesce(ctx context.Context, toolsDone bool) error {
 		a.mu.Lock()
 		if a.closed {
 			a.mu.Unlock()
-			return stack.Wrap(fmt.Errorf("the session with ID %q is not running", a.options.SessionID))
+			return a.notRunning()
 		}
 		// A session that ended mid-reply leaves the reply generating until recoverNative,
 		// which waits for the swap this holds, replaces the session.

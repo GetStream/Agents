@@ -656,7 +656,7 @@ func (s *Server) deleteSkill(ctx context.Context, request *deleteSkillRequest) (
 var errUnknownConfig = apierr.ErrUnknownConfig
 
 func agentConfigNotFound(id string) APIError {
-	return notFound(fmt.Sprintf("the agent config with ID %q does not exist", quote.Value(id)))
+	return apierr.AgentConfigNotFound(quote.Value(id))
 }
 
 func skillNotFound(id string) APIError {
