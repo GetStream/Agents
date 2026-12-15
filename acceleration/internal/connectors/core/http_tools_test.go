@@ -294,6 +294,15 @@ func (s *HTTPSourceSuite) TestEveryAcceptedPathAndValueIsChecked() {
 	s.ErrorContains(empty.Validate(), `http_tools[0].accepted.$.z: is empty`)
 }
 
+// A path that is no path is refused once: it is not also told it has no [*].
+func (s *HTTPSourceSuite) TestAnAcceptedPathThatIsNoPathIsNotAlsoToldItHasAStar() {
+	err := withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"ok[*]": "true"} }).Validate()
+
+	s.Require().Error(err)
+	s.Contains(err.Error(), `http_tools[0].accepted.ok[*]: "ok[*]" is not a path of member names`)
+	s.NotContains(err.Error(), "so it has no [*]")
+}
+
 // An accepted path that reaches an object cannot be read for its value, so the answer is an
 // error (the call may have run), not a refusal.
 func (s *HTTPSourceSuite) TestAnObjectAtAnAcceptedPathCannotBeRead() {
