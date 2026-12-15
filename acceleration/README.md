@@ -2536,8 +2536,8 @@ backend's, is answered 401, and a deployment with no manage keys configured answ
 `not_configured`. These routes are tagged `Staff` in the spec.
 
 A JWT with `scope: "activity:read"` reaches only the two activity routes (`GET /v1/manage/activity`
-and `GET /v1/manage/orgs/{org_id}/activity`) and the usage route (`GET /v1/manage/usage`); on any
-other management route it is answered 403.
+and `GET /v1/manage/orgs/{org_id}/activity`) and the usage and credit routes (`GET /v1/manage/usage`
+and `GET /v1/manage/credits`); on any other management route it is answered 403.
 To rotate a manage key, add the new `kid:secret` to `ROUTER_AUTH_MANAGE_KEYS`, switch callers to
 sign with the new `kid`, then remove the old entry once its tokens expire.
 
@@ -2546,6 +2546,7 @@ sign with the new `kid`, then remove the old entry once its tokens expire.
 | `GET /v1/manage/activity` | Every organization's activity by UTC day, by cursor, with how far each got |
 | `GET /v1/manage/orgs/{org_id}/activity` | Whether an organization tried Agents, how far it got and how much it used |
 | `GET /v1/manage/usage` | Every organization's usage and cost by UTC day, by cursor, from the usage service |
+| `GET /v1/manage/credits` | Every organization's credit by UTC day and kind, by cursor, from the usage service |
 | `PUT /v1/manage/organizations/{organization_id}`, `PUT /v1/manage/apps/{app_id}` | Upsert organization (name, tier) and app records |
 | `GET`, `PUT`, `DELETE /v1/manage/apps/{app_id}/telephony-suspension` | Stop an app using the phone, and lift it |
 | `GET /v1/manage/use-cases`, `GET /v1/manage/use-cases/{id}`, `POST /v1/manage/use-cases/{id}/review` | Review 10DLC use cases |
@@ -2643,6 +2644,20 @@ A usage service that fails, or that does not have the report, gives 503:
 
 ```bash
 curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/usage?from=2026-11-01&to=2026-11-30&organization_tier=verified"
+```
+
+To read the credit every organization got, call `GET /v1/manage/credits` with the same `from`,
+`to`, `limit` and `cursor`. Each item is one UTC day, organization and credit kind (`top_up`,
+`grant`, `trial`, `refund`, `dispute`, `dispute_reversal` or `adjustment`). It holds the sum of
+the entries (`amount_micros`, below 0 for a refund or a dispute, and for an adjustment that
+takes credit away) and the number of entries. An entry counts on the UTC day its write started.
+A write that starts just before midnight and ends after it counts on the earlier day, so the
+total of a past day can still change. With no usage service the route answers 400
+`not_configured`. When the usage service fails or does not have the report, it answers 503, as
+the usage report does. Example:
+
+```bash
+curl -H "Authorization: Bearer $ACTIVITY_READ_JWT" "localhost:8080/v1/manage/credits?from=2026-11-01&to=2026-11-30"
 ```
 
 #### Usage tracking for staff

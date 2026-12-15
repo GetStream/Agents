@@ -110,6 +110,12 @@ func (e *Enforcer) UsageDays(ctx context.Context, query usage.DayQuery, tier str
 	return e.settings.Usage.UsageDays(ctx, query, tier)
 }
 
+// CreditDays reads one page of every organization's credit per UTC day from the usage service.
+// Call it only when ReadsUsage is true.
+func (e *Enforcer) CreditDays(ctx context.Context, query usage.DayQuery) (usage.CreditDayPage, error) {
+	return e.settings.Usage.CreditDays(ctx, query)
+}
+
 // Teams is what the organization's teams spent in their current windows as the usage service
 // counts it, or false with no usage service.
 func (e *Enforcer) Teams(ctx context.Context, organizationID string) (usage.Teams, bool, error) {

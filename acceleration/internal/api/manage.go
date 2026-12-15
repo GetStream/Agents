@@ -78,7 +78,7 @@ func (s *Server) manageAuthMiddleware() *apiauth.ManageAuth {
 			case errors.Is(err, auth.ErrManageDisabled):
 				failure = errNoManagement
 			case errors.Is(err, auth.ErrForbidden):
-				failure = forbidden(`the scope claim of the management JWT does not allow this operation: use the scope "manage", or "activity:read" for the activity and usage operations`)
+				failure = forbidden(`the scope claim of the management JWT does not allow this operation: use the scope "manage", or "activity:read" for the activity, usage and credit operations`)
 			case errors.Is(err, auth.ErrUnauthenticated):
 				failure = unauthenticated("this operation requires a valid management JWT")
 			case errors.As(err, &failure):

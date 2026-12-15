@@ -2,8 +2,6 @@
 package payload
 
 import (
-	"time"
-
 	"github.com/GetStream/Vision-Agents/acceleration/internal/api/schema"
 )
 
@@ -25,17 +23,16 @@ type UsageDay struct {
 
 // UsageDayPage is a page of every organization's usage per UTC day.
 type UsageDayPage struct {
-	Items      []UsageDay `json:"items" nullable:"false" doc:"One item for each day, organization, app, provider, model, byok and organization_tier, sorted in this order."`
+	Items      []UsageDay `json:"items" nullable:"false" doc:"One item for each day, organization, app, provider, model, byok and organization tier, sorted by day, then organization, then app, then provider, then model, then byok, then organization tier."`
 	HasMore    bool       `json:"has_more" doc:"True if another page follows. Then next_cursor is set."`
 	NextCursor *string    `json:"next_cursor,omitempty" doc:"The cursor of the next page. Set it as cursor, with the same from, to and organization_tier. It is absent on the last page."`
 }
 
 type ListUsageByDayInput struct {
-	From             time.Time                    `query:"from" timeFormat:"2006-01-02" required:"true" doc:"The first UTC day, as YYYY-MM-DD."`
-	To               time.Time                    `query:"to" timeFormat:"2006-01-02" required:"true" doc:"The last UTC day, as YYYY-MM-DD. It must not be before from. The range between from and to must have 31 days or fewer."`
+	DayRange
 	OrganizationTier schema.OptionalParam[string] `query:"organization_tier" enum:"verified,not-verified" doc:"Only the items of this tier. By default, the page has the items of every tier."`
-	Limit            int                          `query:"limit" minimum:"1" maximum:"500" doc:"The maximum number of items on the page. Defaults to 500."`
-	Cursor           string                       `query:"cursor" doc:"The next_cursor of the previous page. Set the same from, to and organization_tier as for the previous page."`
+	PageLimit
+	Cursor string `query:"cursor" doc:"The next_cursor of the previous page. Set the same from, to and organization_tier as for the previous page."`
 }
 
 type ListUsageByDayOutput struct {
