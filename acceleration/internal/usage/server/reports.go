@@ -17,7 +17,7 @@ import (
 const codeValidationFailed = errcode.ValidationFailed
 
 // reportNote ends the description of every report.
-const reportNote = " Only the router reads it, with the ingest token."
+const reportNote = " The router reads it with the ingest token."
 
 var errReportCursor = invalidRequest("the cursor was made for another report or for other query values: send the same values as the request that returned the cursor, or leave cursor out to start again")
 
@@ -37,7 +37,8 @@ func (s *Server) registerReports(api huma.API) {
 		OperationID: "listCreditDays", Method: http.MethodGet, Path: usage.PathCreditDays,
 		Summary: "List the credit of every organization per UTC day",
 		Description: "Sums the credit entries of every kind of each UTC day in the range between from and to. Each row is one " +
-			"organization and kind, sorted by day, then by those fields in the order listed. A day with no credit entries has no rows." + reportNote,
+			"organization and kind, sorted by day, then by those fields in the order listed. A day with no credit entries has no rows. " +
+			"Each entry counts on the UTC day the service wrote it, so a past day does not change." + reportNote,
 		Tags: []string{tag}, Security: security, Errors: failures,
 	}, s.listCreditDays)
 }

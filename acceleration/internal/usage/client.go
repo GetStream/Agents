@@ -244,6 +244,7 @@ func (c *Client) UsageDays(ctx context.Context, query DayQuery, tier string) (Us
 }
 
 // CreditDays reads one page of every organization's credit per UTC day.
+// Each entry counts on the UTC day the service wrote it, so a past day does not change.
 func (c *Client) CreditDays(ctx context.Context, query DayQuery) (CreditDayPage, error) {
 	var answer CreditDayPage
 	err := c.get(ctx, PathCreditDays, query.Values(), &answer)

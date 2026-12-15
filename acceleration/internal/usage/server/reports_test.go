@@ -332,7 +332,7 @@ func (s *ServerSuite) TestAReportPageHoldsAtMost500Rows() {
 
 func (s *ServerSuite) TestTheUsageReportRefusesATierItDoesNotKnow() {
 	want := validationFailed(`organization_tier must be "verified" or "not-verified"`)
-	for _, tier := range []string{usage.DefaultTier, "Verified", "verified ", "not_verified"} {
+	for _, tier := range []string{usage.DefaultTier, "tier-a", "Verified", "verified ", "not_verified"} {
 		query := "from=2026-11-02&to=2026-11-02&organization_tier=" + url.QueryEscape(tier)
 		s.Equal(want, s.refusedReport(usage.PathUsageDays, query), tier)
 	}
