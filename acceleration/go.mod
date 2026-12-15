@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	cloud.google.com/go/kms v1.26.0
-	github.com/GetStream/getstream-go-webrtc v0.0.0-20261215104332-ac12a8ce73c8
+	github.com/GetStream/getstream-go-webrtc v0.0.0-20261215115920-d2cef0c5e8b6
 	github.com/GetStream/getstream-go/v5 v5.2.0
 	github.com/GetStream/goaec3 v0.1.2-0.20261125164414-bf6899528c7d
 	github.com/GetStream/protocol v1.50.0-3rtt.2
