@@ -141,13 +141,16 @@ func Join(errs ...error) error {
 	return failedBeside{said: joined, failed: errors.Join(failures...)}
 }
 
-// oneLine is errors.Join with "; " as the separator.
+// oneLine is errors.Join with "; " as the separator. It says a text once, however many errors
+// have it: models that refuse in the same words, and whose names the caller does not read.
 type oneLine []error
 
 func (o oneLine) Error() string {
-	texts := make([]string, len(o))
-	for i, err := range o {
-		texts[i] = err.Error()
+	var texts []string
+	for _, err := range o {
+		if text := err.Error(); !slices.Contains(texts, text) {
+			texts = append(texts, text)
+		}
 	}
 	return strings.Join(texts, "; ")
 }

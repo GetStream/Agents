@@ -199,6 +199,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 		}
 		return nil, stack.Wrap(errors.Join(append(failures, errors.New("llmrouter: no other candidate to hedge on"))...))
 	}
+	session.request = core
 	session.fallback = func(ctx context.Context, params llm.ResponseParams) (*llm.Stream, error) {
 		candidates, err := r.Candidates(ctx, core)
 		if err != nil {
@@ -229,7 +230,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 			stream, err := child.create(ctx, params)
 			if err != nil {
 				session.releaseChild(child)
-				failures = append(failures, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
+				failures = append(failures, core.Attribute(candidate.Config, err))
 				failed = append(failed, candidate.Config)
 				continue
 			}
@@ -272,9 +273,7 @@ func calling(candidates []routing.Candidate, params llm.ResponseParams) []routin
 func (r *Router) child(ctx context.Context, core routing.Request, parent *Session, candidate routing.ProviderConfig) (*Session, error) {
 	// The list would win over the target, so it is cleared to ask this one alone, on the key the
 	// candidate is built with: a model's instance on the customer's key shares its name.
-	alternative := core
-	alternative.Target = candidate.Name()
-	alternative.Providers = nil
+	alternative := core.Alone(candidate)
 	alternative.BYOK = &candidate.BYOK
 	provider, selected, err := r.Select(ctx, alternative)
 	if err != nil {

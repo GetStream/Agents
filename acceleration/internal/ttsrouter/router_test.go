@@ -288,7 +288,11 @@ func (s *TTSRouterSuite) TestALiveCartesiaVoiceAskedForAFormatIsRefusedRatherTha
 	// format: "routing: cartesia/sonic-preview does not take format" and "routing: no
 	// provider can express format".
 	s.T().Setenv("CARTESIA_API_KEY", "test-key")
-	for _, target := range []string{"cartesia/sonic-preview", "tts-fast"} {
+	// A shortcut names no model to its caller, so its refusal does not either.
+	for target, refused := range map[string]string{
+		"cartesia/sonic-preview": `for the model "cartesia/sonic-preview", format is available only for a recording`,
+		"tts-fast":               "format is available only for a recording",
+	} {
 		s.Run(target, func() {
 			_, err := s.newRouter().Start(s.ctx, Request{
 				CustomerID: "acme",
@@ -297,7 +301,7 @@ func (s *TTSRouterSuite) TestALiveCartesiaVoiceAskedForAFormatIsRefusedRatherTha
 			})
 
 			s.Require().ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-			s.EqualError(err, `for the model "cartesia/sonic-preview", format is available only for a recording`)
+			s.EqualError(err, refused)
 		})
 	}
 }
@@ -328,7 +332,7 @@ func (s *TTSRouterSuite) TestALiveShortcutAskedForAFormatIsStillRefusedByCartesi
 		s.Run(target, func() {
 			_, err := s.newRouter().Start(s.ctx, Request{CustomerID: "acme", Target: target, Options: options.TTS{Format: "pcm_16000"}})
 
-			s.EqualError(err, `for the model "cartesia/sonic-preview", format is available only for a recording`)
+			s.EqualError(err, "format is available only for a recording")
 		})
 	}
 }
@@ -430,7 +434,7 @@ func (s *TTSRouterSuite) TestAShortcutDoesNotFallBackToAVendorThatCannotKnowAVoi
 	_, err := router.Start(s.ctx, Request{CustomerID: "acme", Target: "tts-quality", Voice: unknownVoice})
 
 	s.Require().ErrorIs(err, routing.ErrRequest)
-	s.ErrorContains(err, `for the model "elevenlabs/eleven_v4", the provider "elevenlabs" has no voice with ID "ZZZZnotARealVoice123": `+
+	s.ErrorContains(err, `the provider "elevenlabs" has no voice with ID "ZZZZnotARealVoice123": `+
 		`use the voice "Sarah - Mature, Reassuring, Confident" with ID "EXAVITQu4vr4xnSDxMaL"`)
 	s.NotContains(err.Error(), "every candidate")
 	s.Empty(built, "Cartesia and Inworld would start and fail on the first line")
@@ -781,7 +785,7 @@ func (s *TTSRouterSuite) TestASpeedElevenLabsWillNotTakeIsRefusedAsTheCallersMis
 	})
 
 	s.Require().ErrorIs(err, routing.ErrRequest, "a request error is not counted against the model's health")
-	s.EqualError(err, `for the model "elevenlabs/eleven_flash_v2_5", speed must be 0.7 or higher and 1.2 or lower`)
+	s.EqualError(err, `speed must be 0.7 or higher and 1.2 or lower`)
 	s.Equal([]string{"elevenlabs/eleven_flash_v2_5"}, built, "v4 Turbo takes no speed, so only Flash is built")
 }
 
@@ -870,7 +874,7 @@ func (s *TTSRouterSuite) TestAnOverwriteElevenLabsHasNoFieldForIsRefusedRatherTh
 	s.Require().ErrorIs(err, routing.ErrOverwrite)
 	// voice_settings has a style and nothing else: a speed is a shared option, so naming one
 	// here is a field ElevenLabs' block does not have.
-	s.EqualError(err, `for the model "elevenlabs/eleven_v4", the overwrites have no field "speed"`)
+	s.EqualError(err, `the overwrites have no field "speed"`)
 	s.Equal([]string{"elevenlabs/eleven_v4", "elevenlabs/eleven_v4_turbo"}, built,
 		"cartesia never reads the elevenlabs block, so serving with it would drop the overwrite in silence")
 }
@@ -1035,7 +1039,7 @@ func (s *TTSRouterSuite) TestAStyleOverwriteOnTheQualityShortcutIsRefusedRatherT
 	})
 
 	s.Require().ErrorIs(err, routing.ErrOverwrite)
-	s.EqualError(err, `for the model "elevenlabs/eleven_v4", overwrites.elevenlabs.voice_settings.style is not available for this model`)
+	s.EqualError(err, `overwrites.elevenlabs.voice_settings.style is not available for this model`)
 	s.Equal([]string{"elevenlabs/eleven_v4", "elevenlabs/eleven_v4_turbo"}, built,
 		"cartesia never reads the elevenlabs block, so serving with it would drop the style in silence")
 }

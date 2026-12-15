@@ -1792,6 +1792,28 @@ func (s *RoutingSuite) TestAWalkEveryCandidateRefusesInUseIsTheCallersToChange()
 	s.EqualError(err, `for the model "quick/en", quick: too long; for the model "lush/multi", lush: too long`)
 }
 
+func (s *RoutingSuite) TestAWalkWhoseUnnamedModelsRefuseInTheSameWordsSaysItOnce() {
+	router := s.newRouter()
+	var asked []string
+
+	_, err := router.Walk(s.ctx, Request{CustomerID: "acme", Providers: []string{"quick"}},
+		failingUse(&asked, map[string]error{"quick/en": Refused(errors.New("too long")), "quick/multi": Refused(errors.New("too long"))}))
+
+	s.Require().ErrorIs(err, ErrRequest)
+	s.EqualError(err, "too long", "the caller named no model, so no refusal names one")
+}
+
+func (s *RoutingSuite) TestAWalkNamesAnUnnamedModelThatFailedAtItsVendor() {
+	router := s.newRouter()
+	var asked []string
+
+	_, err := router.Walk(s.ctx, Request{CustomerID: "acme", Providers: []string{"quick"}},
+		failingUse(&asked, map[string]error{"quick/en": Refused(errors.New("too long")), "quick/multi": errors.New("quick: 429")}))
+
+	s.Require().NotErrorIs(err, ErrRequest)
+	s.EqualError(err, `too long; for the model "quick/multi", quick: 429`)
+}
+
 func (s *RoutingSuite) TestAWalkWhoseCallerHasGoneAsksNoFurtherCandidate() {
 	router := s.newRouter()
 	ctx, cancel := context.WithCancel(s.ctx)

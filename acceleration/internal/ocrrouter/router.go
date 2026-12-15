@@ -159,9 +159,7 @@ func (r *Router) Read(ctx context.Context, request Request) (Reading, error) {
 		}
 
 		// The list would win over the target, so it is cleared to ask this one alone.
-		one := core
-		one.Target = candidate.Config.Name()
-		one.Providers = nil
+		one := core.Alone(candidate.Config)
 		one.Failovers = moves
 		provider, config, err := r.Select(ctx, one)
 		if err != nil {

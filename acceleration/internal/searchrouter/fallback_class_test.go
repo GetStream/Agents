@@ -24,6 +24,23 @@ func (a allowing) Admit(context.Context, routing.Owner) (routing.Admission, erro
 // vendor, n of them, the ith failing with fails[i]; allowed, when set, is the indexes of the
 // models the customer's policies allow. It returns the vendors' names and the error.
 func (s *SearchRouterSuite) searchFailing(fails []error, allowed ...int) ([]string, error) {
+	names, router := s.failingRouter(fails, allowed...)
+	list := make([]string, len(names))
+	for i, name := range names {
+		list[i] = name + "/fast"
+	}
+	session, err := router.Start(s.ctx, Request{CustomerID: "acme", Target: list[0], Options: options.Search{Providers: list}})
+	s.Require().NoError(err)
+
+	_, err = session.Search(s.ctx, search.Query{Text: "traffic"})
+	s.Require().Error(err)
+	return names, err
+}
+
+// failingRouter is a router over one model of each vendor, n of them, the ith failing with
+// fails[i]; allowed, when set, is the indexes of the models the customer's policies allow. It
+// returns the vendors' names and the router.
+func (s *SearchRouterSuite) failingRouter(fails []error, allowed ...int) ([]string, *Router) {
 	names := vendors(len(fails))
 	stubs := map[string]*stubSearch{}
 	var list, allows []string
@@ -47,12 +64,7 @@ func (s *SearchRouterSuite) searchFailing(fails []error, allowed ...int) ([]stri
 	router, err := New(opts)
 	s.Require().NoError(err)
 	s.T().Cleanup(router.Close)
-	session, err := router.Start(s.ctx, Request{CustomerID: "acme", Target: list[0], Options: options.Search{Providers: list}})
-	s.Require().NoError(err)
-
-	_, err = session.Search(s.ctx, search.Query{Text: "traffic"})
-	s.Require().Error(err)
-	return names, err
+	return names, router
 }
 
 func (s *SearchRouterSuite) TestASearchThatFailedIsNotTheCallersMistakeForAFallbackThePolicyDoesNotAllow() {
@@ -80,4 +92,18 @@ func (s *SearchRouterSuite) TestASearchEveryModelRefusedIsRefusedWithTheirTexts(
 
 	s.ErrorIs(err, routing.ErrRequest)
 	s.Equal(`for the model "`+names[0]+`/fast", the query is too long; for the model "`+names[1]+`/fast", the query is too long`, err.Error())
+}
+
+func (s *SearchRouterSuite) TestASearchFallbackTheCallerDidNotNameIsRefusedWithoutItsName() {
+	names, router := s.failingRouter([]error{
+		routing.Refused(errors.New("the query is too long")),
+		routing.Refused(errors.New("the query is too long")),
+	})
+	session, err := router.Start(s.ctx, Request{CustomerID: "acme", Options: options.Search{Providers: names}})
+	s.Require().NoError(err)
+
+	_, err = session.Search(s.ctx, search.Query{Text: "traffic"})
+
+	s.ErrorIs(err, routing.ErrRequest)
+	s.Equal("the query is too long", err.Error(), "the caller named vendors, not models")
 }

@@ -8,7 +8,6 @@ package searchrouter
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/live"
@@ -115,6 +114,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 	if len(core.Providers) == 0 {
 		return session, nil
 	}
+	session.request = core
 	session.fallback = func(ctx context.Context, query search.Query, failed routing.ProviderConfig, failure error) (*Session, search.Result, error) {
 		candidates, err := r.Candidates(ctx, core)
 		if err != nil {
@@ -133,9 +133,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				continue
 			}
 			// The list would win over the target, so it is cleared to ask this one alone.
-			alternative := core
-			alternative.Target = candidate.Config.Name()
-			alternative.Providers = nil
+			alternative := core.Alone(candidate.Config)
 			alternative.Failovers = moves
 			provider, selected, err := r.Select(ctx, alternative)
 			if err != nil {
@@ -149,7 +147,7 @@ func (r *Router) Start(ctx context.Context, request Request) (*Session, error) {
 				if !routing.ReservationRefused(err) {
 					moves.Failed(ctx, selected, err)
 				}
-				failures = append(failures, fmt.Errorf("for the model %q, %w", selected.Name(), err))
+				failures = append(failures, core.Attribute(selected, err))
 				continue
 			}
 			return next, found, nil

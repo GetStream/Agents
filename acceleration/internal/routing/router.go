@@ -534,6 +534,34 @@ type Request struct {
 	// or the caller marked failed in its use, counts as a failover once the next Select
 	// starts a candidate. Nil is a walk Select makes alone.
 	Failovers *Failovers
+	// unnamed is a request that Alone narrowed to a model its caller did not name.
+	unnamed bool
+}
+
+// Named reports whether the caller named the model of config, in Target or in Providers. A
+// refusal shows only the models the caller named: the others are the deployment's choice.
+func (r Request) Named(config ProviderConfig) bool {
+	name := config.Name()
+	return !r.unnamed && (r.Target == name || slices.Contains(r.Providers, name))
+}
+
+// Alone is the request narrowed to the one model of config, for a caller that walks the
+// candidates itself. It keeps whether the caller named that model.
+func (r Request) Alone(config ProviderConfig) Request {
+	r.unnamed = !r.Named(config)
+	r.Target = config.Name()
+	r.Providers = nil
+	return r
+}
+
+// Attribute is err of the model of config as the caller reads it: with the name of the model,
+// unless err is a refusal of a model the caller did not name. A failure that is not a refusal
+// keeps the name, since its text is for the log, not for the caller.
+func (r Request) Attribute(config ProviderConfig, err error) error {
+	if errors.Is(err, ErrRequest) && !r.Named(config) {
+		return err
+	}
+	return fmt.Errorf("for the model %q, %w", config.Name(), err)
 }
 
 // Owner returns who the request is billed to and how it is labelled, and the region its work
@@ -890,6 +918,8 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 	}
 
 	var failures, refusals []error
+	// refused is the text of each refusal in refusals, without the model it names.
+	var refused []string
 	// met is the error of every candidate asked, in the order met, and used the last candidate whose
 	// use failed, with usedErr its error. They matter only once use has failed, which
 	// Select's never does.
@@ -949,14 +979,13 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 			stage = failoverUse
 		}
 		moves.moved = &failover{config: candidate.Config, stage: stage, reason: failoverReason(candidate.Config, err, ctx.Err() != nil)}
-		met = append(met, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
+		met = append(met, request.Attribute(candidate.Config, err))
 		if errors.Is(err, ErrRequest) {
 			// One vendor's models refuse the same voice in the same words, and saying it
 			// once per model would bury it.
-			if !slices.ContainsFunc(refusals, func(seen error) bool {
-				return strings.HasSuffix(seen.Error(), ", "+err.Error())
-			}) {
-				refusals = append(refusals, fmt.Errorf("for the model %q, %w", candidate.Config.Name(), err))
+			if !slices.Contains(refused, err.Error()) {
+				refused = append(refused, err.Error())
+				refusals = append(refusals, request.Attribute(candidate.Config, err))
 			}
 			if errors.Is(err, ErrOverwrite) {
 				overwritten = candidate.Config.Provider
