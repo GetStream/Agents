@@ -882,6 +882,15 @@ func (s *OAuth2CodeSuite) TestARequestACancelCutsNamesTheCancelOnce() {
 	s.requireEndedBy(err, endings[1].want, endings[1].name)
 }
 
+// An answer that fails at discovery as the context ends names how it ended, a cancel included.
+func (s *OAuth2CodeSuite) TestAnAnswerThatFailsAsTheContextEndsAtDiscoveryNamesHowItEnded() {
+	s.eachEnding([]answer{emptyOK, unreadableOK}, func(what answer, ctx context.Context, want error, label string) {
+		err := s.beginAt(ctx, resourceAtThePath, what, true)
+
+		s.requireEndedBy(err, want, label)
+	})
+}
+
 // An empty 200 that comes before the deadline is still the server's fault.
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerBeforeTheDeadlineIsADiscoveryError() {
 	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
