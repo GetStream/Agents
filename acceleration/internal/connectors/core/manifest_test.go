@@ -1215,6 +1215,15 @@ func (s *ManifestSuite) TestASourceEndpointMissingFromASchemesEndpointsIsRefused
 	s.ErrorContains(err, `tool_sources[0].endpoint: "mcp" is not declared in scheme_endpoints.oauth2_client_credentials`)
 }
 
+// A source endpoint missing from two schemes is reported for each scheme, not only the first.
+func (s *ManifestSuite) TestASourceEndpointMissingFromEverySchemeIsReportedForEach() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"  oauth2_code:\n    token: https://login.example.com/token\n" +
+		"tool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.ErrorContains(err, `"mcp" is not declared in scheme_endpoints.oauth2_client_credentials`)
+	s.ErrorContains(err, `"mcp" is not declared in scheme_endpoints.oauth2_code`)
+}
+
 // The set of every scheme is checked, not only the first one by name.
 func (s *ManifestSuite) TestASchemeEndpointsOfEverySchemeAreChecked() {
 	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
