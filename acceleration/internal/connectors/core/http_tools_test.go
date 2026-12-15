@@ -293,3 +293,14 @@ func (s *HTTPSourceSuite) TestEveryAcceptedPathAndValueIsChecked() {
 	empty := withTool(func(t *HTTPTool) { t.Accepted = map[string]string{"$.a": "true", "$.z": ""} })
 	s.ErrorContains(empty.Validate(), `http_tools[0].accepted.$.z: is empty`)
 }
+
+// An accepted path that reaches an object cannot be read for its value, so the answer is an
+// error (the call may have run), not a refusal.
+func (s *HTTPSourceSuite) TestAnObjectAtAnAcceptedPathCannotBeRead() {
+	tool := HTTPTool{Accepted: map[string]string{"$.ok": "true"}}
+
+	done, err := tool.Accepts([]byte(`{"ok":{"a":1}}`))
+
+	s.EqualError(err, "$.ok is an object or an array, not a value")
+	s.False(done)
+}
