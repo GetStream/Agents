@@ -37,9 +37,9 @@ func (s *SearchRouterSuite) searchFailing(fails []error, allowed ...int) ([]stri
 	return names, err
 }
 
-// failingRouter is a router over one model of each vendor, n of them, the ith failing with
-// fails[i]; allowed, when set, is the indexes of the models the customer's policies allow. It
-// returns the vendors' names and the router.
+// failingRouter is a router with one model of each vendor. The model with index i fails with
+// fails[i]. If you set allowed, it holds the indexes of the models that the policies of the
+// customer allow. It returns the names of the vendors and the router.
 func (s *SearchRouterSuite) failingRouter(fails []error, allowed ...int) ([]string, *Router) {
 	names := vendors(len(fails))
 	stubs := map[string]*stubSearch{}
@@ -105,5 +105,5 @@ func (s *SearchRouterSuite) TestASearchFallbackTheCallerDidNotNameIsRefusedWitho
 	_, err = session.Search(s.ctx, search.Query{Text: "traffic"})
 
 	s.ErrorIs(err, routing.ErrRequest)
-	s.Equal("the query is too long", err.Error(), "the caller named vendors, not models")
+	s.Equal("the query is too long", err.Error(), "the caller selected vendors and no models")
 }

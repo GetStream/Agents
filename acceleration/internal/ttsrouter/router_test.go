@@ -288,7 +288,7 @@ func (s *TTSRouterSuite) TestALiveCartesiaVoiceAskedForAFormatIsRefusedRatherTha
 	// format: "routing: cartesia/sonic-preview does not take format" and "routing: no
 	// provider can express format".
 	s.T().Setenv("CARTESIA_API_KEY", "test-key")
-	// A shortcut names no model to its caller, so its refusal does not either.
+	// The caller of a shortcut does not see a model name. So a refusal for a shortcut has no model name.
 	for target, refused := range map[string]string{
 		"cartesia/sonic-preview": `for the model "cartesia/sonic-preview", format is available only for a recording`,
 		"tts-fast":               "format is available only for a recording",

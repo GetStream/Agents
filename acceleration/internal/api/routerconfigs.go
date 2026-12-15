@@ -246,7 +246,7 @@ func (s *Server) routerConfigComplaint(request RouterConfigRequest) (string, boo
 	return "", true
 }
 
-// unavailableTarget is the complaint about a target the deployment does not name.
+// unavailableTarget is the complaint about a target that is not available in this deployment.
 func unavailableTarget(target string) string {
 	return fmt.Sprintf("the provider, model or shortcut %q is not available in this deployment", quote.Value(target))
 }

@@ -71,8 +71,8 @@ func (s *Server) registerUserPhones(route *apirouting.Router) {
 			"The app chat of the user has no access to their cards. " +
 			"Otherwise, if the person already had an omni-channel for each, both use the older one. " +
 			"The user has no access to the earlier cards of the number, including after the agent turns on episode_cards. " +
-			"If the agent has episode_cards set to record or on, a session on an SMS, WhatsApp or iMessage thread " +
-			"of the number gets no message from before the link.\n\n" +
+			"If the agent has episode_cards set to record or on, a session on a thread of the number " +
+			"gets no message from before the link. The thread is an SMS, WhatsApp or iMessage thread.\n\n" +
 			"If you set include_phone_history to true, the user reads all of the past of the number. " +
 			"If you set phone_history_since, the user reads the past of the number from that time. " +
 			"The user reads this past in the cards of the number and in the sessions on its threads. No message moves. " +

@@ -556,7 +556,7 @@ func (s *Server) createGuestController() apirouting.Handler {
 			"The current secret of the guest continues to work. " +
 			"If a used secret comes again later, the router deletes all secrets of the guest. " +
 			"Then only the app backend can give the guest a new secret. " +
-			"A refresh with the token of the guest returns no refresh_secret if a secret of the guest has not expired. " +
+			"After a refresh with the token of the guest, the response has no refresh_secret if a secret of the guest has not expired. " +
 			"That secret continues to work. " +
 			"The response also has no refresh_secret if the router deleted all secrets of the guest.\n\n" +
 			"Call it from the app backend with a server-side token, or from a page with the token of the guest. " +

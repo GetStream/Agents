@@ -45,8 +45,8 @@ func (CreateSession) Spec() endpoint.Spec {
 			"For an optional binding, the session leaves the binding out. It sends a connector_unavailable event (no_selection).\n\n" +
 			"The router stores instructions only for the running session. " +
 			"A fork that sets config_id uses the instructions of the agent config. " +
-			"So does a fork of a session that does not run now. " +
-			"So does a text session that continues in another router process.\n\n" +
+			"A fork of a session that does not run now also uses them. " +
+			"A text session that continues in another router process also uses them.\n\n" +
 			"If the session starts with a floor_control model, it uses that model again when it opens again. " +
 			"Otherwise, it uses the floor_control of the agent config at that time.\n\n" +
 			"The session stores return_url, also for a continued session and a fork.\n\n" +

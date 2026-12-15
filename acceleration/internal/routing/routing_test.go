@@ -1800,7 +1800,7 @@ func (s *RoutingSuite) TestAWalkWhoseUnnamedModelsRefuseInTheSameWordsSaysItOnce
 		failingUse(&asked, map[string]error{"quick/en": Refused(errors.New("too long")), "quick/multi": Refused(errors.New("too long"))}))
 
 	s.Require().ErrorIs(err, ErrRequest)
-	s.EqualError(err, "too long", "the caller named no model, so no refusal names one")
+	s.EqualError(err, "too long", "the caller selected no model, so the refusal has no model name")
 }
 
 func (s *RoutingSuite) TestAWalkNamesAnUnnamedModelThatFailedAtItsVendor() {

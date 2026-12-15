@@ -534,19 +534,20 @@ type Request struct {
 	// or the caller marked failed in its use, counts as a failover once the next Select
 	// starts a candidate. Nil is a walk Select makes alone.
 	Failovers *Failovers
-	// unnamed is a request that Alone narrowed to a model its caller did not name.
+	// unnamed is true if Alone narrowed the request to a model that the caller did not select.
 	unnamed bool
 }
 
-// Named reports whether the caller named the model of config, in Target or in Providers. A
-// refusal shows only the models the caller named: the others are the deployment's choice.
+// Named reports whether the caller selected the model of config, in Target or in Providers. A
+// refusal shows the name only of a model that the caller selected. The deployment selected the
+// other models.
 func (r Request) Named(config ProviderConfig) bool {
 	name := config.Name()
 	return !r.unnamed && (r.Target == name || slices.Contains(r.Providers, name))
 }
 
-// Alone is the request narrowed to the one model of config, for a caller that walks the
-// candidates itself. It keeps whether the caller named that model.
+// Alone returns the request narrowed to the one model of config. A caller that walks the
+// candidates uses it. The result records whether the caller selected that model.
 func (r Request) Alone(config ProviderConfig) Request {
 	r.unnamed = !r.Named(config)
 	r.Target = config.Name()
@@ -554,9 +555,9 @@ func (r Request) Alone(config ProviderConfig) Request {
 	return r
 }
 
-// Attribute is err of the model of config as the caller reads it: with the name of the model,
-// unless err is a refusal of a model the caller did not name. A failure that is not a refusal
-// keeps the name, since its text is for the log, not for the caller.
+// Attribute returns err for the model of config, with the name of the model. If err is a
+// refusal of a model that the caller did not select, the result is err with no name. A failure
+// that is not a refusal always has the name. Its text is for the log, not for the caller.
 func (r Request) Attribute(config ProviderConfig, err error) error {
 	if errors.Is(err, ErrRequest) && !r.Named(config) {
 		return err
@@ -918,7 +919,7 @@ func (r *Router[P]) Walk(ctx context.Context, request Request, use func(P, Provi
 	}
 
 	var failures, refusals []error
-	// refused is the text of each refusal in refusals, without the model it names.
+	// refused is the text of each refusal in refusals, with no model name.
 	var refused []string
 	// met is the error of every candidate asked, in the order met, and used the last candidate whose
 	// use failed, with usedErr its error. They matter only once use has failed, which

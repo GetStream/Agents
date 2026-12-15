@@ -182,7 +182,7 @@ func (s *ResolverSuite) TestAuditOfAnUninstallAfterALostRefreshAnswerIsItsOwnRow
 }
 
 // TestAuditOfARevocationOfACheckpointInTheEarlierTextIsOneRevokedRow: a router of an earlier
-// release wrote the checkpoint with lostRefreshBefore; a revocation here still finds it.
+// release wrote the checkpoint with lostRefreshBefore. A revocation here still finds it.
 func (s *ResolverSuite) TestAuditOfARevocationOfACheckpointInTheEarlierTextIsOneRevokedRow() {
 	ref := s.f.connected()
 	s.f.update(ref, func(state *core.CredentialState) {

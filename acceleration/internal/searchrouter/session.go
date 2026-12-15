@@ -29,8 +29,8 @@ type Session struct {
 	// the provider that just failed is not the one to ask next time. Nil, which is every
 	// session that was not given a priority list, reports the failure instead.
 	fallback func(ctx context.Context, query search.Query, failed routing.ProviderConfig, failure error) (*Session, search.Result, error)
-	// request is what the session was started for, which says whose model a refusal may name.
-	// It is set with fallback.
+	// request is the request that started the session. A refusal shows the name of a model only
+	// if this request selects the model. The router sets it with fallback.
 	request routing.Request
 }
 

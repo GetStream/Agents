@@ -2016,7 +2016,7 @@ func (s *Server) renderCandidates(modality Modality, candidates []routing.Candid
 	return resolved
 }
 
-// errNoStatistics is what the statistics paths say on a deployment without a database.
+// errNoStatistics is the refusal of a statistics request on a deployment without a database.
 var errNoStatistics = invalidRequest("this deployment cannot store statistics")
 
 // getStats returns the calling customer's aggregated usage for one modality.

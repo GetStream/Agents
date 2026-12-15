@@ -198,8 +198,8 @@ var ErrAlreadyOpen = errors.New("the conversation is already open in a different
 // a conversation that is open would tell a stranger it is there.
 var ErrNotYours = errors.New("conversation is not the caller's")
 
-// ErrCommandConflict is also the answer for an ID that a command of another user has, so the
-// caller cannot tell whose command has it.
+// ErrCommandConflict is also the answer for an ID that a command of another user uses. The
+// caller cannot tell whose command uses the ID.
 var ErrCommandConflict = errors.New("command ID was already used with different content")
 
 // ErrResponseRunning is a follow-up refused because a reply is still being written.

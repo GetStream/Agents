@@ -61,7 +61,7 @@ func (s *RouterConfigsSuite) TestARouterConfigSurvivesBeingStoredAndReadBack() {
 	s.Equal([]string{"stub/stub-model", "en-low-latency"}, value(read.Search.Providers))
 }
 
-func (s *RouterConfigsSuite) TestARouterConfigDoesNotKeepAChunkSchedule() {
+func (s *RouterConfigsSuite) TestARouterConfigDoesNotStoreAChunkSchedule() {
 	created := s.createConfig(map[string]any{
 		"name": "chunked",
 		"tts":  map[string]any{"target": "en-low-latency", "chunk_schedule": []int{50, 120}},

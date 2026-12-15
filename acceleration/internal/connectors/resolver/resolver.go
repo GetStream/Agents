@@ -77,8 +77,8 @@ const (
 	// sure to work (runtime.go:98). Revoke finds a checkpointed connection by this stored text,
 	// so the text is a key that every router version in a deploy must read.
 	lostRefresh = "the router cannot confirm that the credential was renewed: reconnect the account"
-	// lostRefreshBefore is the text that lostRefresh replaced. The router only reads it: Revoke
-	// finds a checkpointed connection by this stored text, so a row an earlier router wrote must
+	// lostRefreshBefore is the text that lostRefresh replaced. The router only reads it. Revoke
+	// finds a checkpointed connection by this stored text. A row that an earlier router wrote must
 	// still match.
 	lostRefreshBefore = "A credential refresh did not finish durably; reconnect the account"
 	// rejectedGrant is the provider refusing the grant (runtime.go:106).

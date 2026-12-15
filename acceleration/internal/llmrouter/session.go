@@ -164,8 +164,8 @@ type Session struct {
 	// parent already admitted and screened.
 	admit  func(context.Context, routing.Owner) (routing.Admission, error)
 	screen Screen
-	// request is what the session was started for, which says whose model a refusal may name.
-	// It is set with fallback.
+	// request is the request that started the session. A refusal shows the name of a model only
+	// if this request selects the model. The router sets it with fallback.
 	request routing.Request
 }
 

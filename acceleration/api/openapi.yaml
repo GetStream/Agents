@@ -1086,7 +1086,7 @@ components:
         - name
       type: object
     AgentConnectorBinding:
-      description: A connector whose tools an agent config can use, under an alias. The binding allows the tools in tools, each pinned to a schema digest, or the tools that match tool_patterns. For a tool in require_approval, if nobody can approve, the router refuses the call at once. An incognito session and a session for an MCP event are examples. If the person declines or does not answer in 10 minutes, the router does not send the call.
+      description: A connector whose tools an agent config can use, under an alias. The binding allows the tools in tools, each pinned to a schema digest, or the tools that match tool_patterns. For a tool in require_approval, if nobody can approve, the router refuses the call at once. Nobody can approve in an incognito session or in a session for an MCP event. If a person declines or does not answer in 10 minutes, the router does not send the call.
       properties:
         connection:
           $ref: '#/components/schemas/AgentConnectorSelection'
@@ -18048,7 +18048,7 @@ paths:
 
         For the router, a guest is a normal end user. The sessions of a guest belong only to the guest. But a guest ID is not a secret. It is the author of the messages of the guest. So a caller cannot get the conversations of a guest with only the guest ID. The router gives a token for an existing guest to three callers only. These callers are the app backend and a caller with the valid token of the guest. The third is a caller with the last refresh_secret of the guest. For any other caller with an ID, the router creates a new guest.
 
-        A refresh_secret works once. If a used secret comes again within 30 seconds of its use, the router creates a new guest. The current secret of the guest continues to work. If a used secret comes again later, the router deletes all secrets of the guest. Then only the app backend can give the guest a new secret. A refresh with the token of the guest returns no refresh_secret if a secret of the guest has not expired. That secret continues to work. The response also has no refresh_secret if the router deleted all secrets of the guest.
+        A refresh_secret works once. If a used secret comes again within 30 seconds of its use, the router creates a new guest. The current secret of the guest continues to work. If a used secret comes again later, the router deletes all secrets of the guest. Then only the app backend can give the guest a new secret. After a refresh with the token of the guest, the response has no refresh_secret if a secret of the guest has not expired. That secret continues to work. The response also has no refresh_secret if the router deleted all secrets of the guest.
 
         Call it from the app backend with a server-side token, or from a page with the token of the guest. In api_key mode, a page can also call it with only the api_key query parameter. If the app turned off anonymous callers, this is not possible. In proxy mode, a page can call it with an anonymous token that has app_id. If the app turned off guests, or the organization is suspended, the response is a 403.
 
@@ -19935,7 +19935,7 @@ paths:
 
         For a server-side caller, each connection in connector_bindings must be a connection of the user_id of the token. You cannot set a connection for a binding that has a fixed connection. If the caller has no connection or more than one for a required binding, the session fails. For an optional binding, the session leaves the binding out. It sends a connector_unavailable event (no_selection).
 
-        The router stores instructions only for the running session. A fork that sets config_id uses the instructions of the agent config. So does a fork of a session that does not run now. So does a text session that continues in another router process.
+        The router stores instructions only for the running session. A fork that sets config_id uses the instructions of the agent config. A fork of a session that does not run now also uses them. A text session that continues in another router process also uses them.
 
         If the session starts with a floor_control model, it uses that model again when it opens again. Otherwise, it uses the floor_control of the agent config at that time.
 
@@ -22331,7 +22331,7 @@ paths:
       description: |-
         Links a user of the app and a phone number as one person. After the link, the app chat of the person and the texts and calls from the number share one omni-channel. There is one omni-channel for each agent of the app. The app chat and the SMS, WhatsApp and iMessage threads of the number share their episode cards. A call from the number has access only to the episode cards of the number. The app chat has no access to the cards of the calls.
 
-        The past of the number before the link is not part of the omni-channel. If the agent has episode_cards set to record or on at the time of the link, these rules apply. The earlier conversations of the number stay in their omni-channel. A conversation in progress also stays. The app chat of the user has no access to their cards. Otherwise, if the person already had an omni-channel for each, both use the older one. The user has no access to the earlier cards of the number, including after the agent turns on episode_cards. If the agent has episode_cards set to record or on, a session on an SMS, WhatsApp or iMessage thread of the number gets no message from before the link.
+        The past of the number before the link is not part of the omni-channel. If the agent has episode_cards set to record or on at the time of the link, these rules apply. The earlier conversations of the number stay in their omni-channel. A conversation in progress also stays. The app chat of the user has no access to their cards. Otherwise, if the person already had an omni-channel for each, both use the older one. The user has no access to the earlier cards of the number, including after the agent turns on episode_cards. If the agent has episode_cards set to record or on, a session on a thread of the number gets no message from before the link. The thread is an SMS, WhatsApp or iMessage thread.
 
         If you set include_phone_history to true, the user reads all of the past of the number. If you set phone_history_since, the user reads the past of the number from that time. The user reads this past in the cards of the number and in the sessions on its threads. No message moves. You cannot set both include_phone_history to true and phone_history_since. If you do, the response is a 400. With include_phone_history false and phone_history_since, phone_history_since applies.
 
