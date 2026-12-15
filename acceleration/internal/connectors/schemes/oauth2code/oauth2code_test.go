@@ -826,6 +826,76 @@ func (s *OAuth2CodeSuite) TestADiscoveryTheCallersDeadlineEndsLogsTheHostsAndNot
 	s.NotContains(core.LoggedError(err), segment)
 }
 
+// The well-known URLs that discovery tries for the MCP endpoint deadlineSegment is in, in their
+// order. The endpoint's protected resource metadata names the issuer <server>/tenant.
+const (
+	deadlineSegment        = "path-segment-only-the-endpoint-holds"
+	resourceAtThePath      = "/.well-known/oauth-protected-resource/mcp/s/" + deadlineSegment + "/mcp"
+	resourceAtTheRoot      = "/.well-known/oauth-protected-resource"
+	issuerAtRFC8414        = "/.well-known/oauth-authorization-server/tenant"
+	issuerAtOpenIDInserted = "/.well-known/openid-configuration/tenant"
+	issuerAtOpenIDAppended = "/tenant/.well-known/openid-configuration"
+)
+
+// deadlineRace is what happens to the request for one well-known URL.
+type deadlineRace int
+
+const (
+	// emptyAnswerAsTheDeadlineFires: the server answers 200 with no body, and the client hands
+	// the answer over once the caller's deadline has passed. net/http does this when an answer
+	// comes while the deadline fires.
+	emptyAnswerAsTheDeadlineFires deadlineRace = iota
+	// requestCutByTheDeadline: the request leaves only once the deadline has passed.
+	requestCutByTheDeadline
+	// emptyAnswerInTime: the server answers 200 with no body, long before the deadline.
+	emptyAnswerInTime
+)
+
+// A 200 with no body that comes as the caller's deadline fires is no metadata error: the
+// discovery reports the deadline, at each well-known URL it tries.
+func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheResourcesPathReportsTheDeadline() {
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginAsTheDeadlineFires(resourceAtThePath, emptyAnswerAsTheDeadlineFires))
+}
+
+func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheResourcesRootReportsTheDeadline() {
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginAsTheDeadlineFires(resourceAtTheRoot, emptyAnswerAsTheDeadlineFires))
+}
+
+func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersRFC8414URLReportsTheDeadline() {
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginAsTheDeadlineFires(issuerAtRFC8414, emptyAnswerAsTheDeadlineFires))
+}
+
+func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersOpenIDURLReportsTheDeadline() {
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginAsTheDeadlineFires(issuerAtOpenIDInserted, emptyAnswerAsTheDeadlineFires))
+}
+
+func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersAppendedOpenIDURLReportsTheDeadline() {
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginAsTheDeadlineFires(issuerAtOpenIDAppended, emptyAnswerAsTheDeadlineFires))
+}
+
+// A request that the deadline cuts already holds the deadline, so the discovery names it once.
+func (s *OAuth2CodeSuite) TestARequestTheDeadlineCutsNamesTheDeadlineOnce() {
+	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
+		err := s.beginAsTheDeadlineFires(path, requestCutByTheDeadline)
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded, path)
+		_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
+		s.False(discovery, path)
+		s.Equal(1, strings.Count(err.Error(), context.DeadlineExceeded.Error()), "%s: %v", path, err)
+	}
+}
+
+// An empty 200 that comes before the deadline is still the server's fault.
+func (s *OAuth2CodeSuite) TestAnEmptyAnswerBeforeTheDeadlineIsADiscoveryError() {
+	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
+		err := s.beginAsTheDeadlineFires(path, emptyAnswerInTime)
+
+		_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
+		s.True(discovery, "%s: %v", path, err)
+		s.NotErrorIs(err, context.DeadlineExceeded, path)
+	}
+}
+
 // AI-4862: the resource a server's protected resource metadata names is the server's to write,
 // as long as the 1 MiB response, and its path can carry a token. The failure repeats its scheme
 // and host, cut to quote.Limit bytes.
@@ -898,6 +968,61 @@ func (s *OAuth2CodeSuite) operator(srv *fakeprovider.Server) oauth2code.ClientLo
 		}
 		return oauth2code.Client{ID: srv.ClientID, Secret: srv.ClientSecret}, true, nil
 	}
+}
+
+// beginAsTheDeadlineFires runs Begin with a 100 ms deadline for the MCP endpoint
+// <server>/mcp/s/<deadlineSegment>/mcp, whose request for path goes as race says. Each other
+// well-known URL finds nothing, except the resource's own when path is the issuer's.
+func (s *OAuth2CodeSuite) beginAsTheDeadlineFires(path string, race deadlineRace) error {
+	var srv *httptest.Server
+	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == path:
+			// An empty 200, as net/http writes for a handler that returns without an answer.
+		case r.URL.Path == resourceAtThePath && path != resourceAtTheRoot:
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": srv.URL + "/mcp/s/" + deadlineSegment + "/mcp",
+				"authorization_servers": []string{srv.URL + "/tenant"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	s.T().Cleanup(srv.Close)
+	base := srv.Client().Transport
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != path {
+			return base.RoundTrip(r)
+		}
+		switch race {
+		case requestCutByTheDeadline:
+			<-r.Context().Done()
+			return base.RoundTrip(r)
+		case emptyAnswerAsTheDeadlineFires:
+			response, err := base.RoundTrip(r)
+			<-r.Context().Done()
+			return response, err
+		default:
+			return base.RoundTrip(r)
+		}
+	})}
+	ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+	defer cancel()
+
+	_, err := s.scheme(client, oauth2code.Config{Clients: operatorClient}).Begin(ctx,
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+deadlineSegment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+	s.Require().Error(err)
+	s.Contains(err.Error(), srv.URL+path+":", "the request for path failed")
+	s.NotContains(core.LoggedError(err), deadlineSegment)
+	return err
+}
+
+// requireTheDeadlineAndTheEmptyAnswer checks that err is the caller's deadline and no
+// DiscoveryError, and that its log line keeps what the server's answer did wrong.
+func (s *OAuth2CodeSuite) requireTheDeadlineAndTheEmptyAnswer(err error) {
+	s.Require().ErrorIs(err, context.DeadlineExceeded)
+	_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
+	s.False(discovery, "a deadline is not the app's mistake")
+	s.Regexp(`^context deadline exceeded: oauth2code: GET https://127\.0\.0\.1:\d+ unexpected end of JSON input$`, core.LoggedError(err))
 }
 
 func (s *OAuth2CodeSuite) scheme(client *http.Client, cfg oauth2code.Config) *oauth2code.Scheme {
