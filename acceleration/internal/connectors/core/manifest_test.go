@@ -1205,6 +1205,29 @@ func (s *ManifestSuite) TestASourceEndpointMissingFromASchemesEndpointsIsRefused
 	s.ErrorContains(err, `tool_sources[0].endpoint: "mcp" is not declared in scheme_endpoints.oauth2_client_credentials`)
 }
 
+// The set of every scheme is checked, not only the first one by name.
+func (s *ManifestSuite) TestASchemeEndpointsOfEverySchemeAreChecked() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"  oauth2_code:\n    token: http://login.example.com/token\n"))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_code.token: must start with https://`)
+	_, err = ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n" +
+		"  oauth2_jwt_bearer:\n    token: https://login.example.com/token\n"))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_jwt_bearer: "oauth2_jwt_bearer" is not in schemes`)
+}
+
+// Every role of a scheme's endpoints is checked, not only the first one by name.
+func (s *ManifestSuite) TestASchemeEndpointsEveryRoleIsChecked() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    mcp: https://mcp.example.com/mcp\n    token: http://{org}/token\n"))
+	s.ErrorContains(err, `scheme_endpoints.oauth2_client_credentials.token: must start with https://`)
+}
+
+// The source's endpoint must be in the set of every scheme, not only the first one by name.
+func (s *ManifestSuite) TestASourceEndpointMissingFromALaterSchemesEndpointsIsRefused() {
+	_, err := ParseManifest(schemeEndpoints("scheme_endpoints:\n  oauth2_client_credentials:\n    token: https://{org}/token\n    mcp: https://mcp.example.com/mcp\n" +
+		"  oauth2_code:\n    token: https://login.example.com/token\ntool_sources:\n  - kind: mcp\n    endpoint: mcp\n"))
+	s.ErrorContains(err, `tool_sources[0].endpoint: "mcp" is not declared in scheme_endpoints.oauth2_code`)
+}
+
 // An input that is not optional marshals as it did before the field existed, so the seeder
 // finds every stored built-in with inputs unchanged (store.sameManifest).
 func (s *ManifestSuite) TestAnInputThatIsNotOptionalMarshalsWithoutIt() {
