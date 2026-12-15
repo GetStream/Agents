@@ -220,10 +220,10 @@ func (s *OpsUsageSuite) TestTheRangeHasAtMost31DaysFromYear1() {
 	from := daysAgo(300, 0)
 
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, usagePath(from, from.AddDate(0, 0, 30), ""), nil, nil))
-	s.refused(usagePath(from, from.AddDate(0, 0, 31), ""), "the range between from and to must have 31 days or fewer")
-	s.refused(usagePath(from, from.AddDate(0, 0, -1), ""), "to must not be before from")
-	s.refused("/v1/manage/usage?from=0000-01-01&to=0000-01-02", "from must be 0001-01-01 or later")
-	s.refused("/v1/manage/usage?from=0000-12-31&to=0001-01-01", "from must be 0001-01-01 or later")
+	s.refusedRange(usagePath(from, from.AddDate(0, 0, 31), ""), "query.to", "the range between from and to must have 31 days or fewer")
+	s.refusedRange(usagePath(from, from.AddDate(0, 0, -1), ""), "query.to", "to must not be before from")
+	s.refusedRange("/v1/manage/usage?from=0000-01-01&to=0000-01-02", "query.from", "from must be 0001-01-01 or later")
+	s.refusedRange("/v1/manage/usage?from=0000-12-31&to=0001-01-01", "query.from", "from must be 0001-01-01 or later")
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, "/v1/manage/usage?from=0001-01-01&to=0001-01-01", nil, nil), "the first day Postgres has")
 }
 
@@ -260,6 +260,14 @@ func (s *OpsUsageSuite) refused(path, message string) {
 	status, payload := s.staff.call(http.MethodGet, path, nil)
 	s.Equal(http.StatusBadRequest, status, path)
 	s.JSONEq(`{"message":"`+message+`","type":"invalid_request","code":"invalid_request","doc_url":""}`, errorOf(s.T(), payload), path)
+}
+
+// refusedRange asserts path is a 400 validation_failed that names field in exception_fields with
+// message, as the refusal of a range is.
+func (s *OpsUsageSuite) refusedRange(path, field, message string) {
+	status, payload := s.staff.call(http.MethodGet, path, nil)
+	s.Equal(http.StatusBadRequest, status, path)
+	s.JSONEq(`{"message":"validation failed: `+message+` (`+field+`)","type":"invalid_request","code":"validation_failed","doc_url":"","exception_fields":{"`+field+`":"`+message+`"}}`, errorOf(s.T(), payload), path)
 }
 
 // Defect: a cursor for other values, or one the usage service never handed out, answered with

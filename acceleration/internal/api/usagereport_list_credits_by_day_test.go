@@ -140,9 +140,9 @@ func (s *OpsUsageSuite) TestTheCreditRangeHasAtMost31DaysFromYear1() {
 	from := daysAgo(620, 0)
 
 	s.Equal(http.StatusOK, s.staff.do(http.MethodGet, creditPath(from, from.AddDate(0, 0, 30), ""), nil, nil))
-	s.refused(creditPath(from, from.AddDate(0, 0, 31), ""), "the range between from and to must have 31 days or fewer")
-	s.refused(creditPath(from, from.AddDate(0, 0, -1), ""), "to must not be before from")
-	s.refused("/v1/manage/credits?from=0000-12-31&to=0001-01-01", "from must be 0001-01-01 or later")
+	s.refusedRange(creditPath(from, from.AddDate(0, 0, 31), ""), "query.to", "the range between from and to must have 31 days or fewer")
+	s.refusedRange(creditPath(from, from.AddDate(0, 0, -1), ""), "query.to", "to must not be before from")
+	s.refusedRange("/v1/manage/credits?from=0000-12-31&to=0001-01-01", "query.from", "from must be 0001-01-01 or later")
 	status, payload := s.staff.call(http.MethodGet, "/v1/manage/credits?from=0001-01-01&to=0001-01-01", nil)
 	s.Equal(http.StatusOK, status, string(payload))
 	var answer map[string]json.RawMessage

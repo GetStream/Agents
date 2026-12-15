@@ -40,10 +40,7 @@ func (ListUsageByDay) Spec() endpoint.Spec {
 }
 
 func (c ListUsageByDay) Handle(ctx context.Context, in *payload.ListUsageByDayInput) (*payload.ListUsageByDayOutput, error) {
-	query, err := dayQuery(in.From, in.To, in.Limit, in.Cursor)
-	if err != nil {
-		return nil, err
-	}
+	query := dayQuery(in.From, in.To, in.Limit, in.Cursor)
 	// failure reads ctx, not the page's deadline: only a caller that left is not a failure.
 	page, cancel := context.WithTimeout(ctx, c.Deps.ReportTimeout())
 	defer cancel()

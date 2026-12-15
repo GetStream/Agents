@@ -13,20 +13,9 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 )
 
-// dayQuery builds the query for one page of a report. It refuses a range that the usage service
-// would refuse, so the caller gets a 400 that names the problem instead of a 503.
-func dayQuery(from, to time.Time, limit int, cursor string) (usage.DayQuery, error) {
-	if to.Before(from) {
-		return usage.DayQuery{}, apierr.ErrToBeforeFrom
-	}
-	if to.Sub(from) >= usage.MaxReportDays*24*time.Hour {
-		return usage.DayQuery{}, errUsageSpan
-	}
-	// The usage service refuses a day before year 1, since Postgres has no such day.
-	if from.Year() < 1 {
-		return usage.DayQuery{}, errUsageFirstYear
-	}
-	return usage.DayQuery{From: from, To: to, Limit: cmp.Or(limit, usage.MaxReportPage), Cursor: cursor}, nil
+// dayQuery builds the query for one page of a report. The range was checked by DayRange.Validate.
+func dayQuery(from, to time.Time, limit int, cursor string) usage.DayQuery {
+	return usage.DayQuery{From: from, To: to, Limit: cmp.Or(limit, usage.MaxReportPage), Cursor: cursor}
 }
 
 // dayReport is one of the reports the usage service sums per UTC day.

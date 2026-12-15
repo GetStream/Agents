@@ -40,10 +40,7 @@ func (ListCreditsByDay) Spec() endpoint.Spec {
 }
 
 func (c ListCreditsByDay) Handle(ctx context.Context, in *payload.ListCreditsByDayInput) (*payload.ListCreditsByDayOutput, error) {
-	query, err := dayQuery(in.From, in.To, in.Limit, in.Cursor)
-	if err != nil {
-		return nil, err
-	}
+	query := dayQuery(in.From, in.To, in.Limit, in.Cursor)
 	// failure gets ctx and not the page context: a request that hit the page timeout is a failure,
 	// and only a caller that left is not.
 	page, cancel := context.WithTimeout(ctx, c.Deps.ReportTimeout())
