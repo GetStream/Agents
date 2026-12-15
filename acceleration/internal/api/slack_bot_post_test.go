@@ -121,6 +121,36 @@ func (s *SlackChannelSuite) TestThePostToolBesideSlackMustWaitForApproval() {
 		s.posting(approving(s.postBinding(), botPostToolName), slack), nil))
 }
 
+// A pattern grants the post tool as a name does. Beside slack it needs the same approval: a pattern
+// that matches the tool, literal or wildcard, saves only when require_approval names it or the
+// pattern. Alone, the pattern opens the tool.
+func (s *SlackChannelSuite) TestAPatternThatMatchesThePostToolGrantsItAndBesideSlackNeedsApproval() {
+	slack := sessionGranting("slack", "chat", slackReads...)
+	for _, pattern := range []string{botPostToolName, "post_*"} {
+		pinned := func() map[string]any {
+			binding := s.botBindings()[0]
+			binding["tool_patterns"] = []string{pattern}
+			return binding
+		}
+
+		status, failure := s.refusal(http.MethodPut, "/v1/agents/configs/"+s.config.ID, s.posting(pinned(), slack))
+
+		s.Equal(http.StatusBadRequest, status, pattern)
+		s.Contains(failure.Message, `"slack" `+pattern, pattern)
+		s.Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID,
+			s.posting(approving(pinned(), pattern), slack), nil), pattern)
+	}
+
+	binding := s.botBindings()[0]
+	binding["tool_patterns"] = []string{botPostToolName}
+	s.Require().Equal(http.StatusOK, s.serverClient.do(http.MethodPut, "/v1/agents/configs/"+s.config.ID, s.posting(binding), nil))
+
+	ran := s.postRan()
+
+	s.Empty(ran["error"])
+	s.Len(s.slack.Posts(), 1)
+}
+
 // loggedAs is the error_type of the one call in the bot connection's log.
 func (s *SlackChannelSuite) loggedAs() string {
 	logged := s.calls(s.serverClient, s.bot.ConnectionID, 1)[0]
