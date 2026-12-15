@@ -121,9 +121,9 @@ func (s *SlackChannelSuite) TestThePostToolBesideSlackMustWaitForApproval() {
 		s.posting(approving(s.postBinding(), botPostToolName), slack), nil))
 }
 
-// A pattern grants the post tool as a name does. Beside slack it needs the same approval: a pattern
-// that matches the tool, literal or wildcard, saves only when require_approval names it or the
-// pattern. Alone, the pattern opens the tool.
+// A pattern grants the post tool as a name does. Beside slack, the save needs a require_approval entry that holds the pattern.
+// The tool name holds a literal pattern. A wildcard such as post_* is held only by an entry that matches it, like post_* or *, not by the tool name.
+// Alone, the pattern opens the tool.
 func (s *SlackChannelSuite) TestAPatternThatMatchesThePostToolGrantsItAndBesideSlackNeedsApproval() {
 	slack := sessionGranting("slack", "chat", slackReads...)
 	for _, pattern := range []string{botPostToolName, "post_*"} {
