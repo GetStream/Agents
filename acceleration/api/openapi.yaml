@@ -5660,7 +5660,7 @@ components:
     ErrorDetail:
       properties:
         code:
-          description: 'The code of the failure, for a program. Each type has a default code: invalid_request, unauthenticated, forbidden, payment_required, not_found, method_not_allowed, not_acceptable, conflict, gone, payload_too_large, unsupported_media_type, rate_limited, internal_error, unavailable and timeout. A failure has the default code of its type when no other code is more specific. A 404 always has the code not_found. The message gives the details of each failure. The router can add more codes. A client must handle a code that is not in this list. The other codes are: validation_failed (400: exception_fields gives each incorrect field), missing_customer, missing_organization, server_side_only, permission_denied (403: the token does not give a permission that the request needs), not_configured (400: this deployment does not have the feature), unsynced_changes (a sync with a check would write over the edits of another person), name_taken (409: use a different name), role_taken (409: another agent config has the role), import_running (409: try again after the current import of the app ends), channel_connection_taken (409: another agent config binds the channel connection), call_unanswered (409: nobody answered the call), call_not_confirmed (503: the phone vendor did not confirm the call: do not place it again at once), call_refused (403: the router refused a call to the number: a retry does not fix this), sandbox_minutes_reached (403: the sandboxed app used its call minutes for the day), no_oauth_client (400: the connector has no OAuth client), scope_subset_outdated (409: the scopes that the app asks its users for do not cover what the request needs: set them again with PUT /v1/agents/connectors/{id}/scopes), invalid_config (400: the agent config cannot start a session), tool_not_configured (400: a function is in no tool group of the agent config), insufficient_credits (402: the organization has no credit), top_up_required (402: the organization has only trial credit), system_limit_reached (402: the organization reached its hard spend limit for the day or the month), spend_limit_reached (402: a spend limit is spent until its reset), user_limit_reached (429: a spend limit on the end user is spent: see Retry-After), spend_check_unavailable (503: the router cannot check the spend now: see Retry-After), budget_moved (400: use a spend limit, not a budget in a policy), limit_above_parent (400: the limit is above a limit of its parent), limit_exists (409: the subject already has a limit at that level and interval), no_limit (409: the subject has no spend limit: make one first), use_team (400: use the team field for a team), invalid_expiry (400: expires_at must be in the future and at most 366 days away), too_many_grants (409: the organization has the maximum of 20 live grants), tier_limit_reached (400: the work is above a tier limit of the organization: context.limit gives the limit), account_suspended (403: the organization is suspended: contact support), telephony_suspended (403: the telephony of the app is suspended: contact support), verification_required (403: verify the organization in the Stream dashboard), wrong_region (403: send the request again to the URL in the Stream-Region-URL header), phone_number_needs_address (400: the phone number needs a verified address: select another number), phone_vendor_failed (503: the phone vendor did not complete the request), phone_number_settling (409: release the new phone number again in a minute), phone_number_held_elsewhere (409: another app has the phone number), phone_taken (409: another user of the app has the phone number), concurrency_limited (429: the app has the maximum number of runs in progress: see Retry-After), shard_unavailable (503: no region can do the work now), model_failed (503: the model failed or gave no answer), prompt_injection (400: the prompt injection screen refused the input: a retry does not fix this), prompt_injection_unchecked (503: the prompt injection screen could not check the input in time), image_unavailable (400: the router could not get the image, or it is not a JPEG, PNG, WebP or GIF), invalid_image (400: the image is not a JPEG, PNG, WebP or GIF), document_too_large (413: a file has too many pages or too much text), document_unreadable (400: the router cannot read the file), invalid_usage_categories (400: the usage categories of the token are not valid), memory_unavailable (503: the memory store deleted nothing: try again later), knowledge_base_in_use (409: agent configs use the knowledge base), carded_session_to_native (400: a session with episode cards cannot change to a speech-to-speech model), provider_takes_no_key (400: the provider does not accept the key of a customer), campaign_locked (409: the state of the campaign does not allow the change), campaign_not_ready (400: the campaign does not have what it needs to call people), consent_required (400: set consent to true), contact_duplicate (409: another contact of the campaign has the same to_number), branch_limit_reached (409: the conversation has 100 edit and regenerate points: continue in a new chat), branch_too_long (409: the branch has more than 100 messages to send again: continue in a new chat), branch_unavailable (410: the copies of the hidden branch were deleted), switch_unfinished (409: a branch switch did not complete: try again). Scheduled tasks also have invalid_schedule, schedule_in_past, schedule_too_far, invalid_timezone, timezone_unknown, invalid_repeat, interval_too_short, too_many_tasks (409) and task_changed (409: read the task again and retry). The price list operations of Stream staff also have invalid_price, price_meters_mismatch, price_tiers_mismatch, sku_in_use and sku_changed (400), confirmation_required (409: set confirm to true), idempotency_key_reused, price_change_in_force and price_change_exists (409), and price_list_not_seeded and price_list_busy (503).'
+          description: 'The code of the failure, for a program: each code is explained at https://getstream.io/agents/docs/api/errors/, and a client must handle a code that is not there.'
           type: string
         context:
           $ref: '#/components/schemas/ErrorContext'
@@ -28851,3 +28851,354 @@ security:
   - BearerAuth: []
 servers:
   - url: http://localhost:8080
+x-error-codes:
+  - code: budget_moved
+    description: The policy has a `budget`. Spend limits replace budgets. Set spend limits with `/v1/spend/limits`.
+    status: 400
+  - code: campaign_not_ready
+    description: The campaign does not have all that it needs to call people. The message tells what is missing. Add it, then launch the campaign again.
+    status: 400
+  - code: carded_session_to_native
+    description: The session started with episode cards, so it cannot change to a speech-to-speech model. Start a new session to use that model.
+    status: 400
+  - code: consent_required
+    description: The launch does not confirm that the people of the campaign agreed to get calls. Set `consent` to `true`.
+    status: 400
+  - code: document_unreadable
+    description: The router cannot read a file. For example, the file has a password, it is damaged, or it has no text. Send a copy without a password, or a copy with a text layer.
+    status: 400
+  - code: image_unavailable
+    description: The router could not get an image of the run, or the image is not a JPEG, PNG, WebP or GIF image. Make sure that the URL of the image is correct, or send a different image.
+    status: 400
+  - code: interval_too_short
+    description: The request moves a run to less than 15 minutes from now, and earlier than the run that it replaces. Move it to 15 minutes from now or later.
+    status: 400
+  - code: invalid_config
+    description: The agent config of the run cannot start a session, or the run has images and the agent cannot read images. Correct the agent config, then start the run again.
+    status: 400
+  - code: invalid_expiry
+    description: The `expires_at` of the grant is not in the future, or it is more than 366 days away.
+    status: 400
+  - code: invalid_image
+    description: The data of an image is not a JPEG, PNG, WebP or GIF image, also when the media type of the request says that it is. Send the image in one of those formats.
+    status: 400
+  - code: invalid_repeat
+    description: The router does not accept the `repeat` rule of the schedule. The message names the part that it refused. Correct the rule.
+    status: 400
+  - code: invalid_request
+    description: The request is not correct, for the reason that the message gives. Correct the request, then send it again. As the `error_code` of a knowledge page, the router cannot get the URL of the page.
+    status: 400
+  - code: invalid_schedule
+    description: The router cannot read the schedule. For example, it has both `at` and `in`, or neither, a date, time or duration is not correct, or it has `until` without `repeat`. The message tells which. Correct the schedule.
+    status: 400
+  - code: invalid_timezone
+    description: A timezone in the request is not a timezone that the router knows. Use an IANA name, for example `Europe/Amsterdam`.
+    status: 400
+  - code: invalid_usage_categories
+    description: The usage categories of the token are not correct. The message tells which rule a category does not obey. Correct the `usage_categories` and `team` claims of the token.
+    status: 400
+  - code: limit_above_parent
+    description: The spend limit is above a limit of its parent in the same interval. The message names the limit of the parent. Set a lower amount.
+    status: 400
+  - code: missing_organization
+    description: The request does not name an organization. Use an API key of an organization, or a token with an `organization_id` claim.
+    status: 400
+  - code: no_oauth_client
+    description: The connector has no OAuth client, so the consent cannot start. The message names each way to give the connector a client. Add a client, then start the consent again.
+    status: 400
+  - code: not_configured
+    description: This deployment does not have the feature that the request uses. `context.feature` names the feature. A retry does not fix this.
+    status: 400
+  - code: phone_number_needs_address
+    description: The phone number needs a verified address, and the router cannot give one. Select a different number.
+    status: 400
+  - code: prompt_injection
+    description: The prompt injection screen of the policy refused the input, for example a message or a tool result. A retry with the same input does not fix this.
+    status: 400
+  - code: provider_takes_no_key
+    description: This deployment does not use the key of a customer for the provider. The message names the providers that accept a key.
+    status: 400
+  - code: schedule_in_past
+    description: The time of the schedule is in the past, or the schedule has no occurrence left. Give a time in the future.
+    status: 400
+  - code: schedule_too_far
+    description: A one-time schedule, or an `in` duration, is more than one year in the future. Give an earlier time.
+    status: 400
+  - code: tier_limit_reached
+    description: The work is above a tier limit of the organization. `context.limit` names the limit. As the error code of a scheduled task run, the tier limits do not allow the call or the text.
+    status: 400
+  - code: timezone_unknown
+    description: The request gives no timezone, and the user and the agent config have no timezone. Give a `timezone` in the schedule.
+    status: 400
+  - code: tool_not_configured
+    description: The request asks for a function that no tool group of the agent config names. The message names the function. Add it to a tool group under `tools` in the agent config.
+    status: 400
+  - code: use_team
+    description: A category starts with `team:`. Use the `team` field for a team.
+    status: 400
+  - code: validation_failed
+    description: One or more fields of the request are not correct. `exception_fields` gives the path of each incorrect field and a text to show at it. Correct those fields, then send the request again.
+    status: 400
+  - code: missing_customer
+    description: 'The router cannot find which app sent the request: the credentials are missing or not correct. Send the request with the credentials of your app.'
+    status: 401
+  - code: unauthenticated
+    description: The request does not have the credentials that its route needs. For example, a webhook delivery has no correct signature. The message tells what is missing.
+    status: 401
+  - code: insufficient_credits
+    description: The organization has no credit. The router refuses work that costs money until the organization adds credit. As the error code of a scheduled task run, the router did not deliver the run for this reason.
+    status: 402
+  - code: payment_required
+    description: The organization cannot pay for the work. The message tells why. A more specific code, such as `insufficient_credits`, usually replaces this code.
+    status: 402
+  - code: spend_limit_reached
+    description: A spend limit of the organization is spent. The message gives the limit and the time of its reset. The router refuses each retry before that time. As the error code of a scheduled task run, the router did not deliver the run for this reason.
+    status: 402
+  - code: system_limit_reached
+    description: The organization reached its hard spend limit for the day or the month. The message gives the time of the reset. As the error code of a scheduled task run, the router did not deliver the run for this reason.
+    status: 402
+  - code: top_up_required
+    description: The organization has only trial credit, and the work needs paid credit. Add credit to the organization.
+    status: 402
+  - code: account_suspended
+    description: The organization is suspended. The router refuses each request until Stream restores the organization. Contact Stream support. As the error code of a scheduled task run, the router did not deliver the run for this reason.
+    status: 403
+  - code: call_refused
+    description: The router refused a call or a transfer to the number. For example, the person opted out, or the number is a premium-rate number. The message gives the reason. A retry to the same number does not fix this.
+    status: 403
+  - code: forbidden
+    description: The caller is authenticated, but it cannot do this. The message tells why.
+    status: 403
+  - code: permission_denied
+    description: The token does not give a permission that the request needs. The message names each permission that is missing. Use a token with those permissions.
+    status: 403
+  - code: sandbox_minutes_reached
+    description: The sandboxed app used all its call minutes for the day. The minutes are available again on the next day.
+    status: 403
+  - code: server_side_only
+    description: A client device sent an operation, or a field, that only a backend can send. An example is the `instructions` of a scheduled task. Call the operation from your backend with a server token, or remove the field from the request of the device.
+    status: 403
+  - code: telephony_suspended
+    description: The telephony of the app is suspended. Contact Stream support.
+    status: 403
+  - code: verification_required
+    description: The organization is not verified. Verify it in the Stream dashboard.
+    status: 403
+  - code: wrong_region
+    description: The `routing_policy` of the app does not allow the region of the request. Send the request again to the URL in the `Stream-Region-URL` header.
+    status: 403
+  - code: not_found
+    description: The resource that the path names does not exist, or the caller cannot see it. The message gives the resource and its ID. Make sure that the ID is correct.
+    status: 404
+  - code: method_not_allowed
+    description: The route does not accept this HTTP method. Use a method that the route accepts.
+    status: 405
+  - code: not_acceptable
+    description: The route cannot send a response in a format that the `Accept` header of the request accepts. Accept `application/json`.
+    status: 406
+  - code: branch_limit_reached
+    description: The conversation has 100 edit and regenerate points, the maximum. Questions and reads continue to work. Continue the conversation in a new chat.
+    status: 409
+  - code: branch_too_long
+    description: The branch has more than 100 messages to send again. Continue the conversation in a new chat.
+    status: 409
+  - code: call_unanswered
+    description: Nobody answered the call of the phone session. The message gives how the call ended. The router does not open the session.
+    status: 409
+  - code: campaign_locked
+    description: The state of the campaign does not allow the change. For example, after a launch only `name`, `from_number` and `concurrency` can change. The message tells what the state allows.
+    status: 409
+  - code: channel_connection_taken
+    description: Another live agent config binds the channel connection as fixed. Only one agent answers the messages of a channel connection. The message names that agent config. Remove the binding from it, or use a different connection.
+    status: 409
+  - code: conflict
+    description: The request conflicts with the current state of the resource. The message tells what to do first.
+    status: 409
+  - code: contact_duplicate
+    description: Another contact of the campaign has the same `to_number`. Use a different number.
+    status: 409
+  - code: import_running
+    description: An import of the app already runs on this router. Wait until it ends, then start the import again.
+    status: 409
+  - code: knowledge_base_in_use
+    description: Agent configs use the knowledge base, so the router does not delete it. The message names the agent configs. Change their `knowledge_namespace` first.
+    status: 409
+  - code: limit_exists
+    description: The subject already has a limit at that level and interval. The message gives the ID of that limit. Change that limit.
+    status: 409
+  - code: name_taken
+    description: Another resource of the same kind already has this name. For a skill, another skill of the same agent config has it. Use a different name.
+    status: 409
+  - code: no_limit
+    description: The subject has no spend limit to reset or to grant past. Make a limit first.
+    status: 409
+  - code: phone_number_held_elsewhere
+    description: Another app has the phone number. Use a different number.
+    status: 409
+  - code: phone_number_settling
+    description: The phone vendor still sets up the new phone number. Release it again after one minute.
+    status: 409
+  - code: phone_taken
+    description: The phone number is linked to another user of the app. Unlink it from that user first.
+    status: 409
+  - code: role_taken
+    description: Another live agent config of the app has this role. Only one agent config can have a role. Remove the role from this agent config, or from the other one.
+    status: 409
+  - code: scope_subset_outdated
+    description: The scopes that the app asks its users for do not cover what the request needs. Set them again with `PUT /v1/agents/connectors/{id}/scopes`.
+    status: 409
+  - code: switch_unfinished
+    description: 'A regenerate, an edit or a branch switch of the conversation did not complete. Send the request again: it completes the switch first.'
+    status: 409
+  - code: task_changed
+    description: The scheduled task changed during the request, for example because of a pause, an edit or a delivery. The router saved nothing. Get the task again, then send the request again.
+    status: 409
+  - code: too_many_grants
+    description: The organization has 20 live grants, the maximum. Revoke a grant first.
+    status: 409
+  - code: too_many_tasks
+    description: The user has the maximum number of active scheduled tasks for this agent config. Delete or pause a scheduled task first.
+    status: 409
+  - code: unsynced_changes
+    description: The sync would replace changes that were made after the last sync. The message names them. Get them with `GET /v1/agents/configs/{id}/changes`, then sync again with `base_change`.
+    status: 409
+  - code: branch_unavailable
+    description: An operation, for example a memory truncate, deleted the copies of the hidden branch. You cannot read the branch or bring it back.
+    status: 410
+  - code: gone
+    description: The data that the request asks for is not available now. The message tells why.
+    status: 410
+  - code: document_too_large
+    description: A file has too many pages or too much text, alone or with the files of the conversation. The message gives the limit. Send a smaller file.
+    status: 413
+  - code: payload_too_large
+    description: The request body is larger than the route accepts. Send a smaller body.
+    status: 413
+  - code: unsupported_media_type
+    description: The route does not accept the content type or the encoding of the request body. Send the body in a content type that the route accepts.
+    status: 415
+  - code: concurrency_limited
+    description: The app has the maximum number of runs in progress. Start the run again after the number of seconds in the `Retry-After` header.
+    status: 429
+  - code: rate_limited
+    description: The request is over a limit, for example the daily quota of an end user or a limit of a provider. Wait, then send the request again. If the response has a `Retry-After` header, wait that number of seconds.
+    status: 429
+  - code: user_limit_reached
+    description: A spend limit on the end user of the request is spent. This stops only that user. Wait the number of seconds in the `Retry-After` header. As the error code of a scheduled task run, the router did not deliver the run for this reason.
+    status: 429
+  - code: internal_error
+    description: The router failed, and the request is not the cause. The message is only "something went wrong". To find the cause, give the `X-Request-Id` header of the response to Stream support.
+    status: 500
+  - code: call_not_confirmed
+    description: The phone vendor did not confirm the call or the transfer, so the call can still ring. Do not place the call again immediately.
+    status: 503
+  - code: memory_unavailable
+    description: The memory store did not delete what the request names. The router deleted nothing. Send the same request again later.
+    status: 503
+  - code: model_failed
+    description: The model failed, or it gave no answer. Start the run again.
+    status: 503
+  - code: phone_vendor_failed
+    description: The phone vendor did not complete the request. Try again later. If the error continues, contact Stream support.
+    status: 503
+  - code: prompt_injection_unchecked
+    description: The prompt injection screen could not check the input in time, and the policy does not let unchecked input through. Send the request again later.
+    status: 503
+  - code: shard_unavailable
+    description: No region where this agent can run is available now, or this deployment has none. For a socket, the message names the region to open it in. Otherwise, try again later.
+    status: 503
+  - code: spend_check_unavailable
+    description: The router cannot check the spend of the organization now, so it refuses work that costs money. Wait the number of seconds in the `Retry-After` header. As the error code of a scheduled task run, the router did not deliver the run for this reason.
+    status: 503
+  - code: unavailable
+    description: A service that the request needs is not available now. Send the request again later. As the `error_code` of a knowledge document or page, the router could not read it and reads it again.
+    status: 503
+  - code: timeout
+    description: The work did not end before its time limit. For a run, start it again, or set a longer `timeout_ms`. For an import, send the body without pauses. As the error of a detection or an image generation, the provider did not end in time.
+    status: 504
+  - code: already_called
+    description: 'As the error code of a scheduled task run: an earlier attempt already called the user for this occurrence.'
+  - code: cancelled
+    description: 'As the error of a detection, an OCR read or an image generation: the caller stopped the request.'
+  - code: channel_unreachable
+    description: 'As the error code of a scheduled task run: the channel did not reach the user, for example because the user opted out.'
+  - code: connection_removed
+    description: 'As the error code of a scheduled task run: the line of the thread was removed.'
+  - code: content_filtered
+    description: 'As the error of an image generation: a safety filter blocked the prompt or the image. Change the prompt.'
+  - code: delivery_failed
+    description: 'As the error code of a scheduled task run: the router did not deliver the run. The router logs the full error.'
+  - code: no_agent_number
+    description: 'As the error code of a scheduled task run: the agent has no phone number to call from.'
+  - code: no_phone_number
+    description: 'As the error code of a scheduled task run: the router has no phone number to call the user on.'
+  - code: no_reply
+    description: 'As the error code of a scheduled task run: the agent gave no reply to send.'
+  - code: not_answered
+    description: 'As the error code of a scheduled task run: nobody answered the call. The router does not call again.'
+  - code: not_in_team
+    description: 'As the error code of a scheduled task run: the user who made the task is not in the team of the agent config.'
+  - code: outside_window
+    description: 'As the error code of a scheduled task run: the person of the WhatsApp thread last wrote more than 24 hours ago, and the router sent no template.'
+  - code: provider_failed
+    description: 'As the error of a detection, an OCR read or an image generation: the provider failed. Try again.'
+  - code: reply_failed
+    description: 'As the error code of a scheduled task run: the reply of the agent failed or did not complete.'
+  - code: schedule_unreadable
+    description: 'As the error code of a scheduled task run: the router cannot read the stored schedule, so it paused the task. Give the task a new schedule.'
+  - code: task_paused
+    description: 'As the error code of a missed scheduled task run: the time of the run came while the task was paused.'
+  - code: thread_gone
+    description: 'As the error code of a scheduled task run: the message thread of the task does not exist, or it is not the thread of the user.'
+  - code: timed_out
+    description: 'As the error code of a scheduled task run: the delivery did not end in its time limit.'
+  - code: unsupported_option
+    description: 'As the error of a detection, an OCR read or an image generation: no model can use the options of the request. Remove the option, or use a model that supports it.'
+  - code: user_on_call
+    description: 'As the error code of a scheduled task run: the user was on a call during the delivery.'
+x-error-types:
+  - code: invalid_request
+    status: 400
+    type: invalid_request
+  - code: unauthenticated
+    status: 401
+    type: authentication
+  - code: forbidden
+    status: 403
+    type: permission
+  - code: payment_required
+    status: 402
+    type: payment_required
+  - code: not_found
+    status: 404
+    type: not_found
+  - code: method_not_allowed
+    status: 405
+    type: method_not_allowed
+  - code: not_acceptable
+    status: 406
+    type: not_acceptable
+  - code: conflict
+    status: 409
+    type: conflict
+  - code: gone
+    status: 410
+    type: gone
+  - code: payload_too_large
+    status: 413
+    type: payload_too_large
+  - code: unsupported_media_type
+    status: 415
+    type: unsupported_media_type
+  - code: rate_limited
+    status: 429
+    type: rate_limited
+  - code: internal_error
+    status: 500
+    type: internal
+  - code: unavailable
+    status: 503
+    type: unavailable
+  - code: timeout
+    status: 504
+    type: timeout
