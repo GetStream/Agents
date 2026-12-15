@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/alerts"
+	"github.com/GetStream/Vision-Agents/acceleration/internal/logging"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/ledger"
 	"github.com/GetStream/Vision-Agents/acceleration/internal/usage/server"
@@ -34,6 +35,8 @@ type ServerSuite struct {
 	redis   rueidis.Client
 	service *usagetest.Service
 	logs    *lockedBuffer
+	// creditLines is what the credit logger wrote, one JSON object per line.
+	creditLines *lockedBuffer
 	// organization is this test's own, so its Redis keys are too.
 	organization string
 }
@@ -50,10 +53,11 @@ func (s *ServerSuite) SetupSuite() {
 
 func (s *ServerSuite) SetupTest() {
 	s.organization = usagetest.Organization()
-	s.logs = &lockedBuffer{}
+	s.logs, s.creditLines = &lockedBuffer{}, &lockedBuffer{}
 	s.service = usagetest.Start(s.T(), usagetest.Options{
 		DSN: s.dsn, RedisURL: usagetest.RedisURL(s.T()), Logger: slog.New(slog.NewTextHandler(s.logs, nil)),
-		ManageKey: "manage-" + uuid.NewString(),
+		CreditLogger: logging.New(logging.Options{Stdout: s.creditLines}).Named(server.CreditLogger),
+		ManageKey:    "manage-" + uuid.NewString(),
 	})
 	usagetest.Empty(s.T(), s.service.Ledger)
 }
