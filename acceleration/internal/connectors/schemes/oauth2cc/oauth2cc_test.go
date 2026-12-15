@@ -690,9 +690,9 @@ func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesOnlyAMyDomain() {
 	}
 }
 
-// Every host form Salesforce gives an org is taken, so a real org can connect: production, a
-// sandbox, and a developer, scratch, demo, patch, trailblaze or free org, with a first label
-// from one character to the 63 a DNS label holds.
+// Every host form in the sfdx-core list the manifest cites is taken, so a real org can connect:
+// production, a sandbox, and a developer, scratch, demo, patch, trailblaze or free org, with a
+// first label from one character to the 63 a DNS label holds.
 func (s *OAuth2CCSuite) TestTheSalesforceManifestTakesEveryFormOfAMyDomain() {
 	m := salesforceManifest(s.T())
 	for _, value := range []string{"a.my.salesforce.com", "acme.my.salesforce.com", "acme-uat.my.salesforce.com",

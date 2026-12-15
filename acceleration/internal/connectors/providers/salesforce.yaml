@@ -46,7 +46,7 @@ inputs:
     enum: [production, sandbox]
     default: production
   # The org's own host. Salesforce gives a client credentials token only there ([live]). The
-  # pattern accepts only the host forms in [sfdx], so the value cannot name a host outside
+  # pattern takes the host forms in [sfdx], so the value cannot name a host outside
   # my.salesforce.com. Only scheme_endpoints uses it, so an oauth2_code connection needs none.
   - name: my_domain
     # «My Domain» is Salesforce's name for the org's host ([sfdx]). # unverified: the Setup page
