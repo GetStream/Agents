@@ -12876,7 +12876,7 @@ components:
           description: True if another page follows. Then next_cursor is set.
           type: boolean
         items:
-          description: One item for each day, organization, app, provider, model, byok and organization_tier, sorted in this order.
+          description: One item for each day, organization, app, provider, model, byok and organization tier, sorted by day, then organization, then app, then provider, then model, then byok, then organization tier.
           items:
             $ref: '#/components/schemas/UsageDay'
           type: array
