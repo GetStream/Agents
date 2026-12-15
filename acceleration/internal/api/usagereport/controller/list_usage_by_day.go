@@ -56,8 +56,8 @@ func (c ListUsageByDay) Handle(ctx context.Context, in *payload.ListUsageByDayIn
 		return nil, errUsageFirstYear
 	}
 	query := usage.DayQuery{From: in.From, To: in.To, Limit: cmp.Or(in.Limit, usage.MaxReportPage), Cursor: in.Cursor}
-	read, ok, err := c.Deps.Policies().UsageDays(ctx, query, in.OrganizationTier.Value)
-	if !ok {
+	read, err := c.Deps.Policies().UsageDays(ctx, query, in.OrganizationTier.Value)
+	if err != nil {
 		return nil, c.failure(ctx, err, in.Cursor != "")
 	}
 	answer := payload.UsageDayPage{Items: make([]payload.UsageDay, 0, len(read.Items)), HasMore: read.HasMore}
@@ -77,9 +77,6 @@ func (c ListUsageByDay) Handle(ctx context.Context, in *payload.ListUsageByDayIn
 // failure is the answer to a report the usage service did not give. The error stays in the log,
 // since it names the service's host and repeats its answer.
 func (c ListUsageByDay) failure(ctx context.Context, err error, cursor bool) error {
-	if err == nil {
-		return errNoUsageReport
-	}
 	// A caller that hung up is not a failure of the usage service, so it is not logged as one.
 	if ctx.Err() != nil {
 		return errUsageAbandoned

@@ -103,16 +103,17 @@ func (e *Enforcer) Usage(ctx context.Context, organizationID string, query usage
 // sums up to 31 days of the events of every organization.
 const reportTimeout = 30 * time.Second
 
-// UsageDays is one page of every organization's usage per UTC day, as the usage service sums
-// it, or false with no enforcer or no usage service.
-func (e *Enforcer) UsageDays(ctx context.Context, query usage.DayQuery, tier string) (usage.UsageDayPage, bool, error) {
-	if e == nil || e.settings.Usage == nil {
-		return usage.UsageDayPage{}, false, nil
-	}
+// ReadsUsage says whether the enforcer reads a usage service. It is false with no enforcer.
+func (e *Enforcer) ReadsUsage() bool {
+	return e != nil && e.settings.Usage != nil
+}
+
+// UsageDays reads one page of every organization's usage per UTC day from the usage service.
+// Call it only when ReadsUsage is true.
+func (e *Enforcer) UsageDays(ctx context.Context, query usage.DayQuery, tier string) (usage.UsageDayPage, error) {
 	read, cancel := context.WithTimeout(ctx, reportTimeout)
 	defer cancel()
-	page, err := e.settings.Usage.UsageDays(read, query, tier)
-	return page, err == nil, err
+	return e.settings.Usage.UsageDays(read, query, tier)
 }
 
 // Teams is what the organization's teams spent in their current windows as the usage service

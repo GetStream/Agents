@@ -7,10 +7,10 @@ import (
 	"github.com/GetStream/Vision-Agents/acceleration/internal/policy"
 )
 
-// Deps is what the usage report controllers ask for. usagereport.Deps implements it.
+// Deps is what the usage report controllers need. usagereport.Deps implements it.
 //
-// Policies is nil on a deployment that has none, and its usage reads then say they have no usage
-// service: the controller answers not_configured.
+// Policies is nil when the deployment has no policy enforcer. The route then answers not_configured
+// before a controller runs.
 type Deps interface {
 	Policies() *policy.Enforcer
 	Logger() *slog.Logger
