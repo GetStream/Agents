@@ -23,11 +23,11 @@ once, when its leg first ends. `phone.Service.tell` (`internal/phone/legs.go`) t
 
 Series: at most (vendors + 2) × 13 (8 outbound outcomes, 3 inbound, 2 transfer). A process makes a vendor's series
 only when it first hears of a call of that vendor. `Keeper.Seed` then sets every series of that vendor to 0, in all
-four metrics, once per keeper. A process that has no call has no phone series, and one that has calls of one
-vendor has that vendor's 80: 13 outcomes, 50 SIP codes, 3 short-call series and the 14 of the post-dial histogram.
+four metrics, once per keeper. A process with no call has no phone series. Each vendor it has calls of has 80: 13
+outcomes, 50 SIP codes, 3 short-call series and 14 for the post-dial histogram.
 
-`increase()` and `rate()` read a series' first change only from a 0 sample, so the seed must come before the count,
-with a scrape in between. The keeper is told of a call as early as the router knows it:
+`increase()` and `rate()` read a series' first change only from a 0 sample. So the seed must come before the count,
+with a scrape in between. The keeper is told of a call as early as the router knows of it:
 
 | Where | What it is |
 | --- | --- |
@@ -37,8 +37,9 @@ with a scrape in between. The keeper is told of a call as early as the router kn
 | `Keeper.Reported` | a vendor's report, which can reach a node that did not place the call |
 | `Keeper.Refused`, `Keeper.DialFailed`, `Keeper.Ended` | each count seeds its vendor first, in case nothing above did |
 
-A call that this process sees for the first time when it is counted (a report or an end on a node that saw nothing of
-it before) is seeded and counted in one step. Its series can then start at 1, and `increase()` misses that one call.
+Sometimes a node hears of a call first when it counts it: a report or an end of a call another node placed. The
+keeper then seeds the vendor and counts the call in one step. That vendor's series can start at 1, and `increase()`
+misses that one call.
 
 Count once, whatever the order of events:
 
