@@ -31,16 +31,16 @@ func byKey(list []map[string]any, key, value string) map[string]any {
 	return nil
 }
 
-// The docs page reads each code and its status from the spec.
+// The docs page gets each code and its status from the spec.
 func TestTheSpecListsTheErrorCodesWithTheirStatus(t *testing.T) {
 	codes := renderedList(t, "x-error-codes")
 
 	require.Equal(t, 409, byKey(codes, "code", "no_limit")["status"])
 	require.NotEmpty(t, byKey(codes, "code", "no_limit")["description"])
 	require.NotNil(t, byKey(codes, "code", "content_filtered"))
-	require.NotContains(t, byKey(codes, "code", "content_filtered"), "status", "only a stored field carries it")
+	require.NotContains(t, byKey(codes, "code", "content_filtered"), "status", "no error response contains it")
 	for _, code := range []string{"credit_not_found", "key_refused", "sku_in_use"} {
-		require.Nil(t, byKey(codes, "code", code), "%s reaches no user of the API", code)
+		require.Nil(t, byKey(codes, "code", code), "%s is not an error code that a user of the API gets", code)
 	}
 }
 
@@ -55,14 +55,14 @@ func TestTheSpecListsTheErrorCodesByStatusThenStoredCodesLast(t *testing.T) {
 			stored = true
 			continue
 		}
-		require.False(t, stored, "%s has a status after a stored-only code", item["code"])
+		require.False(t, stored, "%s has a status and follows a code with status 0", item["code"])
 		require.GreaterOrEqual(t, status, last, item["code"])
 		last = status
 	}
 	require.True(t, stored)
 }
 
-// The docs page reads the table of the types from the spec.
+// The docs page gets the table of the types from the spec.
 func TestTheSpecListsEachErrorTypeWithItsStatusAndDefaultCode(t *testing.T) {
 	types := renderedList(t, "x-error-types")
 

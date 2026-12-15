@@ -120,10 +120,10 @@ func (s *APIErrSuite) TestACodeHasOneType() {
 	s.Empty(found, "a code has only one type in all locations")
 }
 
-// The error codes page gives the status of each code from its entry. An answer with another
-// status makes the page wrong.
+// The error codes page shows the status of each code. The status comes from the entry of the
+// code. An answer with another status makes the page wrong.
 func (s *APIErrSuite) TestACodeHasTheStatusOfItsEntry() {
-	// The guard reads a type as the name of its constant after ErrorType, such as InvalidRequest.
+	// The guard takes a type from the name of its constant after ErrorType, such as InvalidRequest.
 	statusOf := map[string]int{}
 	for _, known := range errorTypes {
 		name := ""
@@ -144,7 +144,7 @@ func (s *APIErrSuite) TestACodeHasTheStatusOfItsEntry() {
 		}
 		s.Require().Contains(statusOf, use.errorType)
 		if statusOf[use.errorType] != entry.Status {
-			found = append(found, fmt.Sprintf("%s %s: %s is %d, the entry says %d",
+			found = append(found, fmt.Sprintf("%s %s: %s has the status %d. The entry has the status %d",
 				use.position, use.code, use.errorType, statusOf[use.errorType], entry.Status))
 		}
 	}

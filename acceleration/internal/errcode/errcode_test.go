@@ -13,7 +13,7 @@ import (
 
 type ErrcodeSuite struct {
 	suite.Suite
-	// declared holds the value of each string constant of errcode.go.
+	// declared contains the value of each string constant of errcode.go.
 	declared map[string]bool
 }
 
@@ -36,7 +36,7 @@ func (s *ErrcodeSuite) SetupSuite() {
 	})
 }
 
-// A code with neither an entry nor a reason to be left out is missing from the error codes page.
+// A code that has no entry and no reason to be excluded is not on the error codes page.
 func (s *ErrcodeSuite) TestEveryCodeHasAnEntryOrIsExcluded() {
 	known := map[string]bool{}
 	for _, entry := range Entries {
@@ -59,7 +59,7 @@ func (s *ErrcodeSuite) TestNoCodeIsBothListedAndExcluded() {
 	}
 }
 
-// Two entries for one code give the page two sections with the same anchor.
+// With two entries for one code, the page has two sections with the same anchor.
 func (s *ErrcodeSuite) TestEachCodeHasOneEntry() {
 	seen := map[string]bool{}
 	for _, entry := range Entries {
@@ -68,7 +68,7 @@ func (s *ErrcodeSuite) TestEachCodeHasOneEntry() {
 	}
 }
 
-// The docs pages take only ASCII text.
+// The docs pages accept only ASCII text.
 func (s *ErrcodeSuite) TestADescriptionHasOnlyASCII() {
 	for _, entry := range Entries {
 		s.NotEmpty(entry.Description, entry.Code)

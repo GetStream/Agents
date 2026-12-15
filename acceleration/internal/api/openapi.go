@@ -606,10 +606,10 @@ func Spec() ([]byte, error) {
 	}
 	tidy(document)
 
-	// The docs page of the error codes is made from these two lists.
+	// The docs page of the error codes uses these two lists.
 	entries := slices.Clone(errcode.Entries)
 	slices.SortFunc(entries, func(a, b errcode.Entry) int {
-		// A code that only a stored field carries has status 0 and goes last.
+		// A code that no error response contains has status 0 and goes last.
 		if (a.Status == 0) != (b.Status == 0) {
 			return cmp.Compare(b.Status, a.Status)
 		}
