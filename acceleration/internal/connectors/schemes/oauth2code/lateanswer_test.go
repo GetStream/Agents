@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing/iotest"
 	"time"
@@ -53,20 +54,67 @@ const timeoutLabel = "%s, Timeout %s"
 // a second of slack reads it as cut by the one-second Timeout.
 var clientTimeouts = []time.Duration{0, 10 * time.Second, time.Second}
 
-// endings are the two ways a caller's context ends, endsAfter after the request starts.
+// endings are the two ways a caller's context ends, endsAfter after the late request of
+// answersAt starts.
 var endings = []struct {
 	name string
 	want error
 	make func(context.Context) (context.Context, context.CancelFunc)
 }{
 	{"deadline", context.DeadlineExceeded, func(parent context.Context) (context.Context, context.CancelFunc) {
-		return context.WithTimeout(parent, endsAfter)
+		return endsAtTheLateRequest(parent, context.DeadlineExceeded)
 	}},
 	{"canceled", context.Canceled, func(parent context.Context) (context.Context, context.CancelFunc) {
-		ctx, cancel := context.WithCancel(parent)
-		time.AfterFunc(endsAfter, cancel)
-		return ctx, cancel
+		return endsAtTheLateRequest(parent, context.Canceled)
 	}},
+}
+
+// lateEnding is a caller's context that ends with want endsAfter after the late request of
+// answersAt starts. The requests before it do not count, so a slow runner cannot end the
+// context before the request a test is about. It has no deadline, since the code under test
+// asks a context that has ended only for its error (cutBy).
+type lateEnding struct {
+	context.Context
+	want  error
+	done  chan struct{}
+	ended sync.Once
+	mu    sync.Mutex
+	err   error
+}
+
+// lateEndingKey finds the lateEnding a request's context comes from.
+type lateEndingKey struct{}
+
+func endsAtTheLateRequest(parent context.Context, want error) (context.Context, context.CancelFunc) {
+	ending := &lateEnding{Context: parent, want: want, done: make(chan struct{})}
+	return ending, ending.end
+}
+
+func (c *lateEnding) Done() <-chan struct{} { return c.done }
+
+func (c *lateEnding) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *lateEnding) Value(key any) any {
+	if key == (lateEndingKey{}) {
+		return c
+	}
+	return c.Context.Value(key)
+}
+
+// start ends the context endsAfter from now.
+func (c *lateEnding) start() { time.AfterFunc(endsAfter, c.end) }
+
+func (c *lateEnding) end() {
+	c.ended.Do(func() {
+		c.mu.Lock()
+		c.err = c.want
+		c.mu.Unlock()
+		close(c.done)
+	})
 }
 
 // answersAt wraps base so that a request for path gets the answer named by what, once armed is
@@ -75,9 +123,15 @@ func answersAt(base *http.Client, path string, what answer, late bool) (*http.Cl
 	var armed atomic.Bool
 	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Path != path || !armed.Load() {
-			return base.Transport.RoundTrip(r)
+			// The requests before the armed one can be slow on a busy runner, so neither the
+			// client's Timeout nor the caller's context may cut them. A new request drops both.
+			fresh := &http.Request{Method: r.Method, URL: r.URL, Header: r.Header, Body: r.Body, ContentLength: r.ContentLength}
+			return base.Transport.RoundTrip(fresh.WithContext(context.WithoutCancel(r.Context())))
 		}
 		if late || what == requestCut {
+			if ending, ok := r.Context().Value(lateEndingKey{}).(*lateEnding); ok {
+				ending.start()
+			}
 			<-r.Context().Done()
 		}
 		if what == requestCut {
