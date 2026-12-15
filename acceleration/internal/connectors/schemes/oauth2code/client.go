@@ -295,7 +295,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 	}
 	raw, err := read(response.Body)
 	if err != nil {
-		return client{}, unregistered(ctx, request, err)
+		return client{}, unregistered(ctx, response, err)
 	}
 	var registered struct {
 		ClientID     string                `json:"client_id"`
@@ -303,7 +303,7 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 		Method       core.ClientAuthMethod `json:"token_endpoint_auth_method"`
 	}
 	if err := json.Unmarshal(raw, &registered); err != nil {
-		return client{}, unregistered(ctx, request, errors.New("the answer of the provider is not valid JSON"))
+		return client{}, unregistered(ctx, response, errors.New("the answer of the provider is not valid JSON"))
 	}
 	if registered.ClientID == "" {
 		// RFC 7591 section 3.2.1: client_id is REQUIRED.
@@ -329,14 +329,16 @@ func (s *Scheme) register(ctx context.Context, ref core.ConnectionRef, m core.Re
 }
 
 // unregistered returns ErrRegistration for an answer that could not be read. If the caller's
-// context has ended, it returns the error Do gives for a request the context cuts: a *url.Error
-// that holds the context's error. The log line still says what was wrong with the answer.
-func unregistered(ctx context.Context, request *http.Request, err error) error {
-	if ctx.Err() != nil {
-		cut := &url.Error{Op: "Post", URL: request.URL.String(), Err: ctx.Err()}
-		return &hostsLogged{&cutRegistration{error: fmt.Errorf("%w: %w", ErrRegistration, cut), answer: err}}
+// context or the client's Timeout cut the answer (cutBy), it returns the error Do gives for a
+// request they cut: a *url.Error that holds the cause. The log line still says what was wrong
+// with the answer.
+func unregistered(ctx context.Context, response *http.Response, err error) error {
+	cause := cutBy(ctx, response)
+	if cause == nil {
+		return fmt.Errorf("%w: %w", ErrRegistration, err)
 	}
-	return fmt.Errorf("%w: %w", ErrRegistration, err)
+	cut := &url.Error{Op: "Post", URL: response.Request.URL.String(), Err: cause}
+	return &hostsLogged{&cutRegistration{error: fmt.Errorf("%w: %w", ErrRegistration, cut), answer: err}}
 }
 
 // cutRegistration is a registration whose answer was cut. It reads as the error of a cut

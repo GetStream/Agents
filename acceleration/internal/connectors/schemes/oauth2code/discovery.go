@@ -323,16 +323,28 @@ func (e *hostsLogged) LoggedText() string { return core.KeepHosts(core.LoggedErr
 
 // ended is a discovery that the caller's context ended: err with the context's error added.
 func ended(ctx context.Context, err error) error {
-	return &hostsLogged{withCause(ctx, err)}
+	return &hostsLogged{withCause(ctx.Err(), err)}
 }
 
-// withCause adds the context's error to err when the context has ended and err does not hold
-// it. An empty 200 that arrives as the deadline fires gives an error without the deadline.
-func withCause(ctx context.Context, err error) error {
-	if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
-		return &cutAnswer{cause: ctx.Err(), err: err}
+// cutBy is why the answer to response was cut, or nil: the caller's context error, or the
+// deadline once the request's own deadline has passed, which the client's Timeout sets too.
+func cutBy(ctx context.Context, response *http.Response) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	return err
+	if core.PastDeadline(response.Request) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
+// withCause adds cause to err when cause is set and err does not hold it. An empty 200 that
+// arrives as the deadline fires gives an error without the deadline.
+func withCause(cause, err error) error {
+	if cause == nil || errors.Is(err, cause) {
+		return err
+	}
+	return &cutAnswer{cause: cause, err: err}
 }
 
 // cutAnswer is an answer that failed because cause cut its request. The log line names cause

@@ -3,6 +3,7 @@ package oauth2code_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -38,18 +39,26 @@ const unreadableAsTheDeadlineFires = "context deadline exceeded: the router cann
 
 func (a answer) String() string { return [...]string{"empty", "unreadable", "cut"}[a] }
 
-// endings are the two ways a caller's context ends, 100 ms after the request starts.
+// endsAfter is how long after the request starts a caller's context or a client's Timeout ends
+// it in these tests.
+const endsAfter = 100 * time.Millisecond
+
+// clientTimeouts are a client without a Timeout and one with the router's (connectorHTTPTimeout
+// in cmd/router), which an answer that comes at once never reaches.
+var clientTimeouts = []time.Duration{0, 10 * time.Second}
+
+// endings are the two ways a caller's context ends, endsAfter after the request starts.
 var endings = []struct {
 	name string
 	want error
 	make func(context.Context) (context.Context, context.CancelFunc)
 }{
 	{"deadline", context.DeadlineExceeded, func(parent context.Context) (context.Context, context.CancelFunc) {
-		return context.WithTimeout(parent, 100*time.Millisecond)
+		return context.WithTimeout(parent, endsAfter)
 	}},
 	{"canceled", context.Canceled, func(parent context.Context) (context.Context, context.CancelFunc) {
 		ctx, cancel := context.WithCancel(parent)
-		time.AfterFunc(100*time.Millisecond, cancel)
+		time.AfterFunc(endsAfter, cancel)
 		return ctx, cancel
 	}},
 }
@@ -176,18 +185,102 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsInTimeKeepsItsRefusal(
 		emptyOK:      "the provider did not register an OAuth client: the answer of the provider is not valid JSON",
 		unreadableOK: "the provider did not register an OAuth client: the router cannot read the answer of the provider",
 	} {
-		srv, _ := s.registrar(http.StatusCreated, `{}`)
-		client, armed := answersAt(srv.Client(), registerPath, what, false)
+		for _, timeout := range clientTimeouts {
+			label := fmt.Sprintf("%s, Timeout %s", what, timeout)
+			srv, _ := s.registrar(http.StatusCreated, `{}`)
+			client, armed := answersAt(srv.Client(), registerPath, what, false)
+			client.Timeout = timeout
+			scheme := s.scheme(client, oauth2code.Config{})
+			armed.Store(true)
+
+			_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
+
+			s.Require().ErrorIs(err, oauth2code.ErrRegistration, label)
+			s.Equal(text, err.Error(), label)
+			_, network := errors.AsType[net.Error](err)
+			s.False(network, label)
+		}
+	}
+}
+
+// A registration answer that fails as the client's own Timeout fires gives the same error as a
+// request the Timeout cuts, which the API reports as a network failure and not as a refusal by
+// the provider.
+func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheClientsTimeoutFiresIsTheFailureOfACutRequest() {
+	for _, what := range []answer{emptyOK, unreadableOK, requestCut} {
+		srv, _ := s.registrar(http.StatusCreated, `{"client_id":"registered-client","token_endpoint_auth_method":"none"}`)
+		client, armed := answersAt(srv.Client(), registerPath, what, true)
+		client.Timeout = endsAfter
 		scheme := s.scheme(client, oauth2code.Config{})
 		armed.Store(true)
 
 		_, err := scheme.Begin(s.ctx, core.BeginInput{Ref: s.ref, Manifest: s.registering(srv), RedirectURI: fakeprovider.RedirectURI})
 
 		s.Require().ErrorIs(err, oauth2code.ErrRegistration, what.String())
-		s.Equal(text, err.Error())
+		s.Require().ErrorIs(err, context.DeadlineExceeded, what.String())
 		_, network := errors.AsType[net.Error](err)
-		s.False(network, what.String())
+		s.True(network, "%s: %v", what, err)
+		if what != requestCut {
+			s.Equal(`the provider did not register an OAuth client: Post "`+srv.URL+registerPath+`": context deadline exceeded`, err.Error(), what.String())
+		}
 	}
+}
+
+// A code exchange or a refresh whose answer fails as the client's own Timeout fires reports the
+// deadline, as one the caller's deadline cuts does. The refresh is still Uncertain. net/http may
+// mark an unreadable body itself, and a readError does not show its cause, so only an empty
+// answer is checked by its text.
+func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheClientsTimeoutFiresNamesTheDeadline() {
+	for _, what := range []answer{emptyOK, unreadableOK} {
+		srv := fakeprovider.New(s.T())
+		resolved := s.preregistered(srv)
+		client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, true)
+		client.Timeout = endsAfter
+		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+		out, callback := s.consent(srv, scheme, resolved)
+		stored, _, err := s.connect(srv, scheme, resolved)
+		s.Require().NoError(err, what.String())
+		armed.Store(true)
+
+		_, _, err = scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded, "exchange %s: %v", what, err)
+		if what == emptyOK {
+			s.Equal("context deadline exceeded: oauth2code: token: HTTP 200: not a JSON object: EOF", err.Error())
+		}
+
+		s.now = s.now.Add(fakeprovider.AccessTTL)
+		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+
+		s.Require().ErrorIs(err, context.DeadlineExceeded, "refresh %s: %v", what, err)
+		s.Equal(core.OutcomeUncertain, s.outcome(err).Kind, what.String())
+	}
+}
+
+// An unreadable token answer whose request's deadline has passed names the deadline, also when
+// net/http has not marked the read error yet. The transport hands over the request with that
+// deadline, as the client's Timeout leaves it, and the caller's context stays live.
+func (s *OAuth2CodeSuite) TestAnUnreadableTokenAnswerPastItsRequestsDeadlineNamesTheDeadline() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.preregistered(srv)
+	passed, cancel := context.WithDeadline(s.ctx, time.Now().Add(-time.Second))
+	defer cancel()
+	var armed atomic.Bool
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path != fakeprovider.PathToken || !armed.Load() {
+			return srv.Client().Transport.RoundTrip(r)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{},
+			Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF)), Request: r.WithContext(passed)}, nil
+	})}
+	scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+	out, callback := s.consent(srv, scheme, resolved)
+	armed.Store(true)
+
+	_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+
+	s.Require().Error(err)
+	s.Equal("oauth2code: token: context deadline exceeded: the router cannot read the answer of the provider", err.Error())
 }
 
 // A code exchange whose answer fails as the caller's context ends reports the context's error, as
@@ -231,19 +324,23 @@ func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsAsTheContextEndsNamesTheConte
 // names no context.
 func (s *OAuth2CodeSuite) TestATokenAnswerThatFailsInTimeNamesNoContext() {
 	for what, text := range map[answer]string{emptyOK: "oauth2code: token: HTTP 200: not a JSON object: EOF", unreadableOK: "oauth2code: token: the router cannot read the answer of the provider"} {
-		srv := fakeprovider.New(s.T())
-		resolved := s.preregistered(srv)
-		client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
-		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
-		out, callback := s.consent(srv, scheme, resolved)
-		armed.Store(true)
+		for _, timeout := range clientTimeouts {
+			label := fmt.Sprintf("%s, Timeout %s", what, timeout)
+			srv := fakeprovider.New(s.T())
+			resolved := s.preregistered(srv)
+			client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
+			client.Timeout = timeout
+			scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+			out, callback := s.consent(srv, scheme, resolved)
+			armed.Store(true)
 
-		_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
+			_, _, err := scheme.Complete(s.ctx, core.CompleteInput{Ref: s.ref, Manifest: resolved, State: out.State, Query: callback})
 
-		s.Require().Error(err, what.String())
-		s.Equal(text, err.Error(), what.String())
-		s.NotErrorIs(err, context.DeadlineExceeded, what.String())
-		s.NotErrorIs(err, context.Canceled, what.String())
+			s.Require().Error(err, label)
+			s.Equal(text, err.Error(), label)
+			s.NotErrorIs(err, context.DeadlineExceeded, label)
+			s.NotErrorIs(err, context.Canceled, label)
+		}
 	}
 }
 
@@ -254,21 +351,25 @@ func (s *OAuth2CodeSuite) TestARefreshAnswerThatFailsInTimeNamesNoContext() {
 		emptyOK:      "uncertain: oauth2code: refresh: HTTP 200 without a readable token",
 		unreadableOK: "uncertain: oauth2code: refresh: the router cannot read the answer of the provider",
 	} {
-		srv := fakeprovider.New(s.T())
-		resolved := s.preregistered(srv)
-		client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
-		scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
-		stored, _, err := s.connect(srv, scheme, resolved)
-		s.Require().NoError(err, what.String())
-		armed.Store(true)
+		for _, timeout := range clientTimeouts {
+			label := fmt.Sprintf("%s, Timeout %s", what, timeout)
+			srv := fakeprovider.New(s.T())
+			resolved := s.preregistered(srv)
+			client, armed := answersAt(srv.Client(), fakeprovider.PathToken, what, false)
+			client.Timeout = timeout
+			scheme := s.scheme(client, oauth2code.Config{Clients: s.operator(srv), Now: s.clock})
+			stored, _, err := s.connect(srv, scheme, resolved)
+			s.Require().NoError(err, label)
+			armed.Store(true)
 
-		s.now = s.now.Add(fakeprovider.AccessTTL)
-		_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
+			s.now = s.now.Add(fakeprovider.AccessTTL)
+			_, _, err = scheme.Retrieve(s.ctx, stored, resolved, core.RetrieveOptions{})
 
-		s.Equal(core.OutcomeUncertain, s.outcome(err).Kind, what.String())
-		s.Equal(text, err.Error(), what.String())
-		s.NotErrorIs(err, context.DeadlineExceeded, what.String())
-		s.NotErrorIs(err, context.Canceled, what.String())
+			s.Equal(core.OutcomeUncertain, s.outcome(err).Kind, label)
+			s.Equal(text, err.Error(), label)
+			s.NotErrorIs(err, context.DeadlineExceeded, label)
+			s.NotErrorIs(err, context.Canceled, label)
+		}
 	}
 }
 
