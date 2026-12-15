@@ -145,10 +145,16 @@ func (s *LedgerSuite) atVersionSeven(name string) (*ledger.Ledger, string) {
 
 // writesGoOn runs setup on a database with migration 8 undone, holds a transaction that wrote to
 // table, starts the migration, waits until the migration waits for that transaction on index, and
-// then runs write with a deadline.
-func (s *LedgerSuite) writesGoOn(name, table, index, update string, setup func(opened *ledger.Ledger), write func(ctx context.Context, opened *ledger.Ledger) error) {
+// then runs write with a deadline. A rebuilt case needs setup to leave index invalid.
+func (s *LedgerSuite) writesGoOn(name, table, index, update string, rebuilt bool, setup func(opened *ledger.Ledger), write func(ctx context.Context, opened *ledger.Ledger) error) {
 	opened, dsn := s.atVersionSeven(name)
 	setup(opened)
+	if rebuilt {
+		var valid bool
+		s.Require().NoError(opened.DB().QueryRowContext(s.ctx,
+			"SELECT indisvalid FROM pg_index WHERE indexrelid = ?::regclass", index).Scan(&valid))
+		s.Require().False(valid, "the setup left no invalid index %s", index)
+	}
 	holder, err := opened.DB().BeginTx(s.ctx, nil)
 	s.Require().NoError(err)
 	_, err = holder.ExecContext(s.ctx, update)
@@ -192,10 +198,6 @@ func (s *LedgerSuite) invalidIndex(table, index, column string) func(*ledger.Led
 		s.Require().NoError(err)
 		_, err = opened.DB().ExecContext(s.ctx, "CREATE UNIQUE INDEX CONCURRENTLY "+index+" ON "+table+" ("+column+")")
 		s.Require().Error(err)
-		var valid bool
-		s.Require().NoError(opened.DB().QueryRowContext(s.ctx,
-			"SELECT indisvalid FROM pg_index WHERE indexrelid = ?::regclass", index).Scan(&valid))
-		s.Require().False(valid, "the failed build of %s left no invalid index", index)
 	}
 }
 
@@ -210,20 +212,20 @@ func (s *LedgerSuite) creditWrite(ctx context.Context, opened *ledger.Ledger) er
 }
 
 func (s *LedgerSuite) TestEventsAreRecordedWhileTheUsageIndexIsBuilt() {
-	s.writesGoOn("usage_ledger_usage_events", "usage_events", "usage_events_occurred_idx", "UPDATE usage_events SET source = source", s.noSetup, s.ingestWrite)
+	s.writesGoOn("usage_ledger_usage_events", "usage_events", "usage_events_occurred_idx", "UPDATE usage_events SET source = source", false, s.noSetup, s.ingestWrite)
 }
 
 func (s *LedgerSuite) TestCreditsAreAddedWhileTheCreditIndexIsBuilt() {
-	s.writesGoOn("usage_ledger_credit_entries", "credit_entries", "credit_entries_created_idx", "UPDATE credit_entries SET note = note", s.noSetup, s.creditWrite)
+	s.writesGoOn("usage_ledger_credit_entries", "credit_entries", "credit_entries_created_idx", "UPDATE credit_entries SET note = note", false, s.noSetup, s.creditWrite)
 }
 
 func (s *LedgerSuite) TestEventsAreRecordedWhileTheUsageIndexIsRebuilt() {
-	s.writesGoOn("rebuild_usage_events", "usage_events", "usage_events_occurred_idx", "UPDATE usage_events SET source = source",
+	s.writesGoOn("rebuild_usage_events", "usage_events", "usage_events_occurred_idx", "UPDATE usage_events SET source = source", true,
 		s.invalidIndex("usage_events", "usage_events_occurred_idx", "occurred_at"), s.ingestWrite)
 }
 
 func (s *LedgerSuite) TestCreditsAreAddedWhileTheCreditIndexIsRebuilt() {
-	s.writesGoOn("rebuild_credit_entries", "credit_entries", "credit_entries_created_idx", "UPDATE credit_entries SET note = note",
+	s.writesGoOn("rebuild_credit_entries", "credit_entries", "credit_entries_created_idx", "UPDATE credit_entries SET note = note", true,
 		s.invalidIndex("credit_entries", "credit_entries_created_idx", "created_at"), s.creditWrite)
 }
 
