@@ -253,6 +253,17 @@ func (s *SeriesSuite) TestTheFirstCallOfAVendorMakesEveryOneOfItsSeriesAtZeroAnd
 	s.Empty(s.series(s.second))
 }
 
+// TestEachVendorIsSeededOnItsOwnFirstCall catches a keeper that seeds only the first vendor it
+// hears of and takes the next one as seeded.
+func (s *SeriesSuite) TestEachVendorIsSeededOnItsOwnFirstCall() {
+	s.keeper.Seed(s.vendor)
+
+	s.keeper.Seed(s.second)
+
+	s.Equal(zeroSet(), s.series(s.vendor))
+	s.Equal(zeroSet(), s.series(s.second))
+}
+
 // TestACountWithNoEarlierCallOfItsVendorSeedsTheVendorToo catches a count that only makes its own
 // series, as it does on a node that hears of a call first when it counts it.
 func (s *SeriesSuite) TestACountWithNoEarlierCallOfItsVendorSeedsTheVendorToo() {
