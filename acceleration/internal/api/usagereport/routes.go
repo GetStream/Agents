@@ -17,7 +17,8 @@ func Register(route *routing.Router, d Deps) {
 	reads.Get("/credits", controller.ListCreditsByDay{Deps: d}, activityRead)
 }
 
-// activityRead lets a management JWT with the scope activity:read call the operation too.
+// activityRead marks in the spec that a management JWT with the scope activity:read may call the
+// operation. The route group that mounts Register grants the scope, so this mark only documents it.
 func activityRead(operation *huma.Operation) {
 	operation.Security = apiauth.ActivitySecurity
 }

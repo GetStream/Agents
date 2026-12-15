@@ -5,7 +5,13 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
+	"strings"
 	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/GetStream/Vision-Agents/acceleration/internal/auth"
 )
@@ -90,6 +96,45 @@ func (s *ActivityKeySuite) TestActivityReadScopeReachesNoOtherManageRoute() {
 	}
 	// Control: manage scope reaches them.
 	s.Equal(http.StatusOK, s.staffClient().do(http.MethodGet, "/v1/manage/use-cases", nil, nil))
+}
+
+// Defect: an operation that the spec keeps to the manage scope is reached with activity:read, or
+// one that lists activity:read is refused to it. The route group grants the scope to every
+// operation it mounts, so only the spec tells which operation is meant for it.
+func (s *ActivityKeySuite) TestActivityReadScopeReachesExactlyTheOperationsTheSpecListsItFor() {
+	caller := s.bearer(s.manageToken(suiteManageKeyID, suiteManageKey, auth.ScopeActivityRead, "digest-job", ""))
+	pathParam := regexp.MustCompile(`\{[^}]*\}`)
+	reached, kept := 0, 0
+	for path, item := range (&Server{}).newAPI(chi.NewRouter()).OpenAPI().Paths {
+		if !strings.HasPrefix(path, "/v1/manage/") {
+			continue
+		}
+		for _, operation := range []*huma.Operation{item.Get, item.Post, item.Put, item.Patch, item.Delete} {
+			if operation == nil {
+				continue
+			}
+			named := operation.Method + " " + path
+			status, body := caller.call(operation.Method, pathParam.ReplaceAllString(path, "x"), nil)
+			if listsActivityRead(operation) {
+				reached++
+				s.NotContains([]int{http.StatusUnauthorized, http.StatusForbidden}, status, "activity:read is refused on "+named+", which the spec lists it for: "+string(body))
+			} else {
+				kept++
+				s.Equal(http.StatusForbidden, status, "activity:read reached "+named+", which the spec keeps to manage: "+string(body))
+			}
+		}
+	}
+	s.GreaterOrEqual(reached, 4, "the two activity routes, usage and credits")
+	s.GreaterOrEqual(kept, 7, "the manage-only routes")
+}
+
+func listsActivityRead(operation *huma.Operation) bool {
+	for _, requirement := range operation.Security {
+		if slices.Contains(requirement["ManageAuth"], auth.ScopeActivityRead) {
+			return true
+		}
+	}
+	return false
 }
 
 // Defect: the 403 for the activity:read scope naming only the activity operations, so a caller
