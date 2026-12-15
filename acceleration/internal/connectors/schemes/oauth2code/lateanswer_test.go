@@ -186,7 +186,7 @@ func (s *OAuth2CodeSuite) TestARegistrationAnswerThatFailsAsTheContextEndsIsTheF
 // names the deadline and what was wrong with the answer.
 func (s *OAuth2CodeSuite) TestARegistrationTheDeadlineCutsLogsItsHostAndWhatWasWrongWithTheAnswer() {
 	const query = "query-only-the-endpoint-holds"
-	path := "/r/" + deadlineSegment + registerPath
+	path := "/r/" + endpointSegment + registerPath
 	srv := s.metadataServer(func(base string) map[string]any {
 		metadata := asMetadata(base, base+"/authorize")
 		metadata["registration_endpoint"] = base + path + "?tok=" + query

@@ -793,16 +793,15 @@ func (s *OAuth2CodeSuite) TestADiscoveryFailureLogsTheHostsAndNotTheEndpointsPat
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	s.T().Cleanup(srv.Close)
-	const segment = "path-segment-only-the-endpoint-holds"
 
 	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(s.ctx,
-		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+segment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+endpointPath, ""), RedirectURI: fakeprovider.RedirectURI})
 
 	s.Require().Error(err)
 	s.Equal("oauth2code: no usable protected resource metadata for "+srv.URL+"\n"+
 		"oauth2code: GET "+srv.URL+" HTTP 500\n"+
 		"oauth2code: GET "+srv.URL+" HTTP 500", core.LoggedError(err), "KeepHosts takes the colon after a URL with it")
-	s.NotContains(core.LoggedError(err), segment)
+	s.NotContains(core.LoggedError(err), endpointSegment)
 }
 
 // AI-4862: a discovery the caller's deadline ends is no DiscoveryError, and its log line still
@@ -812,25 +811,30 @@ func (s *OAuth2CodeSuite) TestADiscoveryTheCallersDeadlineEndsLogsTheHostsAndNot
 		<-r.Context().Done()
 	}))
 	s.T().Cleanup(srv.Close)
-	const segment = "path-segment-only-the-endpoint-holds"
-	ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(s.ctx, endsAfter)
 	defer cancel()
 
 	_, err := s.scheme(srv.Client(), oauth2code.Config{Clients: operatorClient}).Begin(ctx,
-		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+segment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+endpointPath, ""), RedirectURI: fakeprovider.RedirectURI})
 
 	s.Require().ErrorIs(err, context.DeadlineExceeded)
 	_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
 	s.False(discovery, "a deadline is not the app's mistake")
 	s.Contains(core.LoggedError(err), srv.URL)
-	s.NotContains(core.LoggedError(err), segment)
+	s.NotContains(core.LoggedError(err), endpointSegment)
 }
 
-// These are the well-known URLs that discovery tries, in order, for an MCP endpoint whose path
-// contains deadlineSegment. The endpoint's resource metadata names the issuer <server>/tenant.
+// endpointPath is the path of an MCP endpoint with a segment that only the endpoint holds, such
+// as a token. No log line may show endpointSegment.
 const (
-	deadlineSegment        = "path-segment-only-the-endpoint-holds"
-	resourceAtThePath      = "/.well-known/oauth-protected-resource/mcp/s/" + deadlineSegment + "/mcp"
+	endpointSegment = "path-segment-only-the-endpoint-holds"
+	endpointPath    = "/mcp/s/" + endpointSegment + "/mcp"
+)
+
+// These are the well-known URLs that discovery tries, in order, for the MCP endpoint at
+// endpointPath. The endpoint's resource metadata names the issuer <server>/tenant.
+const (
+	resourceAtThePath      = resourceAtTheRoot + endpointPath
 	resourceAtTheRoot      = "/.well-known/oauth-protected-resource"
 	issuerAtRFC8414        = "/.well-known/oauth-authorization-server/tenant"
 	issuerAtOpenIDInserted = "/.well-known/openid-configuration/tenant"
@@ -978,42 +982,43 @@ func (s *OAuth2CodeSuite) operator(srv *fakeprovider.Server) oauth2code.ClientLo
 	}
 }
 
-// beginWithADeadline runs Begin with a 100 ms deadline for the MCP endpoint
-// <server>/mcp/s/<deadlineSegment>/mcp. The request for path gets what, late or in time
-// (answersAt).
+// beginWithADeadline runs Begin with the deadline of endings for the MCP endpoint
+// <server><endpointPath>. The request for path gets what, late or in time (answersAt).
 func (s *OAuth2CodeSuite) beginWithADeadline(path string, what answer, late bool) error {
 	ctx, cancel := endings[0].make(s.ctx)
 	defer cancel()
 	return s.beginAt(ctx, path, what, late)
 }
 
-// beginAt runs Begin with ctx for the MCP endpoint <server>/mcp/s/<deadlineSegment>/mcp. The
+// beginAt runs Begin with ctx for the MCP endpoint <server><endpointPath>. The
 // request for path gets what, late or in time (answersAt). The server serves the resource
 // metadata at the endpoint's own path unless path is the root URL, and every other URL returns
 // 404.
 func (s *OAuth2CodeSuite) beginAt(ctx context.Context, path string, what answer, late bool) error {
 	var srv *httptest.Server
+	var endpoint string
 	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == resourceAtThePath && path != resourceAtTheRoot {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"resource": srv.URL + "/mcp/s/" + deadlineSegment + "/mcp",
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": endpoint,
 				"authorization_servers": []string{srv.URL + "/tenant"}})
 			return
 		}
 		http.NotFound(w, r)
 	}))
 	s.T().Cleanup(srv.Close)
+	endpoint = srv.URL + endpointPath
 	client, armed := answersAt(srv.Client(), path, what, late)
 	armed.Store(true)
 
 	_, err := s.scheme(client, oauth2code.Config{Clients: operatorClient}).Begin(ctx,
-		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+deadlineSegment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
+		core.BeginInput{Ref: s.ref, Manifest: s.custom(endpoint, ""), RedirectURI: fakeprovider.RedirectURI})
 	s.Require().Error(err)
 	if what != unreadableOK {
 		// A body that fails to read gives an error without the URL.
 		s.Contains(err.Error(), srv.URL+path+":", "the request for path failed")
 	}
-	s.NotContains(core.LoggedError(err), deadlineSegment)
+	s.NotContains(core.LoggedError(err), endpointSegment)
 	return err
 }
 
