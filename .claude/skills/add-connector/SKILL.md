@@ -97,6 +97,8 @@ Start from the closest existing file:
    source whose tools only read (`providers/AGENTS.md`), or list the tools that only read in
    its `read_only_tools` when others write (`google_drive.yaml`); left out, a tool counts as
    writing.
+   Set `owners` when a connection works for only one owner: `[user]` for a token that is one
+   person's (`slack.yaml`), `[app]` for a channel (`telnyx.yaml`). When it is left out, both are allowed.
    A tool's `needs_scopes` is the scope the consent asks for; when the provider documents a
    broader scope that gives all it gives, list it under `scopes.covered_by`
    (`google_drive.yaml`), so a grant holding the broader one is not told to consent again.
@@ -104,9 +106,10 @@ Start from the closest existing file:
    `X-MCP-Toolsets` (`github.yaml`); a header the credential, the connection or MCP writes
    is refused.
    What a dashboard shows a person: `setup` (a provider page and the steps taken there), each
-   input's `label` and `description`, and, for a channel verified with the customer's own app
-   (`channel.verifier.secret: provider_app`), `provider_app` with `id_label`, `id_description`,
-   `secret_label` and `secret_description` (`whatsapp.yaml` revision 7).
+   input's `label` and `description`, and, for a channel that reads events from the customer's
+   own app (`channel.verifier.secret: provider_app`, or `operator` with `customer` in
+   `client.registration`), `provider_app` with `id_label`, `id_description`, `secret_label` and
+   `secret_description` (`whatsapp.yaml` revision 7, `slack.yaml` revision 11).
 2. **Cite every vendor fact.** Put a comment beside each value with the vendor page and the
    date you opened it. A value with no source gets `# unverified`, and the PR lists it.
 3. **Stream's own OAuth client** (only if `client.registration` lists `operator`): set
@@ -136,8 +139,8 @@ Start from the closest existing file:
 - **Existing connections keep their pinned revision.** They move to the new one at their next
   consent (OAuth) or token save. So a new field, such as `api_base`, reaches old connections
   only then. The API shows them `outdated` only when the new revision changes what they read
-  (`core.Manifest.ReadsAsConnection`): a revision that changes only `sensitive`, `outbound` or
-  `read_only_tools` leaves them `current`, since the config check reads those from the latest,
+  (`core.Manifest.ReadsAsConnection`): a revision that changes only `sensitive`, `outbound`,
+  `read_only_tools` or `owners` leaves them `current`, since the checks that use them read the latest,
   as does one that changes only what the catalog shows (`category`, `description`, `setup`,
   `provider_app`, an input's `label` and `description`).
   `channel.reply.flags` reaches every connection at once: a reply reads it from the latest

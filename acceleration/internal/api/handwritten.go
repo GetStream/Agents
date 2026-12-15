@@ -309,7 +309,7 @@ func documentHandWritten(api huma.API) {
 			"the `code` and `type` of the `createSession` response for the same refusal.\n" +
 			"If the caller used all of the daily quota, the router refuses the upgrade with a 429 and " +
 			"`Retry-After`. A speech-to-speech session ends when the caller uses all of the daily quota. " +
-			"If the user cannot open a voice session, for example a guest, the router refuses the upgrade " +
+			"If the user cannot open a voice session, the router refuses the upgrade " +
 			"with a 403 and the code `permission_denied`.\n" +
 			"The session ends when the socket closes or when the client sends `stop`. When the session " +
 			"ends, the router closes the socket. A client device can call it.",
@@ -358,6 +358,11 @@ func documentHandWritten(api huma.API) {
 			"supports and ignores the rest. A `system` message after the first turn stays a system turn on a Claude model " +
 			"that follows one. Sonnet 5.5 follows one only when `anthropic_beta` has `per-turn-control-2026-07-01`; " +
 			"without it the router tells the message on the user's side. " +
+			"When a DeepSeek model, or a Kimi or GLM model on Baseten, thinks, `complete` has its reasoning as a block with " +
+			"the signature `plain`, and the router sends such blocks back to that model. When a frame for an OpenAI model has a " +
+			"`reasoning_effort` other than `none`, `complete` has each of its reasoning items as a block with no text whose " +
+			"signature starts with `openai:`, and the router sends such blocks back to OpenAI. With `thinking` of the type `enabled`, `budget_tokens` " +
+			"limits the reasoning tokens of a DeepSeek model that thinks. " +
 			"A field that the frame does not set gets the value of the llm block of the start frame or of the config. The format " +
 			"json_schema is not available on the socket: the router uses text. `started` also has `tool_history: true`. " +
 			"For each response, the router sends `delta` and `reasoning_delta` frames, and one `complete` frame at the " +
@@ -373,7 +378,7 @@ func documentHandWritten(api huma.API) {
 			"message with the role `tool` must have `tool_call_id`.\n" +
 			"A message with the role `assistant` can also have `reasoning: [{text, signature, redacted, " +
 			"after_tool_calls, after_text}]`. Send the list from the `complete` frame of that response without changes. " +
-			"Only the provider anthropic uses it. The other providers ignore it. `after_tool_calls` is the number of " +
+			"Only the provider anthropic uses it, deepseek and baseten (Kimi and GLM) their `plain` blocks, and openai its `openai:` blocks. The other providers ignore it. `after_tool_calls` is the number of " +
 			"tool calls before the block. For a block before the first tool call, `after_text` is the number of bytes " +
 			"(UTF-8) of the text before the block. The router refuses a position that the message does not have, and " +
 			"blocks that are not in order. Also send the earlier part of the conversation without changes: the same " +
@@ -665,7 +670,7 @@ func documentHandWritten(api huma.API) {
 				"401": {Ref: "#/components/responses/Unauthorized"},
 				"403": {Ref: "#/components/responses/Forbidden"},
 				"404": {Ref: "#/components/responses/NotFound"},
-				"409": {Description: "The connection is not connected", Content: errorBody},
+				"409": {Description: "The connection is not connected, or the connector no longer takes the owner.type of the connection", Content: errorBody},
 				"413": {Description: "The body is larger than 1 MiB", Content: errorBody},
 				"429": {Description: "The provider told the router to wait, or the calls of the app to this connector are above the limit for one minute. Send the call again after the number of seconds in Retry-After.", Content: errorBody},
 				"503": {Description: "The call did not reach the provider, or the response of the provider did not come back", Content: errorBody},

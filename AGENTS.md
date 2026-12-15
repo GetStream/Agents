@@ -10,14 +10,15 @@ Work happens on the `main` branch here, and the agents docs live in getstream.io
 | ----------------- | ----------------------------------------------------------------------- |
 | `acceleration/`   | Go model router: STT, TTS, LLM and search behind one API, plus the agent that joins a call. `cmd/router` serves it |
 | Python SDK        | Not here: [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python) (`stream-agents` on PyPI), with its provider plugins and Python examples |
-| `examples/`       | Runnable Go and Flutter agents and router demos |
+| `examples/`       | Runnable Go agents and router demos |
 | `tui/`            | Go terminal UI for a conversation with an agent: the terminal counterpart of the Volt dashboard (`GetStream/volt-dashboard`) |
 | Android SDK | Not here: [GetStream/stream-agents-android](https://github.com/GetStream/stream-agents-android) (`io.getstream:stream-agents-android-*`), with its sample apps |
-| `sdks/dart/` | Client-side SDK for Flutter: one package, `stream_agents`, with core, chat and rtc kept apart inside it; its views are Stream Chat's AI components (`stream_chat_flutter_ai`) |
-| `sdks/dotnet/`, `sdks/ruby/` | Server-side SDKs: agents, dispatch, folder sync and the router. Built and tested in Docker; each has an `sdk-<lang>` skill |
+| Flutter SDK | Not here: [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter) (`stream_agents_core`, `stream_agents_ui`, `stream_agents_voice`), with its sample apps |
+| .NET SDK | Not here: [GetStream/stream-agents-dotnet](https://github.com/GetStream/stream-agents-dotnet) (`stream-agents` on NuGet) |
 | PHP SDK | Not here: [GetStream/stream-agents-php](https://github.com/GetStream/stream-agents-php) (`getstream/stream-agents` on Packagist) |
+| Ruby SDK | Not here: [GetStream/stream-agents-ruby](https://github.com/GetStream/stream-agents-ruby) (`stream-agents` on RubyGems) |
 | Rust SDK | Not here: [GetStream/stream-agents-rust](https://github.com/GetStream/stream-agents-rust) (`stream-agents` on crates.io) |
-| `sdks/go/` | The Go SDK, released from `main` as `sdks/go/vX.Y.Z`. `go.work` ties the Go modules together. See the `sdk-go` skill |
+| Go SDK | Not here: [GetStream/stream-agents-go](https://github.com/GetStream/stream-agents-go) (`github.com/GetStream/stream-agents-go`) |
 | `performance_benchmark/` | Load benchmark: ramps real WebRTC callers against the router's mock models until it breaks |
 
 ## Go
@@ -41,10 +42,7 @@ Leave a note that the other SDKs also need to update, as a new file in `.claude/
 (see «SDK updates» in the sdk skill). Never add it to the end of the skill itself.
 We run this periodically, you don't need to change all SDKs at once.
 Go goes first, and later on we update the others.
-Generated code that CI checks is the exception. Regenerate it for every SDK in the same PR, with the commands in «Regenerate the HTTP layer» in `acceleration/README.md`. The note is for hand-written code only.
-
-To publish every SDK at once, or one of them, read the `release-sdks` skill
-(`.claude/skills/release-sdks/SKILL.md`). A release of the whole repo publishes them all.
+The spec is the exception. Regenerate `acceleration/api/openapi.yaml` in the same PR, with «Regenerate the HTTP layer» in `acceleration/README.md`. Each SDK regenerates its own code in its own repository.
 
 ## Local dev
 
@@ -276,7 +274,7 @@ slots, merge order and how not to burn tokens.
 
 ## Changelog
 
-- Lives in the root `CHANGELOG.md`, not the Dart package's own `CHANGELOG.md`. A pull request does not edit it: when every PR added
+- Lives in the root `CHANGELOG.md`. A pull request does not edit it: when every PR added
   lines at the same place, any two open PRs conflicted there. One exception: a PR that breaks a
   published SDK's API (Go: a renamed or removed field or signature) adds one line under
   `# Unreleased` → **Breaking Changes**.

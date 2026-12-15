@@ -94,7 +94,9 @@ func (s *ConsentSuite) TestGitHubConnectsWithThePreregisteredClientAndRegistersN
 	query := s.query(out.AuthorizeURL)
 	s.True(strings.HasPrefix(out.AuthorizeURL, srv.URL+fakeprovider.PathAuthorize+"?"), "the authorize endpoint from the issuer's metadata")
 	s.Equal(srv.ClientID, query.Get("client_id"))
-	s.Equal("repo read:org read:user user:email read:packages write:packages read:project project gist notifications offline_access", query.Get("scope"))
+	// GitHub asks only for the scopes its default and actions toolsets use, so no write:packages,
+	// project, gist or notifications. read:project stays with the other read scopes.
+	s.Equal("repo read:org read:user user:email read:packages read:project offline_access", query.Get("scope"))
 	s.Equal(srv.URL+fakeprovider.PathMCP, query.Get("resource"))
 
 	stored, account, err := s.complete(srv, scheme, resolved, out)
@@ -105,15 +107,12 @@ func (s *ConsentSuite) TestGitHubConnectsWithThePreregisteredClientAndRegistersN
 }
 
 // The fake's preregistered client accepts both secret methods, so only the request on the
-// wire shows which one the manifest made the scheme send.
-// The user-token consent through the operator's Slack app, against oauth.v2.user.access's
-// live shape (SlackUserToken): the user is the top-level user_id, and the null enterprise
-// leaves enterprise_id out instead of failing the capture. Revision 4 read $.authed_user.id
-// and failed every consent here.
+// wire shows which one the scheme sends.
+// The user is the top-level user_id, and a null enterprise leaves enterprise_id out; the capture must not fail on it.
 func (s *ConsentSuite) TestSlackConnectsTheUserFromTheLiveUserTokenResponse() {
 	srv := fakeprovider.New(s.T(), fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	resolved := s.atFake(srv, s.resolve("slack", nil))
-	scheme := s.scheme(srv, s.preregistered(srv, core.ClientOperator))
+	scheme := s.scheme(srv, s.preregistered(srv, core.ClientCustomer))
 
 	stored, account, err := s.complete(srv, scheme, resolved, s.begin(scheme, resolved))
 	s.Require().NoError(err)
@@ -232,6 +231,22 @@ func (s *ConsentSuite) TestGongUsesTheCustomersClientBeforeRegisteringOne() {
 	s.Equal(http.StatusOK, s.call(srv, s.accessToken(stored)))
 }
 
+// Gong's token endpoint takes a client secret, so a customer's client without one never gets
+// a token: the consent ends in a refusal, and the router registers no other client in its place.
+func (s *ConsentSuite) TestGongRefusesACustomersClientWithoutASecret() {
+	srv := fakeprovider.New(s.T())
+	resolved := s.atFake(srv, s.resolve("gong", nil))
+	scheme := s.scheme(srv, s.answering(core.ClientCustomer, oauth2code.Client{ID: srv.ClientID}))
+	out := s.begin(scheme, resolved)
+
+	_, _, err := s.complete(srv, scheme, resolved, out)
+
+	var refused *oauth2code.ClientError
+	s.Require().ErrorAs(err, &refused)
+	s.Contains(refused.Reason, `no client_secret for the client authentication "client_secret_basic"`)
+	s.Equal(0, srv.Hits(fakeprovider.PathRegister))
+}
+
 func (s *ConsentSuite) TestGongRegistersAClientWhenTheCustomerHasNone() {
 	srv := fakeprovider.New(s.T())
 	resolved := s.atFake(srv, s.resolve("gong", nil))
@@ -295,7 +310,7 @@ func (s *ConsentSuite) TestEachGoogleServerConnectsWithTheSharedClientAtThePinne
 		"bigquery":        "https://www.googleapis.com/auth/bigquery",
 		"google_calendar": "https://www.googleapis.com/auth/calendar.readonly",
 		"google_drive":    "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file",
-		"google_docs":     "https://www.googleapis.com/auth/documents.readonly https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/documents",
+		"google_docs":     "https://www.googleapis.com/auth/documents",
 		"gmail":           "https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose",
 	}
 	servers := map[string]string{
@@ -705,11 +720,16 @@ func (s *ConsentSuite) atFake(srv *fakeprovider.Server, m core.ResolvedManifest)
 // preregistered answers the fake's preregistered client for source, and no client for any
 // other source.
 func (s *ConsentSuite) preregistered(srv *fakeprovider.Server, source core.ClientRegistrationMethod) oauth2code.ClientLookup {
+	return s.answering(source, oauth2code.Client{ID: srv.ClientID, Secret: srv.ClientSecret})
+}
+
+// answering answers client for source, and no client for any other source.
+func (s *ConsentSuite) answering(source core.ClientRegistrationMethod, client oauth2code.Client) oauth2code.ClientLookup {
 	return func(_ context.Context, _ core.ConnectionRef, _ core.ResolvedManifest, asked core.ClientRegistrationMethod) (oauth2code.Client, bool, error) {
 		if asked != source {
 			return oauth2code.Client{}, false, nil
 		}
-		return oauth2code.Client{ID: srv.ClientID, Secret: srv.ClientSecret}, true, nil
+		return client, true, nil
 	}
 }
 

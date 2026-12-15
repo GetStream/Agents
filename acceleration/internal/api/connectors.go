@@ -52,6 +52,7 @@ type Connector struct {
 	Description string                      `json:"description,omitempty"`
 	Custom      bool                        `json:"custom" readOnly:"true" doc:"If true, the connector is one of your custom connectors."`
 	Schemes     []string                    `json:"schemes" doc:"The auth schemes that a connection can use, for example oauth2_code."`
+	Owners      []ConnectionOwnerType       `json:"owners" readOnly:"true" nullable:"false" doc:"The owner types that a connection to the connector can have. When you create a connection, set owner.type to one of them."`
 	Inputs      []ConnectorInput            `json:"inputs" doc:"The inputs that you set when you create a connection, for example a region or a shop."`
 	Scopes      []string                    `json:"scopes" doc:"The scopes that a consent requests."`
 	ToolSources []ConnectorSource           `json:"tool_sources" required:"false" nullable:"false" doc:"The sources of the tools of the connector. Each item shows only the kind of the source. A custom connector with endpoint has a source of the kind mcp. A custom connector with http has a source of the kind http."`
@@ -61,7 +62,7 @@ type Connector struct {
 	RedirectURI string                      `json:"redirect_uri,omitempty" readOnly:"true" format:"uri" doc:"The redirect URI to register in the OAuth client at the provider. After a consent, the provider sends the browser to this URI. Only a connector with the scheme oauth2_code has it. It is absent if this deployment has no public URL."`
 	Channel     bool                        `json:"channel" readOnly:"true" doc:"If true, the connector is an inbound channel. The provider sends messages to the router, and agents answer them."`
 	Sandbox     *ConnectorSandbox           `json:"sandbox,omitempty" readOnly:"true" doc:"Access to the API of the provider from the sandbox of an agent. The code in the sandbox does not get the credential of the connection. It is absent if the connector gives no access from a sandbox."`
-	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"The provider app of the customer that signs the events of this channel. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix and the ID. It is absent if the connector is not a channel, or if the operator secret signs the events."`
+	ProviderApp *ConnectorProviderAppFields `json:"provider_app,omitempty" readOnly:"true" doc:"Your own app at the provider. It sends its events to the router. Set its ID and secret as provider_app_id and signing_secret in the OAuth client of the connector. At the provider, set the events URL to events_url_prefix followed by the ID. It is absent if the connector reads no events from your own app."`
 	SyncHash    string                      `json:"sync_hash,omitempty" readOnly:"true" doc:"The fingerprint of the file of the last CLI sync of the connector. It is absent for a built-in connector, and if the last write of the connector was not a sync."`
 	CreatedAt   time.Time                   `json:"created_at" readOnly:"true" doc:"The time when the router stored this revision."`
 	BoundBy     *[]ConnectorBindingUse      `json:"bound_by,omitempty" readOnly:"true" maxItems:"100" doc:"The bindings of the agent configs of the app that name this connector, sorted by config name and then alias. A forced delete does not change them, so read them before a forced delete. Only a get of one connector returns it, not the list. It is absent if no agent config binds the connector."`
@@ -159,7 +160,7 @@ func (*ConnectorSandbox) TransformSchema(_ huma.Registry, schema *huma.Schema) *
 // client appends the id the person typed. The id needs no escaping, since it is one path
 // segment of RFC 3986 unreserved characters (the pattern of ConnectorOAuthClientRequest).
 type ConnectorProviderAppFields struct {
-	EventsURLPrefix   string `json:"events_url_prefix,omitempty" format:"uri" doc:"The URL where your provider app sends events, without the ID of the app: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the ID of the connector. Add your provider_app_id at the end. For a Meta app, it is the Callback URL of the webhook. It is absent if ROUTER_PUBLIC_URL is not set."`
+	EventsURLPrefix   string `json:"events_url_prefix,omitempty" format:"uri" doc:"The URL where your provider app sends events, without the ID of the app: ROUTER_PUBLIC_URL followed by /v1/connectors/events/{id}/, where {id} is the ID of the connector. Add your provider_app_id at the end. For a Meta app, it is the Callback URL of the webhook. For a Slack app, it is the Request URL under Event Subscriptions. It is absent if ROUTER_PUBLIC_URL is not set."`
 	VerifyToken       bool   `json:"verify_token" doc:"If true, the provider checks the events URL with a verify token before it sends events, as Meta does for a webhook. Use your provider_app_id as the token."`
 	IDLabel           string `json:"id_label,omitempty" doc:"The name of the app ID at the provider, for example Meta App ID. It is absent if the manifest does not give it."`
 	IDDescription     string `json:"id_description,omitempty" doc:"Where a person finds the app ID at the provider. It is absent if the manifest does not give it."`
@@ -168,7 +169,7 @@ type ConnectorProviderAppFields struct {
 }
 
 func (*ConnectorProviderAppFields) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Description = "The provider app of the customer that the router uses to verify the events of a channel."
+	schema.Description = "Your own app at the provider. The router checks the events of this app with its signing secret."
 	schema.AdditionalProperties = false
 	return schema
 }
@@ -733,7 +734,7 @@ func (a *mcpAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
 	}
 	if err != nil {
 		a.mu.Lock()
-		a.failed = err
+		a.failed = core.CutByDeadline(request, err)
 		a.mu.Unlock()
 		return response, err
 	}
@@ -983,7 +984,7 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 		sandbox = &ConnectorSandbox{Env: manifest.Sandbox.Env, Hosts: slices.Clone(manifest.Sandbox.Hosts)}
 	}
 	var providerApp *ConnectorProviderAppFields
-	if manifest.Channel != nil && manifest.Channel.Verifier.Secret == core.SecretProviderApp {
+	if manifest.ReadsProviderAppEvents() {
 		text := manifest.ProviderApp
 		providerApp = &ConnectorProviderAppFields{
 			VerifyToken: manifest.Channel.Handshake == core.HandshakeHubChallenge,
@@ -1020,6 +1021,9 @@ func toConnector(definition store.ConnectorDefinition, publicURL string) Connect
 		CreatedAt: definition.CreatedAt,
 	}
 	shown.ScopesNarrowable = manifest.Scopes.Narrowable
+	for _, owner := range manifest.AllowedOwners() {
+		shown.Owners = append(shown.Owners, ConnectionOwnerType(owner))
+	}
 	// A built-in's protections stay with the router, as its capture rules and limits do.
 	if custom {
 		shown.Sensitive, shown.OwnerEmail, shown.Identity = manifest.Sensitive, manifest.OwnerEmail, slices.Clone(manifest.Identity)

@@ -1,10 +1,9 @@
 ![StreamAgents](assets/stream_agents.png)
 
-> [!NOTE]
-> Using Python for Agents no longer makes sense. For 0.7 we've moved to Go, with SDKs for other languages.
+Stream Agents is a Go backend for building text, voice and video agents, with server SDKs for Python, Node, Go, Ruby, PHP, .NET and Rust.
 
-Stream Agents is a Go backend for building text, voice and video agents.
 You can build AI/agentic apps like Muse, Decagon and Harvey in a day.
+
 Built for speed & sovereign AI.
 
 #### It's faster to build agents:
@@ -118,7 +117,7 @@ Full apps with chat, voice and tools, one per client SDK:
 
 * [Kotlin](https://github.com/GetStream/stream-agents-android/tree/develop/stream-agents-android-sample)
 * [Swift](https://github.com/GetStream/stream-agents-swift/tree/main/DemoApp)
-* [Flutter](examples/voice_agents/flutter_assistant)
+* [Flutter](https://github.com/GetStream/stream-agents-flutter/tree/main/examples/flutter_assistant)
 
 ## Tool Calling
 
@@ -163,8 +162,8 @@ Nora then reviews the context of a user's profile, past abuse etc to make a mode
 
 ## Simple Examples
 
-* Go examples: [`sdks/go/examples`](sdks/go/examples) (`quickstart`, `text`, `voice`, `dispatch`, `caregiving`)
-* Flutter examples: [`examples/voice_agents/flutter_assistant`](examples/voice_agents/flutter_assistant), [`examples/voice_agents/flutter_demo`](examples/voice_agents/flutter_demo)
+* Go examples: [`GetStream/stream-agents-go/examples`](https://github.com/GetStream/stream-agents-go/tree/main/examples) (`quickstart`, `text`, `voice`, `dispatch`, `caregiving`)
+* Flutter examples: moved to [GetStream/stream-agents-flutter](https://github.com/GetStream/stream-agents-flutter)
 * Python examples: moved to [GetStream/stream-agents-python](https://github.com/GetStream/stream-agents-python)
 
 ## Features included

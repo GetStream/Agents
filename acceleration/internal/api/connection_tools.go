@@ -139,7 +139,7 @@ func (ConnectionValidationStatus) Schema(registry huma.Registry) *huma.Schema {
 
 // ConnectionValidationRequest is what a validate may be asked to check beyond the credential.
 type ConnectionValidationRequest struct {
-	Tools []string `json:"tools,omitempty" doc:"The names of the tools for which the router checks the granted scopes. Each name must be a tool of the connection. By default, the router checks all tools of the connection."`
+	Tools []string `json:"tools,omitempty" doc:"The names of the tools to check the granted scopes for. Leave it out to check every tool the connection lists. A name may also be a tool that the provider lists only once the grant has its scopes. If the app set its scopes with PUT /v1/agents/connectors/{id}/scopes, leaving it out also checks those hidden tools. If you send an empty list, the router checks no tool."`
 }
 
 func (*ConnectionValidationRequest) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
@@ -229,6 +229,7 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"revision of the connector, if that revision accepts the auth_scheme and the inputs of the connection. " +
 			"If the revision of such a connection is broken and the latest revision does not accept the connection, " +
 			"the response is a 400. If the caller cannot read the connection, the response is a 404. " +
+			ownerNoLongerTakenDoc +
 			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The connected connection"}},
 		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden,
@@ -248,9 +249,12 @@ func (s *Server) registerConnectionTools(route *apirouting.Router) {
 			"If the instructions of the MCP server changed, sessions do not add them to the prompt of the agent. " +
 			"A validate does not pin tools again: use POST .../tools/approve. " +
 			"After the approval, or after an OAuth connection connects again, sessions use the changed tools and instructions. " +
-			"If the caller cannot read the connection, the response is a 404. A client device cannot call it.",
+			"If the caller cannot read the connection, the response is a 404. " +
+			ownerNoLongerTakenDoc +
+			"A client device cannot call it.",
 		Responses: map[string]*huma.Response{"200": {Description: "The result of the validate"}},
-		Errors:    []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound},
+		Errors: []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound,
+			http.StatusConflict},
 	}, s.validateConnection))
 	route.Get("/agents/connections/{id}/tools", apirouting.LegacyHumaController(huma.Operation{
 		OperationID: "listConnectionTools",
@@ -284,6 +288,15 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	if !found {
 		return nil, invalidRequest(fmt.Sprintf("the auth_scheme %q of the connection is not available on this deployment", connection.AuthScheme))
 	}
+	// New credentials make the connection work again, so the connector must still take its owner.
+	// One read of the latest definition serves this check and the revision move below.
+	latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ownerTakenBy(latest, connection); err != nil {
+		return nil, err
+	}
 	// A token or key saved again is the static scheme's reconnect: no consent ever runs for one,
 	// so this write is what moves it to the connector's latest revision, off one marked broken
 	// since (AI-1002), as a consent moves an OAuth connection (begin, completeConsent). An
@@ -295,10 +308,6 @@ func (s *Server) putConnectionCredentials(ctx context.Context, request *putConne
 	var manifest core.ResolvedManifest
 	moved := false
 	if savedAgain {
-		latest, err := s.store.ConnectorDefinitions.Latest(ctx, connection.CustomerID, connection.ConnectorID)
-		if err != nil {
-			return nil, err
-		}
 		// The latest revision may no longer take the connection's scheme or inputs, which no
 		// write changes after create. A connection on a revision that still works keeps it, as
 		// before AI-1002; one on a broken revision has none it can read.
@@ -440,6 +449,11 @@ func (s *Server) validateConnection(ctx context.Context, request *validateConnec
 	// The revision the validate checks: the credential's, or, when none was resolved, the
 	// connection's as read before, so a credential saved since is never shown with this result.
 	revision := connection.Revision
+	// A session and a consent refuse this connection, so a validate refuses it before it renews the
+	// credential.
+	if err := ownerStillTaken(ctx, s.store, connection); err != nil {
+		return nil, err
+	}
 	// The resolver refuses a connection that is not connected before anything is sent, and
 	// moves one whose renewal the provider refused; either way the row says what to do.
 	credential, err := s.connectorResolver.Resolve(ctx, ref, core.CredentialRequest{})
@@ -512,8 +526,8 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 		Manifest:   manifest,
 		HTTP:       &client,
 	}
-	// The binding carries no grant, so the tools the app's scopes cover are all listed, and
-	// missingScopes reports what the grant lacks as needs_scopes.
+	// The binding has no grant, so the router removes no tool because of the grant. The provider may still hide
+	// a tool until the grant has its scopes, and missingScopes reports those scopes as needs_scopes.
 	binding.Connection.ScopeSubset = subset
 	// The source's requests carry an Exchange, which redacts the provider's words for the log
 	// line of a refused credential, as a session's tool call does (session.dispatcher.send).
@@ -561,7 +575,7 @@ func (s *Server) checkConnection(ctx context.Context, connection store.Connector
 	if refusal := toolOutsideSubset(manifest, connection.ConnectorID, subset, checked); refusal != nil {
 		return nil, refusal
 	}
-	missing, err := missingScopes(specs, checked, connection.GrantedScopes, manifest.Scopes)
+	missing, err := missingScopes(specs, checked, connection.GrantedScopes, manifest, subset)
 	if err != nil {
 		return nil, invalidRequest(err.Error())
 	}
@@ -704,33 +718,57 @@ func changedTools(specs []core.ToolSpec, pins map[string]string) []string {
 	return changed
 }
 
-// missingScopes is the scopes the checked tools need that granted does not meet, sorted
-// (architecture doc, «Add» item 11: «granted_scopes against the union of needs_scopes of the
-// granted tools»): a scope is met when granted holds it or one of the manifest's scopes that
-// covers it (core.ScopePolicy.Meets). No names checks every tool; a name the connection does
-// not offer is an error.
-func missingScopes(specs []core.ToolSpec, names, granted []string, policy core.ScopePolicy) ([]string, error) {
+// missingScopes returns the scopes that the checked tools need and granted does not meet, sorted.
+// With no names it checks every tool, and with a subset also the tools the provider hides. A name
+// the connection does not offer is an error, unless the provider hides that tool until a grant (stepUpTools).
+func missingScopes(specs []core.ToolSpec, names, granted []string, manifest core.ResolvedManifest, subset []string) ([]string, error) {
 	needs := map[string][]string{}
 	for _, spec := range specs {
 		needs[spec.Name] = spec.NeedsScopes
 	}
+	stepUp := stepUpTools(manifest, subset, granted)
 	if names == nil {
 		names = slices.Collect(maps.Keys(needs))
+		if subset != nil {
+			names = append(names, slices.Collect(maps.Keys(stepUp))...)
+		}
 	}
 	var missing []string
 	for _, name := range names {
 		scopes, offered := needs[name]
 		if !offered {
+			scopes, offered = stepUp[name]
+		}
+		if !offered {
 			return nil, fmt.Errorf("the connection has no tool with the name %q", quote.Value(name))
 		}
 		for _, scope := range scopes {
-			if !policy.Meets(granted, scope) && !slices.Contains(missing, scope) {
+			if !manifest.Scopes.Meets(granted, scope) && !slices.Contains(missing, scope) {
 				missing = append(missing, scope)
 			}
 		}
 	}
 	slices.Sort(missing)
 	return missing, nil
+}
+
+// stepUpTools returns the needs_scopes of each tool that the mcp source declares, if the app asks for
+// all of the tool's scopes and granted lacks one. The provider may not list such a tool yet, but a
+// consent adds its scopes and Slack's MCP server then lists it.
+func stepUpTools(manifest core.ResolvedManifest, subset, granted []string) map[string][]string {
+	rule := core.MCPSource(manifest.ToolSources)
+	if rule == nil {
+		return nil
+	}
+	asked := manifest.Scopes.Asked(subset)
+	stepUp := map[string][]string{}
+	for _, tool := range rule.Tools {
+		lacking := slices.ContainsFunc(tool.NeedsScopes, func(scope string) bool { return !manifest.Scopes.Meets(granted, scope) })
+		if lacking && len(rule.UnaskedScopes(asked, tool.Name)) == 0 {
+			stepUp[tool.Name] = tool.NeedsScopes
+		}
+	}
+	return stepUp
 }
 
 // toolOutsideSubset refuses a checked tool that needs a scope the connector lists but the app

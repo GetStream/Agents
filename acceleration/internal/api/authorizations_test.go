@@ -1325,22 +1325,72 @@ func (s *AuthorizationsSuite) TestASlackConsentGoesThroughTheAppsOwnSlackApp() {
 	s.Equal("synthetic-apps-slack-client", authorize.Query().Get("client_id"))
 }
 
-// The control: an app with no Slack app of its own signs its users in through Stream's, as it
-// did before an app could put one. The fake knows only Stream's client here.
-func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppGoesThroughStreams() {
+// An app with no Slack app of its own is asked for one at Connect, although Stream's Slack app is
+// in the environment: Slack's MCP server takes only Marketplace and internal apps, and Stream's
+// app installs only in Stream's workspace.
+func (s *AuthorizationsSuite) TestASlackConsentWithoutTheAppsOwnSlackAppIsNoOAuthClient() {
 	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
 	connector := s.slackBuiltInAtFake()
+	authorizes := s.provider.Hits(fakeprovider.PathAuthorize)
+
+	status, failure := s.consentFailure(connector)
+
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(ErrorDetail{Type: ErrorTypeInvalidRequest, Code: codeNoOAuthClient,
+		Message: `the connector with ID "` + connector + `" has no OAuth client: ` +
+			"set your own OAuth client with PUT /v1/agents/connectors/" + connector + "/oauth-client (client_id, client_secret, " +
+			`provider_app_id, signing_secret), and add the redirect URI "` + consentPublicURL + ConnectorCallbackPath + `" to the client`},
+		failure)
+	s.Equal(authorizes, s.provider.Hits(fakeprovider.PathAuthorize))
+}
+
+// A connection made on revision 9 keeps refreshing with Stream's client, because it pins that revision.
+// A reconnect runs on revision 10, needs the app's own client, and moves the connection to revision 10.
+func (s *AuthorizationsSuite) TestASlackConnectionOnRevisionNineStillRefreshesWithStreamsClient() {
+	s.provider.Use(fakeprovider.CommaScopes, fakeprovider.SlackUserToken)
+	connector := "slackfake" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	s.seedSlackRevisionAtFake(connector, 9, "[operator, customer]")
 	var created Connection
 	s.Require().Equal(http.StatusCreated, s.serverClient.do(http.MethodPost, "/v1/agents/connections", appOwned(connector), &created))
-	b := s.browser()
+	s.connect(created.ID)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID},
+		s.get(created.ID).Client)
+	s.seedSlackRevisionAtFake(connector, 10, "")
+	ref := core.ConnectionRef{CustomerID: s.customerID(), ConnectionID: created.ID}
+	refreshes := s.provider.Hits(fakeprovider.PathToken)
 
-	authorize := b.handOff(s.start(created.ID))
+	_, err := s.resolver.Resolve(context.Background(), ref, core.CredentialRequest{})
 
-	parsed, err := url.Parse(authorize)
 	s.Require().NoError(err)
-	s.Equal(s.provider.ClientID, parsed.Query().Get("client_id"))
-	s.Equal(s.landing(created.ID, consentConnected), b.finish(s.consent(authorize)).Header.Get("Location"))
-	s.Equal(ConnectionStatus(store.ConnectionConnected), s.get(created.ID).Status)
+	s.Equal(refreshes+1, s.provider.Hits(fakeprovider.PathToken), "the refresh asked the provider")
+	kept := s.get(created.ID)
+	s.Equal(ConnectionStatus(store.ConnectionConnected), kept.Status)
+	s.Equal(9, kept.DefinitionRevision)
+	s.Equal(ConnectionDefinitionStatus(store.DefinitionOutdated), kept.DefinitionStatus)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientOperator), ClientID: s.provider.ClientID}, kept.Client)
+
+	status, payload := s.serverClient.call(http.MethodPost, "/v1/agents/connections/"+created.ID+"/authorizations", nil)
+	var answered ErrorResponse
+	s.Require().NoError(json.Unmarshal(payload, &answered), string(payload))
+	s.Equal(http.StatusBadRequest, status)
+	s.Equal(codeNoOAuthClient, answered.Error.Code)
+	s.Contains(answered.Error.Message, `the connector with ID "`+connector+`" has no OAuth client: set your own OAuth client with PUT`)
+
+	s.putClient(connector, s.provider.ClientSecret)
+	s.connect(created.ID)
+
+	moved := s.get(created.ID)
+	s.Equal(10, moved.DefinitionRevision)
+	s.Equal(&ConnectionClient{Registration: ConnectorClientRegistrationMethod(core.ClientCustomer), ClientID: s.provider.ClientID}, moved.Client)
+}
+
+// seedSlackRevisionAtFake seeds providers/slack.yaml as the given revision of the built-in id,
+// with its endpoints at the fake and a refresh margin that makes every resolve refresh.
+func (s *AuthorizationsSuite) seedSlackRevisionAtFake(id string, revision int, registration string) {
+	file := s.slackFileAtFake(id)
+	s.Require().Equal(1, strings.Count(file, "\nrefresh:\n"))
+	file = strings.Replace(file, "\nrefresh:\n", "\nrefresh:\n  margin: 24h\n", 1)
+	seedSlackAs(s.T(), s.store, file, id, revision, registration)
 }
 
 func (s *AuthorizationsSuite) TestAConsentForAConnectorTakingTheAppsOwnClientUsesTheOneItPut() {
@@ -1647,15 +1697,21 @@ func (s *AuthorizationsSuite) TestAConsentWithoutAClientNamesNoProviderAppWhereT
 	s.Contains(failure.Message, "oauth-client")
 }
 
-// TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS (AI-1357): ConnectorConsents, the
-// consent a session's tool call begins, decides the same as the API's own: PUT provider-app
-// answers not_configured without an https ROUTER_PUBLIC_URL (setConnectorProviderApp), so an
-// http one is not told to use it.
+// A chat consent without a client names PUT provider-app only on an https ROUTER_PUBLIC_URL. The test
+// drops owners from slack_bot, since a chat consent makes a user connection.
 func (s *AuthorizationsSuite) TestAChatConsentWithoutAClientNamesProviderAppOnlyOnHTTPS() {
-	s.Require().NoError(s.store.ConnectorDefinitions.Seed(context.Background(), providers.FS))
-	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: "slack_bot", UserID: "chat-user"}
+	raw, err := fs.ReadFile(providers.FS, "slack_bot.yaml")
+	s.Require().NoError(err)
+	id := "custom_slackbot" + strings.ReplaceAll(s.utils.uuid(), "-", "")
+	file := strings.Replace(withoutOwners(s.T(), string(raw)), "\nid: slack_bot\n", "\nid: "+id+"\n", 1)
+	copied, err := core.ParseManifest([]byte(file))
+	s.Require().NoError(err)
+	s.Require().Equal(id, copied.ID)
+	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), copied)
+	s.Require().NoError(err)
+	request := session.ConsentRequest{CustomerID: s.customerID(), ConnectorID: id, UserID: "chat-user"}
 
-	_, err := ConnectorConsents(s.store, s.connectors, s.sealer, nil, "https://router.example")(context.Background(), request)
+	_, err = ConnectorConsents(s.store, s.connectors, s.sealer, nil, "https://router.example")(context.Background(), request)
 	s.Require().Error(err)
 	s.Contains(err.Error(), "provider-app", "an https public URL")
 
@@ -2214,18 +2270,13 @@ func (s *AuthorizationsSuite) revise(connector string, change func(*core.Manifes
 	s.Require().Equal(latest.Revision+1, revised.Revision)
 }
 
-// slackAtFake stores the built-in Slack manifest (providers/slack.yaml) as a connector of the
-// test's app, with its endpoints at the fake and the fake's client as the app's own: its scopes,
-// capture and identity are the built-in's own. The channel block is left out, since the
-// consent does not read it, and so are the broken revisions, which name the built-in's
-// earlier revisions and not the custom one's.
+// slackAtFake stores the built-in Slack manifest as a custom connector of the test's app, with its endpoints at the fake and the fake's client as the app's own.
+// It drops the provider_app text and the channel block after it, which the consent never reads, and the broken revisions, which name revisions the custom connector does not have.
 func (s *AuthorizationsSuite) slackAtFake() string {
 	id := "custom_slack" + strings.ReplaceAll(s.utils.uuid(), "-", "")
-	manifest, _, found := strings.Cut(s.slackFileAtFake(id), "\nchannel:\n")
+	manifest, _, found := strings.Cut(s.slackFileAtFake(id), "\nprovider_app:\n")
 	s.Require().True(found)
 	manifest = regexp.MustCompile(`(?m)^broken_revisions:\n(  .*\n)+`).ReplaceAllString(manifest, "")
-	s.Require().Equal(1, strings.Count(manifest, "registration: [operator, customer]\n"))
-	manifest = strings.Replace(manifest, "registration: [operator, customer]\n", "registration: [customer]\n", 1)
 	parsed, err := core.ParseManifest([]byte(manifest))
 	s.Require().NoError(err)
 	_, err = s.store.ConnectorDefinitions.Revise(context.Background(), s.customerID(), parsed)
@@ -2242,12 +2293,29 @@ func (s *AuthorizationsSuite) slackBuiltInAtFake() string {
 	return id
 }
 
-// slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake
-// and client.env set to FAKE.
+// seedSlackAs seeds a slack.yaml file as the built-in id at revision. A registration other than ""
+// replaces its client.registration, which lets a test seed a revision that listed the operator.
+func seedSlackAs(t testing.TB, st *store.Store, file, id string, revision int, registration string) {
+	for _, rewrite := range []struct{ pattern, with string }{
+		{`(?m)^id: .*$`, "id: " + id},
+		{`(?m)^revision: \d+$`, fmt.Sprintf("revision: %d", revision)},
+	} {
+		pattern := regexp.MustCompile(rewrite.pattern)
+		require.Len(t, pattern.FindAllString(file, -1), 1, rewrite.pattern)
+		file = pattern.ReplaceAllLiteralString(file, rewrite.with)
+	}
+	if registration != "" {
+		file = regexp.MustCompile(`registration: \[[^\]]*\]`).ReplaceAllLiteralString(file, "registration: "+registration)
+	}
+	require.NoError(t, st.ConnectorDefinitions.Seed(t.Context(), fstest.MapFS{id + ".yaml": {Data: []byte(file)}}))
+}
+
+// slackFileAtFake is providers/slack.yaml under the given id, with its endpoints at the fake and
+// client.env set to FAKE. It has no owners line, so these tests can make app connections to it.
 func (s *AuthorizationsSuite) slackFileAtFake(id string) string {
 	raw, err := fs.ReadFile(providers.FS, "slack.yaml")
 	s.Require().NoError(err)
-	manifest := string(raw)
+	manifest := withoutOwners(s.T(), string(raw))
 	for from, to := range map[string]string{
 		"\nid: slack\n": "\nid: " + id + "\n",
 		"authorize: https://slack.com/oauth/v2_user/authorize": "authorize: " + s.provider.URL + fakeprovider.PathAuthorize,

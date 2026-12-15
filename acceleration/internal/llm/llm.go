@@ -155,6 +155,15 @@ type ReasoningBlock struct {
 	AfterText      int
 }
 
+// PlainSignature stands in the signature of a block of thinking nobody signed: the plain text
+// of a model that thinks in the open, which a caller keeping only signed blocks would drop.
+// A provider that checks signatures is never sent such a block.
+const PlainSignature = "plain"
+
+// OpenAISignaturePrefix begins the signature of an OpenAI reasoning item, which only OpenAI
+// reads back.
+const OpenAISignaturePrefix = "openai:"
+
 // LLM is a streaming large-language-model provider.
 //
 // Create asks for one response and returns the stream it arrives on. There is no shared

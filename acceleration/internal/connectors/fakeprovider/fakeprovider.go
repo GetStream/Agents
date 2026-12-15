@@ -269,6 +269,10 @@ type Server struct {
 	refreshScopeSent bool
 	// lostOnce is set when LostResponseOnce has dropped its one answer.
 	lostOnce bool
+	// refreshRefusal and refreshRefusalCode are what every refresh grant is answered with
+	// (RefuseRefreshes). With a zero status, refreshes are answered as usual.
+	refreshRefusal     int
+	refreshRefusalCode string
 	// beforeRevoke runs before each revoke is answered (BeforeRevoke).
 	beforeRevoke func()
 	// metadataClient fetches client metadata documents under ClientMetadataDocuments.
@@ -289,6 +293,8 @@ type Server struct {
 	mcpStatus int
 	// mcpInstructions are what the MCP endpoint says about using its tools (InstructMCP).
 	mcpInstructions string
+	// scopedTool is a tool that tools/list lists only for a token with toolScope (ListOnlyWithScope).
+	scopedTool, toolScope string
 	// mcpHeaders are the headers of every request that reached the MCP endpoint, in order
 	// (MCPHeader).
 	mcpHeaders []http.Header
@@ -416,6 +422,17 @@ func (s *Server) Use(personalities ...Personality) {
 	defer s.mu.Unlock()
 	s.personalities = set
 	s.lostOnce = false
+}
+
+// RefuseRefreshes makes every later refresh grant fail with status and {"error": code}, before the
+// client is authenticated, as a provider that dropped the client does with 401 invalid_client.
+// With RateLimited on, its 429 comes first. With CommaScopes the answer is 200 and
+// {"ok": false, "error": code}, whatever the status.
+// RefuseRefreshes(0, "") restores the normal answers.
+func (s *Server) RefuseRefreshes(status int, code string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refreshRefusal, s.refreshRefusalCode = status, code
 }
 
 // Client trusts the server's certificate. Hand it to the code under test in place of an

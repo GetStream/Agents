@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -207,6 +208,10 @@ type credentialed struct {
 //
 // A 401 or 403 of a request whose context is Unjudged's is the answer as it is: it is not
 // classified, renewed past or told to the Resolver.
+//
+// A 2xx of a request whose context is JudgeAnswer's is classified too. If the scheme says
+// invalid_grant, the Resolver is told with the credential that was sent, and the request is
+// not renewed or sent again. Any other outcome leaves the 2xx as the answer.
 func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) {
 	c.used.Store(c.now().UnixNano())
 	exchange := exchangeOf(request.Context())
@@ -230,7 +235,7 @@ func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) 
 		exchange.sending(request.URL.Host, redact, secret)
 		response, err := c.scheme.Wrap(c.base, credential).RoundTrip(request)
 		if err != nil {
-			exchange.answered(0, err)
+			exchange.answered(0, CutByDeadline(request, err))
 		} else {
 			exchange.answered(response.StatusCode, nil)
 			// The start of a 4xx's or a 5xx's body is kept for the dispatcher's log line, as
@@ -251,6 +256,12 @@ func (c *credentialed) RoundTrip(request *http.Request) (*http.Response, error) 
 					exchange.limited(outcome.RetryAfter)
 				}
 			}
+		}
+		if err == nil && response.StatusCode/100 == 2 && judgedAnswer(request.Context()) {
+			if outcome := c.classify(response); outcome.Kind == OutcomeInvalidGrant {
+				return c.invalidate(request, response, credential, outcome)
+			}
+			return response, nil
 		}
 		if err != nil || response.StatusCode != http.StatusUnauthorized && response.StatusCode != http.StatusForbidden ||
 			unjudged(request.Context()) {
@@ -306,6 +317,23 @@ func unjudged(ctx context.Context) bool {
 	return marked
 }
 
+// judgedKey marks the context of a request whose 2xx answer may refuse the credential (JudgeAnswer).
+type judgedKey struct{}
+
+// JudgeAnswer is ctx for a request to an API that can refuse a credential with a 2xx answer, as
+// Slack does with 200 and "ok": false, "error": "invalid_auth". The scheme reads that answer as it
+// reads a 401, and if it says invalid_grant the Resolver is told. Only a request that asks is read,
+// because the transport reads the answer before the caller does.
+func JudgeAnswer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, judgedKey{}, true)
+}
+
+// judgedAnswer is whether ctx is JudgeAnswer's.
+func judgedAnswer(ctx context.Context) bool {
+	marked, _ := ctx.Value(judgedKey{}).(bool)
+	return marked
+}
+
 // resolve asks the Resolver for the request's credential. When refused is set, the provider rejected
 // that credential, so the Resolver must return a newer one. A key fault is returned without its cause,
 // because the error goes back to whoever sent the request. Any error is a ResolveError.
@@ -318,8 +346,10 @@ func (c *credentialed) resolve(request *http.Request, refused *AccessCredential)
 	return credential, nil
 }
 
-// invalidate tells the Resolver the provider refused credential, and answers with response.
+// invalidate tells the Resolver the provider refused credential, records that on the request's
+// Exchange, and answers with response.
 func (c *credentialed) invalidate(request *http.Request, response *http.Response, credential AccessCredential, why Outcome) (*http.Response, error) {
+	exchangeOf(request.Context()).rejected()
 	if err := c.resolver.Invalidate(request.Context(), c.ref, credential, why); err != nil {
 		_ = response.Body.Close()
 		return nil, stack.Wrap(err)
@@ -327,8 +357,10 @@ func (c *credentialed) invalidate(request *http.Request, response *http.Response
 	return response, nil
 }
 
-// classify is the scheme's outcome for a 401 or a 403. It reads at most MaxAnswerBytes of the
-// body and puts what it read back in front of the rest, so the caller reads the whole body.
+// classify is the scheme's outcome for an answer: a 401 or a 403, a 429 of a request with an
+// Exchange, or a 2xx of a request whose context is JudgeAnswer's. It reads at most
+// MaxAnswerBytes of the body and puts what it read back in front of the rest, so the caller
+// reads the whole body.
 func (c *credentialed) classify(response *http.Response) Outcome {
 	read, err := io.ReadAll(io.LimitReader(response.Body, MaxAnswerBytes))
 	response.Body = struct {
@@ -355,4 +387,14 @@ func replay(request *http.Request) (*http.Request, bool) {
 	}
 	again.Body = body
 	return again, true
+}
+
+// CutByDeadline marks a failure after the request's own deadline as a timeout.
+// The client's Timeout can surface as "request canceled", which errors.Is does not read as a
+// timeout.
+func CutByDeadline(request *http.Request, err error) error {
+	if deadline, ok := request.Context().Deadline(); ok && !time.Now().Before(deadline) {
+		return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
+	}
+	return err
 }

@@ -393,6 +393,22 @@ func (s *FakeProviderSuite) TestRateLimitedRefusesARefreshWith429AndSpendsNothin
 	s.Equal(http.StatusOK, status, "the refused refresh spent nothing")
 }
 
+func (s *FakeProviderSuite) TestRefuseRefreshesAnswersEveryRefreshWithItsErrorAndSpendsNothing() {
+	srv := fakeprovider.New(s.T())
+	first := s.connect(srv, nil)
+	srv.RefuseRefreshes(http.StatusUnauthorized, "invalid_client")
+
+	status, body := s.refresh(srv, first["refresh_token"].(string))
+	s.Equal(http.StatusUnauthorized, status)
+	s.Equal(map[string]any{"error": "invalid_client"}, body)
+	status, _ = s.exchange(srv, "any-code", "any-verifier")
+	s.Equal(http.StatusBadRequest, status, "a code exchange is answered as before")
+
+	srv.RefuseRefreshes(0, "")
+	status, _ = s.refresh(srv, first["refresh_token"].(string))
+	s.Equal(http.StatusOK, status, "the refused refresh spent nothing")
+}
+
 func (s *FakeProviderSuite) TestLostResponseWithGraceLeavesTheSpentTokenUsableInTheWindow() {
 	srv := fakeprovider.New(s.T())
 	first := s.connect(srv, nil)
@@ -805,6 +821,28 @@ func (s *FakeProviderSuite) TestTheMCPEndpointServesTheModernAndTheLegacyEra() {
 	s.Equal("hi", echo["result"].(map[string]any)["content"].([]any)[0].(map[string]any)["text"])
 	fail := s.rpc(srv, access, "2025-11-25", "tools/call", map[string]any{"name": "fail"})
 	s.Equal(true, fail["result"].(map[string]any)["isError"])
+}
+
+func (s *FakeProviderSuite) TestListOnlyWithScopeHidesTheToolFromATokenWithoutTheScopeUntilReset() {
+	srv := fakeprovider.New(s.T())
+	narrow := s.connect(srv, url.Values{"scope": {"files:read"}})["access_token"].(string)
+	wide := s.connect(srv, url.Values{"scope": {"files:read files:write"}})["access_token"].(string)
+	listed := func(token string) []string {
+		var names []string
+		for _, cursor := range []string{"", "page-2"} {
+			result := s.rpc(srv, token, "2025-11-25", "tools/list", map[string]any{"cursor": cursor})["result"].(map[string]any)
+			for _, tool := range result["tools"].([]any) {
+				names = append(names, tool.(map[string]any)["name"].(string))
+			}
+		}
+		return names
+	}
+
+	srv.ListOnlyWithScope("fail", "files:write")
+	s.Equal([]string{"echo"}, listed(narrow))
+	s.Equal([]string{"echo", "fail"}, listed(wide))
+	srv.ListOnlyWithScope("", "")
+	s.Equal([]string{"echo", "fail"}, listed(narrow))
 }
 
 func (s *FakeProviderSuite) TestAModernRequestWhoseHeaderDisagreesWithItsBodyIsRefused() {
