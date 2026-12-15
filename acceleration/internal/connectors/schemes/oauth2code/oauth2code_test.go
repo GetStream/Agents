@@ -837,46 +837,32 @@ const (
 	issuerAtOpenIDAppended = "/tenant/.well-known/openid-configuration"
 )
 
-// deadlineRace is what happens to the request for one well-known URL.
-type deadlineRace int
-
-const (
-	// emptyAnswerAsTheDeadlineFires: the server answers 200 with no body, and the client hands
-	// the answer over once the caller's deadline has passed. net/http does this when an answer
-	// comes while the deadline fires.
-	emptyAnswerAsTheDeadlineFires deadlineRace = iota
-	// requestCutByTheDeadline: the request leaves only once the deadline has passed.
-	requestCutByTheDeadline
-	// emptyAnswerInTime: the server answers 200 with no body, long before the deadline.
-	emptyAnswerInTime
-)
-
 // A 200 with no body that comes as the caller's deadline fires is not the server's fault, so
 // discovery reports the deadline, at each well-known URL it tries.
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheResourcesPathReportsTheDeadline() {
-	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(resourceAtThePath, emptyAnswerAsTheDeadlineFires))
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(resourceAtThePath, emptyOK, true))
 }
 
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheResourcesRootReportsTheDeadline() {
-	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(resourceAtTheRoot, emptyAnswerAsTheDeadlineFires))
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(resourceAtTheRoot, emptyOK, true))
 }
 
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersRFC8414URLReportsTheDeadline() {
-	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtRFC8414, emptyAnswerAsTheDeadlineFires))
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtRFC8414, emptyOK, true))
 }
 
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersOpenIDURLReportsTheDeadline() {
-	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtOpenIDInserted, emptyAnswerAsTheDeadlineFires))
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtOpenIDInserted, emptyOK, true))
 }
 
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerAsTheDeadlineFiresAtTheIssuersAppendedOpenIDURLReportsTheDeadline() {
-	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtOpenIDAppended, emptyAnswerAsTheDeadlineFires))
+	s.requireTheDeadlineAndTheEmptyAnswer(s.beginWithADeadline(issuerAtOpenIDAppended, emptyOK, true))
 }
 
 // A request that the deadline cuts already holds the deadline, so the discovery names it once.
 func (s *OAuth2CodeSuite) TestARequestTheDeadlineCutsNamesTheDeadlineOnce() {
 	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
-		err := s.beginWithADeadline(path, requestCutByTheDeadline)
+		err := s.beginWithADeadline(path, requestCut, true)
 
 		s.Require().ErrorIs(err, context.DeadlineExceeded, path)
 		_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
@@ -888,7 +874,7 @@ func (s *OAuth2CodeSuite) TestARequestTheDeadlineCutsNamesTheDeadlineOnce() {
 // An empty 200 that comes before the deadline is still the server's fault.
 func (s *OAuth2CodeSuite) TestAnEmptyAnswerBeforeTheDeadlineIsADiscoveryError() {
 	for _, path := range []string{resourceAtThePath, issuerAtRFC8414} {
-		err := s.beginWithADeadline(path, emptyAnswerInTime)
+		err := s.beginWithADeadline(path, emptyOK, false)
 
 		_, discovery := errors.AsType[*oauth2code.DiscoveryError](err)
 		s.True(discovery, "%s: %v", path, err)
@@ -971,36 +957,32 @@ func (s *OAuth2CodeSuite) operator(srv *fakeprovider.Server) oauth2code.ClientLo
 }
 
 // beginWithADeadline runs Begin with a 100 ms deadline for the MCP endpoint
-// <server>/mcp/s/<deadlineSegment>/mcp, whose request for path goes as race says. Each other
-// well-known URL finds nothing, except the resource's own when path is the issuer's.
-func (s *OAuth2CodeSuite) beginWithADeadline(path string, race deadlineRace) error {
+// <server>/mcp/s/<deadlineSegment>/mcp. The request for path gets what, late or in time
+// (answersAt).
+func (s *OAuth2CodeSuite) beginWithADeadline(path string, what answer, late bool) error {
+	ctx, cancel := endings[0].make(s.ctx)
+	defer cancel()
+	return s.beginAt(ctx, path, what, late)
+}
+
+// beginAt runs Begin with ctx for the MCP endpoint <server>/mcp/s/<deadlineSegment>/mcp. The
+// request for path gets what, late or in time (answersAt). The server serves the resource
+// metadata at the endpoint's own path unless path is the root URL, and every other URL returns
+// 404.
+func (s *OAuth2CodeSuite) beginAt(ctx context.Context, path string, what answer, late bool) error {
 	var srv *httptest.Server
 	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == path:
-			// An empty 200, as net/http writes for a handler that returns without an answer.
-		case r.URL.Path == resourceAtThePath && path != resourceAtTheRoot:
+		if r.URL.Path == resourceAtThePath && path != resourceAtTheRoot {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"resource": srv.URL + "/mcp/s/" + deadlineSegment + "/mcp",
 				"authorization_servers": []string{srv.URL + "/tenant"}})
-		default:
-			http.NotFound(w, r)
+			return
 		}
+		http.NotFound(w, r)
 	}))
 	s.T().Cleanup(srv.Close)
-	base := srv.Client().Transport
-	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Path == path && race == requestCutByTheDeadline {
-			<-r.Context().Done()
-		}
-		response, err := base.RoundTrip(r)
-		if r.URL.Path == path && race == emptyAnswerAsTheDeadlineFires {
-			<-r.Context().Done()
-		}
-		return response, err
-	})}
-	ctx, cancel := context.WithTimeout(s.ctx, 100*time.Millisecond)
-	defer cancel()
+	client, armed := answersAt(srv.Client(), path, what, late)
+	armed.Store(true)
 
 	_, err := s.scheme(client, oauth2code.Config{Clients: operatorClient}).Begin(ctx,
 		core.BeginInput{Ref: s.ref, Manifest: s.custom(srv.URL+"/mcp/s/"+deadlineSegment+"/mcp", ""), RedirectURI: fakeprovider.RedirectURI})
