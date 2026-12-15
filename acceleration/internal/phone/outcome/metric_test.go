@@ -128,7 +128,7 @@ func (s *CarrierSuite) TestAnOutcomeDecidedAtTheEndCameFromTheEnd() {
 		"a join after the end")
 }
 
-// SeriesSuite checks the series of one vendor: none before its first call, all at 0 after it.
+// SeriesSuite checks the series of one vendor: its start series before its first call, all at 0 after it.
 // Each test uses its own vendor, so it reads only series it made.
 type SeriesSuite struct {
 	suite.Suite

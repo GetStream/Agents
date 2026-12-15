@@ -24,9 +24,19 @@ once, when its leg first ends. `phone.Service.tell` (`internal/phone/legs.go`) t
 A vendor has 13 outcome series: 8 outbound, 3 inbound and 2 transfer. The vendors are the registry's vendors,
 `sip_trunk`, and `other`, which counts every vendor the keeper does not name.
 
-A process makes a vendor's series only when it first hears of a call of that vendor. `Keeper.Seed` then sets every
-series of that vendor to 0, in all four metrics, once per keeper. A process with no call has no phone series. A
-vendor with a call has 80 series: 13 outcomes, 50 SIP codes, 3 short-call series and 14 for the post-dial histogram.
+A keeper that names vendors (the phone service's) makes three outcome series at start, for each vendor it names and
+for `other`: outbound `refused`, outbound `failed` and inbound `failed`. These are the outcomes counted as soon as a
+call starts. A refused or failed dial is placed and counted in one request (`phone.Service.call`). A refused arriving
+call is counted when Stream ends it, which the refusing request asks for (`refuseArrivingCall`). A keeper that names
+no vendor (the session manager's, which only reads calls) makes no series.
+
+Every other series of a vendor appears when the process first hears of a call of that vendor. `Keeper.Seed` then sets
+every series of that vendor to 0, in all four metrics, once per keeper. A vendor with a call has 80 series: 13
+outcomes, 50 SIP codes, 3 short-call series and 14 for the post-dial histogram.
+
+The phone service names 13 vendor labels: the 11 vendors of `phone.yaml`, `sip_trunk` and `other`. So a process
+makes 39 phone series at start, and 77 more for each vendor it gets a call of. Before, it made all 80 of every vendor
+at start: 1,040.
 
 `increase()` and `rate()` read a series' first change only from a 0 sample. So the seed must come before the count,
 with a scrape in between. The keeper is told of a call as early as the router knows of it:
@@ -39,9 +49,16 @@ with a scrape in between. The keeper is told of a call as early as the router kn
 | `Keeper.Reported` | a vendor's report, which can reach a node that did not place the call |
 | `Keeper.Refused`, `Keeper.DialFailed`, `Keeper.Ended` | each count seeds its vendor first, in case nothing above did |
 
-Sometimes a node hears of a call first when it counts it: a report or an end of a call another node placed. The
-keeper then seeds the vendor and counts the call in one step. That vendor's series can start at 1, and `increase()`
-misses that one call.
+`increase()` misses a vendor's first count in a process when no scrape lands between the seed and the count. This
+can happen to:
+
+- the first SIP code or post-dial delay, from a report that comes soon after the dial (a fast busy, an early ringing);
+- the first short call, or any other outcome counted soon after the call started;
+- any count of a call another node placed or opened, when the report or the end is the first this node hears of it.
+  The keeper then seeds the vendor and counts the call in one step.
+
+The start series do not have this gap. They are at 0 from the process's start, so `increase()` reads every refused
+or failed dial and every refused arriving call, unless one comes before the process's first scrape.
 
 Count once, whatever the order of events:
 
@@ -112,7 +129,8 @@ and an inbound call the router answers), read when the answered leg ends (`leftO
 
 An alert on the share of failed or dropped calls per vendor reads
 `outcome=~"failed|dropped|refused"` over all outcomes of that vendor and direction. `refused`
-is a dial the vendor refused, so a vendor that refuses every dial raises the share; an outbound
+is a dial the vendor refused, so a vendor that refuses every dial raises the share. The first
+one in a process raises it too, since `refused` and `failed` are at 0 from the start. An outbound
 `failed` is the vendor's report or a dial the router could not get answered. A transfer's leg is
 never one of the three, so the `transfer` direction never raises it, and it is not in the
 outbound or inbound share.
