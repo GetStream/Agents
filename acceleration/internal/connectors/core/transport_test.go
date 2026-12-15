@@ -868,6 +868,66 @@ func (s *TransportsSuite) TestAJudgedRequestThatGetsNoAnswerFails() {
 	s.True(s.resolver.isConnected())
 }
 
+// refusedUntilRenewed answers a 401 to token-1 and then, to the renewed token, what next writes.
+func (s *TransportsSuite) refusedUntilRenewed(next http.HandlerFunc) {
+	s.resolver.refresh = "token-2"
+	s.provider.respondWith(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("Authorization"), "token-1") {
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	})
+}
+
+// credentialRefused sends one request that carries an Exchange and returns what the Exchange says
+// about the credential: the answer the invocation log reads to tell a refused token from a failure.
+func (s *TransportsSuite) credentialRefused(ctx context.Context) bool {
+	ctx, exchange := core.WithExchange(ctx)
+	response, err := s.postWith(ctx, s.client(), s.provider.URL+"/mcp")
+	s.Require().NoError(err)
+	_ = s.read(response)
+	return exchange.CredentialRefused()
+}
+
+// A 401 that a renewal fixes does not make the credential refused, whatever the next answer is:
+// the log must not tell the user to connect again for a provider failure.
+func (s *TransportsSuite) TestARenewedCredentialThenA5xxIsNotARefusedCredential() {
+	s.refusedUntilRenewed(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
+
+	s.False(s.credentialRefused(context.Background()))
+	s.Len(s.provider.received(), 2)
+}
+
+func (s *TransportsSuite) TestARenewedCredentialThenAJudgedRefusalOfSomethingElseIsNotARefusedCredential() {
+	s.refusedUntilRenewed(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":false,"error":"not_in_channel"}`))
+	})
+
+	s.False(s.credentialRefused(core.JudgeAnswer(context.Background())))
+	s.Len(s.provider.received(), 2)
+}
+
+func (s *TransportsSuite) TestARenewedCredentialThatIsRefusedToIsARefusedCredential() {
+	s.resolver.refresh = "token-2"
+	s.provider.answer(http.StatusUnauthorized, http.Header{"Www-Authenticate": {`Bearer error="invalid_token"`}}, "no")
+
+	s.True(s.credentialRefused(context.Background()))
+}
+
+func (s *TransportsSuite) TestACredentialNothingRenewsIsARefusedCredential() {
+	s.provider.refuse("token-1")
+
+	s.True(s.credentialRefused(context.Background()))
+}
+
+func (s *TransportsSuite) TestA403IsNotARefusedCredential() {
+	s.provider.answer(http.StatusForbidden, nil, "no")
+
+	s.False(s.credentialRefused(context.Background()))
+}
+
 // TestAScopeChallengeIsRecordedAndLeavesTheGrantAlone: a 403 insufficient_scope (RFC 6750
 // section 3.1) is the provider asking for more access, which a renewed token of the same grant
 // does not have. Nothing is sent again, the grant stays connected for what it covers, and the
